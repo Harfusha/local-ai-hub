@@ -167,8 +167,8 @@ def test_offline_projects_preserve_recorded_pause_without_claiming_live_progress
     state.mkdir()
     with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con:
         con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER, "
-                    "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT)")
-        con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?)", [
+                    "retry_after REAL, next_check_at REAL, updated_at REAL, last_error TEXT, registered_at REAL NOT NULL)")
+        con.executemany("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,1.0)", [
             (str(allowed.resolve()), "paused", "inventory", 1, 0, 0, 123, "token=private-secret-value"),
             (str(denied.resolve()), "running", "index", 0, 0, 0, 123, None),
             (str(allowed / "missing"), "paused", "index", 1, 0, 0, 123, "project_root_missing"),

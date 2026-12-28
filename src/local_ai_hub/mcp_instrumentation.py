@@ -265,9 +265,13 @@ def _telemetry_status_projection(value: Any) -> dict[str, Any]:
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     keep_summary = (
         "events", "cache_hits", "coalesced", "input_tokens", "output_tokens",
-        "avoided_cloud_tokens", "avg_duration_ms", "failure_rate", "avg_queue_wait_ms",
+        "avoided_cloud_tokens", "avg_duration_ms", "duration_observed_events",
+        "duration_unknown_events", "failure_rate", "avg_queue_wait_ms",
+        "queue_wait_observed_events", "queue_wait_unknown_events",
+        "model_load_duration_observed_events", "model_load_duration_unknown_events",
         "fallback_count", "degraded_count", "retry_count", "retry_count_observed_events",
         "retry_count_unknown_events", "cache_hit_rate", "net_cloud_token_delta_est",
+        "preprocessed_query_hits", "preprocessed_query_events", "preprocessed_query_hit_rate",
     )
     projected_summary = {key: summary[key] for key in keep_summary if key in summary}
     scope = summary.get("scope", report.get("scope"))
@@ -489,6 +493,28 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
 
     for key in ("matches", "symbols", "results", "files", "references"):
         if key in result and isinstance(result[key], list):
+            if tool == "local_ai_repo" and action == "search" and key == "results":
+                from .projection import EVIDENCE_PROVENANCE_FIELDS, mark_evidence_projection_partial
+
+                hits = []
+                for item in result[key][:24]:
+                    if isinstance(item, dict) and any(
+                        field in item for field in ("snapshot_verified", "revision_verified", "slice_recovery", "read_at")
+                    ):
+                        fields = {"path", "start_line", "end_line", "evidence_id"} | EVIDENCE_PROVENANCE_FIELDS
+                        hit = {field: value for field, value in item.items() if field in fields}
+                        if any(isinstance(item.get(field), str) and item[field] for field in ("text", "raw")):
+                            mark_evidence_projection_partial(hit, item, "minimal_response")
+                        hits.append(hit)
+                    else:
+                        hit = ({field: item[field] for field in ("path", "start_line", "end_line", "evidence_id")
+                                if field in item} if isinstance(item, dict) else item)
+                        if isinstance(hit, dict) and (item.get("partial") is True or item.get("truncated") is True):
+                            hit["partial"] = True
+                        hits.append(hit)
+                minimal[key] = hits
+                minimal["count"] = len(result[key])
+                continue
             minimal[key] = [
                 {"path": it.get("path") or it.get("file"), "line": it.get("line") or it.get("lineno")}
                 if isinstance(it, dict) and ("path" in it or "file" in it)
@@ -1022,6 +1048,13 @@ def _instrumented_tool(services_module: Any = None):
             )
             if isinstance(identity_source, dict) and isinstance(clean, dict):
                 services_module._restore_checkpoint_projection_fields(identity_source, clean)
+                if (fn.__name__ == "local_ai_task"
+                        and isinstance(identity_source.get("job_id"), str)
+                        and identity_source["job_id"]):
+                    for field in ("job_id", "state", "trace_id", "outcome_unknown", "operation_not_started",
+                                  "in_progress", "retryable", "terminal", "error_code", "durability", "coalesced"):
+                        if field in identity_source and isinstance(identity_source[field], (str, bool)):
+                            clean[field] = identity_source[field]
                 if fn.__name__ == "local_ai_repo" and arguments.get("action") == "git_diff":
                     digest = identity_source.get("diff_sha256")
                     if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):

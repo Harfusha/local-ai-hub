@@ -24,6 +24,65 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+@pytest.mark.parametrize(
+    ("binding", "linked", "outcome", "identities", "expected_reason"),
+    [
+        (None, True, "passed", (1, 1), "no reviewed behavioral binding"),
+        (("tests/test_surface_inventory.py::test_operation_contract_metadata", "metadata"), True,
+         "passed", (1, 1), "reviewed selector lacks current static linkage"),
+        (("tests/test_transport.py::test_status", ""), True,
+         "passed", (1, 1), "reviewed selector lacks current static linkage"),
+        (("tests/test_http.py::test_behavior", "returns scoped result"), False,
+         "passed", (1, 1), "reviewed selector lacks current static linkage"),
+        (("tests/test_http.py::test_behavior", "returns scoped result"), True,
+         "not_passed", (1, 1), "not_passed"),
+        (("tests/test_http.py::test_behavior", "returns scoped result"), True,
+         "passed", (1, 2), None),
+        (("tests/test_http.py::test_behavior", "returns scoped result"), True,
+         "passed", (1, 1), None),
+    ],
+)
+def test_behavioral_gate_requires_review_link_runtime_and_current_candidate(
+    tmp_path, monkeypatch, binding, linked, outcome, identities, expected_reason,
+):
+    selector = binding[0] if binding else "tests/test_http.py::test_behavior"
+    key = "HTTP GET::/api/example"
+    row = {
+        "surface": "HTTP GET", "name": "/api/example", "evidence_status": "confirmed",
+        "test_ids": [selector] if linked else [],
+        "behavioral_disposition": "asserted behavior test linked",
+    }
+    monkeypatch.setattr(MODULE, "BEHAVIORAL_BINDINGS", {key: binding} if binding else {})
+    monkeypatch.setattr(MODULE, "_findings", lambda inventory: [])
+    monkeypatch.setattr(MODULE, "coverage_rows", lambda findings: [row])
+    monkeypatch.setattr(MODULE, "_run_behavioral_selector", lambda root, selected: outcome)
+    values = iter(identities)
+    monkeypatch.setattr(MODULE, "_behavioral_candidate_identity", lambda root: {"revision": next(values)})
+
+    result = MODULE.check_behavioral(tmp_path, {"drift": []})
+    assert result["success"] is (binding is not None and linked and outcome == "passed"
+                                 and identities == (1, 1) and expected_reason is None)
+    if expected_reason:
+        assert result["uncovered"] == [{"operation": key, "reason": expected_reason}]
+    if identities == (1, 2):
+        assert result["candidate_unchanged"] is False
+
+
+@pytest.mark.parametrize(("xml", "expected"), [
+    ('<testsuite><testcase name="test_behavior"/></testsuite>', "passed"),
+    ('<testsuite><testcase name="test_behavior"><skipped/></testcase></testsuite>', "not_passed"),
+    ('<testsuite><testcase name="test_other"/></testsuite>', "not_passed"),
+    ('<testsuite/>', "not_passed"),
+])
+def test_behavioral_selector_requires_executed_cases(tmp_path, monkeypatch, xml, expected):
+    def run(command, **kwargs):
+        report = next(arg.removeprefix("--junitxml=") for arg in command if arg.startswith("--junitxml="))
+        Path(report).write_text(xml, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(MODULE.subprocess, "run", run)
+    assert MODULE._run_behavioral_selector(tmp_path, "tests/test_http.py::test_behavior") == expected
+
+
 @pytest.mark.parametrize("drift", [[], ["source drift"]])
 def test_source_check_ignores_local_reports_but_rejects_source_drift(tmp_path, monkeypatch, capsys, drift):
     report = tmp_path / "build" / "api-coverage"
@@ -761,9 +820,7 @@ def test_context_pack_http_request():
     assert "tests/test_operation_behavior.py::test_module_level_urllib_helper_defaults_to_get" not in links.get(
         "HTTP POST::/api/health", []
     )
-    assert links["HTTP POST::/api/repo/"] == [
-        "tests/test_operation_behavior.py::test_module_level_urllib_helper_links_asserted_operation"
-    ]
+    assert "HTTP POST::/api/repo/" not in links
     assert "tests/test_operation_behavior.py::test_module_level_helper_discarding_response_is_not_route_coverage" not in links.get(
         "HTTP POST::/api/repo/", []
     )
@@ -1931,9 +1988,7 @@ def test_local_ai_repo_context_forwards_guarded_pack_fields():
     assert "tests/test_operation_behavior.py::test_module_level_urllib_helper_defaults_to_get" not in links.get(
         "HTTP POST::/api/health", []
     )
-    assert links["HTTP POST::/api/repo/"] == [
-        "tests/test_operation_behavior.py::test_module_level_urllib_helper_links_asserted_operation"
-    ]
+    assert "HTTP POST::/api/repo/" not in links
     assert "tests/test_operation_behavior.py::test_module_level_helper_discarding_response_is_not_route_coverage" not in links.get(
         "HTTP POST::/api/repo/", []
     )

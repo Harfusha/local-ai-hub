@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import errno
 import os
+import sys
 from pathlib import Path
 import threading
 import time
@@ -31,7 +32,7 @@ def _code_index_initialization_lock(db_path: Path) -> Iterator[None]:
         with lock_path.open("a+b") as stream:
             deadline = time.monotonic() + 30.0
             locked = False
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 while not locked:
@@ -67,7 +68,7 @@ def _code_index_initialization_lock(db_path: Path) -> Iterator[None]:
                     stream.flush()
                 yield
             finally:
-                if os.name == "nt":
+                if sys.platform == "win32":
                     stream.seek(0)
                     msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
                 else:

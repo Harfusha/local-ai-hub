@@ -48,6 +48,10 @@ fn overview_warming_refresh_state(
     }
 }
 
+fn overview_warming_retry_due(now: f64, next_retry: Option<f64>) -> bool {
+    next_retry.is_some_and(|at| now >= at)
+}
+
 pub(super) fn home_panel_scroll_key(ctx: &egui::Context, scope_id: u64) -> &'static str {
     match ctx
         .data(|data| data.get_temp::<HomePanel>(egui::Id::unique(("home_panel", scope_id))))
@@ -219,37 +223,40 @@ fn scheduler_count_value(
 fn metric_links(
     ui: &mut egui::Ui,
     metrics: &[(&str, &str, &'static str)],
+    cache_rate: Option<f64>,
 ) -> Option<Action> {
     let mut action = None;
     let available_width = ui.available_width().max(1.0);
-    let columns = if available_width >= 900.0 {
+    let columns = if available_width >= 630.0 {
         3
-    } else if available_width >= 520.0 {
+    } else if available_width >= 410.0 {
         2
     } else {
         1
     };
-    ui.spacing_mut().item_spacing.y = 4.0;
-    for row in metrics.chunks(columns) {
+    for (row_index, row) in metrics.chunks(columns).enumerate() {
         ui.columns(row.len(), |cells| {
-            for (cell, (label, metric, destination)) in cells.iter_mut().zip(row) {
-                cell.spacing_mut().item_spacing.y = 1.0;
-                let label_color = theme::muted(cell);
-                cell.add(
-                    egui::Label::new(egui::RichText::new(*label).size(12.0).color(label_color))
-                        .wrap(),
-                );
-                cell.add_space(3.0);
-                if cell
-                    .add(
-                        egui::Button::new(egui::RichText::new(*metric).size(19.0).strong())
-                            .frame(false)
-                            .wrap(),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::View(*destination));
-                }
+            for (offset, (cell, (label, metric, destination))) in cells.iter_mut().zip(row).enumerate() {
+                let index = row_index * columns + offset;
+                let series = match index {
+                    0 => 0,
+                    1 if metric.starts_with('-') => 1,
+                    _ => 2,
+                };
+                theme::series_card(cell, series).inner_margin(10).show(cell, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(61.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(egui::Label::new(egui::RichText::new(*label).size(12.0).color(theme::muted(ui))).wrap());
+                    let color = theme::series_color(ui, series);
+                    let title = theme::title(*metric, 18.0).color(color);
+                    if ui.add(egui::Button::new(title).frame(false).wrap()).clicked() {
+                        action = Some(Action::View(*destination));
+                    }
+                    if let Some(rate) = cache_rate.filter(|_| index == 0) {
+                        theme::meter(ui, rate as f32, None, ui.available_width(), color);
+                    }
+                });
             }
         });
     }
@@ -446,16 +453,22 @@ fn model_metric_values(
     (loaded.unwrap_or_else(|| unknown.to_owned()), models_used, period)
 }
 
+#[cfg(test)]
+fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>) -> Option<(String, Option<u64>)> {
+    let (parts, active) = background_worker_parts(locale, snapshot)?;
+    Some((parts.join(" · "), active))
+}
+
 // Background preprocessing owns a separate runtime; the main inventory must not
 // be broadened (it also guards model operations). Reuse only the status witness.
-fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>) -> Option<(String, Option<u64>)> {
+fn background_worker_parts(locale: settings::Locale, snapshot: Option<&Value>) -> Option<(Vec<String>, Option<u64>)> {
     let sample = snapshot?;
     let status = sample.get("background_gpu")?;
     let dependency = &sample["dependency_status"]["background_gpu"];
     let t = |label| translations::text(locale, label);
     if status.as_object().is_none_or(|fields| fields.is_empty()) || sample["snapshot_warming"] == true
         || dependency["degraded"] == true {
-        return Some((t("Not reported").into(), None));
+        return Some((vec![t("Not reported").into()], None));
     }
     let stale = sample["snapshot_stale"] == true || sample["snapshot_cached"] == true
         || sample["hub_online"] == false || dependency["stale"] == true || status["stale"] == true;
@@ -549,7 +562,7 @@ fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>)
     if stale {
         parts.push(t("Last reported").into());
     }
-    Some((parts.join(" · "), if stale { None } else { active }))
+    Some((parts, if stale { None } else { active }))
 }
 
 fn current_work_metric_group(
@@ -631,8 +644,9 @@ fn current_work_metric_row(
         else { egui::Margin::symmetric(16, 11) });
     let row = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if !compact && series.is_some() {
-            ui.set_min_height(70.0);
+        if !compact {
+            // Keep counters level with two stacked model cards, including their gap.
+            ui.set_min_height(78.0);
         }
         ui.spacing_mut().item_spacing.y = 3.0;
         if layout == MetricLayout::Model {
@@ -711,6 +725,26 @@ fn current_work_compact_metric_rows(
         }
     });
     action
+}
+
+#[test]
+fn missing_usage_offers_one_report_link_instead_of_three_empty_counters() {
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            runtime_metrics(ui, locale, None, &mut String::new());
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels = update.nodes.iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect::<Vec<_>>();
+        let t = |label| translations::text(locale, label);
+        assert!(labels.contains(&t("No current measurements for this period.")));
+        assert!(labels.contains(&t("Open telemetry report")));
+        assert!(!labels.contains(&t("Not reported")));
+    }
 }
 
 #[test]
@@ -905,6 +939,35 @@ fn savings_preview(
     details
 }
 
+/// A shared zero and scale keep modeled and conservative deltas comparable.
+/// Unknown values deliberately have no track, including conservative cache.
+fn token_delta_cell(ui: &mut egui::Ui, value: Option<f64>, scale: f64, unknown: &str) {
+    let Some(value) = value.filter(|v| v.is_finite()) else {
+        ui.weak(unknown);
+        return;
+    };
+    let color = match value {
+        v if v < 0.0 => ui.visuals().warn_fg_color,
+        v if v > 0.0 => theme::accent(ui),
+        _ => theme::muted(ui),
+    };
+    ui.colored_label(color, format!("{value:+.0}"));
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), 6.0),
+        egui::Sense::hover(),
+    );
+    let center = rect.center();
+    let end = center.x + rect.width() * 0.5 * (value / scale) as f32;
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    if value != 0.0 {
+        painter.rect_filled(egui::Rect::from_x_y_ranges(
+            center.x.min(end)..=center.x.max(end), rect.y_range(),
+        ), 2.0, color);
+    }
+    painter.vline(center.x, rect.y_range(), egui::Stroke::new(1.0, theme::muted(ui)));
+}
+
 pub(super) fn runtime_metrics(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -923,29 +986,31 @@ pub(super) fn runtime_metrics(
     let token_balance = measured
         .and_then(|value| value["net_cloud_token_delta_est"].as_i64())
         .map(signed);
-    let generation_cache = measured
-        .and_then(|value| {
-            let events = value["inference_events"].as_u64()?;
-            if events == 0 {
-                return Some(t("No recorded inference").to_owned());
-            }
-            let rate = value["generation_cache_hit_rate"].as_f64()?;
-            (rate.is_finite() && (0.0..=1.0).contains(&rate))
-                .then(|| format!("{:.0}%", rate * 100.0))
-        })
-        .unwrap_or_else(|| unknown.to_owned());
+    let inference_events = measured.and_then(|sample| sample["inference_events"].as_u64());
+    let cache_rate = measured.filter(|_| inference_events.is_some_and(|n| n > 0))
+        .and_then(|sample| sample["generation_cache_hit_rate"].as_f64())
+        .filter(|rate| (0.0..=1.0).contains(rate));
+    let generation_cache = match (inference_events, cache_rate) {
+        (Some(0), _) => t("No recorded inference").to_owned(),
+        (_, Some(rate)) => format!("{:.0}%", rate * 100.0),
+        _ => unknown.to_owned(),
+    };
     let scenario = savings_scenario(measured);
     let period = savings_measurement_summary(locale, measured);
     let mut action = None;
     ui.add_space(8.0);
     theme::card(ui).inner_margin(16).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::title(t("Savings & token estimates"), 17.0));
-        });
         let catalog = measured.and_then(|sample| sample["pricing_profiles"].as_object());
         let chosen = catalog.and_then(|entries| entries.get(selected_pricing_profile.as_str()));
         let default_profile = scenario.and_then(|value| value["pricing"]["profile"].as_str());
-        if catalog.is_some_and(|entries| !entries.is_empty()) || !selected_pricing_profile.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Savings & token estimates"), 17.0));
+            if catalog.is_none_or(|entries| entries.is_empty()) && selected_pricing_profile.is_empty() {
+                if let Some(profile) = default_profile {
+                    ui.small(format!("{} {profile}", t("Scenario pricing profile:")));
+                }
+                return;
+            }
             let displayed = if selected_pricing_profile.is_empty() {
                 default_profile.unwrap_or_else(|| t("Backend pricing profile")).to_owned()
             } else {
@@ -961,7 +1026,24 @@ pub(super) fn runtime_metrics(
                         ui.selectable_value(selected_pricing_profile, id.clone(), entry["name"].as_str().unwrap_or(id));
                     }
                 });
+        });
+        if measured.is_none_or(|sample| {
+            sample["tool_accounting_events"].as_u64().is_none()
+                && sample["accounting_boundary_incomplete"] != true
+                && measurement_period(locale, measured).is_none()
+                && inference_events.is_none()
+                && token_balance.is_none()
+                && scenario.is_none()
+        }) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(t("No current measurements for this period."));
+                if theme::quiet_button(ui, t("Open telemetry report")).clicked() {
+                    action = Some(Action::View("Telemetry report"));
+                }
+            });
+            return;
         }
+        ui.small(&period);
         let breakdown = measured.filter(|_| scenario.is_some()).and_then(|sample|
             crate::summary::selected_token_efficiency(sample, selected_pricing_profile.as_str()));
         let estimate_display = savings_estimate_display(scenario, breakdown.as_ref())
@@ -983,67 +1065,75 @@ pub(super) fn runtime_metrics(
                 "Telemetry report",
             ),
         ];
-        action = metric_links(ui, &metrics);
-        ui.add_space(8.0);
+        action = metric_links(ui, &metrics, cache_rate);
+        ui.small(t("Modeled values are estimates, not actual bills or guaranteed bounds."));
         ui.separator();
-        ui.label(theme::title(t("Calculation details"), 14.0));
         if let (Some(scenario), Some(breakdown)) = (scenario, breakdown) {
-            let display = |value: Option<f64>| value.map(|value| format!("{value:+.0}")).unwrap_or_else(|| unknown.to_owned());
-            ui.label(t("Token delta breakdown"));
-            ui.small(t("Conservative: input + output; cache unknown."));
+            let rows = [
+                ("Total", breakdown.strict_total, breakdown.realistic_total),
+                ("Input", breakdown.strict_input, breakdown.realistic_input),
+                ("Output", breakdown.strict_output, breakdown.realistic_output),
+                ("Cache", None, breakdown.realistic_cache_read),
+            ];
+            let scale = rows.iter()
+                .flat_map(|&(_, strict, modeled)| [strict, modeled])
+                .flatten().filter(|v| v.is_finite())
+                .map(f64::abs).fold(1.0, f64::max);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::title(t("Token delta breakdown"), 16.0));
+                ui.small(t("Conservative: input + output; cache unknown."));
+            });
             ui.columns(3, |columns| {
                 columns[0].strong("");
                 columns[1].strong(t("Conservative"));
                 columns[2].strong(t("Modeled"));
-                for (label, conservative, modeled) in [
-                    ("Total", display(breakdown.strict_total), display(breakdown.realistic_total)),
-                    ("Input", display(breakdown.strict_input), display(breakdown.realistic_input)),
-                    ("Output", display(breakdown.strict_output), display(breakdown.realistic_output)),
-                    ("Cache", unknown.to_owned(), display(breakdown.realistic_cache_read)),
-                ] {
+            });
+            for (label, conservative, modeled) in rows {
+                ui.columns(3, |columns| {
                     columns[0].label(t(label));
-                    columns[1].label(conservative);
-                    columns[2].label(modeled);
-                }
+                    token_delta_cell(&mut columns[1], conservative, scale, unknown);
+                    token_delta_cell(&mut columns[2], modeled, scale, unknown);
                 });
-            ui.add_space(6.0);
-            ui.label(t("Scenario assumptions:"));
-            let assumptions = &scenario["assumptions"];
-            if assumptions.is_object() {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, key) in [
-                        ("Input tokens per event", "repository_slice_tokens_per_event"),
-                        ("Output tokens per event", "agent_output_tokens_per_event"),
-                        ("Estimated calls per session", "calls_per_session_estimate"),
-                        ("Cache read tokens per event", "cache_read_tokens_per_event"),
-                        ("Base cache depth", "cache_read_depth_base_tokens"),
-                        ("Extra cache tokens per call", "cache_read_depth_tokens_per_call"),
-                        ("Cache depth cap", "cache_read_depth_cap_tokens"),
-                    ] {
-                        if let Some(value) = assumptions[key].as_u64() {
-                            ui.small(format!("{}: {value}", t(label)));
-                        }
-                    }
-                });
-            } else {
-                ui.small(unknown);
             }
-                if let Some(profile) = chosen.and_then(|entry| entry["name"].as_str()).or(default_profile) {
-                    ui.small(format!(
-                        "{} {profile}",
-                        t("Scenario pricing profile:")
-                    ));
+            if scenario["delta_convention"] == "positive_is_modeled_savings" {
+                ui.small(t("Positive values mean estimated savings; negative values mean overhead."));
+            }
+            for note in savings_unavailable_notes(scenario,
+                measured.is_some_and(|value| value["accounting_boundary_incomplete"] == true)) {
+                ui.colored_label(ui.visuals().warn_fg_color, t(note));
+            }
+            ui.add_space(4.0);
+            let header = t("Scenario assumptions:");
+            theme::disclosure(ui, "usage-assumptions", header, header, true, false, |ui| {
+                let assumptions = &scenario["assumptions"];
+                let metrics = [
+                    ("Input tokens per event", "repository_slice_tokens_per_event"),
+                    ("Output tokens per event", "agent_output_tokens_per_event"),
+                    ("Estimated calls per session", "calls_per_session_estimate"),
+                    ("Cache read tokens per event", "cache_read_tokens_per_event"),
+                    ("Base cache depth", "cache_read_depth_base_tokens"),
+                    ("Extra cache tokens per call", "cache_read_depth_tokens_per_call"),
+                    ("Cache depth cap", "cache_read_depth_cap_tokens"),
+                ].into_iter().filter_map(|(label, key)| {
+                    assumptions[key].as_u64().map(|value| format!("{}: {value}", t(label)))
+                }).collect::<Vec<_>>();
+                if metrics.is_empty() {
+                    ui.small(unknown);
+                    return;
                 }
-                for note in savings_unavailable_notes(scenario,
-                    measured.is_some_and(|value| value["accounting_boundary_incomplete"] == true)) {
-                    ui.small(t(note));
+                let columns = (ui.available_width() / 235.0).floor().clamp(1.0, 3.0) as usize;
+                for row in metrics.chunks(columns) {
+                    ui.columns(columns, |cells| {
+                        for (cell, metric) in cells.iter_mut().zip(row) {
+                            cell.small(metric);
+                        }
+                    });
                 }
-                if scenario["delta_convention"] == "positive_is_modeled_savings" {
-                    ui.small(t("Positive values mean estimated savings; negative values mean overhead."));
-                }
+            });
         } else { ui.small(t("Modeled scenario details unavailable.")); }
-        ui.small(&period);
-        ui.small(t("Modeled values are estimates, not actual bills or guaranteed bounds."));
+        if theme::quiet_button(ui, t("Open telemetry report")).clicked() {
+            action = Some(Action::View("Telemetry report"));
+        }
     });
     action
 }
@@ -1110,6 +1200,11 @@ pub(super) fn endpoint_metrics(
                         .clicked()
                     {
                         action = Some(Action::Endpoints(*group));
+                    }
+                    // Slow and failing can overlap. Give each its own denominator.
+                    if let Some((n, total)) = count.zip(total).filter(|(n, total)| *total > 0 && n <= total) {
+                        theme::meter(cell, n as f32 / total as f32, None, width, color)
+                            .on_hover_text(format!("{} · {n} / {total}", t(label)));
                     }
                 }
             });
@@ -1231,6 +1326,8 @@ pub(super) fn current_work(
                 (obs["active_requests_has_more"] != true).then_some(requests.len() as u64)
             });
             reported_count.or(complete_list_count) == Some(0)
+                && obs["active_requests_has_more"] != true
+                && obs["active_requests"].as_array().is_none_or(|rows| rows.is_empty())
         }
     });
     let scheduler_reports_zero = scheduler.is_some_and(|queue| {
@@ -1253,6 +1350,11 @@ pub(super) fn current_work(
                 "pending_jobs_truncated",
             ).map(|count| count == 0);
             running_zero == Some(true) && pending_zero == Some(true)
+                && queue["has_more"] != true
+                && queue["inflight_jobs_truncated"] != true
+                && queue["pending_jobs_truncated"] != true
+                && queue["inflight_jobs"].as_array().is_none_or(|rows| rows.is_empty())
+                && queue["pending_jobs"].as_array().is_none_or(|rows| rows.is_empty())
         }
     });
     let snapshot_stale = snapshot.is_some_and(|value| {
@@ -1393,19 +1495,26 @@ pub(super) fn current_work(
         ("Main loaded models", loaded, "Models & search"),
         ("Models used · calls in period", used, "Model statistics"),
     ];
-    let background = background_worker_summary(locale, snapshot);
+    let background = background_worker_parts(locale, snapshot);
     if api_reports_zero && scheduler_reports_zero && background.as_ref().is_none_or(|(_, active)| *active == Some(0)) {
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(t("Current work"), 19.0));
             let (label, color) = if last_reported {
-                (t("No work in last report"), theme::muted(ui))
+                (t("No work in last report"), ui.visuals().warn_fg_color)
             } else {
                 (t("No current work reported"), theme::status_color(ui, Some(true)))
             };
             theme::badge(ui, label, color);
         });
+    } else if (snapshot_stale || source_stale)
+        && !snapshot.is_some_and(|sample| sample["snapshot_stale"] == true)
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Current work"), 19.0));
+            ui.colored_label(ui.visuals().warn_fg_color, t("Last reported · Current work may have changed."));
+        });
     } else {
-    theme::feature_heading(ui, t("Current work"));
+        theme::feature_heading(ui, t("Current work"));
     }
     let metric_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 3.0;
@@ -1428,12 +1537,12 @@ pub(super) fn current_work(
                 }
             });
         });
-        if let (Some(running), Some(queued)) = (running, queued) {
+        if let (Some(running @ 1..), Some(queued @ 1..)) = (running, queued) {
             theme::scheduler_chart(ui, locale, running, queued);
         }
     } else {
         action = current_work_metric_group(ui, locale, &count_metrics, can_navigate).or(action);
-        if let (Some(running), Some(queued)) = (running, queued) {
+        if let (Some(running @ 1..), Some(queued @ 1..)) = (running, queued) {
             theme::scheduler_chart(ui, locale, running, queued);
         }
         ui.columns(2, |columns| {
@@ -1443,8 +1552,30 @@ pub(super) fn current_work(
             }
         });
     }
-    if let Some((status, _)) = background {
-        ui.add(egui::Label::new(egui::RichText::new(format!("{}: {status}", t("Background worker"))).small()).wrap());
+    if let Some((parts, active)) = background {
+        ui.add_space(4.0);
+        let label = t("Background worker");
+        let idle = t("No worker loaded");
+        if parts.first().is_some_and(|first| first == idle) {
+            // Separate observed residency from configuration. Show any real
+            // startup blocker and stale marker even on narrow screens.
+            ui.horizontal_wrapped(|ui| {
+                ui.small(label);
+                theme::badge(ui, idle, theme::muted(ui));
+                for detail in &parts[1..] {
+                    if detail == t("Last reported") {
+                        theme::badge(ui, detail, ui.visuals().warn_fg_color);
+                    } else {
+                        ui.add(egui::Label::new(egui::RichText::new(detail).size(12.0)).wrap());
+                    }
+                }
+            });
+        } else {
+            let color = if active.is_some_and(|n| n > 0) { theme::accent(ui) } else { theme::muted(ui) };
+            let status = parts.join(" · ");
+            ui.add(egui::Label::new(egui::RichText::new(format!("{label}: {status}")).small().color(color)).wrap());
+        }
+        ui.add_space(4.0);
     }
     ui.spacing_mut().item_spacing.y = metric_spacing;
     let telemetry_unavailable = snapshot.is_some_and(|value| {
@@ -1497,12 +1628,6 @@ pub(super) fn current_work(
         ui.colored_label(
             theme::muted(ui),
             t("Scheduler state not reported."),
-        );
-    }
-    if snapshot_stale || source_stale {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            t("Last reported · Current work may have changed."),
         );
     }
     if !source_available {
@@ -1684,6 +1809,12 @@ pub(super) fn current_work(
             action = Some(row.open());
         }
     };
+    let state_color = |ui: &egui::Ui, state| match state {
+        _ if last_reported => theme::muted(ui),
+        "Queued" => theme::series_color(ui, 1),
+        "Scheduler running" => theme::section_color(ui, 1),
+        _ => theme::accent(ui),
+    };
     let row_details = |row: &CurrentWorkRow| {
         [
             ("Model", &row.model),
@@ -1692,7 +1823,13 @@ pub(super) fn current_work(
         ]
         .into_iter()
         .filter(|(_, value)| !value.is_empty() && value.as_str() != "—")
-        .map(|(label, value)| format!("{}: {value}", t(label)))
+        .map(|(label, value)| {
+            if label == "Wait reason" && value == t("Reason reported · open scheduler details") {
+                value.clone()
+            } else {
+                format!("{}: {value}", t(label))
+            }
+        })
         .collect::<Vec<_>>()
     };
     theme::card(ui).inner_margin(10).show(ui, |ui| {
@@ -1749,11 +1886,11 @@ pub(super) fn current_work(
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_width(width);
-                                if *label == "State" && entry.is_some() {
-                                    theme::badge(ui, value, theme::accent(ui));
-                                    return;
-                                }
                                 if *label == "State" {
+                                    if let Some(row) = entry {
+                                        theme::badge(ui, value, state_color(ui, row.state));
+                                        return;
+                                    }
                                     ui.add_space(8.0);
                                 }
                                 let text = egui::RichText::new(value);
@@ -1799,7 +1936,7 @@ pub(super) fn current_work(
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_min_width(state_width);
-                                theme::badge(ui, t(row.state), theme::muted(ui));
+                                theme::badge(ui, t(row.state), state_color(ui, row.state));
                             },
                         );
                         ui.allocate_ui_with_layout(
@@ -1850,7 +1987,7 @@ pub(super) fn current_work(
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal_wrapped(|ui| {
-                            theme::badge(ui, t(row.state), theme::muted(ui));
+                            theme::badge(ui, t(row.state), state_color(ui, row.state));
                             ui.strong(&row.source);
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -2313,7 +2450,12 @@ fn project_row_columns(
             } else {
                 0.0
             };
-            (badge + worktree).max(120.0)
+            let progress = if overview_progress(project, status_stale).is_some() {
+                64.0 + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
+            (badge + progress + worktree).max(120.0)
         })
         .fold(120.0_f32, f32::max);
     ProjectRowColumns { status, open }
@@ -2345,6 +2487,33 @@ fn is_known_project_wait_reason(reason: &str) -> bool {
         || reason == "Queued for worker execution"
         || reason == "Waiting for scheduler background capacity"
         || reason.starts_with("Waiting for preprocessing slot")
+}
+
+fn overview_progress(project: &Value, stale: bool) -> Option<f64> {
+    if stale || project["phase_progress_measured"] != true
+        || crate::records::project_state(project) != "running"
+    {
+        return None;
+    }
+    project["overall_progress_pct"].as_f64().filter(|n| (0.0..=100.0).contains(n))
+}
+
+#[test]
+fn overview_progress_requires_a_current_measured_running_project() {
+    use serde_json::json;
+
+    let mut project = json!({"status":"running", "phase_progress_measured": true, "overall_progress_pct":47.9});
+    assert_eq!(overview_progress(&project, false), Some(47.9));
+    assert_eq!(overview_progress(&project, true), None);
+    project["phase_progress_measured"] = json!(false);
+    assert_eq!(overview_progress(&project, false), None);
+    project["phase_progress_measured"] = json!(true);
+    project["overall_progress_pct"] = json!(100.1);
+    assert_eq!(overview_progress(&project, false), None);
+    project["overall_progress_pct"] = json!(0);
+    assert_eq!(overview_progress(&project, false), Some(0.0));
+    project["status"] = json!("missing");
+    assert_eq!(overview_progress(&project, false), None);
 }
 
 fn project_row(
@@ -2386,6 +2555,23 @@ fn project_row(
                     )
                 })
                 .inner;
+            if let Some(percent) = overview_progress(project, status_stale) {
+                let title = match locale {
+                    settings::Locale::Czech => "Celkový postup",
+                    settings::Locale::English => "Overall progress",
+                };
+                let detail = format!("{title} · {}%", percent.floor());
+                let width = ui.available_width().min(64.0);
+                if width >= 32.0 {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.small(format!("{}%", percent.floor())).on_hover_text(&detail);
+                        theme::meter(ui, percent as f32 / 100.0, None, width, color)
+                            .on_hover_text(&detail);
+                    });
+                }
+            }
             if !status_stale {
                 if let Some(("Waiting", reason)) = crate::records::project_current_detail(project) {
                     if is_known_project_wait_reason(reason) {
@@ -3128,16 +3314,16 @@ fn project_request_label(root: &str) -> &str {
 
 fn recent_request_key(record: &Value, safe: &Value, index: usize) -> String {
     let created_at = record["created_at"].to_string();
-    if let Some(id) = record["request_id"].as_str().filter(|id| !id.trim().is_empty()) {
-        return format!("request:{id}:{created_at}");
+    if let Some(id) = records::recovery_request_id(record) {
+        return format!("request:{}", serde_json::json!([id, created_at]));
     }
     let action = safe["action"].as_str().unwrap_or_default();
     let status = safe["status_code"].to_string();
-    let root = safe["root"].as_str().map(project_request_label).unwrap_or_default();
+    let root = safe["root"].as_str().unwrap_or_default();
     if created_at == "null" && action.is_empty() && status == "null" && root.is_empty() {
         format!("fallback:row-{index}")
     } else {
-        format!("fallback:{created_at}:{action}:{status}:{root}")
+        format!("fallback:{}", serde_json::json!([created_at, action, status, root]))
     }
 }
 
@@ -3466,19 +3652,12 @@ impl Desktop {
                 });
             }
             HomePanel::Usage => {
-                if measured.is_some() {
-                    action = runtime_metrics(
-                        ui,
-                        self.locale,
-                        measured,
-                        &mut self.selected_pricing_profile,
-                    ).or(action);
-                } else {
-                    ui.label(translations::text(self.locale, "No current measurements for this period."));
-                }
-                if theme::quiet_button(ui, translations::text(self.locale, "Open telemetry report")).clicked() {
-                    action = Some(Action::View("Telemetry report"));
-                }
+                action = runtime_metrics(
+                    ui,
+                    self.locale,
+                    measured,
+                    &mut self.selected_pricing_profile,
+                ).or(action);
             }
             HomePanel::Requests => {
                 action = recent_requests(
@@ -3585,11 +3764,24 @@ impl Desktop {
             && !self.current_read_is_pending()
             && !overview_text_edit_focused(ctx)
             && !ctx.input(|input| input.pointer.any_pressed() || input.pointer.any_down());
-        if refresh_safe && refresh_due {
-            // A cached warming snapshot can persist after the first read. One
-            // scoped follow-up refresh gets a fresh result without polling.
-            ctx.data_mut(|data| data.insert_temp(warming_refresh_id, true));
+        let retry_id = egui::Id::unique(("overview_warming_retry", self.scope_id, self.repo.as_str()));
+        let now = ctx.input(|input| input.time);
+        if !snapshot_warming {
+            ctx.data_mut(|data| data.remove_temp::<f64>(retry_id));
+        }
+        let next_retry = ctx.data(|data| data.get_temp::<f64>(retry_id));
+        if refresh_safe && (refresh_due || overview_warming_retry_due(now, next_retry)) {
+            // A warmup can outlast the first follow-up. Retry at a bounded
+            // interval while the live panel remains safe to refresh.
+            ctx.data_mut(|data| {
+                data.insert_temp(warming_refresh_id, true);
+                data.insert_temp(retry_id, now + 5.0);
+            });
             self.refresh(ctx);
+        } else if refresh_safe {
+            if let Some(at) = next_retry {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - now).max(0.1)));
+            }
         }
     }
 }

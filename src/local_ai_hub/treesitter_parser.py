@@ -49,6 +49,8 @@ _MODULE_LINK_CACHE_MAX_ENTRIES = 8192
 
 def _discard_tree(source_key: str | None, language: str) -> None:
     global _TREE_CACHE_BYTES
+    if source_key is None:
+        return
     previous = _TREE_CACHE.pop((source_key, language), None)
     if previous is not None:
         _TREE_CACHE_BYTES -= len(previous[0])
@@ -143,7 +145,7 @@ def _get_worker_pool() -> ProcessPoolExecutor:
 def _load_worker_windows_api() -> Any:
     import ctypes
 
-    return ctypes.WinDLL("kernel32", use_last_error=True)
+    return getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
 
 
 def _worker_runtime_is_windows() -> bool:
@@ -510,7 +512,10 @@ def parse_treesitter(
     text: str, language: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]] | None:
     """Return syntax data while retaining the tuple API."""
-    return parse_treesitter_with_status(text, language)["result"]
+    result: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]] | None = (
+        parse_treesitter_with_status(text, language)["result"]
+    )
+    return result
 
 
 def _parse_treesitter_internal(text: str, language: str, *, source_key: str | None = None,
@@ -569,7 +574,7 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 if bool(getattr(node, "is_error", False)) or bool(getattr(node, "is_missing", False)):
                     error_count += 1
                     if error_count >= 64:
-                        error_count_truncated = bool(pending or getattr(node, "child_count", 0))
+                        error_count_truncated = bool(pending) or bool(getattr(node, "child_count", 0))
                         break
                 try:
                     pending.extend(reversed(node.children))
@@ -844,7 +849,8 @@ def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) ->
     pending = list(missing.items())
     offset = 0
     while offset < len(pending):
-        batch, size = [], 0
+        batch: list[tuple[tuple[str, str], str, str]] = []
+        size = 0
         while offset < len(pending) and len(batch) < 128:
             key, (text, language, length) = pending[offset]
             if batch and size + length > 32 * 1024 * 1024:
@@ -998,7 +1004,7 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
     subject_text = _node_text(subject, source_bytes)
     if not 0 < len(function) <= 100 or not 0 < len(subject_text) <= 100:
         return []
-    results = []
+    results: list[dict[str, Any]] = []
     flow_complete = True
     case_types = {"switch_case", "switch_default", "switch_section", "switch_block_statement_group",
                   "expression_case", "default_case", "case_statement", "default_statement"}
@@ -1212,7 +1218,7 @@ def _extract_call_sequences(root: Any, source_bytes: bytes, language: str, *, li
 
 def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
     """Observe direct comparison, logical and arithmetic return expressions."""
-    results = []
+    results: list[dict[str, Any]] = []
     pending = [root]
     visited = 0
     functions = {"function_declaration", "method_definition", "arrow_function", "function_expression",
@@ -1402,12 +1408,12 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
     members = {"member_expression", "member_access_expression", "field_access", "selector_expression", "field_expression"}
     literals = {"string", "string_literal", "interpreted_string_literal"}
 
-    def is_literal(node):
+    def is_literal(node: Any) -> bool:
         return (node.type in literals or
                 (node.type == "encapsed_string" and bool(node.named_children)
                  and all(child.type == "string_content" for child in node.named_children)))
 
-    def branch_assignment(branch, left, unchanged_value):
+    def branch_assignment(branch: Any, left: Any, unchanged_value: Any) -> Any:
         wrappers = {"else_clause", "else_statement"}
         while branch.type in wrappers:
             children = [child for child in branch.named_children
@@ -1441,7 +1447,7 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
             return None
         return assignment
 
-    def unwrap_alternative(branch):
+    def unwrap_alternative(branch: Any) -> Any:
         wrappers = {"else_clause", "else_statement"}
         while branch is not None and branch.type in wrappers:
             children = [child for child in branch.named_children
@@ -1451,7 +1457,7 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
             branch = children[0]
         return branch
 
-    def comparison_parts(if_node):
+    def comparison_parts(if_node: Any) -> tuple[Any, Any, str] | None:
         condition = if_node.child_by_field_name("condition")
         if condition is None:
             return None
@@ -1470,7 +1476,7 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
             return None
         return left, right, _node_text(comparison, source_bytes)
 
-    def collect_if_chain(root_node):
+    def collect_if_chain(root_node: Any) -> tuple[list[Any], Any, bool]:
         branch_nodes = [root_node]
         final_else = None
         current = root_node
@@ -1531,8 +1537,8 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
             parent = parent.parent
         if parent is None or parent.type not in functions:
             continue
-        observations = []
-        path_conditions = []
+        observations: list[dict[str, Any]] = []
+        path_conditions: list[str] = []
         branch_nodes, final_else, valid = collect_if_chain(node)
         left = None
         quote = _node_text(node, source_bytes)
@@ -1582,10 +1588,10 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
 
 def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
     """Observe direct function guards with explicit failure exits when reached."""
-    def children(node):
+    def children(node: Any) -> list[Any]:
         return [child for child in node.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
 
-    def unwrap(node, wrapper):
+    def unwrap(node: Any, wrapper: str) -> Any:
         items = children(node)
         return items[0] if node.type == wrapper and len(items) == 1 else node
 

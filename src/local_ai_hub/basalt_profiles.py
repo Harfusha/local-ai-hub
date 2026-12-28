@@ -1,6 +1,8 @@
 """Exact optional experimental MiniCPM native profile; not a stable/default role."""
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 UNAVAILABLE_BASALT_FILES = frozenset({
     "basalt_model_pack_missing", "basalt_executable_missing", "basalt_python_missing", "basalt_model_files_unavailable",
 })
@@ -28,12 +30,12 @@ def experimental_mini(model: str) -> bool:
     return model == MINICPM_MODEL
 
 
-def valid_prefill_chunk(value, context) -> bool:
+def valid_prefill_chunk(value: object, context: object) -> bool:
     """An omitted value retains native auto; explicit chunks are model-local positive integers."""
     return value is None or (type(value) is int and type(context) is int and 0 < value <= context)
 
 
-def mini_route_valid(route) -> bool:
+def mini_route_valid(route: Mapping[str, Any]) -> bool:
     """Explicit opt-in exact direct-native FP16 context profiles."""
     return (route.get("model") == MINICPM_MODEL and route.get("native_profile") == MINICPM_PROFILE
             and type(route.get("context_tokens", 32768)) is int and route.get("context_tokens", 32768) in MINICPM_CONTEXTS and route.get("kv", "fp16") == "fp16"
@@ -49,14 +51,14 @@ def mini_route_valid(route) -> bool:
             and route.get("vram_reserve_mib", 2048) == 2048)
 
 
-def mini_native_ready(health, model) -> bool:
+def mini_native_ready(health: Mapping[str, Any], model: Mapping[str, Any]) -> bool:
     """Native readiness must describe the same measured text/boolean dialect."""
     return (health.get("images") is False
             and model.get("architecture") == {"input_modalities": ["text"], "output_modalities": ["text"]}
             and model.get("reasoning") == {"supported_efforts": ["none"], "default_effort": None})
 
 
-def mini_plain_request_error(endpoint, payload, *, effort=None) -> str | None:
+def mini_plain_request_error(endpoint: str, payload: Mapping[str, Any], *, effort: str | None = None) -> str | None:
     """Pure capability check before resource admission; repeats the transport fence."""
     if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
         return "Basalt chat route does not admit raw completion"
@@ -84,7 +86,7 @@ def mini_plain_request_error(endpoint, payload, *, effort=None) -> str | None:
     return None
 
 
-def mini_plain_predispatch_rejection(error: str) -> dict:
+def mini_plain_predispatch_rejection(error: str) -> dict[str, Any]:
     return {"success": False, "error_code": "basalt_mini_request_unsupported",
             "error": error, "status_code": 400, "operation_not_started": True,
             "request_not_sent": True, "outcome_unknown": False, "terminal": True,

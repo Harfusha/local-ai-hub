@@ -17,6 +17,22 @@ For local development, tests are optional. Run tests and setup only with a
 disposable state directory. Do not use real user state or data. Routine local
 work does not require a backup, but test fixtures must stay isolated.
 
+## Installed desktop verification
+
+The installed executable supports `--verify-installed <new-absolute-report>`
+for a live Hub probe and Projects read through the desktop transport. Supply
+an archive and a target as the second and third arguments to check import.
+Import targets must be unregistered paths under the installation's
+`artifacts/build/verification` directory. An existing fixture directory must
+contain a regular `.local-ai-hub-verification-target` file with the exact
+UTF-8 content `synthetic desktop verification` followed by a newline.
+Prepare source files separately when testing restored indexes. The archive
+contains derived project state and does not recreate source files.
+
+The command creates a new report and marks the fixture as used before import.
+Inspect the report and target after an interrupted import. The command does
+not verify interactive window navigation.
+
 ## Local candidate receipts
 
 For a focused check, an optional receipt can be saved outside the checkout.

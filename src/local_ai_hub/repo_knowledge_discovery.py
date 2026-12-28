@@ -397,7 +397,9 @@ def publish_source_transition_process_candidate(config: Mapping[str, Any], root:
 
 
 @lru_cache(maxsize=2)
-def _source_publication_items(source_path: str, source_digest: str) -> tuple[list, list, list, frozenset, frozenset]:
+def _source_publication_items(source_path: str, source_digest: str) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], frozenset[int], frozenset[int]
+]:
     """Reuse extraction across bounded publication pages for the same source."""
     from pathlib import Path
     from .source_business_guards import source_business_rule_evidence, source_state_transition_processes
@@ -502,6 +504,8 @@ def publish_source_business_candidates(config: Mapping[str, Any], root: str, pat
     while True:
         page = publish_source_business_page(config, root, path, source_digest, offset=offset)
         status = page["status"]
+        if not isinstance(status, str):
+            raise ValueError("Invalid source publication status")
         if status not in {"published", "human_preserved", "unchanged", "no_candidate"}:
             return status
         outcomes.append(status)

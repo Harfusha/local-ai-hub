@@ -23,9 +23,22 @@ def test_wait_observation_preserves_unreaped_leader(monkeypatch, exited):
         assert handle._waitpid_lock.locked()
         return SimpleNamespace(si_pid=handle.pid) if exited else None
 
-    monkeypatch.setattr(command_daemon_process, "os", SimpleNamespace(name="posix", waitid=waitid,
+    monkeypatch.setattr(process_utils, "os", SimpleNamespace(name="posix", waitid=waitid,
         P_PID=1, WEXITED=2, WNOHANG=4, WNOWAIT=8))
     assert command_daemon_process._process_exited_without_reaping(handle) is exited
+
+
+def test_strict_wait_observation_does_not_poll_when_waitid_is_unavailable(monkeypatch):
+    class Handle:
+        pid = 4242
+        returncode = None
+        _waitpid_lock = Lock()
+
+        def poll(self):
+            raise AssertionError("strict observation must not reap the leader")
+
+    monkeypatch.setattr(process_utils, "os", SimpleNamespace(name="posix"))
+    assert process_utils.process_exited_without_reaping(Handle(), fallback_to_poll=False) is False
 
 
 @pytest.mark.parametrize("descendants, expected", [(False, True), (True, False)])

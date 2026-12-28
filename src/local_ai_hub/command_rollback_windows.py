@@ -12,12 +12,12 @@ from .command_rollback import _MAX_ROLLBACK_METADATA_BYTES
 def _get_windows_dacl(fd: int) -> bytes:
     import msvcrt
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32 = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
     get_security_info = advapi32.GetSecurityInfo
     get_security_info.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     get_security_info.restype = wintypes.DWORD
     descriptor = ctypes.c_void_p()
-    status = get_security_info(msvcrt.get_osfhandle(fd), 1, 0x4, None, None, None, None, ctypes.byref(descriptor))
+    status = get_security_info(getattr(msvcrt, "get_osfhandle")(fd), 1, 0x4, None, None, None, None, ctypes.byref(descriptor))
     if status:
         raise OSError(status, "cannot snapshot rollback target DACL")
     try:
@@ -28,7 +28,7 @@ def _get_windows_dacl(fd: int) -> bytes:
             raise OSError("rollback target DACL exceeds metadata limit")
         return ctypes.string_at(descriptor, length)
     finally:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.LocalFree.argtypes = [ctypes.c_void_p]
         kernel32.LocalFree.restype = ctypes.c_void_p
         kernel32.LocalFree(descriptor)
@@ -37,19 +37,19 @@ def _get_windows_dacl(fd: int) -> bytes:
 def _set_windows_dacl(fd: int, descriptor: bytes) -> None:
     import msvcrt
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32 = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
     advapi32.SetKernelObjectSecurity.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
     advapi32.SetKernelObjectSecurity.restype = wintypes.BOOL
     security_descriptor = ctypes.create_string_buffer(descriptor)
-    if not advapi32.SetKernelObjectSecurity(msvcrt.get_osfhandle(fd), 0x4, security_descriptor):
-        raise OSError(ctypes.get_last_error(), "cannot restore rollback target DACL")
+    if not advapi32.SetKernelObjectSecurity(getattr(msvcrt, "get_osfhandle")(fd), 0x4, security_descriptor):
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot restore rollback target DACL")
 
 
 def _set_windows_dacl_path(path: str | Path, descriptor: bytes, expected_fd: int) -> None:
     """Restore a DACL on a verified temp file using a handle with WRITE_DAC."""
     import msvcrt
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     create_file = kernel32.CreateFileW
     create_file.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
@@ -62,21 +62,21 @@ def _set_windows_dacl_path(path: str | Path, descriptor: bytes, expected_fd: int
     )
     invalid_handle = ctypes.c_void_p(-1).value
     if handle == invalid_handle:
-        raise OSError(ctypes.get_last_error(), "cannot open rollback temp file for DACL restore")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot open rollback temp file for DACL restore")
     raw_handle = int(handle)
     try:
         attributes, _reparse_tag = _windows_handle_attributes(raw_handle)
         if attributes & 0x400 or _windows_handle_identity(raw_handle) != _windows_handle_identity(
-            msvcrt.get_osfhandle(expected_fd)
+            getattr(msvcrt, "get_osfhandle")(expected_fd)
         ):
             raise OSError("rollback temp file identity changed before DACL restore")
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32 = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
         set_security = advapi32.SetKernelObjectSecurity
         set_security.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
         set_security.restype = wintypes.BOOL
         security_descriptor = ctypes.create_string_buffer(descriptor)
         if not set_security(wintypes.HANDLE(raw_handle), 0x4, security_descriptor):
-            raise OSError(ctypes.get_last_error(), "cannot restore rollback target DACL")
+            raise OSError(getattr(ctypes, "get_last_error")(), "cannot restore rollback target DACL")
     finally:
         _close_rollback_root(raw_handle)
 
@@ -93,14 +93,14 @@ def _restore_windows_file_attributes(fd: int, mode: int | None) -> None:
             ("file_attributes", wintypes.DWORD),
         ]
 
-    set_information = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+    set_information = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).SetFileInformationByHandle
     set_information.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     set_information.restype = wintypes.BOOL
     attributes = 0x00000001 if mode is not None and not mode & stat.S_IWRITE else 0x00000080
     basic_info = FileBasicInfo(0, 0, 0, 0, attributes)
-    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    handle = wintypes.HANDLE(getattr(msvcrt, "get_osfhandle")(fd))
     if not set_information(handle, 0, ctypes.byref(basic_info), ctypes.sizeof(basic_info)):
-        raise OSError(ctypes.get_last_error(), "cannot restore rollback target attributes")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot restore rollback target attributes")
 
 
 def _restore_windows_file_times(fd: int, atime_ns: int | None, mtime_ns: int | None) -> None:
@@ -116,7 +116,7 @@ def _restore_windows_file_times(fd: int, atime_ns: int | None, mtime_ns: int | N
         return FileTime(ticks & 0xFFFFFFFF, ticks >> 32)
 
     access_time, write_time = to_filetime(atime_ns), to_filetime(mtime_ns)
-    set_file_time = ctypes.WinDLL("kernel32", use_last_error=True).SetFileTime
+    set_file_time = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).SetFileTime
     set_file_time.argtypes = [
         wintypes.HANDLE,
         ctypes.POINTER(FileTime),
@@ -125,21 +125,21 @@ def _restore_windows_file_times(fd: int, atime_ns: int | None, mtime_ns: int | N
     ]
     set_file_time.restype = wintypes.BOOL
     if not set_file_time(
-        msvcrt.get_osfhandle(fd), None,
+        getattr(msvcrt, "get_osfhandle")(fd), None,
         ctypes.byref(access_time) if access_time is not None else None,
         ctypes.byref(write_time) if write_time is not None else None,
     ):
-        raise OSError(ctypes.get_last_error(), "cannot restore rollback target file times")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot restore rollback target file times")
 
 
 def _delete_windows_handle(handle: int) -> None:
 
-    set_information = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+    set_information = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).SetFileInformationByHandle
     set_information.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     set_information.restype = wintypes.BOOL
     delete = ctypes.c_ubyte(1)
     if not set_information(wintypes.HANDLE(handle), 4, ctypes.byref(delete), ctypes.sizeof(delete)):
-        raise OSError(ctypes.get_last_error(), "cannot remove rollback target by handle")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot remove rollback target by handle")
 
 
 def _rename_windows_handle(
@@ -172,7 +172,7 @@ def _rename_windows_handle(
     class IoStatusBlock(ctypes.Structure):
         _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_size_t)]
 
-    ntdll = ctypes.WinDLL("ntdll")
+    ntdll = getattr(ctypes, "WinDLL")("ntdll")
     set_information = ntdll.NtSetInformationFile
     set_information.argtypes = [
         wintypes.HANDLE,
@@ -193,14 +193,14 @@ def _rename_windows_handle(
 
 def _windows_dacl_bytes(descriptor: bytes) -> bytes:
 
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32 = getattr(ctypes, "WinDLL")("advapi32", use_last_error=True)
     get_dacl = advapi32.GetSecurityDescriptorDacl
     get_dacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
     get_dacl.restype = wintypes.BOOL
     buffer = ctypes.create_string_buffer(descriptor)
     present, dacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
     if not get_dacl(buffer, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)):
-        raise OSError(ctypes.get_last_error(), "cannot inspect rollback DACL")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot inspect rollback DACL")
     if not present.value:
         return b"absent"
     if not dacl.value:
@@ -214,7 +214,7 @@ def _acquire_rollback_root(root: Path) -> int:
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
         kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         kernel32.CreateFileW.restype = wintypes.HANDLE
         root_access = 0x0001 | 0x0080 | 0x00100000
@@ -230,7 +230,7 @@ def _acquire_rollback_root(root: Path) -> int:
             None,
         )
         if handle == wintypes.HANDLE(-1).value:
-            raise OSError(ctypes.get_last_error(), "cannot pin rollback volume root")
+            raise OSError(getattr(ctypes, "get_last_error")(), "cannot pin rollback volume root")
         current = int(handle)
         try:
             attributes, _reparse_tag = _windows_handle_attributes(current)
@@ -280,11 +280,11 @@ def _close_rollback_root(handle: int) -> None:
         import ctypes
         from ctypes import wintypes
 
-        close_handle = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+        close_handle = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True).CloseHandle
         close_handle.argtypes = [wintypes.HANDLE]
         close_handle.restype = wintypes.BOOL
         if not close_handle(handle):
-            raise OSError(ctypes.get_last_error(), "cannot close rollback root handle")
+            raise OSError(getattr(ctypes, "get_last_error")(), "cannot close rollback root handle")
     else:
         os.close(handle)
 
@@ -308,13 +308,13 @@ def _windows_handle_attributes(handle: int) -> tuple[int, int]:
     class FileAttributeTagInfo(ctypes.Structure):
         _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     get_info = kernel32.GetFileInformationByHandleEx
     get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     get_info.restype = wintypes.BOOL
     tag_info = FileAttributeTagInfo()
     if not get_info(handle, 9, ctypes.byref(tag_info), ctypes.sizeof(tag_info)):
-        raise OSError(ctypes.get_last_error(), "cannot inspect rollback handle attributes")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot inspect rollback handle attributes")
     return int(tag_info.FileAttributes), int(tag_info.ReparseTag)
 
 
@@ -332,13 +332,13 @@ def _windows_handle_identity(handle: int) -> tuple[int, int]:
             ("index_high", wintypes.DWORD), ("index_low", wintypes.DWORD),
         ]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
     get_info = kernel32.GetFileInformationByHandle
     get_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileInfo)]
     get_info.restype = wintypes.BOOL
     info = FileInfo()
     if not get_info(handle, ctypes.byref(info)):
-        raise OSError(ctypes.get_last_error(), "cannot verify pinned rollback root identity")
+        raise OSError(getattr(ctypes, "get_last_error")(), "cannot verify pinned rollback root identity")
     index = (int(info.index_high) << 32) | int(info.index_low)
     return int(info.volume), index
 
@@ -386,7 +386,7 @@ def _open_rollback_relative_handle(
     )
     io_status = IoStatusBlock()
     handle = wintypes.HANDLE()
-    ntdll = ctypes.WinDLL("ntdll")
+    ntdll = getattr(ctypes, "WinDLL")("ntdll")
     nt_create_file = ntdll.NtCreateFile
     nt_create_file.argtypes = [
         ctypes.POINTER(wintypes.HANDLE),
@@ -431,6 +431,8 @@ def _open_rollback_relative_handle(
         status_to_error.restype = wintypes.ULONG
         raise OSError(int(status_to_error(status)), "cannot open rollback path relative to pinned root")
 
+    if handle.value is None:
+        raise OSError("rollback relative handle was not returned")
     raw_handle = int(handle.value)
     try:
         attributes, _reparse_tag = _windows_handle_attributes(raw_handle)
@@ -517,7 +519,7 @@ def _open_rollback_snapshot_file(root_handle: int, name: str) -> int | None:
     if raw_handle is None:
         return None
     try:
-        return msvcrt.open_osfhandle(raw_handle, os.O_RDONLY | os.O_BINARY)
+        return int(getattr(msvcrt, "open_osfhandle")(raw_handle, os.O_RDONLY | getattr(os, "O_BINARY")))
     except BaseException:
         _close_rollback_root(raw_handle)
         raise

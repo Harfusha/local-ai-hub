@@ -13,7 +13,7 @@ import json
 import math
 from pathlib import Path
 import platform
-from typing import Any
+from typing import Any, TypeGuard
 
 from .model_policy import ModelExecutionPolicy, task_strategy_for_role
 from .model_quality import quality_floor_failures
@@ -91,7 +91,7 @@ _RECEIPT_FIELDS = (
 )
 
 
-def _text(value: Any) -> bool:
+def _text(value: Any) -> TypeGuard[str]:
     return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
 
 
@@ -109,7 +109,7 @@ def _positive_int(value: Any) -> int:
 
 
 def _finite_float(value: Any) -> float | None:
-    if type(value) not in (int, float):
+    if type(value) is not int and type(value) is not float:
         return None
     try:
         result = float(value)
@@ -234,8 +234,10 @@ def host_fingerprint(hardware: Mapping[str, Any]) -> str:
     platform = hardware.get("platform")
     os_name = hardware.get("os")
     arch = hardware.get("arch")
-    if (any(type(value) is not str or not value.strip() for value in (platform, os_name, arch, cpu_name))
-            or type(ram_gb) not in (int, float) or not math.isfinite(float(ram_gb)) or ram_gb <= 0):
+    if (type(platform) is not str or not platform.strip() or type(os_name) is not str or not os_name.strip()
+            or type(arch) is not str or not arch.strip() or type(cpu_name) is not str or not cpu_name.strip()
+            or (type(ram_gb) is not int and type(ram_gb) is not float)
+            or not math.isfinite(float(ram_gb)) or ram_gb <= 0):
         return ""
 
     def devices(key: str) -> list[dict[str, Any]]:
@@ -265,7 +267,7 @@ def host_fingerprint(hardware: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _sha256_digest(value: Any) -> bool:
+def _sha256_digest(value: Any) -> TypeGuard[str]:
     return type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
@@ -281,7 +283,8 @@ def _reranker_metrics(record: Mapping[str, Any]) -> tuple[bool, bool]:
     values: dict[str, tuple[float, float]] = {}
     for key in keys:
         left, right = baseline.get(key), candidate.get(key)
-        if (type(left) not in (int, float) or type(right) not in (int, float)
+        if (((type(left) is not int and type(left) is not float)
+                or (type(right) is not int and type(right) is not float))
                 or not math.isfinite(float(left)) or not math.isfinite(float(right))
                 or not 0 <= float(left) <= 1 or not 0 <= float(right) <= 1):
             return False, False
@@ -565,9 +568,11 @@ def effective_context_envelope(
     This is an upper envelope, not permission to truncate evidence. Every final
     packed payload must still be admitted by the same ModelExecutionPolicy.
     """
-    caps = [model.get("max_context_tokens"), model.get("provider_max_context_tokens"),
-            qualification.get("max_context_tokens"), host.get("max_context_tokens")]
-    if any(not _positive_int(value) for value in caps):
+    caps = [_positive_int(value) for value in (
+        model.get("max_context_tokens"), model.get("provider_max_context_tokens"),
+        qualification.get("max_context_tokens"), host.get("max_context_tokens"),
+    )]
+    if not all(caps):
         return None
     if qualification.get("task_kind") in AUXILIARY_KINDS:
         if (type(qualification.get("max_output_tokens")) is not int or qualification["max_output_tokens"] != 0
@@ -603,7 +608,7 @@ def effective_context_envelope(
         minimums = [_nonnegative_int(row.get("min_input_tokens", 0)) for row in (qualification, host)]
         if input_limit < 1 or not audio_limit or any(value is None for value in minimums):
             return None
-        minimum = max(minimums)
+        minimum = max(value for value in minimums if value is not None)
         if minimum > input_limit:
             return None
         return {"min_input_tokens": minimum, "max_input_tokens": input_limit,
@@ -690,9 +695,10 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
         used = host.get(f"peak_{resource}_bytes")
         budget = host.get(f"{resource}_budget_bytes")
         if used is not None or budget is not None:
-            if _nonnegative_int(used) is None or _nonnegative_int(budget) is None:
+            used_bytes, budget_bytes = _nonnegative_int(used), _nonnegative_int(budget)
+            if used_bytes is None or budget_bytes is None:
                 return "host_memory_unknown"
-            if used > budget:
+            if used_bytes > budget_bytes:
                 return "host_memory_exceeded"
     if not _not_expired(host):
         return "host_measurement_expired"
@@ -1063,7 +1069,8 @@ def select_task_route(
         if not (minimum <= input_tokens <= _positive_int(limits.get("max_input_tokens"))):
             continue
         if auxiliary:
-            if limits.get("max_output_tokens") != 0 or resource_counts[count] > _positive_int(limits.get("max_" + count)):
+            if (resource_counts is None or limits.get("max_output_tokens") != 0
+                    or resource_counts[count] > _positive_int(limits.get("max_" + count))):
                 continue
         elif output_tokens > _positive_int(limits.get("max_output_tokens")):
             continue
@@ -1212,6 +1219,7 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
                 "host_fingerprint": current_host, "device": host["device"],
                 "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
             })
+        cell: dict[str, Any]
         if not enabled:
             cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
         elif routes:

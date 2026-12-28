@@ -811,6 +811,7 @@ def test_transport_connection_refusal_marks_request_not_sent(tmp_path, monkeypat
         "request_not_sent": True,
         "outcome_unknown": False,
         "request_id": "stable-refused-id",
+        "connection_refused": True,
         "terminal": True,
         "retryable": False,
     }

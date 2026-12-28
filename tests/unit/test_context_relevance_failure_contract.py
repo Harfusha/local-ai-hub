@@ -725,7 +725,8 @@ def test_warm_relevance_contract_still_requires_authoritative_guard():
 
 
 def test_warm_relevance_projects_only_current_evidence_before_native_call(tmp_path):
-    import hashlib,json
+    import hashlib
+    import json
     from local_ai_hub.repo_tools import RepositoryTools
     from local_ai_hub.agent_consistency import AgentConsistencyGuard, ConsistencyRequest
     service, _ = _warm_relevance_service()
@@ -748,7 +749,8 @@ def test_warm_relevance_projects_only_current_evidence_before_native_call(tmp_pa
 
 
 def test_warm_relevance_bounded_preverification_never_dispatches_after_expiry(monkeypatch):
-    import threading,time
+    import threading
+    import time
     from local_ai_hub import service_context
     service, call = _warm_relevance_service()
     monkeypatch.setattr(service_context,"_WARM_RELEVANCE_TIMEOUT_SECONDS",.06)

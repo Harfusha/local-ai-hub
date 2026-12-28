@@ -449,6 +449,7 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
         "Process sessions" => "Process session",
         "Worktrees" => "Worktree",
         "Activity" | "Agent event stream" | "Telemetry history" => "Event",
+        "Audit" if safe["event_type"].is_string() => "Event",
         _ => view,
     };
     let view_title = match view {
@@ -464,6 +465,13 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
             .as_str()
             .and_then(|action| crate::views::known_request_action_label(locale, action))
             .map(str::to_owned),
+        "Recent errors" => safe["error_type"].as_str()
+            .map(|name| diagnostic_error_name(locale, name).to_owned()),
+        "Recovery journal" => safe["action"].as_str().map(|name| journal_action_name(locale, name)),
+        "Audit" => safe["action"].as_str()
+            .and_then(|action| crate::views::known_request_action_label(locale, action))
+            .map(str::to_owned)
+            .or_else(|| first(&safe, &["/event_type"]).map(|kind| humanize(&kind))),
         "Incidents" => first(&safe, &["/error_class", "/error_type"]),
         "Trace index" => first(&safe, &["/title", "/name", "/action"]),
         "Worktrees" => first(&safe, &["/worktree"]),
@@ -544,6 +552,16 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
         None => None,
     };
     let mut facts = Vec::new();
+    if view == "Recent errors" {
+        if let Some(component) = first(&safe, &["/component"]) {
+            facts.push(("Source", component));
+        }
+    }
+    if view == "Process sessions" {
+        if let Some(pid) = first(&safe, &["/pid"]) {
+            facts.push(("PID", pid));
+        }
+    }
     if view == "Telemetry history" {
         if safe["event_type"] == "stage" && safe["stage"] == "inference_attempt" {
             let transport = match safe["attempt_transport_success"].as_bool() {
@@ -819,7 +837,9 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
                         && safe["id"] == safe["request_id"]);
             let omit_duplicate_endpoint_call_fact =
                 view == "Endpoint analytics" && label == "Calls";
-            if omit_duplicate_request_fact || omit_duplicate_endpoint_call_fact {
+            if omit_duplicate_request_fact || omit_duplicate_endpoint_call_fact
+                || (view == "Recent errors" && label == "Error type" && safe["error_type"].is_string())
+            {
                 return None;
             }
             safe.pointer(path).filter(|value| {
@@ -1035,6 +1055,30 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
 
 /// Purpose-built, read-only detail content. The caller retains ownership of
 /// navigation and server-authorized actions for this exact record and scope.
+pub(super) fn diagnostic_error_name<'a>(locale: crate::settings::Locale, raw: &'a str) -> &'a str {
+    let cz = locale == crate::settings::Locale::Czech;
+    match raw {
+        "http_error" => if cz { "Chyba HTTP" } else { "HTTP error" },
+        "application_error" => if cz { "Chyba aplikace" } else { "Application error" },
+        "QueueFullError" => if cz { "Plná fronta" } else { "Queue full" },
+        "Error" => if cz { "Chyba" } else { "Error" },
+        "timeout" => if cz { "Vypršel čas" } else { "Timeout" },
+        "transport_error" => if cz { "Chyba přenosu" } else { "Transport error" },
+        _ => raw,
+    }
+}
+
+pub(super) fn journal_action_name(locale: crate::settings::Locale, raw: &str) -> String {
+    let cz = locale == crate::settings::Locale::Czech;
+    match raw {
+        "/api/code/batch_replace" => if cz { "Hromadná úprava kódu" } else { "Batch code edit" },
+        "/api/leases/release" => if cz { "Uvolnění zámku" } else { "Release lock" },
+        "/api/leases/claim_batch" => if cz { "Rezervace souborů" } else { "Reserve files" },
+        _ => return crate::views::known_request_action_label(locale, raw)
+            .map(str::to_owned).unwrap_or_else(|| raw.to_owned()),
+    }.to_owned()
+}
+
 pub(super) fn render_record(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -1105,7 +1149,7 @@ pub(super) fn render_record_header(
                         translations::text(locale, "Elapsed")
                     );
                     let response = ui
-                        .label(format!("{age_ms} ms"))
+                        .label(crate::window::elapsed_age(age_ms))
                         .on_hover_text(&accessible_label);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -1148,7 +1192,7 @@ pub(super) fn render_record_header(
         } else {
             ui.horizontal_wrapped(|ui| {
                 crate::theme::section(ui, translations::display(locale, &detail.kind));
-                if view != "Telemetry history"
+                if view != "Telemetry history" && !(view == "Audit" && detail.kind == "Event")
                     && (detail.status != "Status unavailable"
                         || !matches!(view, "Semaphores" | "File leases" | "Worktrees"))
                 {
@@ -1183,7 +1227,7 @@ pub(super) fn render_record_body(
     ui.set_max_width(ui.available_width().min(1040.0));
     let is_next_step = |section: &&DetailSection| {
         (matches!(section.title, "Needs attention" | "Blockers" | "Next step")
-            || (detail.kind == "Incident"
+            || (matches!(detail.kind.as_str(), "Incident" | "Error")
                 && matches!(section.title, "Error" | "Cause")))
             && !section.items.is_empty()
     };
@@ -1290,6 +1334,25 @@ pub(super) fn render_record_body(
     });
 }
 
+fn fact_color(ui: &egui::Ui, label: &str, value: &str) -> egui::Color32 {
+    let count = value.parse::<u64>().unwrap_or_default();
+    match label {
+        "Failed calls" | "Failures" if count > 0 => ui.visuals().error_fg_color,
+        "Unknown outcomes" if count > 0 => ui.visuals().warn_fg_color,
+        "Cause" | "Error type" if value != "—" => ui.visuals().warn_fg_color,
+        _ if value == "—" => crate::theme::muted(ui),
+        _ => ui.visuals().strong_text_color(),
+    }
+}
+
+fn fact_rate(label: &str, value: &str) -> Option<f32> {
+    if !matches!(label, "Known-outcome success" | "Success rate") {
+        return None;
+    }
+    let percent = value.strip_suffix('%')?.parse::<f32>().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
 fn render_facts(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -1312,7 +1375,7 @@ fn render_facts(
         if id == "request_context" && columns == 1 {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 22.0;
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 6.0;
                 for (label, value) in compact {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1333,7 +1396,8 @@ fn render_facts(
                                 );
                             },
                         );
-                        ui.add(egui::Label::new(crate::theme::title(value, 14.0)).wrap());
+                        let text = crate::theme::title(value, 14.0).color(fact_color(ui, label, value));
+                        ui.add(egui::Label::new(text).wrap());
                     });
                 }
             });
@@ -1341,15 +1405,27 @@ fn render_facts(
             for row in compact.chunks(columns) {
                 ui.columns(columns.min(row.len()), |columns| {
                     for (ui, (label, value)) in columns.iter_mut().zip(row.iter().copied()) {
-                        crate::theme::card(ui).inner_margin(10).show(ui, |ui| {
+                        crate::theme::card(ui).inner_margin(12).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.spacing_mut().item_spacing.y = 6.0;
                             ui.label(
                                 egui::RichText::new(translations::display(locale, label))
                                     .size(12.0)
                                     .color(crate::theme::muted(ui)),
                             );
-                            ui.add(egui::Label::new(crate::theme::title(value, 14.0)).wrap());
+                            let text = crate::theme::title(value, 14.0).color(fact_color(ui, label, value));
+                            ui.add(egui::Label::new(text).wrap());
+                            if let Some(rate) = fact_rate(label, value) {
+                                let (track, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 4.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(track, 2.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+                                if rate > 0.0 {
+                                    let fill = egui::Rect::from_min_size(track.min, egui::vec2(track.width() * rate, track.height()));
+                                    ui.painter().rect_filled(fill, 2.0, crate::theme::accent(ui));
+                                }
+                            }
                         });
                     }
                 });
@@ -1361,9 +1437,9 @@ fn render_facts(
             .copied()
             .filter(|(label, _)| matches!(*label, "Repository" | "Path"))
         {
-            crate::theme::card(ui).inner_margin(10).show(ui, |ui| {
+            crate::theme::card(ui).inner_margin(12).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = 6.0;
                 ui.label(
                     egui::RichText::new(translations::display(locale, label))
                         .size(12.0)
@@ -1384,20 +1460,20 @@ fn render_compact_endpoint_facts(
     egui::Grid::new("endpoint_compact_metrics")
         .num_columns(2)
         .min_row_height(24.0)
-        .spacing(egui::vec2(12.0, 3.0))
+        .spacing(egui::vec2(14.0, 6.0))
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 24.0;
             for row in facts.chunks(2) {
                 for fact in row {
                     let (label, value) = *fact;
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(
                             egui::RichText::new(translations::display(locale, label))
                                 .size(11.0)
                                 .color(crate::theme::muted(ui)),
                         );
-                        ui.label(egui::RichText::new(value).size(12.0).strong());
+                        ui.label(egui::RichText::new(value).size(12.0).strong().color(fact_color(ui, label, value)));
                     });
                 }
                 if row.len() == 1 {
@@ -1431,13 +1507,14 @@ fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &
                 );
             }
         });
-        ui.add_space(3.0);
+        ui.add_space(6.0);
         if section.items.is_empty() {
             ui.label(egui::RichText::new(translations::text(locale, "None recorded")).weak());
         }
         for (index, item) in section.items.iter().enumerate() {
             if section.is_list {
                 ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(
                         egui::RichText::new(format!("{}.", index + 1))
                             .color(crate::theme::muted(ui)),
@@ -1461,7 +1538,7 @@ fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &
         let response = egui::Frame::new()
             .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.09 } else { 0.05 }))
             .corner_radius(8)
-            .inner_margin(egui::Margin::symmetric(14, 12))
+            .inner_margin(egui::Margin::symmetric(16, 14))
             .show(ui, body)
             .response;
         let accent = egui::Rect::from_min_max(
@@ -1470,7 +1547,7 @@ fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &
         );
         ui.painter().rect_filled(accent, 2.0, color);
     } else {
-        crate::theme::card(ui).inner_margin(12).show(ui, body);
+        crate::theme::card(ui).inner_margin(14).show(ui, body);
     }
 }
 
@@ -1488,6 +1565,16 @@ fn localize_section_item(locale: crate::settings::Locale, item: &str) -> &str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn detail_rates_do_not_turn_missing_or_invalid_metrics_into_zero() {
+        assert_eq!(fact_rate("Success rate", "0.0%"), Some(0.0));
+        assert_eq!(fact_rate("Known-outcome success", "75.0%"), Some(0.75));
+        assert_eq!(fact_rate("Calls", "50%"), None);
+        for value in ["—", "-1%", "101%", "NaN%", "100"] {
+            assert_eq!(fact_rate("Success rate", value), None);
+        }
+    }
 
     #[test]
     fn incident_detail_matches_list_status_and_humanizes_origin_without_losing_identity() {

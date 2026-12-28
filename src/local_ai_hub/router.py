@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, TypeGuard
 
 from .model_retirement import is_retired_model_on_host
 
@@ -83,10 +83,10 @@ def foreground_route_role(route: dict[str, Any]) -> str:
     """Resolve the selected role independently of reasoning depth."""
     task_type = route.get("task_type", "general")
     advisory_role = route.get("advisory_execution_role")
-    if advisory_role in {"fast_code", "heavy_code", "reasoning", "general"}:
+    if isinstance(advisory_role, str) and advisory_role in {"fast_code", "heavy_code", "reasoning", "general"}:
         return advisory_role
     resident_role = route.get("resident_execution_role")
-    if resident_role in {"fast_code", "heavy_code", "reasoning", "general"}:
+    if isinstance(resident_role, str) and resident_role in {"fast_code", "heavy_code", "reasoning", "general"}:
         return resident_role
     advice = route.get("laya_model_route")
     if advice == "fast":
@@ -95,6 +95,8 @@ def foreground_route_role(route: dict[str, Any]) -> str:
         return "general"
     if advice == "smart":
         return "reasoning" if task_type == "reasoning" else "heavy_code"
+    if not isinstance(task_type, str):
+        return "general"
     return {"code": "fast_code", "review": "heavy_code", "reasoning": "reasoning"}.get(task_type, "general")
 
 
@@ -122,7 +124,7 @@ class ModelRouter:
 
     def model_for_role(self, role: str) -> str:
         clean_role = str(role or "").strip().lower()
-        def valid(model: Any) -> bool:
+        def valid(model: object) -> TypeGuard[str]:
             return (isinstance(model, str) and bool(model) and model == model.strip()
                     and "\x00" not in model and not is_retired_model_on_host(model))
 
@@ -135,8 +137,8 @@ class ModelRouter:
                 return primary
             # A single configured foreground identity is unambiguous. Never
             # choose among different models by a hardcoded role priority.
-            candidates = {self.models[role] for role in ("fast_code", "general", "heavy_code", "reasoning", "opencode")
-                          if valid(self.models.get(role))}
+            candidates = {model for role in ("fast_code", "general", "heavy_code", "reasoning", "opencode")
+                          if valid(model := self.models.get(role))}
             if len(candidates) == 1:
                 return candidates.pop()
         return ""

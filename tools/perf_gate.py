@@ -234,13 +234,134 @@ def run_all(iterations: int = 7) -> dict[str, Any]:
     }
 
 
+
+def summarize_repository_measurement(
+    benchmark: dict[str, Any], before: dict[str, object], after: dict[str, object]
+) -> dict[str, Any]:
+    """Summarize first and repeated requests independently of observed cache state."""
+    issues: list[str] = []
+    if before != after:
+        issues.append("client_candidate_changed")
+    rows = benchmark.get("cases")
+    if not isinstance(rows, list) or not rows:
+        issues.append("no_cases")
+        rows = []
+    first: list[float] = []
+    repeated: list[float] = []
+    cache_misses: list[float] = []
+    cache_hits: list[float] = []
+    cache_unknown: list[float] = []
+    for row in rows:
+        case_id = str(row.get("case_id", "unknown"))
+        if (row.get("search_mode") != "lexical" or row.get("result_source") != "lexical"
+                or row.get("success") is not True
+                or row.get("degraded") is True or not isinstance(row.get("reranker"), dict)
+                or row["reranker"].get("used") is not False):
+            issues.append(f"{case_id}: incomplete_or_degraded_response")
+        quality = row.get("quality")
+        if not isinstance(quality, dict) or not (
+            (isinstance(quality.get("recall_at_k"), (int, float)) and quality["recall_at_k"] > 0)
+            or quality.get("negative_correct") is True
+        ):
+            issues.append(f"{case_id}: quality_unverified")
+        samples = row.get("samples")
+        if not isinstance(samples, list) or len(samples) < 2:
+            issues.append(f"{case_id}: repeated_requests_required")
+            continue
+        for index, sample in enumerate(samples):
+            if not isinstance(sample, dict):
+                issues.append(f"{case_id}: invalid_sample")
+                continue
+            latency = sample.get("latency_ms")
+            if (sample.get("success") is not True or sample.get("http_status") != 200
+                    or type(latency) not in (int, float) or not 0 <= latency < float("inf")):
+                issues.append(f"{case_id}: invalid_sample")
+                continue
+            quality = sample.get("quality")
+            quality_ok = isinstance(quality, dict) and (
+                (type(quality.get("recall_at_k")) in (int, float) and quality["recall_at_k"] > 0)
+                or quality.get("negative_correct") is True
+            )
+            if (sample.get("result_source") != "lexical" or sample.get("degraded") is True
+                    or sample.get("truncated") is True or sample.get("read_errors") not in (None, 0)
+                    or sample.get("reranker_used") is not False or not quality_ok):
+                issues.append(f"{case_id}: incomplete_or_degraded_sample")
+                continue
+            (first if index == 0 else repeated).append(float(latency))
+            if sample.get("cache_hit") is False:
+                cache_misses.append(float(latency))
+            elif sample.get("cache_hit") is True:
+                cache_hits.append(float(latency))
+            else:
+                cache_unknown.append(float(latency))
+
+    def timing(samples: list[float]) -> dict[str, Any]:
+        p50, p95 = _percentiles(samples) if samples else (None, None)
+        return {"count": len(samples), "p50_ms": p50, "p95_ms": p95}
+
+    return {
+        "scope": "live_loopback_lexical_search",
+        "status": "measured" if not issues else "incomplete",
+        "acceptance": "unverified",
+        "client_candidate": before,
+        "client_candidate_unchanged": before == after,
+        "server_candidate": "unverified",
+        "cache_conditions": "first and repeated requests; application cache and filesystem warmth uncontrolled",
+        "coverage_scope": "returned lexical pages; complete repository match counts are not required",
+        "model_pipeline": "NOT_RUN",
+        "first_request": timing(first),
+        "repeated_requests": timing(repeated),
+        "observed_cache": {"miss": timing(cache_misses), "hit": timing(cache_hits), "unknown": timing(cache_unknown)},
+        "issues": issues,
+        "benchmark": benchmark,
+    }
+
+
+def run_repository_measurement(root: Path, repeats: int, case_ids: list[str] | None = None) -> dict[str, Any]:
+    """Opt-in real repository measurement against an already-running local Hub."""
+    if type(repeats) is not int or not 2 <= repeats <= 20:
+        raise ValueError("repository repeats must be between 2 and 20")
+    if __package__:
+        from .benchmark_live_search import load_cases, run
+        from .release_check import candidate_identity
+    else:
+        from benchmark_live_search import load_cases, run
+        from release_check import candidate_identity
+    root = root.resolve(strict=True)
+    cases = load_cases()
+    selected = set(case_ids or ["exact-repo-search", "exact-page-symbol", "exact-rag-preprocess"])
+    cases = [case for case in cases if case["id"] in selected]
+    if len(cases) != len(selected):
+        raise ValueError("unknown repository benchmark case")
+    before = candidate_identity(root)
+    benchmark = run(root=root, modes=("lexical",), repeats=repeats, cases=cases)
+    after = candidate_identity(root)
+    return summarize_repository_measurement(benchmark, before, after)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Local AI Hub Performance Quality Gate")
     parser.add_argument("--iterations", type=int, default=7, help="Samples per benchmark")
     parser.add_argument("--output", type=str, default="", help="JSON report output path")
+    parser.add_argument("--repository-root", type=Path, help="Opt in to live lexical HTTP measurement on this Git checkout")
+    parser.add_argument("--repository-repeats", type=int, default=3, help="Live requests per case (2–20)")
+    parser.add_argument("--repository-case", action="append", dest="repository_cases", help="Live benchmark case ID; repeat to select")
     args = parser.parse_args()
 
     report = run_all(iterations=args.iterations)
+    if args.repository_root is not None:
+        try:
+            repository = run_repository_measurement(args.repository_root, args.repository_repeats, args.repository_cases)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            repository = {"status": "incomplete", "acceptance": "unverified", "error": type(exc).__name__}
+        report["scope"] = "synthetic_microbench_and_live_lexical"
+        report["repository_measurement"] = repository
+        report["repository_workload"] = repository["status"]
+        if repository["status"] != "measured":
+            report["success"] = False
+            report["violations"].append("Live repository measurement incomplete")
+    elif args.repository_cases:
+        parser.error("--repository-case requires --repository-root")
 
     print("=" * 60)
     print("Local AI Hub Performance Quality Gate (HUB-109)")
@@ -253,7 +374,10 @@ def main() -> int:
         for v in report["violations"]:
             print(f"  [FAIL] {v}")
     else:
-        print("\nSYNTHETIC MICROBENCH BUDGETS SATISFIED (full workload/model pipeline NOT RUN)")
+        print("\nSYNTHETIC MICROBENCH BUDGETS SATISFIED")
+    if args.repository_root is not None:
+        print(f"Live lexical repository measurement: {report['repository_workload']} (acceptance unverified)")
+    print("Model pipeline: NOT_RUN")
 
     if args.output:
         out_path = Path(args.output)

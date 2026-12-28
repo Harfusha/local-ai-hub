@@ -221,6 +221,16 @@ def _compact(
     projected_value = raw_value if raw_value is not value else value
     value = services_module.attach_accounting(projected_value)
     projected = services_module.PROJECTOR.project(value, services_module.AGENT_NAME, task_kind, extra_fields=extra_fields)
+    if (tool == "local_ai_task" and isinstance(raw_value, dict)
+            and raw_value.get("success") is True
+            and isinstance(raw_value.get("job_id"), str) and raw_value["job_id"]
+            and isinstance(raw_value.get("state"), str) and isinstance(projected, dict)):
+        # An asynchronous acknowledgement must retain the handle needed for
+        # status, result and cancellation even for semantic response profiles.
+        projected = dict(projected)
+        for key in ("job_id", "state", "trace_id", "task_id", "coalesced", "durability"):
+            if key in raw_value:
+                projected[key] = raw_value[key]
     if (
         task_kind == "coord"
         and options.get("action") == "plan_get"
@@ -831,4 +841,13 @@ def _compact(
     projected = services_module.account_projection(raw_value, compacted)
     if task_kind in {"coord", "task_memory"}:
         services_module._restore_checkpoint_projection_fields(raw_value, projected)
-    return services_module._normalize_deterministic(projected)
+    projected = services_module._normalize_deterministic(projected)
+    if (task_kind == "status" and isinstance(raw_value, dict)
+            and isinstance(raw_value.get("job_id"), str) and isinstance(projected, dict)):
+        # Job control needs the state and identity even when a minimal
+        # projection drops fields whose names overlap ordinary status data.
+        for key in ("job_id", "state", "outcome_unknown", "operation_not_started",
+                    "in_progress", "retryable", "terminal", "error_code", "trace_id"):
+            if key in raw_value:
+                projected[key] = raw_value[key]
+    return projected

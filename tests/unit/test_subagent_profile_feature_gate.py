@@ -104,6 +104,7 @@ def test_mcp_disabled_named_profile_fails_before_context_pack(
         configured_state_dir=lambda *args, **kwargs: "synthetic-state",
         load_operational_mode=lambda *args: None,
         operational_mode_gate_error=lambda *args, **kwargs: None,
+        _validated_static_surface_active=lambda: None,
         _load_task_context=context,
     )
     # The actual MCP function uses this module for its boundaries. No real
@@ -118,5 +119,6 @@ def test_mcp_disabled_named_profile_fails_before_context_pack(
         assert observed == []
     else:
         with pytest.raises(ReachedTaskContext):
-            local_ai_task(action="delegate", task="inspect", root="C:/synthetic", profile=profile)
+            local_ai_task(action="delegate", task="inspect", root="C:/synthetic", profile=profile,
+                          include_task_context=True, task_id="synthetic-task")
         assert observed == ["context_pack"]

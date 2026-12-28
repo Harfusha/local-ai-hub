@@ -84,6 +84,32 @@ def test_refit_cap_reaches_owned_child_environment(tmp_path, monkeypatch):
     assert env["LLAMA_MOE_RAM_CACHE_MIB"] == "0"
     assert runtime._moe_ram_cache_plan["effective_mib"] == 0
     assert runtime._moe_ram_cache_plan["reason"] == "request_boundary_host_pressure"
+    assert runtime._moe_ram_cache_plan["capability_status"] == "supported"
+
+
+def test_requested_ram_cache_reports_runner_capability_boundary(tmp_path, monkeypatch):
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path)},
+        "llama_cpp": {"managed_model_logical": "model", "models": {
+            "model": {"moe_ram_cache_mib": 1024},
+        }},
+    })
+
+    unsupported_env = runtime._child_environment("CUDA0", frozenset({"--moe-cache-fit"}))
+    assert unsupported_env["LLAMA_MOE_RAM_CACHE_MIB"] == "0"
+    assert runtime._moe_ram_cache_plan == {
+        "requested_mib": 1024, "effective_mib": 0,
+        "capability_status": "unsupported", "reason": "runner_capability_unavailable",
+    }
+
+    unknown_env = runtime._child_environment("CUDA0", None)
+    assert unknown_env["LLAMA_MOE_RAM_CACHE_MIB"] == "0"
+    assert runtime._moe_ram_cache_plan["capability_status"] == "unknown"
+    assert runtime._moe_ram_cache_plan["reason"] == "runner_capabilities_unavailable"
+
+    runtime._child_environment("CPU", frozenset())
+    assert runtime._moe_ram_cache_plan["capability_status"] == "unsupported"
+    assert runtime._moe_ram_cache_plan["reason"] == "device_not_cuda"
 
 
 def test_ram_cache_configuration_ignores_unserved_models(tmp_path):

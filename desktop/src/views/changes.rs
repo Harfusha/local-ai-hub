@@ -103,6 +103,8 @@ pub(crate) struct State {
     change_mode: String,
     quick_total: Option<usize>,
     quick_filter: String,
+    quick_folder: Option<String>,
+    quick_reveal: bool,
     quick_page: usize,
     quick_kind: usize,
     change_base: String,
@@ -144,6 +146,8 @@ impl Default for State {
             change_mode: "quick".into(),
             quick_total: None,
             quick_filter: String::new(),
+            quick_folder: None,
+            quick_reveal: false,
             quick_page: 0,
             quick_kind: 0,
             change_base: String::new(),
@@ -208,6 +212,7 @@ impl State {
                 .map_or(0, ChangePage::estimated_bytes)
             + self.change_mode.len()
             + self.quick_filter.len()
+            + self.quick_folder.as_ref().map_or(0, String::len)
             + self.change_operation.len()
             + self.change_revision.len()
             + self.change_tree.len()
@@ -282,6 +287,7 @@ impl State {
                 self.change_list_failed = value["success"] != true;
                 self.quick_total = value["total_files"].as_u64().map(|n| n as usize);
                 self.change_path_catalog = change_file_catalog(value);
+                self.quick_reveal = false;
                 self.inspected_file = None;
                 self.inspected_diff = None;
                 self.narrow_diff = false;
@@ -700,6 +706,136 @@ fn line_count_text(locale: crate::settings::Locale, counts: LineCounts) -> Strin
     }
 }
 
+fn change_color(ui: &egui::Ui, status: &str) -> egui::Color32 {
+    match status {
+        "Conflict" | "Deleted" => ui.visuals().error_fg_color,
+        "Untracked" => ui.visuals().warn_fg_color,
+        "Staged" | "Added" => theme::accent(ui),
+        "Ignored" | "Unknown" => theme::muted(ui),
+        _ => theme::section_color(ui, 1),
+    }
+}
+
+fn top_folder(path: &str) -> &str {
+    path.find('/').map_or("./", |end| &path[..=end])
+}
+
+const QUICK_PAGE_SIZE: usize = 40;
+
+fn quick_category(file: &ChangedFile) -> usize {
+    match status_label(&file.status) {
+        "Staged" => 1,
+        "Unstaged" => 2,
+        "Untracked" => 3,
+        "Conflict" => 4,
+        _ => 0,
+    }
+}
+
+fn quick_matches(file: &ChangedFile, path: &str, kind: usize, query: &str) -> bool {
+    (kind == 0 || kind == quick_category(file) || (matches!(kind, 1 | 2)
+        && status_label(&file.status) == "Staged and unstaged"))
+        && (query.is_empty() || path.to_lowercase().contains(query))
+}
+
+impl State {
+    fn quick_review_paths(&self) -> Vec<&str> {
+        let query = self.quick_filter.trim().replace('\\', "/").to_lowercase();
+        self.change_path_catalog.iter().filter_map(|(path, file)| {
+            (self.quick_folder.as_deref().is_none_or(|folder| top_folder(path) == folder)
+                && quick_matches(file, path, self.quick_kind, &query)).then_some(path.as_str())
+        }).collect()
+    }
+}
+
+// Count all matching loaded paths before pagination. A quick preview may be partial.
+fn matching_folders<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut folders = BTreeMap::new();
+    for path in paths {
+        *folders.entry(top_folder(path)).or_insert(0_usize) += 1;
+    }
+    let mut ranked: Vec<_> = folders.into_iter().map(|(name, n)| (name.to_owned(), n)).collect();
+    ranked.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    ranked
+}
+
+fn working_tree_overview(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    folders: &[(String, usize)],
+    selected: Option<&str>,
+    wide: bool,
+) -> Option<String> {
+    let tr = |key| translations::text(locale, key);
+    let total: usize = folders.iter().map(|(_, count)| *count).sum();
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        if wide {
+            ui.label(theme::title(tr("Filter by folder"), 18.0));
+        }
+        ui.label(format!("{} · {total}", tr("All matching files")));
+    });
+    egui::ScrollArea::vertical().id_salt("quick_folder_overview").max_height(340.0).show(ui, |ui| {
+        for (index, (folder, count)) in folders.iter().enumerate() {
+            let color = theme::series_color(ui, index);
+            let button = egui::Button::new(egui::RichText::new(folder).monospace())
+                .right_text(theme::title(count.to_string(), 16.0).color(color))
+                .selected(selected == Some(folder.as_str())).truncate();
+            let row = ui.add_sized([ui.available_width(), 30.0], button)
+                .on_hover_text(format!("{folder} · {count} / {total}"));
+            if row.clicked() {
+                clicked = Some(folder.clone());
+            }
+            theme::progress_track(ui, *count as f32 / total as f32, ui.available_width(), color);
+        }
+    });
+    if wide && selected.is_none_or(|name| folders.iter().any(|(folder, _)| name == folder.as_str())) {
+        ui.label(tr("Open a file to see its diff."));
+    }
+    clicked
+}
+
+// Sum the visible Git layers, never infer missing line counts from the diff preview.
+fn line_summary<'a>(files: impl Iterator<Item = &'a ChangedFile>) -> (usize, u128, u128) {
+    files.fold((0, 0, 0), |(known, plus, minus), file| {
+        match combined_line_counts(file) {
+            LineCounts::Text { added, removed } => {
+                (known + 1, plus + u128::from(added), minus + u128::from(removed))
+            }
+            _ => (known, plus, minus),
+        }
+    })
+}
+
+fn change_balance(ui: &mut egui::Ui, locale: crate::settings::Locale, files: &BTreeMap<String, ChangedFile>) {
+    let (known, added, removed) = line_summary(files.values());
+    if known == 0 {
+        return;
+    }
+    let positive = theme::accent(ui);
+    let negative = ui.visuals().error_fg_color;
+    ui.horizontal_wrapped(|ui| {
+        ui.small(translations::text(locale, "Added / removed"));
+        ui.label(theme::title(format!("+{added}"), 17.0).color(positive));
+        ui.label(theme::title(format!("−{removed}"), 17.0).color(negative));
+        if known < files.len() {
+            ui.small(format!("{known} / {} {}", files.len(), translations::text(locale, "files shown")));
+        }
+    });
+    if added + removed > 0 {
+        let (bar, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width().max(1.0), 6.0), egui::Sense::hover(),
+        );
+        let split = bar.left() + bar.width() * (added as f64 / (added + removed) as f64) as f32;
+        if added > 0 {
+            ui.painter().rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(split, bar.bottom())), 2.0, positive);
+        }
+        if removed > 0 {
+            ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(split, bar.top()), bar.max), 2.0, negative);
+        }
+    }
+}
+
 fn file_diff_layers(file: &ChangedFile) -> (bool, bool) {
     match file.status.as_bytes() {
         b"??" | b"!!" => (false, false),
@@ -891,25 +1027,30 @@ impl Desktop {
     }
 
     fn load_change_analysis(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| self.analysis_button(ui, ctx, true));
+    }
+
+    fn analysis_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, explain: bool) {
         let locale = self.locale;
         let tr = |key| translations::text(locale, key);
-        ui.horizontal_wrapped(|ui| {
-            let enabled = self.can_edit_context() && !self.current_read_is_pending();
-            if ui.add_enabled_ui(enabled, |ui| {
-                theme::primary_button(ui, tr("Analyze for staging"))
-            }).inner.clicked() {
-                self.changes.change_mode = "details".into();
-                self.changes.tab = ChangeTab::Files;
-                self.reset_changes_query();
-                self.clear_response();
-                self.refresh(ctx);
-            }
-            ui.small(tr("Checks files and hunks before staging. Large projects may take longer."));
-        });
+        let detail = tr("Review files and hunks, then choose what to stage. Large projects may take longer.");
+        let enabled = self.can_edit_context() && !self.current_read_is_pending();
+        if ui.add_enabled_ui(enabled, |ui| {
+            theme::primary_button(ui, tr("Analyze for staging"))
+        }).inner.on_hover_text(detail).clicked() {
+            self.changes.change_mode = "details".into();
+            self.changes.tab = ChangeTab::Files;
+            self.reset_changes_query();
+            self.clear_response();
+            self.refresh(ctx);
+        }
+        if explain {
+            ui.add(egui::Label::new(egui::RichText::new(detail).size(14.0).color(theme::muted(ui))).wrap());
+        }
     }
 
     fn quick_change_files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        const PAGE: usize = 40;
+        const PAGE: usize = QUICK_PAGE_SIZE;
         let locale = self.locale;
         let tr = |key| translations::text(locale, key);
         let Some(total) = self.changes.quick_total else {
@@ -926,29 +1067,34 @@ impl Desktop {
             return;
         }
         let mut counts = [count, 0, 0, 0, 0];
-        let category = |file: &ChangedFile| match status_label(&file.status) {
-            "Staged" => 1,
-            "Unstaged" => 2,
-            "Untracked" => 3,
-            "Conflict" => 4,
-            _ => 0,
-        };
         for file in self.changes.change_path_catalog.values() {
-            let kind = category(file);
+            let kind = quick_category(file);
             if kind > 0 { counts[kind] += 1; }
             if status_label(&file.status) == "Staged and unstaged" {
                 counts[1] += 1;
                 counts[2] += 1;
             }
         }
-        theme::card(ui).show(ui, |ui| {
+        theme::card(ui).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 for (i, label) in ["All files", "Staged", "Unstaged", "Untracked", "Conflict"].iter().enumerate() {
                     if i == 4 && counts[i] == 0 && self.changes.quick_kind != i { continue; }
                     let caption = format!("{}  {}", tr(label), counts[i]);
-                    if ui.selectable_value(&mut self.changes.quick_kind, i, caption).changed() {
+                    let response = ui.selectable_value(&mut self.changes.quick_kind, i, caption);
+                    if response.changed() {
                         self.changes.quick_page = 0;
+                    }
+                    // Counts overlap. Compare each filter to the same loaded inventory.
+                    if i != 0 && count > 0 {
+                        let bounds = response.rect.shrink(3.0);
+                        let left = bounds.left_bottom();
+                        let end = left + egui::vec2(bounds.width() * counts[i] as f32 / count as f32, 0.0);
+                        let color = change_color(ui, label);
+                        ui.painter().line_segment([left, bounds.right_bottom()], (2.5, color.gamma_multiply(0.2)));
+                        if counts[i] > 0 {
+                            ui.painter().line_segment([left, end], (2.5, color));
+                        }
                     }
                 }
             });
@@ -958,25 +1104,41 @@ impl Desktop {
                 let input = ui.add(egui::TextEdit::singleline(&mut self.changes.quick_filter)
                     .desired_width(width).hint_text(tr("Name or folder…"))).labelled_by(label.id);
                 if input.changed() { self.changes.quick_page = 0; }
-                if (!self.changes.quick_filter.is_empty() || self.changes.quick_kind != 0)
+                self.analysis_button(ui, ctx, false);
+                if let Some(folder) = self.changes.quick_folder.as_deref() {
+                    if ui.button(format!("{folder}  ×")).on_hover_text(tr("Clear folder")).clicked() {
+                        self.changes.quick_folder = None;
+                        self.changes.quick_page = 0;
+                    }
+                }
+                if (!self.changes.quick_filter.is_empty() || self.changes.quick_kind != 0 || self.changes.quick_folder.is_some())
                     && ui.button(tr("Clear filter")).clicked() {
                     self.changes.quick_filter.clear();
+                    self.changes.quick_folder = None;
                     self.changes.quick_kind = 0;
                     self.changes.quick_page = 0;
                 }
             });
             if count < total {
-                ui.colored_label(ui.visuals().warn_fg_color, format!("{} {count} / {total}", tr("Limited preview")));
+                let caption = format!("{} {count} / {total}", tr("Limited preview"));
+                let width = ui.available_width();
+                let color = ui.visuals().warn_fg_color;
+                ui.colored_label(color, caption);
+                theme::progress_track(ui, count as f32 / total as f32, width, color);
             }
         });
-        self.load_change_analysis(ui, ctx);
+        if self.changes.change_mode != "quick" {
+            return;
+        }
         let query = self.changes.quick_filter.trim().replace('\\', "/").to_lowercase();
         let kind = self.changes.quick_kind;
-        let rows: Vec<_> = self.changes.change_path_catalog.iter().filter(|(path, file)| {
-            (kind == 0 || kind == category(file) || (matches!(kind, 1 | 2)
-                && status_label(&file.status) == "Staged and unstaged"))
-                && (query.is_empty() || path.to_lowercase().contains(&query))
+        let mut rows: Vec<_> = self.changes.change_path_catalog.iter().filter(|(path, file)| {
+            quick_matches(file, path, kind, &query)
         }).collect();
+        let folders = matching_folders(rows.iter().map(|(path, _)| path.as_str()));
+        if let Some(folder) = self.changes.quick_folder.as_deref() {
+            rows.retain(|(path, _)| top_folder(path) == folder);
+        }
         let pages = rows.len().div_ceil(PAGE).max(1);
         self.changes.quick_page = self.changes.quick_page.min(pages - 1);
         let page = &mut self.changes.quick_page;
@@ -988,57 +1150,117 @@ impl Desktop {
                 if ui.add_enabled(*page + 1 < pages, egui::Button::new(tr("Next"))).clicked() { *page += 1; }
             }
         });
-        if rows.is_empty() {
-            theme::empty_state(ui, tr("No matching files."), tr("Try another path or clear the status and name filters."));
-            return;
-        }
         let mut open = None;
-        let inspected = self.changes.inspected_file.clone();
         let active_page = *page;
         let visible: Vec<_> = rows.into_iter().skip(active_page * PAGE).take(PAGE)
             .map(|(path, file)| (path.clone(), file.clone())).collect();
+        if self.changes.inspected_file.as_ref().is_some_and(|path| !visible.iter().any(|(p, _)| p == path)) {
+            self.changes.inspected_file = None;
+            self.changes.inspected_diff = None;
+            self.changes.narrow_diff = false;
+        }
+        if folders.is_empty() {
+            theme::empty_state(ui, tr("No matching files."), tr("Try another path or clear the filters."));
+            return;
+        }
+        let inspected = self.changes.inspected_file.clone();
+        let reveal = std::mem::take(&mut self.changes.quick_reveal);
         let mut list = |ui: &mut egui::Ui| {
+            if visible.is_empty() {
+                theme::empty_state(ui, tr("No matching files."), tr("Try another path or clear the filters."));
+                return;
+            }
+            let mut last_folder = None;
             for (path, file) in &visible {
-                let name = path.rsplit('/').next().unwrap_or(path);
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("./", path));
+                if last_folder != Some(folder) {
+                    ui.add(egui::Label::new(egui::RichText::new(folder).size(14.0).color(theme::muted(ui))).truncate())
+                        .on_hover_text(folder);
+                    last_folder = Some(folder);
+                }
                 let status = status_label(&file.status);
-                let color = match status {
-                    "Conflict" => ui.visuals().error_fg_color,
-                    "Untracked" => ui.visuals().warn_fg_color,
-                    "Staged" => theme::accent(ui),
-                    _ => theme::section_color(ui, 1),
-                };
+                let color = change_color(ui, status);
                 let row = ui.add_sized([ui.available_width(), 32.0], egui::Button::new(name)
-                    .right_text(egui::RichText::new(tr(status)).small().color(color))
+                    .right_text(egui::RichText::new(tr(status)).size(14.0).color(color))
                     .selected(inspected.as_deref() == Some(path.as_str())).truncate())
                     .on_hover_text(format!("{path} · {}", file.status));
                 row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{} · {path}", tr(status))));
-                if row.clicked() { open = Some(((*path).clone(), file_diff_layers(file))); }
-                if let Some((folder, _)) = path.rsplit_once('/') {
-                    ui.add(egui::Label::new(egui::RichText::new(folder).small().color(theme::muted(ui))).truncate())
-                        .on_hover_text(path.as_str());
+                if reveal && inspected.as_deref() == Some(path.as_str()) {
+                    row.scroll_to_me(None);
                 }
+                if row.clicked() { open = Some(((*path).clone(), file_diff_layers(file))); }
             }
         };
         let wide = ui.available_width() >= 880.0;
+        let mut clicked_folder = None;
         if wide {
             ui.columns(2, |cols| {
-                egui::ScrollArea::vertical().id_salt(("quick_files", active_page, kind, &query))
+                egui::ScrollArea::vertical().id_salt(("quick_files", active_page, kind, &query, &self.changes.quick_folder))
                     .max_height(440.0).show(&mut cols[0], &mut list);
                 theme::card(&cols[1]).show(&mut cols[1], |ui| {
                     ui.set_min_width(ui.available_width());
-                    self.change_file_diff(ui, ctx);
+                    if inspected.is_none() {
+                        clicked_folder = working_tree_overview(ui, locale, &folders, self.changes.quick_folder.as_deref(), true);
+                    } else {
+                        if ui.small_button(tr("Working tree overview")).clicked() {
+                            self.changes.inspected_file = None;
+                            self.changes.inspected_diff = None;
+                            self.changes.narrow_diff = false;
+                        }
+                        self.change_file_diff(ui, ctx);
+                    }
                 });
             });
         } else {
+            ui.collapsing(tr("Filter by folder"), |ui| {
+                clicked_folder = working_tree_overview(ui, locale, &folders, self.changes.quick_folder.as_deref(), false);
+            });
             list(ui);
         }
-        if let Some((path, (staged, unstaged))) = open {
-            self.changes.inspected_file = Some(path.clone());
-            self.changes.inspected_diff = None;
-            self.changes.narrow_diff = true;
-            if staged || unstaged {
-                self.load_change_file_diff(ctx, &path, if unstaged { "unstaged" } else { "staged" });
+        if let Some(folder) = clicked_folder {
+            self.changes.quick_folder = (self.changes.quick_folder.as_ref() != Some(&folder)).then_some(folder);
+            self.changes.quick_page = 0;
+        }
+        if let Some((path, layers)) = open {
+            self.open_quick_file(ctx, path, layers);
+        }
+    }
+
+    fn open_quick_file(&mut self, ctx: &egui::Context, path: String, (staged, unstaged): (bool, bool)) {
+        self.changes.inspected_file = Some(path.clone());
+        self.changes.inspected_diff = None;
+        self.changes.narrow_diff = true;
+        if staged || unstaged {
+            self.load_change_file_diff(ctx, &path, if unstaged { "unstaged" } else { "staged" });
+        }
+    }
+
+    fn quick_file_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(current) = self.changes.inspected_file.as_deref() else { return };
+        let paths = self.changes.quick_review_paths();
+        let Ok(index) = paths.binary_search(&current) else { return };
+        if paths.len() < 2 { return; }
+        let ready = !self.operations.iter().any(|op| {
+            op.scope_id == self.scope_id && is_operation_label(&op.label, "File diff")
+        });
+        let mut target = None;
+        ui.horizontal_wrapped(|ui| {
+            let previous = translations::text(self.locale, "Previous file");
+            let next = translations::text(self.locale, "Next file");
+            if ui.add_enabled(ready && index > 0, egui::Button::new(previous)).clicked() {
+                target = index.checked_sub(1);
             }
+            ui.label(format!("{} / {}", index + 1, paths.len()));
+            if ui.add_enabled(ready && index + 1 < paths.len(), egui::Button::new(next)).clicked() {
+                target = Some(index + 1);
+            }
+        });
+        if let Some(i) = target {
+            let path = paths[i].to_owned();
+            let layers = file_diff_layers(&self.changes.change_path_catalog[&path]);
+            self.changes.quick_page = i / QUICK_PAGE_SIZE;
+            self.changes.quick_reveal = true;
+            self.open_quick_file(ctx, path, layers);
         }
     }
 
@@ -1128,6 +1350,7 @@ impl Desktop {
             ui.label(translations::text(self.locale, empty));
             return false;
         }
+        change_balance(ui, self.locale, &self.changes.change_path_catalog);
         if ui.available_width() >= 880.0 {
             ui.columns(2, |columns| {
                 let changed = self.change_file_list(&mut columns[0], ctx);
@@ -1197,7 +1420,8 @@ impl Desktop {
                     ui.end_row();
                     for (path, file) in catalog {
                         row_controls(ui, path);
-                        ui.label(translations::text(locale, status_label(&file.status)));
+                        let status = status_label(&file.status);
+                        ui.colored_label(change_color(ui, status), translations::text(locale, status));
                         ui.label(line_count_text(locale, combined_line_counts(file)));
                         ui.end_row();
                     }
@@ -1206,7 +1430,8 @@ impl Desktop {
             for (path, file) in catalog {
                 ui.horizontal(|ui| row_controls(ui, path));
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(translations::text(locale, status_label(&file.status)));
+                    let status = status_label(&file.status);
+                    ui.colored_label(change_color(ui, status), translations::text(locale, status));
                     ui.label(line_count_text(locale, combined_line_counts(file)));
                 });
                 ui.separator();
@@ -1247,7 +1472,10 @@ impl Desktop {
     }
 
     fn change_file_diff(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading(translations::text(self.locale, "File diff"));
+        ui.heading(theme::title(translations::text(self.locale, "File diff"), 18.0));
+        if self.changes.change_mode == "quick" {
+            self.quick_file_navigation(ui, ctx);
+        }
         let Some(path) = self.changes.inspected_file.clone() else {
             ui.label(translations::text(
                 self.locale,
@@ -1275,12 +1503,13 @@ impl Desktop {
             ] {
                 if available {
                     let title = translations::text(self.locale, label);
+                    let active = self.changes.inspected_diff.as_ref().is_some_and(|diff| diff.layer == label);
                     let label = if self.changes.quick_total.is_some() {
                         title.to_owned()
                     } else {
                         format!("{} · {}", title, line_count_text(self.locale, counts))
                     };
-                    if ui.button(label).clicked() {
+                    if ui.add(egui::Button::new(label).selected(active)).clicked() {
                         clicked_layer = Some(layer);
                     }
                 }
@@ -1298,7 +1527,6 @@ impl Desktop {
             }
             return;
         };
-        ui.strong(translations::text(self.locale, diff.layer));
         if let Some(error) = &diff.error {
             ui.label(translations::text(
                 self.locale,
@@ -1333,7 +1561,13 @@ impl Desktop {
                         };
                         job.append(line, 0.0, egui::TextFormat {
                             font_id: egui::TextStyle::Monospace.resolve(ui.style()),
-                            color, ..Default::default()
+                            color,
+                            background: if color != ui.visuals().text_color() {
+                                color.gamma_multiply(0.09)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            },
+                            ..Default::default()
                         });
                     }
                     ui.add(
@@ -1352,13 +1586,13 @@ impl Desktop {
 
     fn change_staging(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut selection_changed = false;
-        ui.heading(translations::text(self.locale, "Stage selected files"));
+        theme::feature_heading(ui, translations::text(self.locale, "Stage selected files"));
         let paths: Vec<String> = self.changes.selected_change_paths.iter().cloned().collect();
         if paths.is_empty() {
             if matches!(self.changes.stage_outcome, StageOutcome::Applied) {
                 ui.label(translations::text(self.locale, "Selection staged. Refresh changes to see the new Git index."));
             }
-            if ui.button(translations::text(self.locale, "Choose changed files")).clicked() {
+            if theme::primary_button(ui, translations::text(self.locale, "Choose changed files")).clicked() {
                 self.changes.tab = ChangeTab::Files;
             }
             return;
@@ -1484,7 +1718,15 @@ impl Desktop {
                 "Preview shows what the selected changes will add to the Git index."
             }
         };
-        ui.add(egui::Label::new(translations::text(self.locale, status)).wrap());
+        let tone = match self.changes.stage_outcome {
+            StageOutcome::ApplyFailed | StageOutcome::PreviewFailed => ui.visuals().error_fg_color,
+            StageOutcome::Applied => theme::accent(ui),
+            StageOutcome::Idle if can_apply => theme::accent(ui),
+            StageOutcome::Idle if !ready => ui.visuals().warn_fg_color,
+            StageOutcome::Idle => ui.visuals().text_color(),
+        };
+        ui.separator();
+        ui.add(egui::Label::new(egui::RichText::new(translations::text(self.locale, status)).color(tone)).wrap());
         ui.horizontal_wrapped(|ui| {
             let preview_label = translations::text(self.locale, "Preview selected changes");
             let apply_label = translations::text(self.locale, "Stage reviewed selection");
@@ -1898,6 +2140,81 @@ impl Desktop {
 mod integration_tests {
     use super::*;
     use crate::read_order_tests::{begin_read, finish_read};
+
+    #[test]
+    fn working_tree_groups_matches_once_and_orders_ties_by_name() {
+        let paths = ["src/ui/app.rs", "README.md", "src/lib.rs", "čísla/1", "docs/note.md"];
+        assert_eq!(matching_folders(paths.into_iter()), vec![
+            ("src/".to_owned(), 2), ("./".to_owned(), 1), ("docs/".to_owned(), 1), ("čísla/".to_owned(), 1),
+        ]);
+    }
+
+    #[test]
+    fn folder_filter_keeps_root_and_nested_names_distinct_across_pages() {
+        let paths = (0..81).map(|i| format!("src/{i}.rs")).chain(
+            ["src-old/1", "other/src/2", "src"].into_iter().map(str::to_owned),
+        ).collect::<Vec<_>>();
+        let folders = matching_folders(paths.iter().map(String::as_str));
+        assert_eq!(folders[0], ("src/".to_owned(), 81));
+        assert_eq!(folders.len(), 4);
+        assert_eq!(top_folder("src"), "./");
+        assert_eq!(top_folder("other/src/2"), "other/");
+    }
+
+    #[test]
+    fn next_file_crosses_page_in_filtered_order_without_staging_or_fetching_untracked_files() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let mut files: Vec<_> = (0..41).map(|i| json!({
+            "path": format!("src/file-{i:02}"), "status": "??"
+        })).collect();
+        files.push(json!({"path":"src/file-39a", "status":" M"}));
+        files.push(json!({"path":"src/file-39b", "status":"??"}));
+        files.push(json!({"path":"other/file-01", "status":"??"}));
+        app.changes.observe("Changes & commits", &json!({
+            "success":true, "quick_status":true, "total_files":files.len(),
+            "clusters":[{"changes":files}]
+        }));
+        app.changes.quick_folder = Some("src/".into());
+        app.changes.quick_kind = 3;
+        app.changes.quick_filter = "FILE-".into();
+        app.changes.inspected_file = Some("src/file-39".into());
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(390.0, 460.0))),
+                events, ..Default::default()
+            }, |ui| app.change_file_diff(ui, &ctx)).platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(&mut app, vec![]);
+        let button = tree.nodes.iter().find(|(_, n)| n.label() == Some("Next file"))
+            .expect("next matching file").1.bounds().unwrap();
+        let pos = egui::pos2((button.x0 + button.x1) as f32 * 0.5, (button.y0 + button.y1) as f32 * 0.5);
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(app.changes.inspected_file.as_deref(), Some("src/file-39b"));
+        assert_eq!(app.changes.quick_page, 1);
+        assert!(app.changes.selected_change_paths.is_empty() && app.operations.is_empty());
+    }
+
+    #[test]
+    fn line_summary_counts_layers_and_excludes_unknown_or_binary_files() {
+        let files = change_file_catalog(&json!({"clusters":[{"changes":[
+            {"path":"both", "status":"MM", "staged_lines":[3,4], "unstaged_lines":[5,2]},
+            {"path":"binary", "status":" M", "unstaged_lines":[null,null]},
+            {"path":"missing", "status":"MM", "staged_lines":[100,200]},
+            {"path":"new", "status":"??"},
+            {"path":"empty", "status":"A ", "staged_lines":[0,0]},
+            {"path":"compared", "status":"M", "committed_lines":[1,2]}
+        ]}]}));
+        assert_eq!(line_summary(files.values()), (3, 9, 8));
+    }
 
     #[test]
     #[ignore = "reads a changed tracked file in LOCAL_AI_HUB_ROOT"]

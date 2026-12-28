@@ -9,7 +9,7 @@ import stat
 import subprocess
 import threading
 import time
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from .process_utils import canonical_root, clean_git_env, hidden_run_kwargs, popen_managed, terminate_tree
 from .repo_tools_constants import MAX_EXACT_GIT_PATH_BYTES, MAX_EXACT_GIT_PATHS
@@ -25,7 +25,10 @@ from .repo_tools_path_helpers import (
 )
 
 
-RepositoryTools = None
+if TYPE_CHECKING:
+    from .repo_tools import RepositoryTools as RepositoryTools
+else:
+    RepositoryTools = None
 
 # Source formats not covered by the built-in audit patterns. Other files are
 # outside the audit scope and do not imply missing source coverage.
@@ -63,7 +66,10 @@ def _inventory_extension_allowed(path: Path, extensions: Any, special_names: set
     return not extensions or path.suffix.lower() in extensions or path.name.lower() in special_names
 
 
-class RepoToolsInventoryMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsInventoryMixin(RepoToolsContract):
     def __init__(self, config: dict[str, Any]):
         self.config = config
         rag = config.get("rag", {})
@@ -199,6 +205,8 @@ class RepoToolsInventoryMixin:
             if process.stdout is None:
                 return None
             output = process.stdout.read(128)
+            if not isinstance(output, bytes):
+                return None
             if len(output) >= 128 or timed_out.is_set():
                 return None
             try:
@@ -406,7 +414,7 @@ class RepoToolsInventoryMixin:
                 not pathspecs and not force and cached
                 and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl)
             )
-            if cache_valid and not refresh_changes:
+            if cached is not None and cache_valid and not refresh_changes:
                 self._git_stats["file_list_hits"] += 1
                 return GitFileInventory(
                     [(root_resolved / rel) for rel in cached[1][:limit]],
@@ -436,7 +444,7 @@ class RepoToolsInventoryMixin:
                     not pathspecs and not force and cached
                     and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl)
                 )
-                if cache_valid and not refresh_changes:
+                if cached is not None and cache_valid and not refresh_changes:
                     self._git_stats["file_list_hits"] += 1
                     self._git_stats["file_list_coalesced"] += 1
                     return GitFileInventory(
@@ -445,12 +453,12 @@ class RepoToolsInventoryMixin:
                     )
                 if not cache_valid and now < self._git_files_slow_until.get(key, 0.0):
                     return None
-                if cache_valid and refresh_changes:
+                if cached is not None and cache_valid and refresh_changes:
                     cached_paths = cached[1]
                 else:
                     self._git_stats["file_list_misses"] += 1
 
-            if cached_paths is not None:
+            if cached is not None and cached_paths is not None:
                 changes = self._git_status_changes(root, deadline=deadline)
                 current_head = self._git_head_revision(root, deadline=deadline)
                 updated_paths = None
@@ -813,7 +821,7 @@ class RepoToolsInventoryMixin:
                     incomplete("file_limit")
             else:
                 incomplete("inventory_coverage_unknown")
-            candidates = git_files
+            candidates: list[Path] = git_files
         else:
             candidates = []
             visited_realpaths: set[str] = set()

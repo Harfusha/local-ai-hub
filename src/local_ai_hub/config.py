@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .file_locks import exclusive_file_update
+from .file_locks import exclusive_file_update, replace_with_windows_retry
 
 
 class ConfigError(ValueError):
@@ -101,6 +101,8 @@ def _number(
         numeric = float(value)
     except OverflowError as exc:
         raise ConfigError(f"{setting} is outside the supported numeric range") from exc
+    if not math.isfinite(numeric):
+        raise ConfigError(f"{setting} must be finite")
     if minimum is not None and numeric < minimum:
         raise ConfigError(f"{setting} must be >= {minimum:g}")
     if maximum is not None and numeric > maximum:
@@ -161,6 +163,16 @@ def validate_config(data: dict[str, Any]) -> None:
         if (not isinstance(roots, list) or any(type(root) is not str or not root or root.strip() != root
                 or "\x00" in root or not Path(root).is_absolute() for root in roots)):
             raise ConfigError(f"training_capture.{key} must be absolute paths")
+
+    magnitude = data.get("magnitude", {})
+    if not isinstance(magnitude, dict) or type(magnitude.get("enabled", False)) is not bool:
+        raise ConfigError("magnitude must be a table with a boolean enabled setting")
+    if magnitude.get("enabled") is True:
+        from .magnitude_provider import MagnitudeRoute
+        try:
+            MagnitudeRoute.from_config(data)
+        except (ValueError, OSError) as exc:
+            raise ConfigError(str(exc)) from exc
 
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):
@@ -586,7 +598,7 @@ def validate_config(data: dict[str, Any]) -> None:
                 type(cpu_share) not in {int, float} or not 0 <= cpu_share <= 1
             ):
                 raise ConfigError(f"llama_cpp.models.{model}.moe_cache_cpu_share must be between 0 and 1")
-            if type(cpu_share) in {int, float} and cpu_share > 0:
+            if isinstance(cpu_share, (int, float)) and cpu_share > 0:
                 cache_mib = entry.get("moe_cache_mib")
                 cpu_experts = entry.get("n_cpu_moe")
                 cache_enabled = (
@@ -754,6 +766,8 @@ def _toml_scalar(value: Any) -> str:
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ConfigError("runtime override numbers must be finite")
         return repr(value)
     if isinstance(value, str):
         escaped = (
@@ -826,7 +840,7 @@ def save_runtime_overrides(
         raise ConfigError("runtime override revision is invalid")
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with exclusive_file_update(target):
+    with exclusive_file_update(target, reentrant=True):
         if expected_revision is not None:
             current_revision = hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
             if current_revision != expected_revision:
@@ -853,7 +867,7 @@ def save_runtime_overrides(
                 stream.write(text)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp, target)
+            replace_with_windows_retry(tmp, target)
         finally:
             tmp.unlink(missing_ok=True)
     return target
@@ -1018,8 +1032,8 @@ def load_config(
                         subagents = deep_merge(native.get("ollama_subagents", {}), configured.get("ollama_subagents", {}))
                         if (subagents.get("enabled", True) is True
                                 and effective.get("features", {}).get("subagents", True) is True):
-                            used.update(profile.get("model") for profile in subagents.get("profiles", {}).values()
-                                        if isinstance(profile, dict) and isinstance(profile.get("model"), str))
+                            used.update(model for profile in subagents.get("profiles", {}).values()
+                                        if isinstance(profile, dict) and isinstance(model := profile.get("model"), str))
                         llama = native["llama_cpp"]
                         routes = {name: route for name, route in llama["models"].items() if name in used}
                         if routes:
@@ -1034,7 +1048,7 @@ def load_config(
     except Exception as exc:
         detected = {"profile": requested_profile, "detection_error": type(exc).__name__}
 
-    data = _expand(deep_merge(deep_merge(defaults, user), runtime))
+    data: dict[str, Any] = _expand(deep_merge(deep_merge(defaults, user), runtime))
     # Checkpoint manifests describe one selected snapshot. Merging their keys
     # would retain hashes from a different source and prevents clearing them.
     for override in (user, runtime):
@@ -1053,17 +1067,17 @@ def load_config(
     if isinstance(default_models, dict) and isinstance(effective_models, dict):
         for kind in ("embedding", "reranker"):
             pin_keys = {f"{kind}_{suffix}" for suffix in ("revision", "sha256", "digest")}
-            selected = default_models.get(kind)
+            selected_model = default_models.get(kind)
             applicable_pins = pin_keys.intersection(default_models)
             for source in (hardware_overlay, user, runtime):
                 layer = source.get("models", {})
                 if not isinstance(layer, dict):
                     continue
-                next_model = layer.get(kind, selected)
-                if next_model != selected:
+                next_model = layer.get(kind, selected_model)
+                if next_model != selected_model:
                     applicable_pins.clear()
                 applicable_pins.update(pin_keys.intersection(layer))
-                selected = next_model
+                selected_model = next_model
             for key in pin_keys - applicable_pins:
                 effective_models.pop(key, None)
     validate_config(data)

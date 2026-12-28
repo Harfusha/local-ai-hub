@@ -114,7 +114,7 @@ class CodeIndex(
         else:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._status_cache: dict[str, Any] = {}
-        self._rev_cache = {}
+        self._rev_cache: dict[str, Any] = {}
         self._rev_lock = threading.Lock()
         self._parse_blob_l1 = MemoryLRUCache(max_entries=4096, ttl_seconds=3600)
         self._parse_diagnostic = threading.local()
@@ -208,7 +208,7 @@ for _code_index_module in (
     _code_index_impact,
     _code_index_navigation,
 ):
-    _code_index_module.CodeIndex = CodeIndex
+    setattr(_code_index_module, "CodeIndex", CodeIndex)
 
 
 class _CodeIndexModuleProxy(types.ModuleType):

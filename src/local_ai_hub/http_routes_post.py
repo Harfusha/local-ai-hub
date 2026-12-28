@@ -978,7 +978,7 @@ class HTTPPostRoutesMixin:
             if 'post_audit_dependencies_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.deterministic.audit_dependencies(root))
+                    self._send(200, services_module.APP.services.audit_dependencies(root))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
@@ -1511,7 +1511,7 @@ class HTTPPostRoutesMixin:
 
                 def search_with_lexical_fallback(cancel_event=None):
                     return run_rag_search_with_fallback(services_module.APP.rag.search, query, options,
-                                                        deadline, cancel_event)
+                                                        deadline, cancel_event, telemetry=services_module.APP.telemetry)
 
                 if connection is None:
                     result = search_with_lexical_fallback()

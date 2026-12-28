@@ -18,14 +18,6 @@ pub(super) struct State {
     repair_offset: u64,
 }
 
-fn text(value: &Value) -> String {
-    match inspector::sanitized_record(value) {
-        Value::Null => "Not reported".into(),
-        Value::String(value) => value,
-        value => value.to_string(),
-    }
-}
-
 fn display_text(locale: crate::settings::Locale, value: &Value) -> String {
     match inspector::sanitized_record(value) {
         Value::Null => translations::text(locale, "Not reported").into(),
@@ -210,25 +202,38 @@ fn mcp_client_usage(ui: &mut egui::Ui, data: &Value, locale: crate::settings::Lo
             }) {
                 continue;
             }
+            ui.separator();
             ui.strong(tr(label));
-            ui.horizontal_wrapped(|ui| {
-                for (window_label, window) in &windows {
-                    let Some(rows) = window else { continue };
-                    if let Some(counts) = rows[index] {
-                        let mut summary = format!(
-                            "{window_label}: {} {} · {} {} · {} {} · {} {}",
-                            counts.calls, tr("Calls"), counts.used, tr("Used"),
-                            counts.failed, tr("Failed"), counts.blocked, tr("Blocked"),
-                        );
-                        if counts.other_outcomes != 0 {
-                            summary.push_str(&format!(" · {} {}", counts.other_outcomes, tr("Other outcomes")));
-                        }
-                        ui.label(summary);
-                    } else {
-                        ui.label(format!("{window_label}: {}", tr("No recorded MCP calls")));
+            let columns = if ui.available_width() >= 560.0 { 2 } else { 1 };
+            for group in windows.chunks(columns) {
+                ui.columns(group.len(), |columns| {
+                    for (ui, (window_label, window)) in columns.iter_mut().zip(group) {
+                        let Some(rows) = window else { continue };
+                        let Some(counts) = rows[index] else {
+                            ui.small(format!("{window_label}: {}", tr("No recorded MCP calls")));
+                            continue;
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(window_label.as_str());
+                            ui.strong(format!("{} {}", counts.calls, tr("Calls")));
+                        });
+                        let parts = [
+                            (tr("Used"), counts.used, outcome_color(ui, "used")),
+                            (tr("Failed"), counts.failed, outcome_color(ui, "failed")),
+                            (tr("Blocked"), counts.blocked, outcome_color(ui, "blocked")),
+                            (tr("Other outcomes"), counts.other_outcomes, theme::muted(ui)),
+                        ];
+                        theme::distribution_track(ui, &parts);
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, count, color) in parts {
+                                if count > 0 {
+                                    ui.label(egui::RichText::new(format!("{label} · {count}")).small().color(color));
+                                }
+                            }
+                        });
                     }
-                }
-            });
+                });
+            }
         }
         for ((window_label, window), report) in windows.iter().zip(reports) {
             if window.is_none() {
@@ -254,6 +259,29 @@ fn task_capability_status(ui: &egui::Ui, state: Option<&str>) -> (&'static str, 
         Some("red") => ("Unavailable", ui.visuals().error_fg_color),
         Some("grey") | None => ("Unknown", theme::muted(ui)),
         Some(_) => ("Unknown", theme::muted(ui)),
+    }
+}
+
+fn repair_delay(ms: f64, czech: bool) -> String {
+    let text = if ms >= 60_000.0 {
+        let seconds = (ms / 1000.0).round() as u64;
+        format!("{} min {} s", seconds / 60, seconds % 60)
+    } else if ms >= 1000.0 {
+        format!("{:.1} s", ms / 1000.0)
+    } else if ms > 0.0 && ms < 1.0 {
+        "<1 ms".into()
+    } else {
+        format!("{ms:.0} ms")
+    };
+    if czech { text.replace('.', ",") } else { text }
+}
+
+fn repair_group(item: &Value) -> usize {
+    match item["kind"].as_str() {
+        Some("error" | "endpoint_error_rate") => 1,
+        Some("endpoint_latency" | "endpoint_queue") => 2,
+        Some("hub" | "component") => 3,
+        _ => 4,
     }
 }
 
@@ -581,22 +609,18 @@ fn metric_row(
                                 if unavailable {
                                     theme::muted(ui)
                                 } else {
-                                    ui.visuals().text_color()
+                                    match *label {
+                                        "Failures" | "Error groups" if value != "0" => ui.visuals().error_fg_color,
+                                        "Blocked" | "Unobserved routes" if value != "0" => ui.visuals().warn_fg_color,
+                                        "Local use" | "Observed routes" => theme::series_color(ui, 0),
+                                        _ => ui.visuals().text_color(),
+                                    }
                                 },
                             ),
                         )
                         .truncate(),
                     )
-                    .on_hover_text(&value);
-                    ui.add(
-                        egui::Label::new(
-                        egui::RichText::new(translations::text(locale, note))
-                            .size(11.5)
-                                .color(theme::muted(ui)),
-                        )
-                    .wrap(),
-                    )
-                    .on_hover_text(translations::text(locale, note));
+                    .on_hover_text(format!("{value} · {}", translations::text(locale, note)));
                 });
             }
         });
@@ -719,7 +743,7 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value], locale: crate::settings::Loca
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 164.0), egui::Sense::hover());
     let plot = egui::Rect::from_min_max(
-        rect.min + egui::vec2(34.0, 18.0),
+        rect.min + egui::vec2(44.0, 26.0),
         rect.max - egui::vec2(0.0, 24.0),
     );
     for (fraction, value) in [(0.0, maximum), (0.5, maximum / 2), (1.0, 0)] {
@@ -865,7 +889,7 @@ fn daily_chart(ui: &mut egui::Ui, daily: &[Value], locale: crate::settings::Loca
     ));
 }
 
-fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str) {
+fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str, locale: crate::settings::Locale) {
     let Some(rows) = rows.as_array() else { return };
     if rows.is_empty() {
         return;
@@ -881,15 +905,15 @@ fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str)
         for row in rows {
             let count = row["count"].as_u64();
             ui.horizontal_wrapped(|ui| {
-                ui.label(text(&row[label_key]));
-                ui.strong(number(&row["count"]));
+                ui.label(display_text(locale, &row[label_key]));
+                ui.strong(count.map_or_else(|| translations::text(locale, "Unknown").to_owned(), |n| n.to_string()));
             });
             if let Some(count) = count {
                 theme::meter(ui, if max > 0 {
                         count as f32 / max as f32
                     } else {
                         0.0
-                    }, None, 280.0, theme::accent(ui));
+                    }, None, ui.available_width(), theme::accent(ui));
             }
         }
     });
@@ -1081,7 +1105,11 @@ fn operational_capability_cards(ui: &mut egui::Ui, locale: crate::settings::Loca
     theme::section_heading(
         ui,
         translations::text(locale, "What this device can do"),
-        translations::text(locale, "The current hardware profile and feature settings determine availability. Model readiness and resources are checked for each request."),
+        if locale == crate::settings::Locale::Czech {
+            "Připravenost modelu a volné prostředky se ověřují při každém požadavku."
+        } else {
+            "Model readiness and resources are checked for each request."
+        },
     );
     ui.horizontal_wrapped(|ui| {
         theme::badge(
@@ -1093,56 +1121,75 @@ fn operational_capability_cards(ui: &mut egui::Ui, locale: crate::settings::Loca
             ),
             theme::accent(ui),
         );
-        for availability in [Available, HardwareLimited, Disabled, RuntimeUnavailable, Unknown] {
-            let count = capabilities.values().filter(|cell| operational_availability(cell) == availability).count();
-            if count > 0 {
-                theme::badge(ui, &format!("{count} {}", translations::text(locale, availability.label())), availability.color(ui));
+        if capabilities.len() > 1 {
+            let parts = [RuntimeUnavailable, HardwareLimited, Disabled, Unknown, Available]
+                .into_iter().filter_map(|availability| {
+                    let count = capabilities.values().filter(|cell| operational_availability(cell) == availability).count();
+                    (count > 0).then(|| (translations::text(locale, availability.label()), count as u64, availability.color(ui)))
+                }).collect::<Vec<_>>();
+            if parts.len() > 1 {
+                theme::distribution_track(ui, &parts);
             }
         }
     });
-    let mut rows: Vec<_> = capabilities.iter().collect();
-    rows.sort_by_key(|(id, cell)| (operational_availability(cell), *id));
-    theme::card(ui).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        for (index, (id, cell)) in rows.into_iter().enumerate() {
-            if index != 0 {
-                ui.separator();
-            }
-            let availability = operational_availability(cell);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(translations::capability_task_label(locale, id)).on_hover_text(id.as_str());
-                theme::badge(ui, translations::text(locale, availability.label()), availability.color(ui));
-                ui.small(format!(
-                    "{} {}",
-                    translations::text(locale, "Minimum profile:"),
-                    profile_display(locale, hardware_profile_key(&cell["minimum_profile"])),
-                ));
-                match cell["provider_readiness"].as_str() {
-                    Some("loaded" | "verified_loaded") => {
-                        ui.small(translations::text(locale, "Provider loaded"));
-                    }
-                    Some("warming") => {
-                        ui.small(translations::text(locale, "Provider starting"));
-                    }
-                    _ => {}
+    // Show blocked and unverified capabilities before the ready inventory.
+    // Label each group once, retaining each row's own reason and minimum.
+    for availability in [RuntimeUnavailable, HardwareLimited, Disabled, Unknown, Available] {
+        let rows: Vec<_> = capabilities.iter()
+            .filter(|(_, cell)| operational_availability(cell) == availability)
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let color = availability.color(ui);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            theme::badge(ui, translations::text(locale, availability.label()), color);
+            ui.strong(rows.len().to_string());
+        });
+        let columns = if ui.available_width() >= 740.0 && rows.len() > 1 { 2 } else { 1 };
+        for row in rows.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (column, &(id, cell)) in cells.iter_mut().zip(row) {
+                    theme::card(column).inner_margin(9).show(column, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(translations::capability_task_label(locale, id)).on_hover_text(id.as_str());
+                            ui.small(format!(
+                                "{} {}",
+                                translations::text(locale, "Minimum profile:"),
+                                profile_display(locale, hardware_profile_key(&cell["minimum_profile"])),
+                            ));
+                            match cell["provider_readiness"].as_str() {
+                                Some("loaded" | "verified_loaded") => {
+                                    ui.small(translations::text(locale, "Provider loaded"));
+                                }
+                                Some("warming") => {
+                                    ui.small(translations::text(locale, "Provider starting"));
+                                }
+                                _ => {}
+                            }
+                        });
+                        if availability != Available {
+                            ui.add(egui::Label::new(operational_reason(cell, locale)).wrap());
+                        } else {
+                            let actions = ["eligible_actions", "eligible_kinds"].into_iter()
+                                .filter_map(|key| cell[key].as_array()).flatten()
+                                .filter_map(|value| operational_action_label(locale, value)).collect::<Vec<_>>();
+                            if !actions.is_empty() {
+                                ui.add(egui::Label::new(egui::RichText::new(format!(
+                                    "{} {}",
+                                    translations::text(locale, "Enabled actions:"),
+                                    actions.join(", ")
+                                )).small()).wrap());
+                            }
+                        }
+                    });
                 }
             });
-            if availability != Available {
-                ui.add(egui::Label::new(operational_reason(cell, locale)).wrap());
-            } else {
-                let actions = ["eligible_actions", "eligible_kinds"].into_iter()
-                    .filter_map(|key| cell[key].as_array()).flatten()
-                    .filter_map(|value| operational_action_label(locale, value)).collect::<Vec<_>>();
-                if !actions.is_empty() {
-                    ui.add(egui::Label::new(egui::RichText::new(format!(
-                        "{} {}",
-                        translations::text(locale, "Enabled actions:"),
-                        actions.join(", ")
-                    )).small()).wrap());
-                }
-            }
         }
-    });
+    }
     ui.add_space(8.0);
 }
 
@@ -1619,12 +1666,21 @@ impl Desktop {
                             }
                         } else {
                             let before = self.insights.swarm_state.clone();
-                            egui::ComboBox::from_label(translations::text(self.locale, "State")).selected_text(if before.is_empty() { translations::text(self.locale, "All states").to_owned() } else { swarm_state_label(self.locale, &before) }).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.insights.swarm_state, String::new(), translations::text(self.locale, "All states"));
-                                for state in ["PENDING","CODING","TESTING","REVIEWING","COMPLETED","FAILED"] {
-                                    ui.selectable_value(&mut self.insights.swarm_state, state.into(), swarm_state_label(self.locale, state));
-                                }
-                            });
+                            let label = ui.label(translations::text(self.locale, "State"));
+                            egui::ComboBox::from_id_salt("swarm_state")
+                                .selected_text(if before.is_empty() {
+                                    translations::text(self.locale, "All states").to_owned()
+                                } else {
+                                    swarm_state_label(self.locale, &before)
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.insights.swarm_state, String::new(), translations::text(self.locale, "All states"));
+                                    for state in ["PENDING","CODING","TESTING","REVIEWING","COMPLETED","FAILED"] {
+                                        ui.selectable_value(&mut self.insights.swarm_state, state.into(), swarm_state_label(self.locale, state));
+                                    }
+                                })
+                                .response
+                                .labelled_by(label.id);
                             if !before.is_empty() && ui.button(translations::text(self.locale, "Clear state filter")).clicked() {
                                 self.insights.swarm_state.clear();
                             }
@@ -2066,30 +2122,31 @@ impl Desktop {
         ui.add_space(8.0);
         mcp_client_usage(ui, data, self.locale);
         ui.add_space(8.0);
-        distribution(
-            ui,
-            "Why work was blocked",
-            &usage["blocked_reasons"],
-            "reason",
-        );
-        distribution(
-            ui,
-            "Terminal failures",
-            &usage["terminal_failures"],
-            "reason",
-        );
-        distribution(
-            ui,
-            "Latency distribution",
-            &usage["latency_buckets"],
-            "bucket",
-        );
-        distribution(
-            ui,
-            "Output size distribution",
-            &usage["output_size_buckets"],
-            "bucket",
-        );
+        let headings = match self.locale {
+            crate::settings::Locale::English => [
+                "Why work was blocked", "Terminal failures", "Latency distribution", "Output size distribution",
+            ],
+            crate::settings::Locale::Czech => [
+                "Důvody blokování", "Konečná selhání", "Rozložení latence", "Rozložení velikosti výstupu",
+            ],
+        };
+        let groups = [
+            (headings[0], &usage["blocked_reasons"], "reason"),
+            (headings[1], &usage["terminal_failures"], "reason"),
+            (headings[2], &usage["latency_buckets"], "bucket"),
+            (headings[3], &usage["output_size_buckets"], "bucket"),
+        ];
+        let visible: Vec<_> = groups.into_iter()
+            .filter(|(_, data, _)| data.as_array().is_some_and(|rows| !rows.is_empty()))
+            .collect();
+        let columns = if ui.available_width() >= 630.0 { 2 } else { 1 };
+        for group in visible.chunks(columns) {
+            ui.columns(group.len(), |columns| {
+                for (ui, &(heading, values, field)) in columns.iter_mut().zip(group) {
+                    distribution(ui, heading, values, field, self.locale);
+                }
+            });
+        }
         if let Some(actions) = usage["action_adoption"].as_array() {
             theme::card(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -2121,10 +2178,10 @@ impl Desktop {
             .as_array()
             .filter(|rows| !rows.is_empty())
         {
-            egui::CollapsingHeader::new(format!(
-                "{} previously used actions with no recent activity",
-                dormant.len()
-            ))
+            egui::CollapsingHeader::new(match self.locale {
+                crate::settings::Locale::English => format!("{} previously used actions with no recent activity", dormant.len()),
+                crate::settings::Locale::Czech => format!("Dříve používané akce bez nedávné aktivity · {}", dormant.len()),
+            })
             .show(ui, |ui| {
                 for row in dormant {
                     ui.label(display_text(self.locale, row));
@@ -2144,10 +2201,11 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             theme::badge(
                 ui,
-                if data["complete"] == true {
-                    "Evidence collection complete"
-                } else {
-                    "Partial evidence"
+                match (self.locale, data["complete"] == true) {
+                    (crate::settings::Locale::English, true) => "Evidence collection complete",
+                    (crate::settings::Locale::English, false) => "Partial evidence",
+                    (crate::settings::Locale::Czech, true) => "Sběr podkladů dokončen",
+                    (crate::settings::Locale::Czech, false) => "Neúplné podklady",
                 },
                 if data["complete"] == true {
                     theme::accent(ui)
@@ -2188,6 +2246,21 @@ impl Desktop {
             ],
             self.locale,
         );
+        if data["telemetry_available"] == true && data["endpoint_stats_available"] == true {
+            if let (Some(seen), Some(unseen), Some(total)) = (
+                coverage["observed_routes_7d"].as_u64(),
+                coverage["unobserved_route_count"].as_u64(),
+                coverage["registered_routes"].as_u64(),
+            ) {
+                if total > 0 && seen.checked_add(unseen) == Some(total) {
+                    let parts = [
+                        (translations::text(self.locale, "Observed routes"), seen, theme::series_color(ui, 0)),
+                        (translations::text(self.locale, "Unobserved routes"), unseen, theme::muted(ui)),
+                    ];
+                    theme::distribution_track(ui, &parts);
+                }
+            }
+        }
         if data["diagnostic_details_available"] != true {
             ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Detailed diagnostics are off or unavailable. Recommendations use only the permitted evidence."));
         }
@@ -2251,65 +2324,122 @@ impl Desktop {
                 ),
             );
         }
+        let czech = self.locale == crate::settings::Locale::Czech;
+        let groups = if czech {
+            ["Vše", "Chyby", "Zpoždění", "Stav systému", "Ostatní"]
+        } else {
+            ["All", "Errors", "Delays", "System health", "Other"]
+        };
+        let mut counts = [0usize; 5];
+        counts[0] = priorities.len();
+        for item in priorities {
+            counts[repair_group(item)] += 1;
+        }
+        let filter_id = egui::Id::unique(("repair_group", self.scope_id, self.insights.repair_offset));
+        let mut filter = ctx.data_mut(|d| d.get_temp::<usize>(filter_id)).unwrap_or_default();
+        if counts.get(filter).copied().unwrap_or_default() == 0 {
+            filter = 0;
+        }
+        if counts[1..].iter().filter(|n| **n > 0).count() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                for (index, (name, count)) in groups.into_iter().zip(counts).enumerate() {
+                    if count > 0 && theme::tab(ui, &format!("{name} · {count}"), filter == index).clicked() {
+                        filter = index;
+                    }
+                }
+            });
+        }
+        ctx.data_mut(|d| d.insert_temp(filter_id, filter));
         for (index, item) in priorities.iter().enumerate() {
+            if filter != 0 && repair_group(item) != filter {
+                continue;
+            }
             ui.push_id(index, |ui| {
-                theme::card(ui).show(ui, |ui| {
+                theme::card(ui).inner_margin(10).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let priority = item["priority"].as_str().unwrap_or("Unknown");
-                        theme::badge(
-                            ui,
-                            priority,
-                            if matches!(priority, "P0" | "P1") {
-                                ui.visuals().error_fg_color
-                            } else {
-                                ui.visuals().warn_fg_color
-                            },
-                        );
-                        ui.strong(display_text(self.locale, &item["name"]));
-                        ui.small(format!(
-                            "{} {}",
-                            display_text(self.locale, &item["confidence"]),
-                            translations::text(self.locale, "confidence")
-                        ));
-                    });
-                    ui.label(format!(
-                        "{}: {}",
-                        translations::text(self.locale, "Impact"),
-                        display_text(self.locale, &item["impact"])
-                    ));
-                    ui.label(format!(
-                        "{}: {}",
-                        translations::text(self.locale, "Next step"),
-                        display_text(self.locale, &item["action"])
-                    ));
-                    egui::CollapsingHeader::new(translations::text(
-                        self.locale,
-                        "Supporting evidence",
-                    ))
-                    .id_salt(("repair-evidence", index))
-                    .show(ui, |ui| evidence(ui, self.locale, &item["evidence"]));
-                    let target = match item["kind"].as_str() {
-                        Some("error") => "Recent errors",
-                        Some("endpoint_error_rate" | "endpoint_latency" | "endpoint_queue") => {
-                            "Endpoint analytics"
-                        }
-                        Some("hub" | "component") => "Runtime health",
+                    let czech = self.locale == crate::settings::Locale::Czech;
+                    let kind = item["kind"].as_str().unwrap_or_default();
+                    let target = match kind {
+                        "error" => "Recent errors",
+                        "endpoint_error_rate" | "endpoint_latency" | "endpoint_queue" => "Endpoint analytics",
+                        "hub" | "component" => "Runtime health",
                         _ => "Telemetry report",
                     };
-                    if ui
-                        .add_enabled(
-                            self.can_navigate(),
-                            egui::Button::new(format!(
-                                "{} {}",
-                                translations::text(self.locale, "Open"),
-                                translations::text(self.locale, view_label(target))
-                            )),
-                        )
-                        .clicked()
-                    {
+                    let priority = item["priority"].as_str().unwrap_or(translations::text(self.locale, "Unknown"));
+                    let tint = if matches!(priority, "P0" | "P1") {
+                        ui.visuals().error_fg_color
+                    } else {
+                        ui.visuals().warn_fg_color
+                    };
+                    let raw = &item["evidence"];
+                    let signal = match kind {
+                        "error" => raw["unresolved_occurrences"].as_u64().map(|n| {
+                            if czech { format!("Nevyřešeno · {n}") } else { format!("Unresolved · {n}") }
+                        }),
+                        "endpoint_latency" => raw["p95_duration_ms"].as_f64().filter(|n| *n >= 0.0)
+                            .map(|ms| format!("{} · {}", if czech { "Odezva p95" } else { "Response p95" }, repair_delay(ms, czech))),
+                        "endpoint_queue" => raw["p95_queue_wait_ms"].as_f64().filter(|n| *n >= 0.0)
+                            .map(|ms| format!("{} · {}", if czech { "Čekání p95" } else { "Queue p95" }, repair_delay(ms, czech))),
+                        "endpoint_error_rate" => raw["failure_rate"].as_f64().filter(|rate| (0.0..=1.0).contains(rate))
+                            .map(|rate| if czech { format!("Chybovost · {:.1} %", rate * 100.0) } else { format!("Failure rate · {:.1}%", rate * 100.0) }),
+                        _ => None,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        theme::badge(ui, priority, tint);
+                        ui.strong(display_text(self.locale, &item["name"]));
+                        if let Some(signal) = &signal {
+                            let metric = ui.label(theme::title(signal.as_str(), 16.0).color(tint));
+                            if matches!(kind, "endpoint_latency" | "endpoint_queue") {
+                                let key = if kind == "endpoint_queue" { "p95_queue_wait_ms" } else { "p95_duration_ms" };
+                                let help = if czech { "95 % hodnot nepřekročilo" } else { "95% of values were at or below" };
+                                metric.on_hover_text(format!("{help} {} ms", raw[key]));
+                            }
+                        }
+                        if let Some(confidence) = item["confidence"].as_str() {
+                            let confidence = match (czech, confidence) {
+                                (true, "high") => "vysoká",
+                                (true, "medium") => "střední",
+                                (true, "low") => "nízká",
+                                _ => confidence,
+                            };
+                            ui.small(format!("{} {}", confidence, translations::text(self.locale, "confidence")));
+                        }
+                    });
+                    if signal.is_none() || !item["impact"].is_null() {
+                        ui.small(format!(
+                            "{}: {}",
+                            translations::text(self.locale, "Impact"),
+                            display_text(self.locale, &item["impact"])
+                        ));
+                    }
+                    let action = display_text(self.locale, &item["action"]);
+                    let step = match (czech, action.as_str()) {
+                        (true, "Inspect component health and restore dependency.") => "Zkontrolujte stav komponenty a obnovte závislost.",
+                        (true, "Inspect Hub runtime status and degraded dependencies.") => "Zkontrolujte stav Hubu a omezené závislosti.",
+                        (true, "Resolve this unresolved error group.") => "Prověřte nevyřešené výskyty této chyby.",
+                        (true, "Investigate recent endpoint failures.") => "Prověřte nedávná selhání endpointu.",
+                        (true, "Investigate endpoint tail latency against its service objective.") => "Porovnejte latenci p95 s cílovou dobou odezvy endpointu.",
+                        (true, "Reduce time spent waiting in the request queue.") => "Zkraťte čekání požadavků ve frontě.",
+                        (true, "Investigate telemetry hotspot.") => "Prověřte anomálii v telemetrii.",
+                        (true, "Investigate failed quality evaluations and improve the affected workflows.") => "Prověřte neúspěšná hodnocení kvality a upravte dotčené postupy.",
+                        _ => action.as_str(),
+                    };
+                    ui.add(egui::Label::new(format!(
+                        "{}: {step}", translations::text(self.locale, "Next step"),
+                    )).wrap()).on_hover_text(action.as_str());
+                    if ui.add_enabled(
+                        self.can_navigate(),
+                        egui::Button::new(format!(
+                            "{} {}",
+                            translations::text(self.locale, "Open"),
+                            localized_view_label(self.locale, target),
+                        )).small(),
+                    ).clicked() {
                         self.open_observability_target(ctx, target);
                     }
+                    egui::CollapsingHeader::new(translations::text(self.locale, "Supporting evidence"))
+                        .id_salt(("repair-evidence", self.scope_id, self.insights.repair_offset, index, kind, item["name"].as_str()))
+                        .show(ui, |ui| evidence(ui, self.locale, raw));
                 });
             });
             ui.add_space(6.0);
@@ -3661,6 +3791,18 @@ mod tests {
     }
 
     #[test]
+    fn repair_groups_keep_unfamiliar_kinds_and_use_readable_durations() {
+        assert_eq!(repair_group(&json!({"kind":"endpoint_error_rate"})), 1);
+        assert_eq!(repair_group(&json!({"kind":"endpoint_queue"})), 2);
+        assert_eq!(repair_group(&json!({"kind":"component"})), 3);
+        assert_eq!(repair_group(&json!({"kind":"future"})), 4);
+        assert_eq!(repair_group(&json!({})), 4);
+        assert_eq!(repair_delay(300128.0, false), "5 min 0 s");
+        assert_eq!(repair_delay(1240.0, true), "1,2 s");
+        assert_eq!(repair_delay(0.35, false), "<1 ms");
+    }
+
+    #[test]
     fn repair_counters_require_available_sources_before_reporting_zero() {
         let mut data = json!({"complete":false,"telemetry_available":false,"endpoint_stats_available":false,"coverage":{"error_offset":0,"observed_routes_7d":0,"registered_routes":0,"error_groups_total":0,"unobserved_route_count":0},"priorities":[]});
         let keys = [
@@ -3766,7 +3908,7 @@ mod tests {
             assert!(rendered.contains(&format!(
                 "{} {}",
                 translations::text(locale, "Open"),
-                translations::text(locale, view_label("Endpoint analytics"))
+                localized_view_label(locale, "Endpoint analytics")
             )));
         }
     }

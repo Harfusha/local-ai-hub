@@ -88,7 +88,7 @@ def test_get_cancellation_interrupts_transport_recovery_delay(client, monkeypatc
         attempts.append(headers["X-LocalAI-Request-ID"])
         raise OSError("bounded transport failure")
 
-    def ensure_server(*, timeout=None):
+    def ensure_server(*, timeout=None, cancel_event=None):
         recovery_started.set()
         return True
 

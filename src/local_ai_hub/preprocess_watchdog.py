@@ -118,6 +118,10 @@ class _DebouncedEventHandler(FileSystemEventHandler):
 
     def _dispatch_debounced(self, norm_path: str, rel_path: str, change_type: str) -> None:
         with self._lock:
+            # A cancelled timer may already be waiting for this lock.
+            # It must not remove or dispatch a newer timer for the same path.
+            if self._pending_timers.get(norm_path) is not threading.current_thread():
+                return
             self._pending_timers.pop(norm_path, None)
             self.callbacks_dispatched += 1
 
@@ -210,13 +214,21 @@ class PreprocessWatchdogDaemon:
 
                         def make_cb(rt: str, path_filter: _DebouncedEventHandler):
                             def callback(evt):
-                                if not path_filter._is_ignored(evt.path):
+                                if path_filter._is_ignored(evt.path):
+                                    return
+                                if evt.action in {"watcher_error", "watcher_rearmed", "rescan_required"}:
+                                    # Control events must invalidate immediately.
                                     self.callback(rt, os.path.relpath(evt.path, rt), evt.action)
+                                else:
+                                    path_filter._handle_event(evt.path, evt.action)
                             return callback
                         watcher = IOCPFileWatcher(
                             directory=abs_root,
                             recursive=True,
-                            debounce_ms=self.debounce_window_s * 1000.0,
+                            # The handler owns trailing debounce. Suppressing
+                            # events here would lose the final write in a burst.
+                            debounce_ms=0,
+                            queue_events=False,
                             callback=make_cb(abs_root, handler),
                         )
                         watcher.start()

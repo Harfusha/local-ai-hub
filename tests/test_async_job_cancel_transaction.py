@@ -34,7 +34,8 @@ class _Artifacts:
 
 def test_cancel_uses_bounded_write_transaction(monkeypatch, tmp_path):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"models": {"general": "test-model"},
+         "server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
         _Scheduler(),
         _Artifacts(),
         lambda action, payload: {"success": True, "action": action, "task": payload.get("task")},

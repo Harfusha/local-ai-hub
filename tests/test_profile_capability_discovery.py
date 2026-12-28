@@ -17,10 +17,10 @@ from local_ai_hub.hardware import choose_profile
 from local_ai_hub.operation_contracts import HARDWARE_PROFILE_ORDER
 
 COMPLEX_TASKS = {
-    "delegate", "explore", "reason", "review", "second_opinion", "batch",
-    "continue", "complete_code", "scaffold", "speculative_draft",
+    "complete_code", "scaffold", "speculative_draft",
     "eval_suite", "eval_drift",
 }
+ADVISORY_TASKS = {"delegate", "explore", "reason", "review", "second_opinion", "batch", "continue"}
 CHEAP_TASKS = {
     "compress", "route", "prompt_eval", "status", "wait", "result", "cancel",
     "submit", "retry", "transcribe", "browser", "evaluation_record",
@@ -77,9 +77,11 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertEqual(fs.has_any_model(), simple)
         self.assertEqual(fs.search_summaries, simple)
         self.assertEqual("assist" in task, simple)
+        self.assertEqual(ADVISORY_TASKS & task, ADVISORY_TASKS if simple else set())
         self.assertEqual(COMPLEX_TASKS & task, COMPLEX_TASKS if complex else set())
         self.assertEqual({"delegate", "solve"} & repo, {"delegate", "solve"} if complex else set())
-        self.assertEqual({"submit", "continue"} & work, {"submit", "continue"} if complex else set())
+        expected_work = {"submit", "continue"} if fs.bounded_work_enabled else set()
+        self.assertEqual({"submit", "continue"} & work, expected_work)
         self.assertTrue(CHEAP_TASKS <= task, CHEAP_TASKS - task)
         self.assertTrue(CHEAP_REPO <= repo, CHEAP_REPO - repo)
         self.assertTrue(WORK_LIFECYCLE <= work)
@@ -98,16 +100,17 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertEqual("summarize_results" in schemas["local_ai_repo"]["parameters"]["properties"], simple)
         status = fs.capability_status()
         self.assertEqual(status["bounded_assistance"]["available"], simple)
-        self.assertEqual(status["advisory_text"]["available"], complex)
+        self.assertEqual(status["advisory_text"]["available"], simple)
         self.assertEqual(status["semantic_analysis"]["available"], complex)
         self.assertEqual(status["repository_review"]["available"], complex)
         self.assertEqual(status["code_generation"]["available"], complex)
-        self.assertEqual(status["bounded_local_work"]["available"], complex)
+        self.assertEqual(status["bounded_local_work"]["available"], fs.bounded_work_enabled)
         self.assertEqual(status["advisory_text"]["provider_readiness"], "not_checked")
-        self.assertEqual(status["advisory_text"]["minimum_profile"], "balanced")
+        self.assertEqual(status["advisory_text"]["minimum_profile"], "cpu")
         if not complex:
             self.assertFalse(fs.subagents)
             self.assertFalse(fs.vision)
+        if not simple:
             self.assertFalse(any("matching local advisory text first" in line for line in fs.specialized_trigger_lines()))
         return fs
 
@@ -127,8 +130,8 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
                 self.assert_discovery(defaults, simple=False, complex=False)
                 # A configured backend is independent of historical evidence.
                 cfg = effective_config(profile, deferred=False, overrides='[ollama]\nenabled = true\n')
-                fs = self.assert_discovery(cfg, simple=profile not in {"cpu", "integrated"},
-                                           complex=profile not in {"cpu", "integrated", "low"})
+                simple = profile not in {"cpu", "integrated"}
+                fs = self.assert_discovery(cfg, simple=simple, complex=simple)
                 self.assertEqual(choose_profile(cfg["_hardware"]["gpus"], 32), profile)
                 if profile == "low":
                     self.assertEqual(fs.fast_model, "qwen3.5:2b-q4_K_M")
@@ -137,18 +140,17 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         for profile in HARDWARE_PROFILE_ORDER:
             with self.subTest(profile=profile):
                 cfg = effective_config(profile, deferred=True, overrides='[ollama]\nenabled = true\n[models]\nprimary = "fixture-explicit"\n')
-                self.assert_discovery(cfg, simple=True,
-                    complex=profile not in {"cpu", "integrated", "low"})
+                self.assert_discovery(cfg, simple=True, complex=True)
 
     def test_forced_workstation_profile_cannot_inflate_physical_ceiling(self):
         for actual in ("cpu", "integrated", "low"):
             with self.subTest(actual=actual):
                 cfg = effective_config("high", deferred=False, actual=actual,
                     overrides='[ollama]\nenabled = true\n[models]\nprimary = "fixture-explicit"\n')
-                fs = self.assert_discovery(cfg, simple=True, complex=False)
+                fs = self.assert_discovery(cfg, simple=True, complex=True)
                 self.assertEqual(fs.hardware_profile, "high")
                 self.assertEqual(fs.text_capability_profile, actual)
-                self.assertEqual(fs.capability_status()["advisory_text"]["reason"], "hardware_profile_below_minimum")
+                self.assertEqual(fs.capability_status()["advisory_text"]["reason"], None)
 
     def test_no_role_or_retired_evaluation_receipt_cannot_promote_actions(self):
         base = {"hardware": {"profile": "max"}, "ollama": {"enabled": True},
@@ -176,11 +178,12 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
                 self.assert_discovery(cfg, simple=enabled, complex=enabled)
 
     def test_static_basalt_route_does_not_claim_residency(self):
-        cfg = {"hardware": {"profile": "high"}, "models": {"primary": "selected"},
-               "ollama": {"enabled": False}, "basalt": {"enabled": True, "model": "selected", "pack": "fixture.basalt"},
+        cfg = {"hardware": {"profile": "high"}, "models": {"primary": "selected", "general": "selected"},
+               "ollama": {"enabled": True}, "basalt": {"enabled": True, "model": "selected", "pack": "fixture.basalt"},
                "_hardware": {"profile": "high", "basalt": {"compatible": True, "candidate": {"pack": "fixture"}, "physically_qualified": False}}}
         self.assert_discovery(cfg, simple=True, complex=True)
         invalid = deepcopy(cfg)
+        invalid["ollama"]["enabled"] = False
         invalid["_hardware"]["basalt"]["compatible"] = False
         self.assert_discovery(invalid, simple=False, complex=False)
 
@@ -189,7 +192,7 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
             for vision in ("", "fixture-vision", " malformed "):
                 with self.subTest(profile=profile, vision=vision):
                     fs = FeatureSet({"hardware": {"profile": profile}, "models": {"vision": vision}})
-                    expected = profile == "high" and vision == "fixture-vision"
+                    expected = vision == "fixture-vision"
                     self.assertEqual(fs.vision, expected)
                     self.assertEqual("vision" in fs.supported_task_actions(), expected)
                     self.assertFalse(fs.tasks)
@@ -215,7 +218,7 @@ class ProfileCapabilityDiscoveryTests(unittest.TestCase):
         self.assertTrue({"route", "compress", "status", "wait", "result", "cancel"}
                         <= set(fs.supported_task_actions()))
         self.assertTrue(CHEAP_REPO <= set(fs.supported_repo_actions()))
-        self.assertEqual(set(fs.supported_work_actions()), WORK_LIFECYCLE)
+        self.assertEqual(set(fs.supported_work_actions()), WORK_LIFECYCLE | {"submit", "continue"})
         self.assertEqual(fs.capability_status()["bounded_assistance"]["reason"], "model_tasks_disabled")
 
 

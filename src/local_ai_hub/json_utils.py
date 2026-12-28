@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import importlib
 import json
 import math
-from typing import Any
+from typing import Any, cast
 
-try:
-    import orjson as _orjson
-except ImportError:  # pragma: no cover - depends on optional performance extra
-    _orjson = None
+def _optional_json_backend(name: str) -> Any:
+    try:
+        return importlib.import_module(name)
+    except ImportError:  # pragma: no cover - depends on optional performance extra
+        return None
 
-try:
-    import msgspec as _msgspec
-except ImportError:  # pragma: no cover - depends on optional performance extra
-    _msgspec = None
+
+_orjson = _optional_json_backend("orjson")
+_msgspec = _optional_json_backend("msgspec")
 
 
 def backend_name() -> str:
@@ -193,6 +194,7 @@ def dumps(value: Any, **kwargs: Any) -> str:
             if kwargs.get("sort_keys"):
                 options |= _orjson.OPT_SORT_KEYS
             default = kwargs.get("default")
+            encoded: bytes
             try:
                 if default is None:
                     encoded = _orjson.dumps(value, option=options)
@@ -202,7 +204,7 @@ def dumps(value: Any, **kwargs: Any) -> str:
             except (TypeError, OverflowError, _orjson.JSONEncodeError):
                 pass
         if _msgspec is not None and not kwargs.get("sort_keys") and kwargs.get("default") is None:
-            return _msgspec.json.encode(value).decode("utf-8")
+            return cast(bytes, _msgspec.json.encode(value)).decode("utf-8")
     return json.dumps(value, **kwargs)
 
 
@@ -238,10 +240,10 @@ def dumps_bytes(value: Any, **kwargs: Any) -> bytes:
             default = kwargs.get("default")
             try:
                 if default is None:
-                    return _orjson.dumps(value, option=options)
-                return _orjson.dumps(value, option=options, default=default)
+                    return cast(bytes, _orjson.dumps(value, option=options))
+                return cast(bytes, _orjson.dumps(value, option=options, default=default))
             except (TypeError, OverflowError, _orjson.JSONEncodeError):
                 pass
         if _msgspec is not None and not kwargs.get("sort_keys") and kwargs.get("default") is None:
-            return _msgspec.json.encode(value)
+            return cast(bytes, _msgspec.json.encode(value))
     return json.dumps(value, **kwargs).encode("utf-8", errors="replace")

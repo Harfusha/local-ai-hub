@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from local_ai_hub import __version__
 from local_ai_hub.config import deep_merge, load_config
-from local_ai_hub.llama_cpp_runtime import MODEL_FILENAME, MANAGED_MODEL_ASSETS, llama_cpp_backend_selection, llama_cpp_managed_selected
+from local_ai_hub.llama_cpp_runtime import DEFAULT_MANAGED_MODEL_FILENAME, MANAGED_MODEL_ASSETS, llama_cpp_backend_selection, llama_cpp_managed_selected
 from local_ai_hub.managed_routes import managed_model_names
 from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
 from local_ai_hub.trained_models import laya_downloads_allowed
@@ -438,7 +438,7 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
                     choices["pull_ollama_models"], size)
                 models[-1]["runtime_admitted"] = None
         else:
-            add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
+            add(DEFAULT_MANAGED_MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
     basalt_candidate = cfg.get("_basalt_install_candidate")
     from local_ai_hub.basalt_distribution import review_basalt_provisioning
     basalt_review = review_basalt_provisioning(basalt_candidate, requested=request.get("provision_basalt", False))

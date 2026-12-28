@@ -354,7 +354,20 @@ class RAGSearchMixin:
             except TimeoutError:
                 return finish(route_wait_failure())
         embedding_disabled = self._embedding_route_disabled()
-        cache_identity_known = lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known())
+        def reranker_cache_identity() -> str | None:
+            current_reranker = getattr(self, "reranker", None)
+            if not use_reranker or current_reranker is None:
+                return "unused"
+            if getattr(current_reranker, "enabled", True) is False:
+                return "disabled"
+            identity = getattr(current_reranker, "_cache_identity", None)
+            return identity(allow_cpu_fallback=allow_cpu_fallback) if callable(identity) else None
+
+        reranker_identity = reranker_cache_identity()
+        cache_identity_known = (
+            (lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known()))
+            and reranker_identity is not None
+        )
         query_space = None if lexical_only or embedding_disabled else self._embedding_space_id()
         with closing(self._connect()) as con:
             con.execute("BEGIN")
@@ -370,6 +383,7 @@ class RAGSearchMixin:
             return stable_hash({
                 "workspace": workspace, "revision": revision, "generation": index_generation,
                 "query": clean_query, "top_k": top_k, "reranker": use_reranker,
+                "reranker_execution_identity": reranker_identity,
                 **({"reranker_windowing": "exact-pair-windows-v1", "reranker_window_max_length": getattr(reranker, "max_length", None)}
                    if use_reranker and (managed or self.config.get("rag", {}).get("reranker_windowing") is True) else {}),
                 **({"managed_route": self._managed_structural_identity,
@@ -415,7 +429,7 @@ class RAGSearchMixin:
             raw_result = uncached_search()
             if stop_search(raw_result):
                 return {**raw_result, "success": False, "_cacheable": False}
-            if is_transient_fallback(raw_result):
+            if is_transient_fallback(raw_result) or reranker_cache_identity() != reranker_identity:
                 return {**raw_result, "_cacheable": False}
             deadline_fallbacks = ("deadline_exceeded", "reranker_deadline_skipped")
             if isinstance(raw_result, dict) and raw_result.get("success") is True and (
@@ -440,6 +454,10 @@ class RAGSearchMixin:
 
         if cache_identity_known:
             raw, hit, coalesced = get_cached_search(key, compute_search)
+            if (hit or coalesced) and reranker_cache_identity() != reranker_identity:
+                # A concurrent load or backend change invalidates a reused result.
+                raw, hit, coalesced = uncached_search(), False, False
+                observed_identity.clear()
             actual_space = observed_identity.get("space")
             actual_dimension = observed_identity.get("dimension")
             if (
@@ -506,7 +524,10 @@ class RAGSearchMixin:
             or result.get("fallback") == "source_read_uncertain"
             or (isinstance(result.get("fallbacks"), (list, tuple))
                 and "source_read_uncertain" in result["fallbacks"])
-            or result.get("fallback_used") is True
+            or (result.get("fallback_used") is True and (
+                not isinstance(result.get("component_status"), dict)
+                or result["component_status"].get("lexical_fallback") != "not_used"
+            ))
         ):
             result["degraded"] = True
             result["fully_indexed"] = False

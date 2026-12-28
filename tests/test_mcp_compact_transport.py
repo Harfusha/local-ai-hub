@@ -14,6 +14,35 @@ import mcp.types as t
 from local_ai_hub.token_accounting import json_tokens
 
 
+def test_async_semantic_acknowledgement_retains_job_handle():
+    token = local_ai_mcp._CURRENT_RESPONSE_OPTIONS.set({
+        "tool": "local_ai_task", "action": "reason", "response_profile": "minimal",
+    })
+    try:
+        result = local_ai_mcp._compact({
+            "success": True, "job_id": "job-123", "trace_id": "trace-123",
+            "task_id": "", "state": "queued", "coalesced": False,
+            "durability": "sqlite_committed",
+        }, "reason")
+    finally:
+        local_ai_mcp._CURRENT_RESPONSE_OPTIONS.reset(token)
+    assert result["job_id"] == "job-123"
+    assert result["state"] == "queued"
+    assert result["trace_id"] == "trace-123"
+
+
+def test_job_status_wire_retains_terminal_state():
+    raw = {"success": True, "job_id": "job-123", "state": "failed",
+           "terminal": True, "outcome_unknown": False, "operation_not_started": True}
+    _, result = local_ai_mcp._build_mcp_budget_payload(
+        "local_ai_task", {"action": "status", "response_profile": "minimal"}, raw,
+    )
+    assert result["job_id"] == "job-123"
+    assert result["state"] == "failed"
+    assert result["operation_not_started"] is True
+    assert result["outcome_unknown"] is False
+
+
 @pytest.fixture(autouse=True)
 def qualified_semantic_actions(monkeypatch):
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
@@ -257,6 +286,8 @@ def test_mcp_delegate_autostarts_owned_daemon_and_preserves_http_payload(tmp_pat
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = {port}\nstate_dir = "{state_dir}"\n'
         '[hardware]\nprofile = "balanced"\n'
+        '[models]\nfast_code = "fixture-text:1b"\n'
+        '[ollama]\nenabled = true\n'
         '[features]\nlocal_semantic_analysis = true\n'
         "[client]\nstartup_wait_seconds = 15\nstartup_poll_seconds = 0.05\nhealth_timeout_seconds = 0.2\n",
         encoding="utf-8",
@@ -625,6 +656,8 @@ def test_local_ai_repo_non_context_actions_ignore_guard_fields(monkeypatch) -> N
 def test_local_ai_repo_review_diff_uses_adaptive_delivery_for_slow_calls(monkeypatch) -> None:
     # Verify MCP argument/HTTP mapping with a mocked endpoint, not installed model qualification.
     monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", None)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "repo", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "complex_text_enabled", True)
     calls = _capture_client(monkeypatch, {"success": True, "findings": []})
 
     local_ai_mcp.local_ai_repo(action="review_diff", root="C:/repo")

@@ -11,7 +11,9 @@ from local_ai_hub.rag import RAGStore
 from local_ai_hub.repo_tools import RepositoryTools
 
 
-def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
+def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path, monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr("local_ai_hub.preprocess.time.time", lambda: now[0])
     root = tmp_path / "project"
     root.mkdir()
     config = {
@@ -31,6 +33,8 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         assert row["last_error"] == "project root is not a directory"
         assert row["next_check_at"] > 0
         root.unlink()
+        # Advance past the bounded idle-maintenance interval before rechecking.
+        now[0] += 301
         # A detached checkout must survive idle maintenance as well.
         with closing(prep._connect()) as con, con:
             con.execute("UPDATE projects SET retry_after=0,next_check_at=0 WHERE root=?", (str(root.resolve()),))
@@ -38,6 +42,7 @@ def test_registered_root_replaced_by_file_remains_visible_and_waiting(tmp_path):
         missing = prep._project_row(str(root.resolve()))
         assert missing["status"] == "waiting" and missing["last_error"] == "project_root_missing"
         root.mkdir()
+        now[0] += 301
         with closing(prep._connect()) as con, con:
             con.execute("UPDATE projects SET retry_after=0,next_check_at=0 WHERE root=?", (str(root.resolve()),))
         assert prep._cleanup_missing_projects_before_interval(time.time())

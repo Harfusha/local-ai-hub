@@ -1031,7 +1031,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "cache_read_tokens_measured", "output_tokens",
         "avoided_cloud_tokens", "duration_ms", "duration_measured", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
         "load_duration_ms", "load_duration_measured", "success", "success_measured", "status_code", "degraded", "retry_count", "retry_count_measured",
-        "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
+        "fallback_used", "bypass_reason", "queue_age_ms", "queue_age_measured", "terminal", "retryable", "receipt_count",
         "error_type", "error_fingerprint", "tool_calls",
         "evidence_count", "response_bytes",
         "gross_avoided_cloud_tokens", "gross_input_tokens_avoided", "gross_output_tokens_avoided",
@@ -1332,7 +1332,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
                         prior_error_columns = (expected - {"request_id_exact"} if table == "errors" else
-                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured", "duration_measured"} if table == "events" else
+                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "cache_read_tokens_measured", "duration_measured", "queue_age_measured"} if table == "events" else
                                            expected - {"outcomes_observed", "outcomes_unknown", "failures_observed"} if table == "daily_rollups" else set())
                         if not prior_error_columns or not prior_error_columns.issubset(actual):
                             return False
@@ -1377,6 +1377,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     route TEXT NOT NULL DEFAULT '',
                     queue_wait_ms REAL NOT NULL DEFAULT 0,
                     queue_age_ms REAL NOT NULL DEFAULT 0,
+                    queue_age_measured INTEGER NOT NULL DEFAULT 0 CHECK(queue_age_measured IN (0,1)),
                     wait_count INTEGER NOT NULL DEFAULT 0,
                     wait_duration_ms REAL NOT NULL DEFAULT 0,
                     service_ms REAL NOT NULL DEFAULT 0,
@@ -1499,7 +1500,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 """
             )
             event_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(events)")}
-            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "duration_measured"):
+            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured", "load_duration_measured", "duration_measured", "queue_age_measured"):
                 if name not in event_columns:
                     con.execute(f"ALTER TABLE events ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK({name} IN (0,1))")
                     if name == "success_measured":
@@ -1509,6 +1510,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     if name == "duration_measured":
                         # Historical zero also represented a missing duration.
                         con.execute("UPDATE events SET duration_measured=1 WHERE duration_ms>0")
+                    if name == "queue_age_measured":
+                        # Historical zero represented both immediate admission and no observation.
+                        con.execute("UPDATE events SET queue_age_measured=1 WHERE queue_age_ms>0")
             if "cache_read_tokens_measured" not in event_columns:
                 con.execute("ALTER TABLE events ADD COLUMN cache_read_tokens_measured INTEGER NOT NULL DEFAULT 0 CHECK(cache_read_tokens_measured IN (0,1))")
                 con.execute("UPDATE events SET cache_read_tokens_measured=1 WHERE cache_read_tokens>0")
@@ -1613,6 +1617,12 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             with closing(self._connect()) as con, con:
                 con.execute("DELETE FROM events")
                 con.execute("DELETE FROM daily_rollups")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_daily'").fetchone():
+                    con.execute("DELETE FROM retrieval_daily")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_histogram'").fetchone():
+                    con.execute("DELETE FROM retrieval_histogram")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_quality_daily'").fetchone():
+                    con.execute("DELETE FROM retrieval_quality_daily")
                 con.execute("DELETE FROM errors")
                 con.execute("DELETE FROM snapshots")
                 con.commit()

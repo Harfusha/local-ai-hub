@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import json
 import os
 import re
@@ -57,6 +58,11 @@ def atomic_json(path: Path | str, data: dict[str, Any]) -> bool:
 
 
 class Supervisor:
+    # Let recently closed exclusive Windows loopback sockets drain without
+    # blocking child startup, weakening ownership or restarting a healthy Hub.
+    _MCP_BIND_DELAYS = (2.0, 8.0, 30.0, 60.0, 120.0)
+    _mcp_bind_retry: tuple[float, int, int] | None = None
+
     def __init__(self, config_path: str | None = None):
         self.config = load_config(config_path, include_capability_evidence=False)
         self.config_path = self.config["_config_path"]
@@ -127,6 +133,9 @@ class Supervisor:
                     publish_inventory = getattr(owner, "publish_supervisor_inventory_owner", None)
                     if callable(publish_inventory):
                         publish_inventory()
+                    publish_residency = getattr(owner, "publish_supervisor_residency", None)
+                    if callable(publish_residency):
+                        publish_residency()
                     publish_vision = getattr(owner, "publish_supervisor_vision_owner", None)
                     if callable(publish_vision):
                         publish_vision()
@@ -165,14 +174,18 @@ class Supervisor:
             return
         if self._mcp_http is not None:
             raise RuntimeError("HTTP MCP transport is already running")
-        from .mcp_http import HTTPMCPService
         from .mcp_transport_identity import shared_http_bootstrap
 
         # This process already resolved the owner's physical profile and
         # effective routes. Shared HTTP starts before the Hub child, so it
         # must not self-query the child or repeat host/config discovery.
         with shared_http_bootstrap(self.config):
-            from . import mcp_server
+            try:
+                from . import mcp_server
+            except SystemExit as exc:
+                # The stdio entrypoint exits on initialization failure. Embedded
+                # MCP must stay unavailable without killing the Hub supervisor.
+                raise RuntimeError("HTTP MCP bootstrap failed") from exc
 
         expected_config = getattr(self, "config_path", None)
         actual_config = mcp_server.CFG.get("_config_path")
@@ -186,18 +199,47 @@ class Supervisor:
             # bind the exact current owner before the listener is exposed.
             mcp_server.prepare_shared_http_transport(self.config)
 
-        service = HTTPMCPService(port=settings.get("port", 11436))
+        self._bind_mcp_http(settings.get("port", 11436), 0)
+
+    def _bind_mcp_http(self, port: int, attempt: int) -> None:
+        from .mcp_http import HTTPMCPService
+
+        service = HTTPMCPService(port=port)
         try:
             service.start()
         except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            # Windows may report WSAEACCES for an exclusive socket collision.
+            conflict = exc.errno == errno.EADDRINUSE or winerror in (10048, 10013)
+            next_step = "no retry scheduled"
+            if conflict and attempt < len(self._MCP_BIND_DELAYS):
+                delay = self._MCP_BIND_DELAYS[attempt]
+                self._mcp_bind_retry = (time.monotonic() + delay, port, attempt + 1)
+                next_step = f"retry in {delay:g}s"
             self.log(
-                f"HTTP MCP listener unavailable on port {settings.get('port', 11436)} "
-                f"({type(exc).__name__}); stdio-configured MCP clients remain unaffected"
+                f"HTTP MCP listener unavailable on port {port} "
+                f"({type(exc).__name__} errno={exc.errno} winerror={winerror}); {next_step}; "
+                "stdio-configured MCP clients remain unaffected"
             )
             return
         self._mcp_http = service
+        if attempt:
+            self.log(f"HTTP MCP listener recovered on port {port} after {attempt} retries")
+
+    def _retry_mcp_bind(self) -> None:
+        pending = self._mcp_bind_retry
+        if pending is None or self.stopping or time.monotonic() < pending[0]:
+            return
+        self._mcp_bind_retry = None
+        if self._mcp_http is not None:
+            return
+        try:
+            self._bind_mcp_http(pending[1], pending[2])
+        except Exception as exc:
+            self.log(f"HTTP MCP transport retry failed: {type(exc).__name__}")
 
     def _stop_mcp_http(self) -> None:
+        self._mcp_bind_retry = None
         if self._mcp_http is not None:
             self._mcp_http.stop()
             self._mcp_http = None
@@ -800,6 +842,7 @@ class Supervisor:
                     self._stop_reason = "disabled_marker"
                     self.stopping = True
                     break
+                self._retry_mcp_bind()
                 if self.child is None:
                     try:
                         owner = find_listening_pid(int(self.config.get("server", {}).get("port", 11435)))
@@ -830,7 +873,8 @@ class Supervisor:
 
                 if unhealthy_since == 0.0:
                     unhealthy_since = now
-                    self.log(f"hub health probe failed: {getattr(self, 'last_health_error', 'probe_failed')}")
+                    if self.child_ready:
+                        self.log(f"hub health probe failed: {getattr(self, 'last_health_error', 'probe_failed')}")
                 if self.child is not None and self.child.poll() is None and now - unhealthy_since < unhealthy_grace:
                     self.write_status("starting", getattr(self, "last_health_error", "probe_failed"), ollama_online=ollama_online)
                     self._wait_interruptibly(interval)
@@ -875,6 +919,8 @@ class Supervisor:
                     if self.child is not None and self.child.poll() is not None:
                         break
                     self._wait_interruptibly(0.25)
+                if self.stopping:
+                    break
                 if not self.child_ready or not startup_healthy:
                     self.log("hub failed startup health check; recycling after backoff")
                     if not self.terminate_child():

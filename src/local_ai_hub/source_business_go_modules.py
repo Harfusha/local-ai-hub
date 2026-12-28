@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -10,9 +11,9 @@ def extract_go_calls(root: Any, source: bytes) -> dict[str, Any]:
         return source[node.start_byte:node.end_byte].decode("utf-8") if node is not None else ""
 
     def line(node: Any) -> tuple[int, int]:
-        return node.start_point.row + 1, node.end_point.row + 1
+        return int(node.start_point.row) + 1, int(node.end_point.row) + 1
 
-    def walk(node: Any):
+    def walk(node: Any) -> Iterator[Any]:
         pending = [node] if node is not None else []
         while pending:
             current = pending.pop()
@@ -21,7 +22,9 @@ def extract_go_calls(root: Any, source: bytes) -> dict[str, Any]:
                 pending.extend(reversed(current.named_children))
 
     package = ""
-    imports, functions, methods = [], [], []
+    imports: list[dict[str, Any]] = []
+    functions: list[dict[str, Any]] = []
+    methods: list[dict[str, Any]] = []
     for node in root.named_children:
         if node.type == "package_clause":
             name_node = node.child_by_field_name("name") or next(iter(node.named_children), None)

@@ -41,6 +41,7 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
     if raw_check_updates and candidate_inventory is None:
         raise ValueError("check metadata amendments require an inventory")
     if raw_check_updates:
+        assert candidate_inventory is not None
         checks = candidate_inventory.get("checks")
         if type(checks) is not list:
             raise ValueError("inventory checks are invalid")
@@ -64,6 +65,7 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
         raise ValueError("amendment units must refer to exact criteria")
     units = {name: dict(metadata) for name, metadata in old.get("units", {}).items()}
     if raw_check_updates:
+        assert candidate_inventory is not None
         for check in candidate_inventory["checks"]:
             name = check["name"]
             update = raw_check_updates.get(name)
@@ -141,7 +143,8 @@ def revision_proof_cutoffs(history: Any) -> dict[str, float]:
         observed = revision.get("recorded_at")
         if (type(names) is not list or len(names) > 512
                 or any(type(name) is not str or not name for name in names)
-                or type(observed) not in (int, float) or not math.isfinite(observed)
+                or not isinstance(observed, (int, float)) or type(observed) not in (int, float)
+                or not math.isfinite(observed)
                 or observed < 0):
             raise ValueError("invalid graph revision freshness floor")
         for name in names:

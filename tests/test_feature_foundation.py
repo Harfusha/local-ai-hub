@@ -40,6 +40,7 @@ def test_leases_renew(tmp_path: Path) -> None:
 def test_async_jobs_tombstone_purge(tmp_path: Path) -> None:
     cfg = {
         "server": {"state_dir": str(tmp_path)},
+        "models": {"general": "fixture-text"},
         "async_jobs": {"enabled": True, "result_ttl_seconds": 10},
     }
     mgr = AsyncJobManager(cfg, None, None, lambda act, pay: {"success": True})

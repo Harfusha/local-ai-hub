@@ -97,7 +97,8 @@ _SEMANTIC_TASK_ACTION_GUIDANCE = {
 
 
 def _available_semantic_task_actions(fs: FeatureSet) -> tuple[str, ...]:
-    available = set(fs.supported_task_actions())
+    # Compression can remain available without a foreground model.
+    available = set(fs.supported_task_actions()) if fs.tasks else set()
     return tuple(action for action in _SEMANTIC_TASK_ACTION_ORDER if action in available)
 
 
@@ -113,9 +114,9 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
         else " No semantic task action is advertised at this profile; do not guess or call hidden actions."
     )
     return (
-        "Local text actions are advisory and Hub-first for matching semantic operations: first obtain the smallest sufficient deterministic/indexed evidence, then call the matching exposed `local_ai_task` action when semantic work is needed. These actions need no quality receipt but must fit the active hardware capability; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. "
+        "Use local AI for useful bounded semantic work. After collecting minimal evidence, call a matching exposed `local_ai_task` action for non-trivial diagnosis, design trade-offs, or review of risky changes when its output can inform the next decision. Prefer `assist` for supplied-text summarization, extraction or classification. For bounded work, select the configured `fast_code` model explicitly when supported and available. Use `reason` for causal analysis and `review` for concrete defect risks. Reserve larger reasoning models for tasks that need them and respect resource admission. Verify advice against source. Skip for exact lookups, mechanical edits, or when evidence already resolves the decision. Do not duplicate unchanged requests. If inference fails, report the reason and continue with available evidence. Hardware limits and permissions still apply. "
         + (f"This profile advertises these `local_ai_task` action values: {selector}. Choose exactly one. " if selector else "No semantic task action is advertised at this profile. ")
-        + "Skip when exact evidence already satisfies the requested output; do not invent extra semantic work. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes."
+        + "Semantic output is advisory and never replaces deterministic facts or permissions. Tests and independent review are optional for ordinary local changes."
         + actionable_guidance
         + " Actions unavailable under this profile are omitted."
     )
@@ -420,6 +421,10 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         delegation_task = (
             f"- {_semantic_handoff_contract(fs)}"
             " Follow the active hardware profile and user overrides; check model availability when inference is needed and choose autonomy by task risk."
+        )
+    elif cfg.get("_hardware", {}).get("inventory_deferred") is True:
+        delegation_task = (
+            "- Discover the live `local_ai_task` actions. When available, use `assist` for bounded text extraction, classification or summarization, and `reason` or `review` for non-trivial diagnosis or concrete defect risks. Verify advice against source. Skip exact lookups and mechanical edits. Respect runtime limits."
         )
     else:
         delegation_task = (
@@ -760,8 +765,8 @@ Do not fan out overlapping retrieval layers. Stop escalating when evidence is su
 def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     """Generate dynamic reference documents for skills/local-ai-orchestrator/references/."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = bool({"solve", "delegate"} & set(fs.supported_repo_actions()))
-    semantic_handoff = _semantic_handoff_contract(fs) if _available_semantic_task_actions(fs) else ""
+    local_semantic_enabled = bool(_available_semantic_task_actions(fs))
+    semantic_handoff = _semantic_handoff_contract(fs) if local_semantic_enabled else ""
     work_owner_note = "The main agent owns planning, edits, review, validation and final integration."
     refs: dict[str, str] = {}
 
@@ -811,6 +816,8 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         tool_bullets.append("- `local_ai_status`: compact Hub/model readiness with `detail=\"brief\"`; use the operator desktop/API for detailed telemetry and traces. No polling loops.")
     if local_semantic_enabled:
         tool_bullets.append(f"- {semantic_handoff}")
+    elif cfg.get("_hardware", {}).get("inventory_deferred") is True:
+        tool_bullets.append("- When the live schema advertises semantic `local_ai_task` actions, use them for useful bounded analysis. Check availability at runtime.")
     else:
         tool_bullets.append(f"- {_disabled_text_inference_label(fs)}; use native or indexed evidence.")
 
@@ -1428,7 +1435,7 @@ def _apply_response_budget_schema(schemas: dict[str, dict[str, Any]], cfg: dict[
 def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Generate compact JSON tool schemas for all enabled tools."""
     fs = FeatureSet.from_config(cfg)
-    local_semantic_enabled = bool({"solve", "delegate"} & set(fs.supported_repo_actions()))
+    local_semantic_enabled = bool(_available_semantic_task_actions(fs))
     schemas: dict[str, dict[str, Any]] = {}
 
     if operation_enabled(fs, "local_ai_status"):

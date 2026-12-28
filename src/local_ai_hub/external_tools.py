@@ -219,7 +219,6 @@ class MCPStdioClient:
         hard_timeout = self.call_timeout if timeout is None else max(0.05, float(timeout))
         soft_val = float(soft_timeout) if soft_timeout is not None else None
         if soft_val is not None:
-            soft_val = min(soft_val, hard_timeout)
             soft_deadline = request_started + max(0.05, soft_val)
         else:
             soft_deadline = None
@@ -251,7 +250,7 @@ class MCPStdioClient:
                 raise MCPStdioError(f"MCP error: {item.get('error')}")
             return item.get("result")
 
-        if soft_deadline is not None and time.monotonic() >= (soft_deadline - 0.05):
+        if soft_deadline is not None and soft_deadline < hard_deadline and time.monotonic() >= soft_deadline:
             raise MCPSoftTimeoutError(f"MCP soft timeout: {method}")
 
         self._stop_process(deadline=hard_deadline)
@@ -279,10 +278,14 @@ class MCPStdioClient:
         return (props if isinstance(props, dict) else {}, {str(x) for x in required if isinstance(x, str)})
 
     def call_tool(self, name: str, args: dict[str, Any], *, timeout: float | None = None, soft_timeout: float | None = None) -> dict[str, Any]:
-        lock_wait = min(float(soft_timeout), 8.0) if soft_timeout is not None else (float(timeout) if timeout is not None else None)
-        acquired = self._lock.acquire(timeout=lock_wait if lock_wait is not None else -1)
+        hard_wait = self.call_timeout if timeout is None else max(0.05, float(timeout))
+        soft_wait = max(0.05, float(soft_timeout)) if soft_timeout is not None else None
+        lock_wait = min(hard_wait, soft_wait) if soft_wait is not None else hard_wait
+        acquired = self._lock.acquire(timeout=lock_wait)
         if not acquired:
-            raise MCPSoftTimeoutError(f"MCP lock wait timeout for tool: {name}")
+            if soft_wait is not None and soft_wait < hard_wait:
+                raise MCPSoftTimeoutError(f"MCP soft lock wait timeout for tool: {name}")
+            raise TimeoutError(f"MCP hard lock wait timeout for tool: {name}")
         try:
             self._spawn()
             if name not in self._tools:
@@ -303,15 +306,27 @@ class MCPStdioClient:
     @staticmethod
     def _normalize_tool_result(result: Any) -> dict[str, Any]:
         if not isinstance(result, dict):
-            return {"success": True, "result": result}
+            return {"success": False, "error": "MCP tool returned a non-object result"}
         content = result.get("content")
+        if not isinstance(content, list):
+            return {"success": False, "error": "MCP tool returned invalid content"}
+        if any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("type"), str)
+            or (item.get("type") == "text" and not isinstance(item.get("text"), str))
+            for item in content
+        ):
+            return {"success": False, "error": "MCP tool returned invalid content"}
+        is_error = result.get("isError", False)
+        if type(is_error) is not bool:
+            return {"success": False, "error": "MCP tool returned invalid error flag"}
         texts: list[str] = []
         if isinstance(content, list):
             for item in content:
-                if isinstance(item, dict) and item.get("type") == "text" and item.get("text") is not None:
-                    texts.append(str(item.get("text")))
+                if item.get("type") == "text":
+                    texts.append(item["text"])
         structured = result.get("structuredContent")
-        out: dict[str, Any] = {"success": not bool(result.get("isError", False))}
+        out: dict[str, Any] = {"success": not is_error}
         if structured is not None:
             out["structured"] = structured
         if texts:

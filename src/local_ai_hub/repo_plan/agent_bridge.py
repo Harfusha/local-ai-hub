@@ -9,13 +9,14 @@ import logging
 import os
 import re
 import stat
+import sys
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Concatenate, Iterator, ParamSpec, TypeVar
 
 from local_ai_hub.agent_verification import (
     VerificationReceipt,
@@ -35,10 +36,12 @@ from .storage import (RepoPlanStorage, _atomic_write_posix, _open_posix_plan_dir
 logger = logging.getLogger(__name__)
 MAX_PENDING_RECONCILIATION_BYTES = 4 * 1024 * 1024
 _PENDING_PATH_GUARD = threading.local()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 @contextmanager
-def _pinned_pending_directory(root: Path, parent: Path):
+def _pinned_pending_directory(root: Path, parent: Path) -> Iterator[None]:
     if os.name != "nt":
         current = getattr(_PENDING_PATH_GUARD, "parent", None)
         if current is not None:
@@ -80,7 +83,7 @@ def _pending_exists(path: Path) -> bool:
 
 
 @contextmanager
-def _pending_lock(path: Path, *, reentrant: bool = False):
+def _pending_lock(path: Path, *, reentrant: bool = False) -> Iterator[None]:
     descriptor = _pending_fd(path)
     if descriptor is None:
         with exclusive_file_update(path, reentrant=reentrant):
@@ -108,13 +111,14 @@ def _read_pending_reconciliation(path: Path) -> bytes:
     if os.name != "nt":
         if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_NONBLOCK"):
             raise ValueError("secure pending reconciliation read is unavailable")
-        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     parent_fd = _pending_fd(path)
-    descriptor = os.open(path.name if parent_fd is not None else path, flags, dir_fd=parent_fd)
+    descriptor: int | None = os.open(path.name if parent_fd is not None else path, flags, dir_fd=parent_fd)
+    assert descriptor is not None
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise ValueError("pending reconciliation record must be a regular file")
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             import msvcrt
             from ctypes import wintypes
@@ -550,9 +554,9 @@ def sync_checkpoint_to_plan(
     )
 
 
-def _serialize_contract_reconciliation(method):
+def _serialize_contract_reconciliation(method: Callable[Concatenate[RepoPlanStorage, TaskBinding, _P], _R]) -> Callable[Concatenate[RepoPlanStorage, TaskBinding, _P], _R]:
     @functools.wraps(method)
-    def wrapped(storage, binding, *args, **kwargs):
+    def wrapped(storage: RepoPlanStorage, binding: TaskBinding, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         name = hashlib.sha256(binding.task_id.encode("utf-8")).hexdigest() + ".json"
         relative = f".local-ai-hub/local/pending-contract-reconciliation/{name}"
         validate_repo_path(relative, repo_root=storage.repo_root)
@@ -565,7 +569,9 @@ def _serialize_contract_reconciliation(method):
                         or not isinstance(key, str) or not re.fullmatch(r"steering_v2_[0-9a-f]{32}", key)
                         or storage._record_exists(storage._request_path(key))):
                     raise RepoPlanConflictError("pending reconciliation must be resolved before a new clarification")
-                kwargs["_existing_pending"] = pending
+                call_kwargs: dict[str, Any] = dict(kwargs)
+                call_kwargs["_existing_pending"] = pending
+                return method(storage, binding, *args, **call_kwargs)
             return method(storage, binding, *args, **kwargs)
     return wrapped
 
@@ -809,14 +815,14 @@ def reconcile_task_steering(
 
 
 def _reconcile_task_steering_pinned(
-    task_store, canonical, task_id, steering_id, spec_rel_path, spec_content,
-    acceptance_criteria, expected_revision, expected_spec_revision, summary,
-    execution, manager, binding, execution_patch=None,
-):
+    task_store: Any, canonical: str, task_id: str, steering_id: str, spec_rel_path: str, spec_content: str,
+    acceptance_criteria: list[str], expected_revision: str, expected_spec_revision: str, summary: str,
+    execution: Any, manager: TaskBindingManager, binding: TaskBinding, execution_patch: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     from .workspace import RepoPlanWorkspace
     from local_ai_hub.agent_task_lifecycle import _PLAN_RECONCILIATION_AUTHORITY
 
-    payload = {"root": canonical, "task_id": task_id, "session_id": binding.session_id,
+    payload: dict[str, Any] = {"root": canonical, "task_id": task_id, "session_id": binding.session_id,
                "steering_id": steering_id, "spec_rel_path": spec_rel_path,
                "spec_sha256": hashlib.sha256(spec_content.encode("utf-8")).hexdigest(),
                "acceptance_criteria": acceptance_criteria, "expected_revision": expected_revision,

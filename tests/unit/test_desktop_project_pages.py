@@ -2,7 +2,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from tools.desktop_project_pages import desktop_project_pages
+from tools.desktop_project_pages import PROJECT_PAGE_SIZE, desktop_project_pages
 
 
 class Pages:
@@ -14,11 +14,12 @@ class Pages:
         query = parse_qs(urlsplit(path).query)
         self.calls.append(query)
         offset = int(query["offset"][0])
-        rows = [{"root": f"/repo/{i}", "status": "queued"} for i in range(offset, min(offset + 100, 101))]
+        rows = [{"root": f"/repo/{i}", "status": "queued"} for i in range(offset, min(offset + PROJECT_PAGE_SIZE, 101))]
+        known = min(len(rows), max(0, 100 - offset))
         return {
             "success": True, "scope": "all_projects", "offset": offset,
             "inventory_revision": ("b" if offset and self.change else "a") * 64,
-            "total_projects": 101, "next_offset": 100 if not offset else None,
+            "total_projects": 101, "next_offset": offset + len(rows) if offset + len(rows) < 101 else None,
             "projects": rows, "status_counts": {"queued": len(rows)},
             "queue_summary": {"scope": "page", "registered_projects": len(rows)},
             "activity_snapshot": {"state": "unknown", "executing_projects": None},
@@ -27,10 +28,10 @@ class Pages:
                 "scope": "page", "registered_projects": len(rows), "checkout_candidates": len(rows),
                 "metadata_only_projects": 0, "missing_projects": 0, "uninspectable_projects": 0,
                 "configured_phases_complete": 0, "inventory_known_empty": 0,
-                "inventory_known_nonempty": len(rows) if not offset else 0,
-                "inventory_unknown": 0 if not offset else len(rows),
-                "observed_inventory_projects": len(rows) if not offset else 0,
-                "observed_inventory_files": 200 if not offset else None,
+                "inventory_known_nonempty": known,
+                "inventory_unknown": len(rows) - known,
+                "observed_inventory_projects": known,
+                "observed_inventory_files": known * 2 if known else None,
             },
         }
 

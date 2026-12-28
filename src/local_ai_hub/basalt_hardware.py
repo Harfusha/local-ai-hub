@@ -97,7 +97,7 @@ def basalt_hardware_candidate(hardware: Mapping[str, Any], *, requested_profile:
         return {**result, "reason": "below_published_6gb_pack_tier"}
     size, pack = tier
     reference_context = size == 16 and total_ram is not None and total_ram >= 32
-    candidate = {
+    candidate: dict[str, Any] = {
         "model": "Qwen4-35B-A3B", "pack": f"Qwen4-35B-A3B-STQ-{pack}.basalt",
         "vram_tier_gib": size, "context_tokens": 32768 if reference_context else 4096,
         "vram_reserve_mib": 2048, "host_physical_cap_bytes": _HOST_PHYSICAL_CAP_BYTES,

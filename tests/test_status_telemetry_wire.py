@@ -76,6 +76,62 @@ def test_status_projection_preserves_retry_measurement_state() -> None:
     assert result["summary"]["retry_count_unknown_events"] == 3
 
 
+def test_status_projection_preserves_unknown_preprocessed_query_rate() -> None:
+    result = mcp_server._telemetry_status_projection({
+        "success": True,
+        "report": {"success": True, "summary": {
+            "preprocessed_query_hits": 0,
+            "preprocessed_query_events": 0,
+            "preprocessed_query_hit_rate": None,
+        }},
+    })
+
+    assert result["summary"]["preprocessed_query_hits"] == 0
+    assert result["summary"]["preprocessed_query_events"] == 0
+    assert result["summary"]["preprocessed_query_hit_rate"] is None
+
+
+def test_status_projection_preserves_duration_observation_counts() -> None:
+    result = mcp_server._telemetry_status_projection({
+        "success": True,
+        "report": {"success": True, "by_operation": [{
+            "action": "/api/reason", "event_type": "http", "duration_observed_events": 2,
+            "duration_unknown_events": 1, "avg_ms": 40.0,
+        }], "summary": {
+            "avg_duration_ms": 40.0, "duration_observed_events": 2, "duration_unknown_events": 1,
+            "avg_queue_wait_ms": 5.0, "queue_wait_observed_events": 2, "queue_wait_unknown_events": 1,
+            "avg_model_load_duration_ms": 8.0, "model_load_duration_observed_events": 1,
+            "model_load_duration_unknown_events": 1,
+        }, "decision_grade": {"cache": [{
+            "layer": "uncategorized", "events": 2, "hits": 1, "coalesced": 1,
+            "cache_hit_observed_events": 1, "cache_hit_unknown_events": 1,
+            "coalesced_observed_events": 1, "coalesced_unknown_events": 1,
+            "hit_rate": 1.0,
+        }]}, "queue": {
+            "events": 1, "observed_events": 1, "unknown_events": 2,
+            "sampled_events": 1, "sample_limit": 1000, "sample_truncated": False,
+            "avg_age_ms": 0.0, "p95_age_ms": 0.0, "max_age_ms": 0.0,
+        }},
+    })
+
+    operation = result["by_operation"][0]
+    assert operation["duration_observed_events"] == 2
+    assert operation["duration_unknown_events"] == 1
+    assert operation["avg_ms"] == 40.0
+    assert result["summary"]["duration_observed_events"] == 2
+    assert result["summary"]["duration_unknown_events"] == 1
+    assert result["summary"]["queue_wait_observed_events"] == 2
+    assert result["summary"]["queue_wait_unknown_events"] == 1
+    assert result["summary"]["model_load_duration_observed_events"] == 1
+    assert result["summary"]["model_load_duration_unknown_events"] == 1
+    assert result["decision_grade"]["cache"][0]["cache_hit_unknown_events"] == 1
+    assert result["decision_grade"]["cache"][0]["coalesced_observed_events"] == 1
+    assert result["queue"]["observed_events"] == 1
+    assert result["queue"]["unknown_events"] == 2
+    assert result["queue"]["avg_age_ms"] == 0.0
+    assert result["queue"]["sample_truncated"] is False
+
+
 def _wire_measure(result: object) -> tuple[int, dict, dict | None]:
     assert isinstance(result, tuple)
     contents, structured = result

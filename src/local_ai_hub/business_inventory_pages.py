@@ -11,27 +11,27 @@ _INVENTORY_SECONDS = 3.0
 _MAX_DEPENDENCY_NODES = 64
 
 
-def _verify_page_dependencies(store: Any, page: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict]]:
+def _verify_page_dependencies(store: Any, page: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Verify a bounded dependency closure without scanning the full catalog."""
     from collections import deque
 
-    from .repo_knowledge import RepoPlanValidationError
+    from .repo_plan.schema_validation import RepoPlanValidationError
     from .repo_knowledge_graph import _DEPENDENCY_TYPES, project_dependency_freshness
 
-    def key(item):
+    def key(item: dict[str, Any]) -> tuple[str, str]:
         record = item["record"]
         return record["kind"], record["id"]
 
-    def dependencies(item):
+    def dependencies(item: dict[str, Any]) -> list[dict[str, Any]]:
         return [ref for ref in item["record"]["relations"] if ref["type"] in _DEPENDENCY_TYPES]
 
     if not any(dependencies(item) for item in page):
         return page, []
     roots = {key(item): item for item in page}
     pending = deque(roots)
-    seen = set()
-    nodes = {}
-    alternates = {}
+    seen: set[tuple[str, str]] = set()
+    nodes: dict[tuple[str, str], dict[str, Any]] = {}
+    alternates: dict[tuple[str, str], str] = {}
     while pending and len(seen) < _MAX_DEPENDENCY_NODES:
         identity = pending.popleft()
         if identity in seen:
@@ -73,14 +73,15 @@ def _verify_page_dependencies(store: Any, page: list[dict[str, Any]]) -> tuple[l
 
 def _inventory(store: Any) -> tuple[list[tuple[str, str]], str] | None:
     from .monotonic_deadline import current_deadline
-    from .repo_knowledge import _DIR, _KINDS, _evidence_path_under_root, _identifier, _digest_value
+    from .repo_knowledge import _DIR, _KINDS, _identifier, _digest_value
+    from .evidence import _evidence_path_under_root
     from .business_logic_record_pages import OVERVIEW_KINDS
 
     parent_deadline = current_deadline()
     deadline = min(time.monotonic() + _INVENTORY_SECONDS,
                    parent_deadline.deadline if parent_deadline else float("inf"))
-    groups = []
-    identities = []
+    groups: list[list[tuple[str, str]]] = []
+    identities: list[tuple[str, str, int, int, int]] = []
     for kind, directory in _KINDS.items():
         if kind not in OVERVIEW_KINDS:
             continue
@@ -108,7 +109,8 @@ def _inventory(store: Any) -> tuple[list[tuple[str, str]], str] | None:
 def paged_business_inventory(store: Any, offset: int, expected: str | None, limit: int,
                              project_id: str, *, snapshot: Any = None) -> dict[str, Any] | None:
     """Return bounded pages of names; record and dependency validity remain separate."""
-    from .repo_knowledge import RepoPlanValidationError, _digest_value
+    from .repo_plan.schema_validation import RepoPlanValidationError
+    from .repo_knowledge import _digest_value
     from .business_logic_record_pages import is_business_record
     from .repo_knowledge_graph import _DEPENDENCY_TYPES
 

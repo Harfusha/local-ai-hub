@@ -167,6 +167,9 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
                     raise RuntimeError("Repair changed the existing state.")
             else:
                 marker.write_text("preserve this state", encoding="utf-8")
+        evidence = service_source_evidence(revision, ROOT / "tools" / "service.py", install / "tools" / "service.py")
+        if not evidence["same_content"]:
+            raise RuntimeError("Installed Hub service source differs from the release checkout.")
     finally:
         service = install / "tools" / "service.py"
         if installed_python.is_file() and service.is_file():

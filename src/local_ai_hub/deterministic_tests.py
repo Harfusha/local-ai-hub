@@ -440,6 +440,21 @@ class DeterministicTestMixin:
             except Exception:
                 graph_complete = False
 
+        # Index links and filename matches can refer to production modules whose
+        # names begin with test_. Validate unknown Python targets against the
+        # bounded current-file matrix before suggesting a runnable command.
+        validated = {row["path"].replace("\\", "/") for row in all_tests}
+        unknown_python = sorted(p for p in test_paths_set if p.lower().endswith(".py") and p not in validated)
+        if unknown_python:
+            try:
+                probe = self.test_matrix(str(resolved_root), changed_paths=unknown_python[:40])
+                validated.update(row["path"].replace("\\", "/") for row in probe.get("test_files", []))
+                if len(unknown_python) > 40 or not probe.get("coverage", {}).get("scan_complete", False):
+                    graph_complete = False
+            except Exception:
+                graph_complete = False
+            test_paths_set = {p for p in test_paths_set if not p.lower().endswith(".py") or p in validated}
+
         from .test_selection import affected_test_command, compatible_tests
         matched_tests, incompatible_tests = compatible_tests(sorted(test_paths_set), framework)
         cmd = affected_test_command(matched_tests, framework)

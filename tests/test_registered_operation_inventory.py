@@ -12,6 +12,27 @@ from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
 from local_ai_hub.repository_scope import RepositoryScopeError
 
 
+def test_missing_registration_does_not_reuse_previous_canonical_root():
+    for roots in (("/missing", "/present"), ("/present", "/missing")):
+        snapshot = SimpleNamespace(
+            rows=[SimpleNamespace(root=root) for root in roots],
+            registered_count=2, invalid_count=0, complete=True, revision="a" * 64,
+        )
+
+        def authorize(_config, root):
+            if root == "/missing":
+                raise RepositoryScopeError("root is unavailable", "invalid_root")
+            return root
+
+        with patch.object(inventory, "registered_project_roots", return_value=snapshot), \
+                patch.object(inventory, "authorized_repository_root", side_effect=authorize), \
+                patch.object(inventory, "authorized_missing_registration", return_value="/missing"):
+            authorized, report = inventory._authorized_scope(_app(), deadline=time.monotonic() + 10)
+        assert authorized == ("/present",)
+        assert report["unavailable_count"] == 1
+        assert report["partial"] is True
+
+
 def test_expired_parent_budget_does_not_read_registry_or_store():
     import pytest
 

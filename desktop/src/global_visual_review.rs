@@ -54,6 +54,24 @@ fn fixture(stage: usize) -> Desktop {
     app.installation_open = false;
     app.drafts.allow_close = true;
     app.repo.clear();
+    if stage >= 4 {
+        app.locale = if stage == 4 { settings::Locale::English } else { settings::Locale::Czech };
+        app.repo = "/projects/atlas".into();
+        (app.page, app.view) = view_destination("Projects").unwrap();
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({"success":true,"enabled":true,"paused":false,"projects":[{
+            "project":"Atlas","root":app.repo,"status":"running","phase":"rag",
+            "phase_progress_measured":true,"overall_progress_pct":47.0,
+            "phase_index":6,"total_phases":14,
+            "phase_progress_counts":{"basis":"rag_file_refs_synced","unit":"files",
+                "scope":"registered_files","completed":1528,"total":2787},
+            "files":2787,"file_cards":1522,"hashed_files":2767,"code_index_files":2787,
+            "step_activity":{"state":"executing","phase":"rag","age_seconds":49.1},
+            "speed_str":"14.2 / s","eta_str":"1 min 29 s","progress_age_seconds":3,
+            "git_common_dir":"/projects/atlas/.git"
+        }]}));
+        return app;
+    }
     let root = |name| {
         std::env::temp_dir()
             .join(name)
@@ -209,7 +227,9 @@ impl eframe::App for Review {
                 0 => "global-plans.ppm",
                 1 => "global-operations.ppm",
                 2 => "global-plans-cs.ppm",
-                _ => "global-operations-cs.ppm",
+                3 => "global-operations-cs.ppm",
+                4 => "project-progress.ppm",
+                _ => "project-progress-compact-cs.ppm",
             };
             let mut file =
                 std::io::BufWriter::new(std::fs::File::create(self.output.join(name)).unwrap());
@@ -218,12 +238,16 @@ impl eframe::App for Review {
                 file.write_all(&pixel.to_array()[..3]).unwrap();
             }
             file.flush().unwrap();
-            if self.stage == 3 {
+            if self.stage == 5 {
                 self.complete.store(true, Ordering::SeqCst);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
             self.stage += 1;
+            if self.stage >= 4 {
+                let width = if self.stage == 4 { 1400.0 } else { 820.0 };
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(width, 1160.0)));
+            }
             self.app = fixture(self.stage);
             self.frames = 0;
             self.requested = false;

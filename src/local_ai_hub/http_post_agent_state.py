@@ -802,4 +802,7 @@ def handle_agent_state_blackboard(self: Any, payload: dict[str, Any]) -> None:
         res = store.delete(board_id, section=str(section) if section else None)
     if "board_id" in res:
         res["board_id"] = payload["board_id"]
-    self._send(400 if action == "merge" and not res.get("success") else 200, res)
+    if res.get("success") is False and (res.get("version_conflict") or res.get("idempotency_conflict")):
+        self._send(409, {**res, "terminal": True, "retryable": False})
+    else:
+        self._send(400 if action == "merge" and not res.get("success") else 200, res)

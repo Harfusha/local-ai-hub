@@ -140,3 +140,12 @@ def test_fusion_max_input_candidates_bounding():
     assert len(res) == 5
     assert [item["path"] for item in res] == [f"file_{i}.py" for i in range(5)]
 
+
+def test_fusion_hard_caps_unbounded_and_oversized_inputs():
+    from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
+
+    rows = [{"path": f"file_{i}.py"} for i in range(MAX_PAGE_WINDOW + 1)]
+    for limit in (None, MAX_PAGE_WINDOW + 10):
+        results = fuse_search_candidates(rows, [], limit=MAX_PAGE_WINDOW + 1, max_input_candidates=limit)
+        assert len(results) == MAX_PAGE_WINDOW
+

@@ -1,5 +1,157 @@
 # Local Hub recovery verification
 
+The legacy qualification-denial checkpoint recovery and model-policy suites
+passed 64 focused tests. They cover re-entry for historical qualification
+denials while retaining unknown outcomes and active claims. No live model was
+invoked by these tests.
+
+## Installed-candidate HTTP verification
+
+An isolated installation of the wheel in `local-hub-core-acceptance-bruvlxxg`
+ran the HTTP/MCP lifecycle, scope, feature and desktop parity tests against its
+installed package. Eight tests passed. Wheel SHA-256
+`afa59fb04dff1457e388a42dde3617a0689cbc8bfe0d0b701246c61b3c45ac82`.
+The test output confirmed the imported repository scope module came from the
+isolated installation. The existing managed service was left running.
+
+The focused feature, scheduler and execution-admission source suites also
+passed 205 tests. These checks do not prove physical model inference.
+
+## Unavailable registration visibility
+
+An isolated HTTP/MCP lifecycle test exposed a missing registration when a
+registered directory had been replaced by a regular file. The inventory now
+permits display of that unavailable registration when its parent is authorized.
+Repository operations still require a directory, and redirects remain rejected.
+Seven HTTP, feature and desktop parity tests and one scope test passed. This
+source fix has not been installed into the running service.
+
+## Update control and preservation
+
+The installed package differs from the checkout in ten Python modules, mostly
+Magnitude integration. The managed service controller also stops managed Ollama
+and the supervisor stops managed llama.cpp on shutdown. A managed llama-server
+process was present during inspection. No restart was issued under the current
+instruction to preserve running applications.
+
+The development installer now accepts `-SkipAgentConfig`, forwarding the
+existing setup option so a Core update can preserve conflicting provider
+configuration. Five isolated installer tests passed. This option does not
+resolve the managed-service shutdown boundary.
+
+## Second Core candidate
+
+The newer candidate in `local-hub-core-candidate-l8jsynuz` matched all checked
+source package files at build verification. Wheel SHA-256
+`8a507d8f2d5ee86997b212a329d4805a2226931999fee2f39cf20391d5839835`.
+All 703 packaged Python files matched the snapshot. Isolated installation
+and imports succeeded. The focused Magnitude and task evaluation suites passed
+135 tests. These are source and packaging checks, with no physical model run.
+The candidate was not deployed while indexing and concurrent integration
+work were active. The live Hub reported no active model, but the operation
+inventory could not establish complete scope due to missing registrations.
+This does not prove that a service restart would be unobtrusive.
+The checkout subsequently changed in `magnitude_provider.py`, `mcp_wire.py`
+and `task_qualification.py`. A new focused test passed for owned-process RAM
+sampling and rejection of reused PIDs without listener discovery.
+
+## Candidate build and concurrent changes
+
+An isolated Core wheel built successfully with SHA-256
+`fa473b9748797908bc5bb0f9cc227987fd884c8036324a60429b22a54569e2be`.
+An isolated installation and imports of the scheduler, features, Ollama,
+Magnitude provider and file identity module succeeded. The checkout changed
+during the build in `magnitude_provider.py` and `task_qualification.py`, so
+this wheel was not installed as the current master. No service restart was
+performed for this candidate.
+
+The focused Magnitude suite passed 59 tests after correcting the listener
+fixture to use the base interpreter directly. Windows virtual-environment
+launchers can create a separate listener process, which the ownership guard
+correctly rejects. The guard was not relaxed. No model was loaded by these tests.
+
+## Registry audit, 27 December
+
+The paginated Hub inventory returned all 67 registrations at one inventory
+revision. Five were running, six queued, 23 waiting, 26 stale metadata-only
+folders, six missing and one complete. Of 35 checkout candidates, 33 had
+pending content, one had indexed content and one was empty. These figures are
+an observation during scheduling and do not establish full source coverage.
+
+The six missing roots refer to Harfusha `harfusha-finish` and Shpotify
+`shpotify-finish-integration`, `shpotify-finish-pwa`, `shpotify-goal-czech`,
+`shpotify-goal-main` and `shpotify-runtime-logs-audio`. Read-only Git worktree
+lists of the main Harfusha and Shpotify checkouts contain only their respective
+main checkouts. No matching registered Git worktrees were available there.
+The missing roots and metadata-only folders were preserved without fabricating
+source or redirecting their registrations to different checkouts.
+
+## Deployment boundary and unresolved reranking
+
+The installed Core is the recorded source snapshot. Concurrent changes to
+`scheduler.py`, `ollama.py`, `model_policy.py` and `magnitude_provider.py` now
+differ from that snapshot and include further Magnitude integration work.
+Those changes were left intact and have not been deployed or verified live.
+The configured Magnitude route was not enabled for the recorded checks.
+
+After the explicit reranking request returned an unknown outcome, the GPU
+capacity status reported an auxiliary reranker lease. Its completion was not
+confirmed. No lease was forcibly released and the request was not repeated.
+The model worker can retain its capacity until its cleanup event is set.
+GPU telemetry alone cannot establish that the worker has drained. Full
+reranking and complete indexing remain unverified.
+
+## Core snapshot deployment
+
+The Core wheel was rebuilt from a separate source snapshot and installed into
+the existing environment. Its SHA-256 is
+`972f0f85ff5e0d5ad2a59bd21edad279ba6ef4598713b81e2d45b4bfa8d95e39`.
+The managed Hub restarted successfully. Eight previously running checkpoints
+were queued after restart with no pause or error. Installed scheduler,
+Magnitude provider, Ollama and feature modules matched the snapshot.
+Sixty-three focused tests passed. A test exposed and fixed a local import
+shadowing `admit_transport` in the Ollama path. The Magnitude protocol test
+was updated to cover the advertised bodyless load-plan contract. No Magnitude
+model was loaded by these tests.
+
+A subsequent bounded assist request `req_383588c7a5fb` reached its deadline
+before any physical model call. The Hub was online with nominal VRAM pressure
+and no external GPU reservation. Successful assist completion remains
+unverified. All twelve reported capabilities were available without a mandatory
+qualification receipt.
+
+An installed-desktop Projects read initially failed after the restart. Desktop
+inventory pages now request 25 records within the existing deadline and expose
+the server error code. Fourteen focused tests passed. A subsequent installed
+executable probe read Projects successfully. An explicit reranking request on
+the restored fixture returned `reranker_outcome_unknown` after 24 seconds.
+It was not replayed. The cause of the earlier Projects failure was not
+conclusively established.
+
+## Installed executable verification
+
+The installed desktop SHA-256 is `c099fdc92623e0d13244e4836c3aba96f50aa2dad57bb5ff193e6597564b35e1`. Its explicit `--verify-installed` mode uses the UI's bounded transport to probe the live Hub, read Projects and import a marked synthetic fixture. The installed executable exited 0 and reported HTTP 200, two file references, two cards and two RAG chunks. Read-only inspection confirmed both fixture files matched their stored SHA-256 hashes. The report is `artifacts/build/verification/desktop-restore-e2e-20261222-01/installed-report-99fe42a8d56b404295b5e2b3e5d05e53.json`. A second invocation rejected the registered target before import. Interactive window navigation remains unverified. Previous executables and the autostart entry were retained.
+
+The configured MiniCPM assist route generated 96 physical tokens for `req_25d261b1cfa0` and returned `model_output_truncated`. A subsequent bounded request was refused by VRAM admission before generation. The restored-fixture RAG search `req_296742a7cc08` returned one result. Its semantic component status was not retained, so this does not prove semantic retrieval.
+
+The inventory after checkpoint recovery had 66 registrations, including two new synthetic checks. Thirty-four directories were checkout candidates, 26 contained only metadata and six were missing. Across all registrations, two were complete, seven running, two queued, 49 waiting and six in error. These are point-in-time scheduler states, with resource admission still enforced.
+
+## Explicit checkpoint recovery
+
+After inspecting the seven restart-paused RAG checkpoints and confirming their roots exist, scoped `preprocess_resume` requests succeeded for Shpotify, Scan2Cad, WoodTycoon, home-crypto, DRD-OS, the Shpotify Home worktree and hub-goal-candidate. Each returned queued inventory. This proves admission, not completion. Six other paused error records point to missing worktree directories. Their stored indexes were preserved.
+
+## Installed desktop and inference checks
+
+An isolated tray launch of the installed executable stayed alive for eight seconds. Only the test process was terminated. This does not verify interactive navigation or restore. A hardware benchmark on installed Ollama `qwen3.5:2b-q4_K_M` succeeded with one physical call, two generated tokens and about 1.60 GB observed model VRAM. Request `req_bc7ca9926811` reported 3.93 s TTFT. A separate assist request for that model was rejected before dispatch because it is not a configured assist model. No qualification receipt was required for the benchmark.
+
+## Current indexing and route limits
+
+The live RAG list returned 44 workspaces, including a running code index for this checkout. A separate read-only snapshot of the preprocessing registry contained 64 projects: 2 complete, 7 running, 2 queued, 40 waiting and 13 error. Seven error rows were paused with `checkpoint_outcome_unknown` after service restart. Six other error rows were also paused. These checkpoints were retained for explicit recovery. One waiting row reported GPU admission timeout. Counts change as scheduling proceeds.
+
+A live delegate request selected the Basalt Qwen route and was rejected before generation with `basalt_inventory_incomplete`. The prior assist request also stopped during preparation. Neither proves successful generation. The inventory guard remains active. Existing incompatible RAG embedding spaces were preserved during restore.
+
+The built desktop was subsequently installed by renaming the original executable to `local-ai-hub-desktop.exe.rollback-38c572f0e0074d658d1d51aed6418302` and using the installer at the original path. The installed SHA-256 is `916760eaf2e7e4c8d81d1d73385e62c30d9c94c1bc462b9b2770fce3f2887e83`. The Windows Run entry still points to the original path with `--tray`. The already running process continues to use the previous executable. The new installed desktop has not yet been verified interactively. No user application was stopped.
+
 ## Retrieval follow-up
 
 The live Hub RAG search timed out. Source now orders FTS candidates by the built-in rank column. On the existing 21 GB database opened read only, the equivalent query returned three rows in 1.34 seconds and the query plan no longer used a temporary ordering B-tree. 51 focused retrieval tests passed. This change awaits a runtime reload and live verification. The small-index request lost its tool handle during host generation reset, so its outcome is unknown.
@@ -750,3 +902,453 @@ Windows memory sample showed 7.12 GiB free physical RAM and 19.19 GiB free
 virtual memory. The sample is not the exact admission-time measurement. The
 resource limit was preserved and the request was not repeated. Successful
 Basalt inference remains unverified.
+
+## Follow-up verification — 27 December 2026
+
+- At inspection time, Git reported `master` at `b62060c5c2081d22903df23cb43f69106b5826f`, 102 tracked modified files, 3 untracked files, and no staged paths. No foreign changes or generated files were removed.
+- Focused contracts for configured generation without task qualification passed 7/7. The fixture supplies a configured `models.general` route, so it tests qualification behavior without treating an absent model as configured. The installer candidate dry-run suite passed 3/3 in isolated temporary Git repositories; it did not install the candidate.
+- Hub status: 8.2.1 online, Ollama online, no active model, profile `high`; current VRAM telemetry reports nominal pressure. A real request for `basalt:qwen4-35b-a3b-stq3` returned `native_plan_ram_reserve_low` before dispatch (`req_d553cebe8f94`). A bounded `assist` request selected `minicpm5:15b-a2.5b-q4-k-m` and was rejected before dispatch with `vram_budget_after_unload` (`req_80649bd7aa77`). Three embedding capacity leases were present; none was released. Successful live inference remains unverified.
+- Current RAG listing reports 44 workspaces. Several are waiting or running and several registered roots are unavailable. This denominator differs from prior 60/61 snapshots. Full available-root completion remains unverified; no duplicate indexing request was submitted.
+- The installed desktop process uses the `.venv` Python, but `local_ai_hub` imports from `site-packages` version 8.2.1. Installed `features.py` and `ollama.py` differ from this checkout; the installed package lacks `static_capability_surface.py`. The checked desktop window reported Hub online. Both Windows Run autostart entries remain present. Desktop archive restore in the installed UI remains unverified.
+### Update attempt on 2026-12-27
+
+The development installer refused to publish the Core candidate. State preflight
+reported version 24 current on the current checkout. The next guard rejected the
+installed Codex generation because `generated/capability-generation.json` and
+the verified Codex plugin marker have different capability generation IDs.
+Seven of eight Codex payload paths in the global manifest differ from disk.
+The installer did not commit the payload. Preserve the existing files until
+their ownership and intended generation can be reconciled.
+
+The development source identity check now forwards the explicit dirty-source
+option on repeated verification. The focused source identity tests passed
+(19 tests). Desktop restoration of the synthetic archive returned
+`rag_embedding_space_conflict` (HTTP 500), preserving destination state.
+Successful desktop restore and installed Core verification remain open.
+### Core package deployment
+
+On 2026-12-27 the Core wheel was built from the current checkout and installed
+with `pip --no-deps --force-reinstall` into the existing Hub environment.
+The previous package was archived in the temporary wheel staging directory
+`local-ai-hub-core-9e550fce2e2e4701a966e9a5f70fe356` under the user's temp directory.
+The wheel SHA-256 was `385408df9cb121640bfa123501214ebba1375c076f39179c93e1a827d6ca1c6a`.
+Installed `features.py`, `ollama.py`, `static_capability_surface.py` and
+`preprocess_phases.py` matched the checkout. The managed `hubctl restart`
+returned `restarted`, and the subsequent status reported Hub and Ollama online.
+The full installer remained blocked by the Codex generation conflict. Desktop
+binary and provider configurations were not replaced by this package operation.
+Live inference, full indexing and desktop restore still require verification.
+After the Core package restart, live request `req_8dc7c4ca3fd1` selected
+`minicpm5:15b-a2.5b-q4-k-m` and returned HTTP 409 with
+`model_preparation_failed` / `unclassified_failure`. Generation was not
+dispatched. Runtime status reported `exception_type=other`. The request was
+not repeated. Successful foreground inference remains unverified.
+### Desktop release build
+
+`cargo build --manifest-path desktop/Cargo.toml --release --locked -j 1`
+completed successfully on 2026-12-27. The binary SHA-256 is
+`916760eaf2e7e4c8d81d1d73385e62c30d9c94c1bc462b9b2770fce3f2887e83`.
+The desktop installer could not replace the running 8.2.1 executable
+(`WinError 5`, access denied). A copy of the previous executable is in the
+Core wheel staging directory recorded above. The running desktop was left open.
+Installation and verification of the new desktop remain pending.
+Scheduler now reports `ModelPreparationNotStarted` as
+`preparation_not_started` with `operation_not_started=true`. Previously this
+typed exception could appear as an unclassified failure. The focused scheduler
+test passed. This change does not establish that the earlier MiniCPM failure
+was this exception and has not yet been deployed.
+The scheduler update was deployed in wheel SHA-256
+`6cd96ddf8a76349dc2fadc43f79dd4fa5a7181f82542ea624f8cd608223310f0`.
+Managed restart succeeded and Hub reported online. Live delegate request
+`req_f32e1529878e` selected `basalt:qwen4-35b-a3b-stq3` and returned HTTP 409
+`basalt_inventory_incomplete`, with `operation_not_started=true`. No generation
+was dispatched. Resource admission remains enabled.
+
+### Installed Core and desktop verification, 2026-12-27
+
+The operator authorized a controlled managed-service restart. The current
+source wheel was installed into the existing Hub environment, with SHA-256
+`1c9943bc897b8ac895bd21ef3e362cda69937f526fd38690747ef02ef2b01131`.
+All 703 installed Python files matched the wheel. Managed start reported
+Hub and Ollama online. Shutdown reported cleanup unconfirmed. The Windows
+`LocalAIHubSupervisor` Run entry remained present. Existing settings and data
+were retained. The full installer was not used because of the Codex ownership
+conflict. Forty-eight targeted lifecycle, model and scheduler tests passed.
+
+Live capability status exposed 12 available capabilities without mandatory
+qualification. All-project index status at revision
+`50af4cb1d7d65e1c8dd94857ce108b07595afd23688aaeb63525f03fd1c3d7ea`
+contained 67 entries: 25 waiting, 8 queued, 1 running, 26 metadata-only stale,
+6 missing paused and 1 complete. No available root was paused. Six registered
+worktree roots were absent and could not be indexed. No substitute source was
+created. The later restore registered one additional test project. Indexing
+was still in progress at the time of this observation.
+
+The installed desktop executable (SHA-256
+`c099fdc92623e0d13244e4836c3aba96f50aa2dad57bb5ff193e6597564b35e1`)
+passed its post-deployment restore verification. The report is at
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-deploy-report-2273b64503084477807c05758e89849a.json`.
+Projects read returned HTTP 200 with two file references, two cards and two
+RAG chunks. This verifies restoration of index metadata. The archive contained
+only bundle.json and did not restore source file contents. A desktop bridge
+page-size change from 25 to 100 resolved an inventory timeout for this run;
+the focused parity test passed.
+
+A live classify request timed out at the MCP transport with outcome unknown
+and was not repeated. A separate Qwen 2B benchmark returned
+`req_012f794c0af1`, `gpu-vram-estimate-required`, with zero inference attempts
+and `request_not_sent=true`. The scheduler requires a usable capacity estimate
+under shared GPU occupancy. A reranker lease remained present; it was not
+forcibly released. Earlier actual Qwen inference was observed on the previous
+installation. Successful inference on this deployment remains unverified.
+
+### Follow-up deployment and live checks
+
+A further synchronous assist call exceeded the MCP transport's 300-second
+limit. The outcome was unknown and the call was not repeated. Bounded assist
+now passes a 120-second generation timeout to the existing scheduler. Forty-two
+focused assist tests passed. The deployed wheel SHA-256 is
+`f574c38764e24a7adc8eef83ee7f18b334253c12ffd8d556d1c4864442ae7353`.
+Compared with the preceding wheel, only `service_bounded_assist.py` changed
+outside package metadata. Managed start succeeded, and Hub and Ollama reported
+online. Other concurrent source changes were excluded from this deployment.
+
+Hardware benchmark `req_8f1a327ade95` completed one observed Ollama inference
+with `qwen2.5-coder:7b-instruct-q4_K_M`, 3 generated tokens, 9.18 s TTFT,
+76.78 tokens/s and 4,647,592,917 observed loaded-model VRAM bytes at context
+4096. This is a hardware benchmark, and does not establish semantic quality.
+The installed extract request `req_77c51d66c324` returned a terminal
+`vram_budget_after_unload` rejection before inference. No resource limits were
+overridden. Successful bounded-assist generation remains unverified.
+
+After restart the assembled inventory contained 68 registrations, 26 waiting,
+5 queued, 4 running, 26 metadata-only aliases, 6 missing and 1 complete.
+No available project was paused. Sampled metadata-only directories were empty;
+these cannot establish source coverage. The missing paths and alias list remain
+visible in the desktop inventory. The queue is asynchronous and full content
+coverage has not been established.
+
+### Current desktop and capacity follow-up
+
+The installed desktop changed during concurrent work. Its observed SHA-256 was
+`65ecd574c9429a1783a97cb2bf7b9e0552fe6bccedafd3b202b5aa19b08ce772`.
+The actual executable completed a new isolated restore check with HTTP 200,
+two file references, two cards and two RAG chunks. Report
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/current-report-179d8a79bc144f1981dec620b5b36fd8.json`.
+This remains an index-metadata restore check.
+
+A subsequent MiniCPM extraction returned `scheduler_caller_timeout` after
+120 seconds (`req_4a8c1e9a0b32`). The scheduler reported one pending
+cancellation, zero queued or in-flight jobs at the subsequent observation.
+The extraction did not complete. The model was not retried. GPU resource
+protection remains enabled.
+
+### MCP, scheduler and checkpoint recovery follow-up
+
+The current desktop binary had changed to SHA-256
+`65ecd574c9429a1783a97cb2bf7b9e0552fe6bccedafd3b202b5aa19b08ce772`.
+Its isolated restore passed with HTTP 200, two file references, two cards and
+two RAG chunks. Report
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/current-report-179d8a79bc144f1981dec620b5b36fd8.json`.
+
+A real asynchronous delegate with Qwen 7B was rejected because that model
+was not configured as a text override. The configured MiniCPM delegate
+`167168ccf67347759ff8e129ad34833e` initially reported an unknown outcome
+for a pre-generation VRAM rejection. The scheduler now preserves the
+not-started admission result. A new task
+`79edb427e576441283dd052cfa0ac809` reached terminal failed with
+`operation_not_started=true`, `outcome_unknown=false` and
+`model_preparation_failed`. No GPU limit was bypassed.
+
+The MCP client also failed status, result and wait calls because
+`HubClient.post` did not accept the operational-policy metadata passed by
+the adapter. The client now forwards it to the request layer. Job identity
+and state survive both response projections. A real installed stdio MCP
+session returned the terminal job ID and state successfully. The MCP
+transport suite passed 35 tests, the mixed scheduler suite passed 12,
+and the focused client and checkpoint tests passed. Earlier transport test
+failures were resolved by configuring a synthetic text route in the isolated
+test fixture and enabling the mocked review feature.
+
+The installed wheel SHA-256 is
+`02094bcb15d991909b5bb4be742999ad9589443baac4e2af7c725396be4b8008`.
+The package was installed after the service controller confirmed the previous
+Hub stopped. Hub and Ollama subsequently reported online. The wheel changes
+were isolated from unrelated concurrent source edits.
+
+The managed restarts left five projects with `checkpoint_outcome_unknown`.
+The registered inventory was inspected and a scoped resume was accepted once
+for DRD-OS, Pavel/klinika, hub-goal-candidate, shpotify-hailo-inference/Home
+and the Hub checkout. Resume request IDs were respectively
+`req_5978b2213fe4`, `req_010a0b7c3302`, `req_7b92a7229258`,
+`req_290e6c401a3f`, and `req_5c08f196ef7f`. This rechecks inventory
+without an operator-requested force refresh. Completion of those resumed
+indexes remains unverified. Missing roots and metadata-only aliases remain
+unresolved.
+
+The final installed desktop verification passed after the wheel update.
+Report `artifacts/build/verification/desktop-restore-e2e-20261222-01/final-report-8ef7603a3c5e42f2863ff1d7b37c294f.json`
+records HTTP 200, two file references, two cards and two RAG chunks.
+This fixture contains synthetic index metadata, not original project files.
+A read-only inspection of the 26 metadata-only roots found 24 containing
+only `.serena`; two also contained `.local-ai-hub` or screenshots. None had
+project source files. Six other registered roots were absent. Restoring
+their indexes requires the original source locations or restored source data.
+The verification created one additional synthetic project registration.
+The current desktop executable was observed with SHA-256
+`a1676ccd0813089697e548350f9c3fa804ac84e6d51ee4a237a9e053c085e1d8`
+and modification time 2026-12-27 21:20:43 UTC. The earlier executable hash
+above refers to the previous observation. The installed Python package's
+five updated modules matched the installed wheel byte for byte. The
+`LocalAIHubSupervisor` current-user startup entry still points to the Hub
+service entry point.
+
+A live bounded classification of a checkpoint incident returned HTTP 503
+(`req_8860a8859db8`) before model execution. The GPU total was
+17,094,934,528 bytes and available capacity was 6,830,424,064 bytes.
+The response did not report the required bytes. No model calls or retries occurred. Resource admission remains enforced. The installed
+Ollama catalog did not list Mistral 95B. The local NemoChonk 95B Strata
+reference directory contained tokenizer and documentation files only.
+This does not prove availability of a runnable 95B model.
+
+### Current master working-tree deployment
+
+An isolated wheel was built from the current master working tree without
+altering concurrent source changes. The wheel is at
+`artifacts/build/verification/master-release-a7eb5615fde34ace9997ce2ae64b4451/wheel/local_ai_hub-8.2.1-py3-none-any.whl`
+with SHA-256 `7787a0476193544cac01de6c97dd8c8c42dec1789a53061e5ab0068102ff1fa7`.
+The focused suite passed 228 tests. A test fixture was corrected to declare
+its configured text route. The managed service stopped, the wheel installed
+offline and the service started. All 708 installed Python files matched the
+wheel. This snapshot includes uncommitted work present in the checkout.
+
+Post-deployment desktop verification passed with HTTP 200, two file references,
+two cards and two RAG chunks. Report
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/master-report-673c21a0702343a88f1524bef8088ab9.json`.
+This was a synthetic metadata restore. It added one registration.
+The inventory at revision
+`882085173fbeb1ba07fd526652c94e36230bfcff8e32f8c21c1c22e1be808ed0`
+contained 70 registrations, 28 waiting, 2 running, 7 queued, 26 metadata-only,
+6 missing and 1 complete. The complete entry was an empty verification fixture.
+Full content readiness remains unproven.
+
+The installed hardware benchmark `req_d72b60d92c8a` observed one Ollama
+inference on Qwen 7B, 10 generated tokens, 106.14 tokens/s, 4.19 s TTFT and
+4,647,592,917 loaded-model VRAM bytes at context 4096. RAG search
+`req_84c7aac04e1a` returned the expected `ledger.py` in the small preprocessing
+fixture. The response was not retained in full, so embedding and reranking
+execution remain unverified. No runnable Mistral 95B was established.
+
+### Native text admission follow-up
+
+The configured native MiniCPM text route no longer requires a Fast delegate
+or a 32K/64K context as a model qualification. The native profile still
+validates supported contexts, text-only transport and physical limits.
+Four new regression cases and 108 focused tests passed. The offline wheel
+SHA-256 `c36c7e5cb58bb8fcc053812656759ce3bc70b71c0d708f109f46de7906cd9499`
+was installed through the managed stop/start sequence. Its only Python
+source difference from the preceding wheel was `service_generation.py`.
+The installed desktop reported Hub online and Projects readable in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-gate-report-d0a6b37e0d2745348826571fd0b9403f.json`.
+The preceding full synthetic restore remains the restore evidence.
+
+Post-deployment inventory revision
+`6115fba2c05c7844fc1cfce9e3c73cdfa8b1ca16364fe03c55795e4377ae5938`
+reported 71 registrations, 29 waiting, 7 queued, 2 running, 26 metadata-only,
+6 missing and 1 complete. No checkpoint-unknown entry was present.
+A live MiniCPM extraction made one physical inference but reached its
+128-token limit (`req_ca06102e4457`). A separate summary request reached its
+deadline before dispatch (`req_18225cc0e4b1`). Successful bounded assistance
+remains unverified. A prior admission response's VRAM budget was the total
+device capacity, not the model's required memory.
+
+### Installed assistance and restore follow-up
+
+Short extract, classify and summarize requests now disable implicit thinking
+within their small token budgets. Explicit overrides remain supported.
+111 focused tests passed, followed by 135 tests on the installed wheel's
+source snapshot. The installed wheel SHA-256 is
+`da7c7c70a9247319ede3f48ecaabdf7d660acca399b751e760b4e56ff6cb4e91`.
+The managed service restart completed. Live MiniCPM extraction
+`req_05aa30d4d586` returned the expected value 6 in 8.8 seconds.
+
+The installed desktop full synthetic restore returned HTTP 200 and verified
+two references, two cards and two RAG chunks. Evidence is in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/assist-release-report-41b662f6aa2f47669d5ac2a8cc906aa0.json`.
+This restores index metadata only, adds a synthetic registration and does
+not restore missing source files.
+
+### 95B model preflight
+
+The local canonical store contains
+`C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf`.
+Its 29,718,532,096 bytes have SHA-256
+`94871ab5ac1f5dee757dd244dbf304eb9788f3568918d660b581b0c8ea8a5988`.
+GGUF metadata identifies nemochonk, 41 blocks, 512 experts and 10 used.
+Preflight evidence is in
+`C:/AI/benchmarks/hub-nemochonk95b-9cfdf20de8244c01bb02f53c5d29e07e/preflight.json`.
+The installed llama.cpp library contains the architecture name. Successful
+loading, Hub routing, quality and throughput remain unverified. Available
+host memory was about 8.3 GB at preflight, and no GPU reservation was
+acquired. No inference or model copy was started. The existing managed
+preset verifies model hashes at startup, so adding this large asset directly
+would also add startup I/O. Establish safe admission and deferred verification
+before enabling a route.
+
+The Harfusha deployment archive is a possible partial recovery source. Its
+verified commit is available in the main repository, but its file set does
+not establish identity with the missing indexed root. No source was copied.
+Missing roots and metadata-only registrations still need original source
+content or an independently verified equivalent before full indexing can be
+claimed.
+
+The existing GGUF CPU memory estimator returned no estimate for NemoChonk
+at 4096 and 32768 tokens. Its header contains SSM state, an attention indexer
+and hyper-connections. The estimator rejects these layouts without a validated
+bound. See
+`C:/AI/benchmarks/hub-nemochonk95b-9cfdf20de8244c01bb02f53c5d29e07e/gguf-memory-analysis.json`.
+No model load occurred. An architecture-specific bound or verified native
+placement is still required before safe admission.
+
+The service was found stopped during follow-up. The managed start command
+succeeded and live Hub status returned HTTP 200 with nominal VRAM pressure.
+Preprocessing and accelerator dependency status still reported degraded.
+The reason for the prior stop was not established.
+
+### Additional live route checks
+
+Vision request `req_e86d115dddce` stopped before inference with
+`vram_budget_after_unload`. Default review request `req_4ee3b337d374`
+stopped before inference with `native_plan_verdict_refused` on Basalt.
+An explicit MiniCPM review `req_ed4bc5611300` also stopped before
+inference. The returned admission recorded 4,346,517,168 available bytes
+against 11,811,160,064 required bytes. It was not replayed.
+
+A separate native Basalt GPU-plan-only check used the configured Qwen4
+route and did not launch inference. The plan returned `ram`, with
+3,831,083,008 host bytes available, and validation rejected it for
+`Basalt RAM reserve low`. This was a base elastic plan, not an exact replay
+of the scheduler's constrained plan. Evidence is in
+`C:/AI/benchmarks/hub-basalt-plan-1b79f4642e104f4ba62157e28d6a091b/plan.txt`.
+The installed preprocessing watcher source matches the checked-out source
+and defers unstable project configurations without stopping the observer.
+Older stderr records showed the previous unhandled exception.
+
+After managed startup, the installed desktop probe verified Hub and
+Projects in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-restart-4f329983471f4a0b975c3c46ea36796b.json`.
+Available memory and GPU leases can change. These rejected routes do not
+prove successful vision or review inference.
+
+### Configured fallback and desktop inventory follow-up
+
+A confirmed model-specific VRAM refusal before dispatch can now proceed to
+an explicitly configured fallback. Each candidate still passes its own
+scheduler admission. Explicit model overrides, uncertain outcomes and
+unconfirmed cleanup do not permit switching. No fallback mapping was added.
+The focused fallback tests passed, including the real scheduler path.
+
+The installed wheel SHA-256 is
+`df8613705c4f122a5f75b63c8f19daa70de41e841427d6fa11952b3331490b2a`.
+Its Python package differs from the preceding installation only in
+`service_generation.py`. The managed service was restarted and the
+installed fallback predicate verified. Successful live fallback inference
+remains unverified.
+
+The desktop project adapter now requests 25 records per page instead of 100.
+Its focused tests passed. The installed desktop probe returned Hub online
+and Projects readable in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-page-limit-2757434de808471cae7c421bfe76e783.json`.
+The preceding probe had returned `inventory_unavailable`.
+
+A subsequent desktop adapter inventory returned 72 registrations and zero
+invalid registrations. Statuses were 30 waiting, 3 running, 6 queued,
+26 stale, 6 missing and 1 complete. The content summary identified
+40 checkout candidates, 26 metadata-only projects and 6 missing roots.
+Only 19 inventories were known, with 25,675 observed files. Full source and
+card coverage was not measured. The complete entry was a verification
+fixture. Existing queued and running work was not submitted again.
+
+### Magnitude integration and installed follow-up
+
+The installed Core now has an explicitly configured, opt-in NemoChonk 95B
+route. The existing runtime configuration was extended without changing its
+original 7,477 bytes. The route retains a 13 GiB VRAM cap, 2 GiB free VRAM
+reserve and 6 GiB host reserve. Its model remains in the canonical model store.
+The declared revision is operator supplied; upstream provenance was not
+independently verified. Model bytes are verified before native launch.
+
+The installed wheel SHA-256 is
+`fa0cdc7a7047fb26cd781733f425e6bfa0b73adce10341d7d80b6bac64b26249`.
+The managed service restarted. The installed desktop probe passed Hub and
+Projects checks in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-unload-db30635649a6454eb79d61caf1c895b8.json`.
+The existing desktop executable and autostart were retained. The new unload
+path checks the retained native service's fresh identity before stopping it.
+Its focused provider and scheduler checks passed 87 tests.
+
+The live 95B hardware benchmark `req_f885fc5f11f1` was rejected at model
+preparation with `inventory_incomplete`. The response reported inference
+attempt status unknown and was not replayed. No 95B throughput, answer quality
+or successful loading is established. Earlier focused testing also observed
+an intermittent mutable-provenance qualification test failure. That optional
+qualification code is under another owner's active lease and remains an open
+verification risk. A later focused run passed; it does not resolve the race.
+
+Full indexing remains unverified. The last inventory included 26 metadata-only
+and 6 missing roots, for which original source content or independently verified
+equivalents are needed. Queued and running work was left undisturbed.
+
+### Project page limit follow-up
+
+The installed page endpoint now limits each status calculation to eight
+projects and omits process-wide maintenance statistics from page reads.
+Pagination still returns the complete authorized registration set with the
+same revision checks. The desktop requests eight rows per page.
+
+An earlier installed desktop probe failed with `inventory_unavailable`.
+The new bounded diagnostic identified `status_read` with an
+`OperationalError`. A separate read-only diagnostic found the registration
+snapshot fast and the enrichment-enabled status calculation substantially
+slower. The exact SQLite error code for that earlier failure was not captured.
+The 24 focused tests passed. The managed service was restarted with wheel
+SHA-256 `0cc607344cbb70f235c204ecac070b6d53930b10daddcb9741f0fe26df457a4b`.
+The installed desktop then passed Hub and Projects checks in
+`artifacts/build/verification/desktop-restore-e2e-20261222-01/post-cap-4664818552f84ba882467812cb367d08.json`.
+One successful probe does not establish long-term stability or complete
+content indexing.
+
+### Installed recovery follow-up
+
+Wheel `8462a50fdf31cfdee160fb7f719e86b11a4a81ef9c078cbe4219e4f55a5d71bd` preserves excluded registrations and fixes llama.cpp inventory identity. Focused inventory tests passed 22/22 and preprocessing tests 16/16. The installed desktop restored 2 files, 2 cards and 2 RAG chunks with HTTP 200. See `artifacts/build/verification/desktop-restore-e2e-20261222-01/recovery-report-17b366fe9cce4e8a8ef76de747ae7c0e.json`.
+
+The subsequent 73-project inventory found 12 checkpoint errors. Ten available non-test roots accepted explicit resume requests, including the Hub root. Completion remains unverified. Missing and metadata-only roots require their original checkouts. A live MiniCPM request was deferred by GPU capacity admission with zero physical calls. No successful Mistral95B benchmark is established. See `artifacts/build/verification/installed-recovery-0e4fb6280e634e2c98ac3daac00d49b8.json` for installation evidence.
+
+
+### Installed root identity follow-up
+
+Wheel `4620a84517966c6480cdebddd8e956f7d364fbc088b068fdfdbe6de82fb1f44b` uses the launcher installation root and excludes build verification directories from background indexing while retaining registrations. The installed snapshot showed 11 paused build registrations, two preserved build errors and no non-build checkpoint errors. The installed desktop restore passed with HTTP 200, 2 files, 2 cards and 2 RAG chunks. See `artifacts/build/verification/desktop-restore-e2e-20261222-01/root-fix-report-db6453ec158441ec9f1de61adddc170c.json`. The 95B attempt `req_8af0ece65327` was rejected with `gpu_capacity_unknown`; `req_93c9eb6ab94e` reported an expired internal fence and absent owner. Explicit operator consent is required for release. No successful 95B inference is established.
+
+### Final installed verification
+
+The installed wheel `3d8098f1c4c869fe3e695eb7909bda68bdd16717ef78c3d1f84a7150222ed615` includes the matching Magnitude provider and verifies candidate identity before GPU admission under the existing deadline. Seven focused tests passed. The managed service was updated with existing state and autostart retained.
+
+The installed desktop reported Hub online and projects readable in `artifacts/build/verification/desktop-final-10fffbab82f148cbb665b38a4a8befd0.json`. Earlier installed restore verification is linked above. The final index inventory revision `e13ea2fe01342e230a639bb84ee90d85b8f56aa87a031c5fcff3e5fdba12f89c` contained 74 registrations: 19 waiting, 7 running, 2 queued, 26 stale, 6 missing, 2 error and 12 paused. Two checkpoint outcomes remain unknown. Full indexing is unverified. Missing original checkouts cannot be reconstructed from metadata alone.
+
+The operator authorized release of the identified stale GPU fence; the live reservation was already free, so no release was performed. The final 95B request `req_e881af768052` ended with unknown transport outcome. The durable benchmark history contains no successful corresponding result. It was not replayed. No 95B quality or throughput is established.
+
+### Watcher recovery audit
+
+Windows watchdog logs contain buffer-overflow notifications. Installed watchdog 7.1.1 emits `events_lost`, and the Hub handler requests durable inventory with a content recheck. Four focused watcher suites passed 12 tests. Historical `config_changed` dispatch exceptions are guarded by deferred reconciliation in the current source and installed registry. This does not establish that every live project has finished indexing.
+
+The two `checkpoint_outcome_unknown` registrations in the final inventory are synthetic desktop restore fixtures under `artifacts/build/verification`, already paused. The 26 stale roots are metadata-only Codex worktree aliases. Read-only Git worktree listings for the corresponding main repositories did not identify those aliases as live Git worktrees. No revision mapping was established, so no substitute source was indexed. Six missing roots still require their original checkouts. Background external-index deferrals enforce scheduler admission and were left intact.
+
+### Current master deployment and acceptance
+
+Built the current working master into wheel `42db87c5defd1b9764049ba3a2218338caf771ef2fa6db98ecf9391c30542976`. The managed Core was stopped with GPU capacity free, installed offline and started. Existing state and settings were retained. The previous wheel remains available for rollback. The native release build succeeded with three compiler warnings. Installed desktop SHA-256 `b3bbc16dc86caa49588e99464464dedb43ff061b64e1303eb80411504e6cb040`; the previous executable is retained in `artifacts/build/verification/master-current-7308ba5ff4a74fceb7213f2581842cc2/desktop-rollback.exe`. No user desktop process was closed. An already-running desktop process may still use the previous executable until its next launch.
+
+The isolated candidate passed 266 focused tests across scheduler recovery, GPU admission, project configuration and scope, feature parity, qualification bypass and preprocessing. The newly installed desktop restored 2 files, 2 cards and 2 RAG chunks with HTTP 200. See `artifacts/build/verification/desktop-restore-e2e-20261222-01/master-current-8bd960ec1b654a65a916af8021e18111.json`.
+
+A real Qwen 7B Ollama benchmark completed with one inference, 3 backend-counted tokens, 71.92 tokens/s and 3900.17 ms TTFT. This short sample is not a quality evaluation. MiniCPM 15B request `req_06b11c52b5ab` ended after scheduler timeout with zero physical inference attempts. Mistral95B remains unverified. No uncertain request was replayed.
+
+Post-deployment inventory revision `081cc5b6a3f34eb32063db78c311eb5063cf14c0f3b849d682f118c1ebfd561b` had 75 registrations, including the new restore fixture. Status counts were 22 waiting, 4 running, 3 queued, 26 stale, 6 missing, 2 error and 12 paused. Content projection reported 1 indexed, 42 pending, 26 metadata-only and 6 unavailable. Full indexing remains unverified. The two errors concern paused synthetic restore fixtures.

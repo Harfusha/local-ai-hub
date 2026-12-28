@@ -7,6 +7,33 @@ from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.test_selection import affected_test_command
 
 
+def test_matrix_excludes_python_helpers_with_test_names(tmp_path: Path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "test_selection.py").write_text(
+        "def select_tests(paths):\n    return paths\n", encoding="utf-8"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_selection.py").write_text(
+        "def test_select():\n    assert True\n", encoding="utf-8"
+    )
+    engine = DeterministicEngine({}, repo_tools=RepositoryTools({}))
+    result = engine.test_matrix(str(tmp_path))
+    paths = {row["path"] for row in result["test_files"]}
+    assert paths == {"tests/test_selection.py"}
+    assert "python_test_file_has_no_static_cases" in result["coverage"]["warnings"]
+    engine.get_test_source_links = lambda *_args: ["src/test_selection.py", "tests/test_selection.py"]
+    class Index:
+        def impact(self, *_args):
+            return {"success": True, "graph_complete": True, "suggested_tests": [
+                {"path": "src/test_selection.py"}, {"path": "tests/test_selection.py"},
+            ]}
+    engine.code_index = Index()
+    affected = engine.affected_tests(str(tmp_path), changed_paths=["src/test_selection.py"])
+    assert affected["test_files"] == ["tests/test_selection.py"]
+    assert "src/test_selection.py" not in affected["suggested_command"]
+
+
 def test_deterministic_affected_tests_mapping(tmp_path: Path):
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
     src = tmp_path / "src"

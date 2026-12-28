@@ -126,6 +126,11 @@ jobs:
       - name: Check Windows installation acceptance and signing receipts
         run: python tools/verify_windows_setup_release.py windows-setup-release dist --revision "$GITHUB_SHA"
 
+      - name: Verify exact release publication inventory
+        env:
+          EXPECTED_VERSION: ${{ steps.release_version.outputs.version }}
+        run: python tools/verify_release_assets.py dist --version "$EXPECTED_VERSION"
+
       - name: Create SHA-256 manifest
         shell: bash
         run: |

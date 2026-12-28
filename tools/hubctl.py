@@ -358,6 +358,9 @@ def main() -> int:
     parser.add_argument("--no-auto-start", action="store_true", help="Do not start Hub implicitly for knowledge operations")
     raw_args = sys.argv[1:]
     args = parser.parse_args(raw_args)
+    if args.dry_run and args.action in {"start", "stop", "restart"}:
+        print(f"Would {args.action} Local AI Hub")
+        return 0
     if args.action != "changes" and (
         args.change_limit != 8 or args.change_offset != 0 or args.continuation_revision is not None
         or args.current_observation_revision is not None or args.continuation_token is not None

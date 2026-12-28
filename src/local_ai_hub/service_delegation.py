@@ -660,6 +660,12 @@ class ServiceDelegationMixin:
 
             source_lines = _review_source_lines(code, args.get("changed_paths", ())) or {}
             citation_lines = _review_source_lines(code, args.get("changed_paths", ()), added_only=True) or source_lines
+            if citation_lines and all(path == "input" for path, _ in citation_lines):
+                payload["task"] += (
+                    '\nThis unnamed excerpt has the literal citation path "input". '
+                    'Set citation.path to "input", count lines from 1, and copy the entire '
+                    'source line into citation.quote including its leading spaces.'
+                )
             if _parseable_python_excerpts(source_lines):
                 payload["task"] += ("\nThe supplied Python excerpts parse successfully. "
                                     "Do not report syntax errors in those excerpts without a parser diagnostic.")

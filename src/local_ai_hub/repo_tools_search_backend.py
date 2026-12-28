@@ -23,7 +23,10 @@ from .repo_tools_path_helpers import _windows_file_api
 RepositoryTools = None
 
 
-class RepoToolsSearchBackendMixin:
+from .repo_tools_contract import RepoToolsContract
+
+
+class RepoToolsSearchBackendMixin(RepoToolsContract):
     _GENERIC_SEARCH_WORDS = _GENERIC_SEARCH_WORDS
 
     @staticmethod
@@ -33,7 +36,7 @@ class RepoToolsSearchBackendMixin:
             return None
         handle = None
         close_handle = None
-        invalid_handle = -1
+        invalid_handle: int | None = -1
         try:
             import ctypes
             _FileBasicInfo, _kernel32, create_file, get_info, close_handle, invalid_handle = _windows_file_api()
@@ -131,10 +134,10 @@ class RepoToolsSearchBackendMixin:
         with self._snapshot_lock:
             snapshot = self._snapshots.get(key)
             snapshot_identity_matches = snapshot is not None and snapshot[:4] == identity
-            if snapshot_identity_matches and snapshot[4] != digest:
+            if snapshot is not None and snapshot_identity_matches and snapshot[4] != digest:
                 self._snapshots.pop(key, None)
                 self._snapshot_bytes -= snapshot[6]
-            elif snapshot_identity_matches:
+            elif snapshot is not None and snapshot_identity_matches:
                 self._snapshots.move_to_end(key)
             if cached_digest is not None:
                 self.snapshot_verified_rehashes += 1
@@ -477,7 +480,7 @@ class RepoToolsSearchBackendMixin:
 
     def snapshot_stats(self) -> dict[str, Any]:
         with self._snapshot_lock:
-            snapshot = {
+            snapshot: dict[str, Any] = {
                 "entries": len(self._snapshots),
                 "bytes": self._snapshot_bytes,
                 "hits": self.snapshot_hits,

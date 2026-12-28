@@ -65,9 +65,9 @@ def prepare_nvfp4_manifest(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Blackwell NVFP4 Quantizer")
-    parser.add_argument("--model", default="qwen2.5-coder-prep:3b-nvfp4", help="Model identifier")
+    parser.add_argument("--model", required=True, help="Explicit model identifier; no retired preprocessing model is selected by default")
     parser.add_argument("--source", required=True, help="Path to merged HuggingFace weights")
-    parser.add_argument("--output", default="state/models/nvfp4/qwen25-coder-3b-prep", help="Output directory")
+    parser.add_argument("--output", required=True, help="Explicit output directory for the NVFP4 manifest")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)

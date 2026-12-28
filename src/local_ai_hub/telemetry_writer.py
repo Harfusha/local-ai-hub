@@ -74,7 +74,12 @@ class TelemetryWriterMixin:
         events = [payload for kind, payload in batch if kind == "event"]
         errors = [payload for kind, payload in batch if kind == "error"]
         snapshots = [payload for kind, payload in batch if kind == "snapshot"]
-        with closing(self._connect()) as con:
+        # Only the writer thread calls _flush_batch. Keep its connection open:
+        # closing the last WAL connection can checkpoint the entire database
+        # and used to hold up acknowledgement even after commit succeeded.
+        if self._writer_connection is None:
+            self._writer_connection = self._connect()
+        with self._writer_connection as con:
             self._insert_event_batch(con, events)
             if errors:
                 con.executemany(
@@ -83,10 +88,22 @@ class TelemetryWriterMixin:
                     errors,
                 )
             if snapshots:
+                from .retrieval_observability import rollup_retrieval_batch
+                from .retrieval_histograms import update_histograms, update_quality
+                rollup_retrieval_batch(con, snapshots)
+                update_histograms(con, snapshots)
+                update_quality(con, snapshots)
                 con.executemany(
                     "INSERT INTO snapshots(created_at,name,metrics_json) VALUES(:created_at,:name,:metrics_json)", snapshots
                 )
-            con.commit()
+            # The batch already owns the write transaction. Avoid opening a
+            # second connection and acquiring another write lock per heartbeat.
+            session_id = self._current_session_id
+            if session_id:
+                con.execute(
+                    "UPDATE process_sessions SET last_heartbeat=? WHERE id=? AND stopped_at IS NULL",
+                    (time.time(), session_id),
+                )
         if events:
             with self._summary_cache_lock:
                 self._summary_cache.clear()
@@ -107,6 +124,12 @@ class TelemetryWriterMixin:
             if count > self.max_events:
                 con.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id ASC LIMIT ?)", (count - self.max_events,))
             con.execute("DELETE FROM daily_rollups WHERE day<?", (rollup_cutoff,))
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_daily'").fetchone():
+                con.execute("DELETE FROM retrieval_daily WHERE day<?", (rollup_cutoff,))
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_histogram'").fetchone():
+                con.execute("DELETE FROM retrieval_histogram WHERE day<?", (rollup_cutoff,))
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retrieval_quality_daily'").fetchone():
+                con.execute("DELETE FROM retrieval_quality_daily WHERE day<?", (rollup_cutoff,))
             con.commit()
 
     def resolve_errors(self, *, timeout_seconds: float = 2.0) -> dict[str, Any]:
@@ -165,6 +188,22 @@ class TelemetryWriterMixin:
         }
 
     def _writer_loop(self) -> None:
+        self._writer_connection: sqlite3.Connection | None = None
+        try:
+            self._consume_batches()
+        finally:
+            self._close_writer_connection()
+
+    def _close_writer_connection(self) -> None:
+        connection, self._writer_connection = self._writer_connection, None
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                with self._stats_lock:
+                    self._stats["writer_errors"] += 1
+
+    def _consume_batches(self) -> None:
         last_prune = 0.0
         batch: list[tuple[str, dict[str, Any]]] = []
         busy_retries = 0
@@ -198,11 +237,11 @@ class TelemetryWriterMixin:
                     self._flush_batch(batch)
                     batch.clear()
                     busy_retries = 0
-                    self.session_heartbeat()
                 if time.monotonic() - last_prune > 60.0:
                     self._prune(); last_prune = time.monotonic()
                     self.session_heartbeat()
             except Exception as exc:
+                self._close_writer_connection()
                 abandoned = 0
                 with self._stats_lock:
                     self._stats["writer_errors"] += 1
@@ -217,6 +256,10 @@ class TelemetryWriterMixin:
                     self._record_writer_abandonment(abandoned)
                 retry_multiplier = max(1, busy_retries) if is_busy else 2
                 retry_delay = min(1.0, self.flush_interval_seconds * retry_multiplier)
+                # A single transient lock must not consume the entire 500 ms
+                # audit flush budget. Keep the existing backoff for contention.
+                if is_busy and busy_retries == 1 and batch:
+                    retry_delay = min(0.05, retry_delay)
                 sleep_dur = 0.05 if self._stop.is_set() else retry_delay
                 time.sleep(sleep_dur)
 

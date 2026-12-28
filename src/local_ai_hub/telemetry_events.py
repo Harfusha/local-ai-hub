@@ -44,6 +44,10 @@ class TelemetryEventMixin:
         if not math.isfinite(created) or not 0 <= created <= 253402300799:
             created = received_at
         queue_wait_ms, queue_wait_measured = _telemetry._phase_timing(event, "queue_wait_ms")
+        if "queue_age_ms" in event:
+            queue_age_ms, queue_age_measured = _telemetry._phase_timing(event, "queue_age_ms")
+        else:
+            queue_age_ms, queue_age_measured = queue_wait_ms, queue_wait_measured
         service_ms, service_measured = _telemetry._phase_timing(event, "service_ms")
         duration_ms, duration_measured = _telemetry._phase_timing(event, "duration_ms")
         load_duration_ms, load_duration_measured = _telemetry._phase_timing(event, "load_duration_ms")
@@ -98,7 +102,8 @@ class TelemetryEventMixin:
             "duration_ms": duration_ms,
             "duration_measured": duration_measured,
             "queue_wait_ms": queue_wait_ms,
-            "queue_age_ms": _telemetry._bounded_number(event.get("queue_age_ms", queue_wait_ms)),
+            "queue_age_ms": queue_age_ms,
+            "queue_age_measured": queue_age_measured,
             "wait_count": _telemetry._telemetry_counter(event.get("wait_count")),
             "wait_duration_ms": _telemetry._bounded_number(event.get("wait_duration_ms")),
             "service_ms": service_ms,

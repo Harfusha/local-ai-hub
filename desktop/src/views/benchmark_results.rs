@@ -201,6 +201,15 @@ fn metrics(
     locale: crate::settings::Locale,
     values: &[(&'static str, String, &'static str)],
 ) {
+    metrics_with_tracks(ui, locale, values, &[]);
+}
+
+fn metrics_with_tracks(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    values: &[(&'static str, String, &'static str)],
+    tracks: &[Option<f32>],
+) {
     let compact = ui.available_width() < 900.0;
     let columns = if !compact {
         4
@@ -209,7 +218,7 @@ fn metrics(
     } else {
         1
     };
-    ui.columns(columns, |columns| {
+    ui.columns(columns.min(values.len()), |columns| {
         let count = columns.len();
         for (index, (label, value, detail)) in values.iter().enumerate() {
             let ui = &mut columns[index % count];
@@ -218,10 +227,12 @@ fn metrics(
             } else {
                 value
             };
+            let fraction = tracks.get(index).copied().flatten();
+            let color = theme::series_color(ui, [0, 2, 1][index % 3]);
             if compact {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 theme::card(ui)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .inner_margin(egui::Margin::symmetric(10, if fraction.is_some() { 3 } else { 6 }))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -242,6 +253,9 @@ fn metrics(
                                     translations::text(locale, detail)
                                 ));
                         });
+                        if let Some(fraction) = fraction {
+                            theme::progress_track(ui, fraction, ui.available_width(), color);
+                        }
                     });
             } else {
                 theme::metric(
@@ -249,9 +263,13 @@ fn metrics(
                     translations::text(locale, label),
                     value,
                     translations::text(locale, detail),
-                    theme::accent(ui),
+                    color,
                 );
-                ui.add_space(10.0);
+                if let Some(fraction) = fraction {
+                    theme::progress_track(ui, fraction, ui.available_width(), color);
+                } else {
+                    ui.add_space(10.0);
+                }
             }
         }
     });
@@ -641,7 +659,15 @@ fn suite_summary(ui: &mut egui::Ui, summary: &Value, locale: crate::settings::Lo
             "Benchmark validity was not reported.",
         ));
     }
-    metrics(
+    let tracks = ["passed", "quality_passed", "execution_failures"].map(|key| {
+        if summary["benchmark_valid"] != true || summary["role_mismatch"] == true {
+            return None;
+        }
+        let total = summary["total"].as_u64()?;
+        let n = summary[key].as_u64()?;
+        (total > 0 && n <= total).then(|| (n as f64 / total as f64) as f32)
+    });
+    metrics_with_tracks(
         ui,
         locale,
         &[
@@ -666,6 +692,7 @@ fn suite_summary(ui: &mut egui::Ui, summary: &Value, locale: crate::settings::Lo
                 "Reported by the suite",
             ),
         ],
+        &tracks,
     );
     let explanation = "Quality checks cover expected text, concision and style rules. Failed and unavailable cases remain in the suite denominator.";
     if ui.available_width() < 900.0 {
@@ -962,7 +989,12 @@ fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loca
     } else {
         pass_rate_locale(&result["previous_pass_rate"], locale)
     };
-    metrics(
+    let rate = |key: &str| measured(&result[key]).filter(|v| *v <= 1.0).map(|v| v as f32);
+    let tracks = [
+        rate("current_pass_rate"),
+        (result["status"] != "baseline").then(|| rate("previous_pass_rate")).flatten(),
+    ];
+    metrics_with_tracks(
         ui,
         locale,
         &[
@@ -982,6 +1014,7 @@ fn drift_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Loca
                 "Difference between reported pass rates",
             ),
         ],
+        &tracks,
     );
     suite_summary(ui, &result["summary"], locale);
     if result["status"] != "baseline" {
@@ -1038,14 +1071,17 @@ impl Desktop {
                             .on_hover_text(translations::text(self.locale, description));
                         }
                     });
-                selected.map(|(_, _, description, effect)| {
-                    theme::badge(
-                        ui,
-                        translations::text(self.locale, effect),
-                        theme::muted(ui),
-                    );
-                    *description
-                })
+                // Reflect a changed selection in the same frame as the new form.
+                OPERATIONS.iter().find(|row| row.0 == self.benchmark_operation)
+                    .map(|(operation, _, description, effect)| {
+                        let color = match *operation {
+                            "Prompt evaluation" | "Evaluation report" => theme::accent(ui),
+                            "Record evaluation result" => theme::series_color(ui, 2),
+                            _ => ui.visuals().warn_fg_color,
+                        };
+                        theme::badge(ui, translations::text(self.locale, effect), color);
+                        *description
+                    })
             })
             .inner;
         if let Some(description) = description {

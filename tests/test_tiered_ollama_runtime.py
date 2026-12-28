@@ -676,3 +676,17 @@ def test_evict_if_needed_does_not_mutate_after_inherited_deadline(tmp_path: Path
     with deadline_scope(MonotonicDeadline(deadline=time.monotonic() - 1)):
         assert runtime.evict_if_needed("qwen2.5-coder:7b") is False
     assert fast.events == [] and smart.events == [] and smart.loaded == [{"name": "qwen3.5:9b"}]
+
+
+def test_magnitude_has_one_tier_owner_even_for_smart_alias(tmp_path: Path):
+    from types import SimpleNamespace
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    cfg = _config(tmp_path)
+    cfg["magnitude"] = {"enabled": True, "model": "qwen3.5:9b"}
+    fast, smart = FakeRuntime(), FakeRuntime()
+    fast.magnitude = SimpleNamespace(supports=lambda model: model == "qwen3.5:9b")
+    runtime = TieredOllamaRuntime(cfg, fast_runtime=fast, smart_runtime=smart)
+    assert runtime._smart_config()["magnitude"]["enabled"] is False
+    assert runtime._runtime_for_model("qwen3.5:9b")[1] is fast
+    assert runtime.config["magnitude"]["enabled"] is True

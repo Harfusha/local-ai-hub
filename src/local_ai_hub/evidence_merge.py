@@ -287,6 +287,11 @@ def merge_overlapping_evidence(
                 key=lambda item: _safe_score(item.get("score")),
             )
             merged_item = dict(best_item)
+            # These fields describe the new merge and must never survive from
+            # an input record when this merge cannot substantiate them.
+            for field in ("read_at", "slice_recovery", "fallback_reason",
+                          "original_end_line", "truncation_reason"):
+                merged_item.pop(field, None)
             merged_item["start_line"] = cluster_start
             merged_item["end_line"] = cluster_end
             merged_item["truncated"] = omitted_lines > 0

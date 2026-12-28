@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +9,8 @@ import pytest
 from local_ai_hub import http_server
 
 
-def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure_stage", ["telemetry", "activation"])
+def test_serve_closes_bound_server_and_app_when_startup_fails(monkeypatch, tmp_path, failure_stage):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     pid_path = state_dir / "hub.pid"
@@ -31,6 +33,9 @@ def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatc
         def configure_rate_limit(self, **_kwargs):
             pass
 
+        def server_activate(self):
+            raise RuntimeError("activation failed")
+
         def serve_forever(self):
             pytest.fail("serve_forever must not run after startup failure")
 
@@ -41,7 +46,8 @@ def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatc
 
     def fail_session_start(*_args):
         assert pid_path.read_text(encoding="utf-8") == launcher_pid
-        raise RuntimeError("telemetry startup failed")
+        if failure_stage == "telemetry":
+            raise RuntimeError("telemetry startup failed")
 
     app = SimpleNamespace(
         config=config,
@@ -54,7 +60,7 @@ def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatc
         ),
         closed=False,
     )
-    app.close = lambda: setattr(app, "closed", True)
+    app.close = lambda **_kwargs: setattr(app, "closed", True)
 
     monkeypatch.setattr(http_server, "APP", None)
     def startup_config(_path, **kwargs):
@@ -67,10 +73,34 @@ def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatc
     monkeypatch.setattr(http_server, "LocalAIHTTPServer", lambda *_args, **_kwargs: server)
     monkeypatch.setattr(http_server, "LocalAIApp", lambda _path: app)
 
-    with pytest.raises(RuntimeError, match="telemetry startup failed"):
+    watcher_started = []
+    monkeypatch.setattr(http_server.threading, "Thread", lambda **_kwargs: SimpleNamespace(
+        start=lambda: watcher_started.append(True),
+    ))
+    with pytest.raises(RuntimeError, match="telemetry startup failed|activation failed"):
         http_server.serve()
 
+    assert not watcher_started
     assert server.closed is True
     assert app.closed is True
     assert http_server.APP is None
     assert pid_path.read_text(encoding="utf-8") == launcher_pid
+
+
+def test_deferred_listener_reserves_address_until_startup_finishes():
+    server = http_server.LocalAIHTTPServer(
+        ("127.0.0.1", 0), http_server.Handler, defer_activation=True,
+    )
+    try:
+        address = server.server_address
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            assert probe.connect_ex(address) != 0
+        with pytest.raises(OSError):
+            http_server.LocalAIHTTPServer(address, http_server.Handler)
+        server.server_activate()
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            assert probe.connect_ex(address) == 0
+    finally:
+        server.server_close()

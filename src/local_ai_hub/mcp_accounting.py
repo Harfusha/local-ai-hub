@@ -291,9 +291,36 @@ class _ProtocolAccountingReporter:
                         return
         if batch:
             self._send_batch(batch)
+        if self._closed:
+            self._finish_pending_shutdown()
         with self._lock:
             if self._thread is services_module.threading.current_thread():
                 self._thread = None
+
+    def _finish_pending_shutdown(self) -> None:
+        from . import mcp_server as services_module
+        remaining: list[tuple[dict[str, Any], Any]] = []
+        while len(remaining) < 64:
+            try:
+                item = self._queue.get_nowait()
+                if item is not None:
+                    remaining.append(item)
+            except services_module.queue.Empty:
+                break
+        if remaining:
+            self._send_batch(remaining)
+        # Shutdown sends at most one bounded batch. Account for the rest
+        # without issuing additional network requests.
+        abandoned = 0
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except services_module.queue.Empty:
+                break
+            if item is not None:
+                abandoned += 1
+        if abandoned:
+            self._count_delivery("_dropped_events", abandoned)
 
     def close(self) -> None:
         from . import mcp_server as services_module

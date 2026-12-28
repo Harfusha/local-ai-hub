@@ -9,6 +9,32 @@ from local_ai_hub.preprocess_indexes import PreprocessIndexesMixin
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_registry_repair_preserves_excluded_project_data(tmp_path, monkeypatch):
+    root = tmp_path / "excluded"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(),
+                               runtime=MagicMock(), repo_tools=RepositoryTools(config))
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"]
+        resolved = str(root.resolve())
+        with closing(prep._connect()) as con:
+            con.execute("INSERT INTO source_index(root,path,content_hash,text,updated_at) VALUES(?,?,?,?,?)",
+                        (resolved, "file.py", "hash", "preserved", 1.0))
+            con.commit()
+        monkeypatch.setattr(prep, "_is_internal_root", lambda path: path == resolved)
+        prep._repair_registry()
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT text FROM source_index WHERE root=?", (resolved,)).fetchone()[0] == "preserved"
+            row = con.execute("SELECT status,paused,last_error FROM projects WHERE root=?", (resolved,)).fetchone()
+            assert tuple(row) == ("paused", 1, "project_root_policy_excluded")
+    finally:
+        prep.close()
+
+
 def test_inflight_checkpoint_cannot_clear_operator_pause(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

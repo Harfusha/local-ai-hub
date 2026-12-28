@@ -86,11 +86,17 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                     "success": False, "terminal": True, "retryable": False,
                     "error": f"{field} must be a list",
                 }); return
-        from .project_config import resolve_project_context
+        from .project_config import ProjectConfigError, resolve_project_context
         from .state_paths import configured_state_dir
-        project_context = resolve_project_context(
-            root, configured_state_dir(services_module.APP.config, create=False)
-        )
+        try:
+            project_context = resolve_project_context(
+                root, configured_state_dir(services_module.APP.config, create=False)
+            )
+        except ProjectConfigError as exc:
+            self._send(409 if exc.code == "config_changed" else 400, {
+                "success": False, "terminal": True, "retryable": False,
+                "project_config_error": exc.code, "error": "project configuration unavailable",
+            }); return
         project_config_digest = project_context.config_digest
         from .agent_consistency import ConsistencyRequest
         try:

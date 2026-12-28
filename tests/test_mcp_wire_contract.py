@@ -71,8 +71,9 @@ def test_tools_list_wire_exposes_action_scoped_repo_steps() -> None:
     schema = tool.inputSchema
     pipeline_rule = next(
         constraint for constraint in schema.get("then", {}).get("allOf", [])
-        if "pipeline" in constraint.get("if", {}).get("properties", {}).get("action", {}).get("enum", ())
-        or constraint.get("if", {}).get("properties", {}).get("action", {}).get("const") == "pipeline"
+        if "steps" in constraint.get("then", {}).get("required", ())
+        and ("pipeline" in constraint.get("if", {}).get("properties", {}).get("action", {}).get("enum", ())
+             or constraint.get("if", {}).get("properties", {}).get("action", {}).get("const") == "pipeline")
     )
     assert "steps" in pipeline_rule.get("then", {}).get("required", [])
     steps = schema["properties"]["steps"]
@@ -94,10 +95,14 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
 
     from local_ai_hub import mcp_server
 
-    initial_features = SimpleNamespace(assist_manifest={"generation_id": "generation-old"}, assist_kinds=())
-    refreshed_features = SimpleNamespace(
-        assist_manifest={"generation_id": "generation-new"}, assist_kinds=("classify",),
-    )
+    from copy import copy
+
+    initial_features = copy(mcp_server.FEATURES)
+    initial_features.assist_manifest = {"generation_id": "generation-old"}
+    initial_features.assist_kinds = ()
+    refreshed_features = copy(initial_features)
+    refreshed_features.assist_manifest = {"generation_id": "generation-new"}
+    refreshed_features.assist_kinds = ("classify",)
     tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_task"]
     repo_tool = mcp_server._ALL_REGISTERED_TOOLS["local_ai_repo"]
     previous_features = mcp_server.FEATURES
@@ -112,6 +117,14 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
 
     monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
+    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_RECEIPT", None)
+    manager = mcp_server.mcp._tool_manager
+    monkeypatch.setattr(manager, "_tools", dict(manager._tools))
+    for registered in mcp_server._ALL_REGISTERED_TOOLS.values():
+        monkeypatch.setattr(registered, "parameters", registered.parameters)
+        monkeypatch.setattr(registered, "description", registered.description)
+        if hasattr(registered.fn_metadata, "output_schema"):
+            monkeypatch.setattr(registered.fn_metadata, "output_schema", registered.fn_metadata.output_schema)
     class FeatureSnapshot:
         def __new__(cls, cfg):
             return refreshed_features
@@ -121,7 +134,7 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
             return refreshed_features
 
     monkeypatch.setattr(mcp_server, "FeatureSet", FeatureSnapshot)
-    monkeypatch.setattr(mcp_server, "operation_actions", lambda name, features: ["assist"])
+    monkeypatch.setattr(mcp_server, "operation_actions", lambda name, features=None: ["assist"])
     monkeypatch.setattr(
         mcp_server, "_live_input_schema",
         lambda name, features: {
@@ -129,8 +142,8 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
         },
     )
     monkeypatch.setattr(mcp_server, "operation_tool_output_schema", lambda name, features: {})
-    monkeypatch.setattr(mcp_server, "_desc_task", lambda _features=None: "Current capability evidence")
-    monkeypatch.setattr(mcp_server, "_desc_repo", lambda _features=None: "Current repository capabilities")
+    monkeypatch.setitem(mcp_server._all_desc_map, "local_ai_task", lambda: "Current capability evidence")
+    monkeypatch.setitem(mcp_server._all_desc_map, "local_ai_repo", lambda: "Current repository capabilities")
     monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
 
     try:
@@ -195,7 +208,7 @@ def test_real_feature_set_keeps_assist_schema_and_dispatch_independent_of_qualif
     from local_ai_hub.model_capability_matrix import host_fingerprint
 
     evidence_path = tmp_path / "model-capability-evidence.json"
-    cfg = {**qualified_config(), "server": {"state_dir": str(tmp_path)},
+    cfg = {**qualified_config(models={"fast_code": "small:1.5b"}), "server": {"state_dir": str(tmp_path)},
            "_assist_evidence_path": str(evidence_path)}
 
     def write_green_evidence() -> None:

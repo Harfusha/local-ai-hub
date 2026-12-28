@@ -1,12 +1,14 @@
 """Bounded thread/process serialization for atomic local file updates."""
 from __future__ import annotations
 
+from _thread import RLock
 from collections.abc import Hashable
 from contextlib import contextmanager
 import errno
 import logging
 import os
 import stat
+import sys
 from pathlib import Path
 import threading
 import time
@@ -14,7 +16,7 @@ from typing import Iterator
 from weakref import WeakValueDictionary
 
 
-_LOCKS: WeakValueDictionary[Hashable, threading.RLock] = WeakValueDictionary()
+_LOCKS: WeakValueDictionary[Hashable, RLock] = WeakValueDictionary()
 _LOCKS_GUARD = threading.Lock()
 _HELD = threading.local()
 _LOGGER = logging.getLogger(__name__)
@@ -36,7 +38,7 @@ def replace_with_windows_retry(source: Path, target: Path) -> None:
 
 
 def _open_lock_file(path: Path, *, parent_fd: int | None = None) -> int:
-    if os.name == "nt":
+    if sys.platform == "win32":
         if parent_fd is not None:
             raise ValueError("parent_fd is unavailable on Windows")
         import ctypes
@@ -67,10 +69,10 @@ def _open_lock_file(path: Path, *, parent_fd: int | None = None) -> int:
         if handle == wintypes.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            info = AttributeTag()
-            if not get_info(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            tag_info = AttributeTag()
+            if not get_info(handle, 9, ctypes.byref(tag_info), ctypes.sizeof(tag_info)):
                 raise ctypes.WinError(ctypes.get_last_error())
-            if info.attributes & (0x400 | 0x10) or get_type(handle) != 1:
+            if tag_info.attributes & (0x400 | 0x10) or get_type(handle) != 1:
                 raise ValueError("lock file must be a regular file, not a reparse point")
             descriptor = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
         except BaseException:
@@ -99,7 +101,9 @@ def exclusive_file_update(
 ) -> Iterator[None]:
     """Keep a stable lock file: unlinking it could split concurrent owners."""
     deadline = time.monotonic() + timeout
-    if parent_fd is None and os.name == "nt":
+    directory: os.stat_result | None = None
+    identity: Hashable
+    if parent_fd is None and sys.platform == "win32":
         identity = os.path.normcase(str(path.resolve()))
     else:
         directory = os.fstat(parent_fd) if parent_fd is not None else os.stat(path.parent)
@@ -107,12 +111,13 @@ def exclusive_file_update(
             raise ValueError("parent_fd must refer to a directory")
         identity = (directory.st_dev, directory.st_ino, path.name)
     key = (os.getpid(), identity)
-    directory_key = (os.getpid(), directory.st_dev, directory.st_ino) if parent_fd is not None and os.name != "nt" else None
+    directory_key = ((os.getpid(), directory.st_dev, directory.st_ino)
+                     if parent_fd is not None and directory is not None and sys.platform != "win32" else None)
     lock_key = directory_key if directory_key is not None else key
     with _LOCKS_GUARD:
         guard = _LOCKS.get(lock_key)
         if guard is None:
-            guard = threading.RLock()
+            guard = RLock()
             _LOCKS[lock_key] = guard
     if not guard.acquire(timeout=max(0.0, timeout)):
         raise TimeoutError("file update lock timed out")
@@ -133,7 +138,7 @@ def exclusive_file_update(
                 raise RuntimeError("cannot upgrade an existing file lock to a parent directory lock")
             yield
             return
-        if directory_key is not None:
+        if sys.platform != "win32" and directory_key is not None:
             # Serialize upgraded writers even if the lock filename is replaced.
             # The separate file lock below remains necessary for older writers;
             # neither lock prevents an uncooperative process moving the directory.
@@ -177,7 +182,7 @@ def exclusive_file_update(
             os.write(descriptor, b"\0")
         while True:
             try:
-                if os.name == "nt":
+                if sys.platform == "win32":
                     import msvcrt
                     os.lseek(descriptor, 0, os.SEEK_SET)
                     msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
@@ -200,11 +205,12 @@ def exclusive_file_update(
     finally:
         try:
             if registered:
+                assert held is not None
                 held.remove(key)
             if descriptor is not None:
                 try:
                     if acquired:
-                        if os.name == "nt":
+                        if sys.platform == "win32":
                             import msvcrt
                             os.lseek(descriptor, 0, os.SEEK_SET)
                             msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
@@ -215,11 +221,13 @@ def exclusive_file_update(
                     os.close(descriptor)
         finally:
             try:
-                if directory_fallback_registered:
+                if sys.platform != "win32" and directory_fallback_registered:
+                    assert fallback_directories is not None and directory_key is not None
                     fallback_directories.remove(directory_key)
-                if directory_descriptor is not None:
+                if sys.platform != "win32" and directory_descriptor is not None:
                     try:
                         if directory_registered:
+                            assert held_directories is not None and directory_key is not None
                             held_directories.remove(directory_key)
                             fcntl.flock(directory_descriptor, fcntl.LOCK_UN)
                     finally:

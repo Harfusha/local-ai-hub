@@ -639,7 +639,7 @@ def search_structurally(
         "next_match_offset": next_match_offset,
         "pagination": "file_offset + match_offset; pass inventory_revision as expected_revision to reject changed source inventory",
         "inventory_revision": inventory_revision,
-        "revision_scope": "source paths and stat metadata; not an immutable source-content snapshot",
+        "revision_scope": "bounded source contents and metadata; sequential scan, not an atomic snapshot",
         "file_limit": file_limit,
         "unscanned_file_count": None if file_limit_reached else 0,
         "truncation_reasons": truncation_reasons,

@@ -90,13 +90,13 @@ def _normalise_scope_root(value: str) -> str:
     return os.path.normcase(os.path.abspath(os.path.normpath(str(value).replace("\\", "/")))).replace("\\", "/")
 
 
-def _canonical_relation_root(root: str) -> str:
+def _canonical_relation_root(root: object) -> str:
     if not isinstance(root, str) or not root or root != root.strip() or "\x00" in root or not os.path.isabs(root):
         raise ValueError("relation root must be a canonical absolute path")
     return _normalise_scope_root(root)
 
 
-def _canonical_relation_repository_id(repository_id: str) -> str:
+def _canonical_relation_repository_id(repository_id: object) -> str:
     if not isinstance(repository_id, str) or not repository_id or repository_id != repository_id.strip() or "\x00" in repository_id:
         raise ValueError("relation repository_id must be a canonical non-empty string")
     return repository_id
@@ -916,7 +916,8 @@ class MemoryStore:
             raise ValueError(
                 "A stable project identity must be bootstrapped before project memory operations"
             ) from exc
-        if record.provenance.get("repository_id") not in (None, manifest["project_id"]):
+        project_id = _canonical_relation_repository_id(manifest.get("project_id"))
+        if record.provenance.get("repository_id") not in (None, project_id):
             raise ValueError("memory repository identity does not match the Git project")
         scope_id = record.scope_id
         task_revision = ""
@@ -967,9 +968,9 @@ class MemoryStore:
         def fence() -> bool:
             if record.scope is AgentScope.TASK:
                 current = repo.get("task", scope_id, verify_sources=False)
-                return current["revision"] == task_revision and current["record"].get("project_id") == manifest["project_id"]
+                return bool(current["revision"] == task_revision and current["record"].get("project_id") == project_id)
             branch, _ = get_git_context(Path(root))
-            return branch == scope_id
+            return bool(branch == scope_id)
 
         try:
             existing = repo.get("memory", record.record_id, verify_sources=False)
@@ -986,7 +987,7 @@ class MemoryStore:
             ):
                 raise ValueError("canonical memory record already exists with different content")
             if current == canonical:
-                return manifest["project_id"]
+                return project_id
             if not allow_status_update:
                 # Retrying record creation may refresh local timestamps, but
                 # must never undo a later quarantine, expiry or review decision.
@@ -1000,7 +1001,7 @@ class MemoryStore:
                 }
                 if stable_payload != requested_payload:
                     raise ValueError("canonical memory record already exists with different content")
-                return manifest["project_id"]
+                return project_id
             repo.save(
                 canonical,
                 expected_revision=existing["revision"],
@@ -1008,13 +1009,13 @@ class MemoryStore:
                 idempotency_key=f"memory_{record.record_id}_{record.updated_at:.6f}",
                 authorize_write=fence,
             )
-            return manifest["project_id"]
+            return project_id
 
         repo.save(
             canonical, expected_revision="", owner=f"memory:{record.record_id}",
             idempotency_key=f"memory_{record.record_id}", authorize_write=fence,
         )
-        return manifest["project_id"]
+        return project_id
 
     def _record_event_and_save(
         self,
@@ -1102,6 +1103,7 @@ class MemoryStore:
                                 appended.error or "agent memory event append did not succeed"
                             )
                         self._save_record_row(con, final_record)
+                    assert appended.event is not None
                     publish([appended.event])
                     return final_record, False, appended.event
             except Exception:
@@ -1208,7 +1210,10 @@ class MemoryStore:
                         event,
                         strict_idempotency=False,
                     )
+                    if not appended.succeeded():
+                        raise RuntimeError(appended.error or "agent memory event append did not succeed")
                     self._save_record_row(con, record)
+                assert appended.event is not None
                 publish([appended.event])
             return record
         except Exception:
@@ -1355,18 +1360,9 @@ class MemoryStore:
         worktree_id: str | None = None,
         branch: str | None = None,
     ) -> MemoryRecord:
-        identity = {
-            "scope": scope,
-            "scope_id": scope_id,
-            "root": root,
-            "repository_id": repository_id,
-            "task_id": task_id,
-            "session_id": session_id,
-            "clone_id": clone_id,
-            "worktree_id": worktree_id,
-            "branch": branch,
-        }
-        authorised = self.get(record_id, **identity)
+        authorised = self.get(record_id, scope=scope, scope_id=scope_id, root=root,
+                              repository_id=repository_id, task_id=task_id, session_id=session_id,
+                              clone_id=clone_id, worktree_id=worktree_id, branch=branch)
         if authorised is None:
             raise KeyError(f"Memory record {record_id} not found")
         if not self.state_store.enabled or not self.state_store.db_path.exists():
@@ -1621,7 +1617,10 @@ class MemoryStore:
                                 event,
                                 strict_idempotency=False,
                             )
+                            if not append_result.succeeded():
+                                raise RuntimeError(append_result.error or "agent memory event append did not succeed")
                             if not append_result.duplicate:
+                                assert append_result.event is not None
                                 published_events.append(append_result.event)
                             stale_count += 1
                     publish(published_events)
@@ -1903,8 +1902,8 @@ class MemoryStore:
             wanted_scope_name = wanted_scope.value
         else:
             wanted_scope_name = ""
-        wanted_kind = kind.value if hasattr(kind, "value") else str(kind or "")
-        wanted_status = status.value if hasattr(status, "value") else str(status or "")
+        wanted_kind = kind.value if isinstance(kind, MemoryKind) else str(kind or "")
+        wanted_status = status.value if isinstance(status, MemoryStatus) else str(status or "")
         now = time.time()
         records: list[MemoryRecord] = []
         for envelope in list_project_memory(project_root):
@@ -1981,7 +1980,7 @@ class MemoryStore:
         return sorted(records, key=lambda item: (item.updated_at, item.record_id), reverse=True)[:limit]
 
     @contextmanager
-    def task_retrieval_scope(self, goal: str, *, root: str, task_id: str):
+    def task_retrieval_scope(self, goal: str, *, root: str, task_id: str) -> Iterator[None]:
         """Apply goal relevance only within this request's exact memory identity."""
         identity = (_normalise_scope_root(root), str(task_id).strip())
         token = _TASK_MEMORY_QUERY.set((self, identity, _task_goal_terms(str(goal or ""))))
@@ -2524,7 +2523,7 @@ class MemoryStore:
         m_name = str(model_name or "").strip()
         space_id = str(embedding_space_id or m_name or "").strip()
         with self._lock:
-            def _insert():
+            def _insert() -> None:
                 con = connect_sqlite(self.state_store.db_path)
                 try:
                     with con:
@@ -2812,7 +2811,7 @@ class MemoryStore:
             "clone_id": clone_id,
             "worktree_id": worktree_id,
             "branch": branch,
-        }.get(scope_identity_key)
+        }.get(scope_identity_key) if scope_identity_key is not None else None
         if supplied_scope_identity is not None and (
             not isinstance(supplied_scope_identity, str)
             or not supplied_scope_identity
@@ -3007,7 +3006,7 @@ class MemoryStore:
         now = time.time()
         self._init_table()
         scope_value = (
-            scope.value if hasattr(scope, "value")
+            scope.value if isinstance(scope, AgentScope)
             else (AgentScope.parse(scope, AgentScope.REPOSITORY).value if scope is not None else None)
         )
         select_sql = (
@@ -3338,7 +3337,7 @@ class MemoryStore:
         canonical_root = _canonical_relation_root(root)
         canonical_repository_id = _canonical_relation_repository_id(repository_id)
         self._init_table()
-        def _fetch():
+        def _fetch() -> list[dict[str, Any]]:
             con = connect_sqlite(self.state_store.db_path)
             try:
                 params: list[Any] = [canonical_repository_id, canonical_root]
@@ -3416,7 +3415,7 @@ class MemoryStore:
         limit_nodes = max(1, min(1000, int(max_nodes)))
         limit_depth = max(0, min(10, int(max_depth)))
 
-        def _fetch():
+        def _fetch() -> dict[str, Any]:
             con = connect_sqlite(self.state_store.db_path)
             try:
                 visited: dict[str, int] = {start: 0}

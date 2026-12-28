@@ -22,7 +22,7 @@ def string(value):
     return struct.pack("<Q", len(raw)) + raw
 
 
-def gguf_bytes(*, split=1, kv_dimensions=()):
+def gguf_bytes(*, split=1, kv_dimensions=(), extra_metadata=()):
     entries = [
         ("general.architecture", 8, string("test")), ("general.file_type", 4, struct.pack("<I", 15)),
         ("test.context_length", 4, struct.pack("<I", 8192)),
@@ -35,6 +35,7 @@ def gguf_bytes(*, split=1, kv_dimensions=()):
         ("split.count", 4, struct.pack("<I", split)),
     ]
     entries.extend(("test.attention." + key, 4, struct.pack("<I", value)) for key, value in kv_dimensions)
+    entries.extend(("test." + key, 4, struct.pack("<I", value)) for key, value in extra_metadata)
     return b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(
         string(key) + struct.pack("<I", kind) + value for key, kind, value in entries) + b"test-only-tensor-bytes"
 
@@ -69,6 +70,14 @@ def test_cpu_memory_estimate_reserves_explicit_wider_kv_and_swa_heads(tmp_path):
     invalid = tmp_path / "invalid-kv.gguf"
     invalid.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 0),)))
     assert module.inspect_gguf_cpu_memory(invalid, 4096) is None
+
+
+@pytest.mark.parametrize("feature", ["ssm.state_size", "attention.indexer.top_k",
+                                     "hyper_connection.count", "recurrent.state_size"])
+def test_cpu_memory_estimate_rejects_unbounded_hybrid_state(tmp_path, feature):
+    model = tmp_path / "hybrid.gguf"
+    model.write_bytes(gguf_bytes(extra_metadata=((feature, 128),)))
+    assert module.inspect_gguf_cpu_memory(model, 4096) is None
 
 
 def test_cpu_memory_estimate_cold_header_budget_and_cache(tmp_path, monkeypatch):
@@ -342,6 +351,96 @@ def native(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "_json_get", read)
     return SimpleNamespace(runtime=runtime, props=props, rows=rows, owner=owner, child=child,
                            model=model, executable=executable, preset=preset, urls=urls, psutil=psutil)
+
+
+def test_managed_identity_reuses_only_current_verified_asset(native):
+    import hashlib
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    digest = hashlib.sha256(native.model.read_bytes()).hexdigest()
+    proof = {"path": native.model, "digest": digest, "stat": model_file_stat_identity(native.model)}
+    managed = SimpleNamespace(_verified_preset_models={"logical": proof},
+                              verified_preset_model_digest=lambda _: digest,
+                              launched_model_digest=lambda _: digest)
+
+    class HeaderDeadline(MonotonicDeadline):
+        def check(self, operation=None):
+            assert operation != "native artifact hashing"
+            return super().check(operation)
+
+    result = module._managed_model_identity(native.model, HeaderDeadline(5), managed, "logical", launched=True)
+    assert result["digest"] == digest
+    assert result["model_context_tokens"] > 0
+
+
+def test_managed_identity_rejects_receipt_changed_during_read(native):
+    import hashlib
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    digest = hashlib.sha256(native.model.read_bytes()).hexdigest()
+    calls = []
+
+    def verify(_model):
+        calls.append(True)
+        return digest if len(calls) == 1 else None
+
+    managed = SimpleNamespace(_verified_preset_models={"logical": {
+        "path": native.model, "digest": digest, "stat": model_file_stat_identity(native.model),
+    }}, verified_preset_model_digest=verify)
+    with pytest.raises(ValueError, match="verified model identity changed"):
+        module._managed_model_identity(native.model, MonotonicDeadline(5), managed, "logical", launched=False)
+
+
+def test_managed_identity_without_matching_receipt_hashes_file(native):
+    import hashlib
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    managed = SimpleNamespace(_verified_preset_models={"logical": {
+        "path": native.model, "digest": "a" * 64, "stat": (0,),
+    }}, verified_preset_model_digest=lambda _: "a" * 64)
+    operations = []
+
+    class RecordingDeadline(MonotonicDeadline):
+        def check(self, operation=None):
+            operations.append(operation)
+            return super().check(operation)
+
+    assert model_file_stat_identity(native.model) != (0,)
+    result = module._managed_model_identity(native.model, RecordingDeadline(5), managed, "logical", launched=False)
+    assert result["digest"] == hashlib.sha256(native.model.read_bytes()).hexdigest()
+    assert "native artifact hashing" in operations
+
+
+@pytest.mark.parametrize("launched", [False, True])
+def test_native_plan_and_observation_use_their_own_managed_proof(native, launched):
+    import hashlib
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    digest = hashlib.sha256(native.model.read_bytes()).hexdigest()
+    calls = []
+
+    def verify(kind):
+        def check(_model):
+            calls.append(kind)
+            return digest
+        return check
+
+    managed = native.runtime.llama_cpp.managed_runtime
+    managed._verified_preset_models = {"logical": {
+        "path": native.model, "digest": digest, "stat": model_file_stat_identity(native.model),
+    }}
+    managed.verified_preset_model_digest = verify("preset")
+    managed.launched_model_digest = verify("launched")
+    if launched:
+        result = module.observe_llama_cpp_identity(native.runtime, "logical")
+    else:
+        native.rows[0]["status"]["value"] = "unloaded"
+        result = module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=None)
+    assert result is not None and result["model_digest"] == digest
+    assert calls == (["launched"] if launched else ["preset"]) * 2
 
 
 def final_payload(observed, **options):

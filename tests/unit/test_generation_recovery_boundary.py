@@ -125,6 +125,7 @@ def test_nested_model_fallback_consumes_shared_work_call_budget(tmp_path, monkey
     service, runtime = _service(tmp_path, {"error": "connection refused"})
     requested_model = "qwen2.5-coder:3b"
     service.config["models"].update({"fast_code": requested_model, "general": "mistral-nemo:12b"})
+    service.config["resilience"]["model_fallbacks"] = {requested_model: ["mistral-nemo:12b"]}
     # This test targets nested fallback budget accounting. Avoid the separate
     # shared-generation single-flight path, which correctly suppresses retries.
     monkeypatch.setattr(service.generation_cache, "get_or_compute_shared", None)
@@ -292,6 +293,7 @@ def test_completed_reasoning_truncation_uses_eligible_fallback(tmp_path, monkeyp
     from local_ai_hub import service_generation
 
     service, runtime = _service(tmp_path, {"done": True, "response": "unused"})
+    service.config["resilience"]["model_fallbacks"] = {"requested": ["alternate"]}
     responses = [
         {"done": True, "response": "partial", "done_reason": "length"},
         {"done": True, "response": "complete answer", "done_reason": "stop"},
@@ -334,6 +336,7 @@ def test_reasoning_truncation_stays_failure_after_fallback_exhaustion(tmp_path, 
     from local_ai_hub import service_generation
 
     service, runtime = _service(tmp_path, {"done": True, "response": "unused"})
+    service.config["resilience"]["model_fallbacks"] = {"requested": ["alternate"]}
     responses = [
         {"done": True, "response": "first partial", "done_reason": "length"},
         {"done": True, "response": "second partial", "done_reason": "length"},
@@ -408,7 +411,7 @@ def test_complete_code_preserves_terminal_repetition_loop_failure(tmp_path):
     assert result["error_code"] == "model_repetition_loop"
     assert result["repetition_loop_detected"] is True
     assert result["outcome_unknown"] is True
-    assert result["terminal"] is True and result["retryable"] is False
+    assert result["terminal"] is False and result["retryable"] is False
     assert result["retry_count"] == 2
     assert "completion" not in result
     assert runtime.calls == ["requested"]
@@ -449,8 +452,9 @@ def test_complete_code_preserves_uncertain_backend_failure(tmp_path):
     assert result["success"] is False
     assert result["error_code"] == "backend_timeout"
     assert all(result[key] is True for key in (
-        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal"
+        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response"
     ))
+    assert result["terminal"] is False and result["retryable"] is False
     assert result["retryable"] is False
     assert "completion" not in result
 
@@ -499,3 +503,27 @@ def test_completion_contract_separates_legacy_exact_semantic_and_stale_cache_key
     assert legacy and scopes and all(scope["stream_completion_contract"] == 3 for scope in scopes)
     assert result["text"] == "fresh" and runtime.calls == ["requested"]
     assert all(value["text"] == "UNSAFE LEGACY" for value in legacy.values())
+
+
+@pytest.mark.parametrize("context", [32768, 131072])
+@pytest.mark.parametrize("task_type,strategy", [("reasoning", "smart"), ("general", "fast")])
+def test_configured_native_text_route_is_not_qualified_by_task(tmp_path, monkeypatch, context, task_type, strategy):
+    from local_ai_hub.basalt_profiles import MINICPM_MODEL
+    from local_ai_hub import basalt_routes
+
+    service, _runtime = _service(tmp_path, {"done": True, "response": "unused"})
+    monkeypatch.setattr(basalt_routes, "configured_basalt_routes",
+                        lambda _config: {MINICPM_MODEL: {"context_tokens": context}})
+
+    class ReachedProfile(Exception):
+        pass
+
+    def stop_at_profile(*_args, **_kwargs):
+        raise ReachedProfile
+
+    monkeypatch.setattr(service.model_policy, "profile", stop_at_profile)
+    route = {"model": MINICPM_MODEL, "advisory_model": MINICPM_MODEL,
+             "local_only": True, "task_type": task_type, "task_strategy": strategy, "complexity": "high"}
+    with pytest.raises(ReachedProfile):
+        service._generate(MINICPM_MODEL, "prompt", "system", 32, 0.0,
+                          source=f"delegate:{task_type}", priority=5, route=route)

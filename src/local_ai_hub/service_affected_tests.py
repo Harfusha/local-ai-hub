@@ -9,6 +9,7 @@ from typing import Any
 
 from .cache import stable_hash
 from .project_config import (
+    ProjectConfigError,
     PathHint,
     path_is_allowed,
     path_matches_pattern,
@@ -25,7 +26,13 @@ def affected_tests(
     base: str = "HEAD",
     path_hints: list[Any] | tuple[Any, ...] | None = None,
 ) -> dict[str, Any]:
-    context = resolve_project_context(root, configured_state_dir(services.config))
+    try:
+        context = resolve_project_context(root, configured_state_dir(services.config))
+    except ProjectConfigError as exc:
+        return {
+            "success": False, "terminal": True, "retryable": False,
+            "project_config_error": exc.code, "error": "project configuration unavailable",
+        }
     request_hints: list[PathHint] = []
     if isinstance(path_hints, (list, tuple)):
         for item in path_hints[:64]:

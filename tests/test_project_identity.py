@@ -308,6 +308,39 @@ def test_checkout_identity_rejects_branch_switch_between_metadata_probes(tmp_pat
     assert switched
 
 
+def test_manifest_identity_is_canonical_after_restart(tmp_path, monkeypatch):
+    from local_ai_hub import project_identity
+
+    project_id = str(uuid4())
+    directory = tmp_path / ".local-ai-hub"
+    directory.mkdir()
+    (directory / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": project_id.upper()}), encoding="utf-8"
+    )
+    monkeypatch.setattr(project_identity, "read_git_project_id", lambda _root: project_id)
+    assert project_scope_id(tmp_path) == project_id
+    assert project_scope_id(tmp_path, reuse_git_config=True) == project_id
+
+
+def test_manifest_rejects_oversized_and_redirected_workspace(tmp_path):
+    directory = tmp_path / ".local-ai-hub"
+    directory.mkdir()
+    manifest = directory / "project.json"
+    manifest.write_bytes(b" " * 65537)
+    with pytest.raises(ValueError, match="oversized"):
+        project_scope_id(tmp_path)
+    manifest.unlink()
+    directory.rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        directory.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    with pytest.raises(ValueError, match="regular directory"):
+        project_scope_id(tmp_path)
+
+
 def test_project_identity_survives_checkout_relocation(tmp_path: Path):
     project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
     checkout = tmp_path / "checkout-a"

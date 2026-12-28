@@ -461,6 +461,8 @@ class RAGRetrievalMixin:
         elif query_route is None and self._embedding_route_disabled():
             # No configured route means no model dispatch, including on cold start.
             query_result = {"success": False, "error_code": "embedding_route_unavailable", "retryable": False}
+        elif self.services is None:
+            query_result = {"success": False, "error_code": "embedding_backend_unavailable", "retryable": False}
         else:
             try:
                 embed_options: dict[str, Any] = {}
@@ -1307,7 +1309,7 @@ class RAGRetrievalMixin:
                 "lexical_fallback": "FALLBACK_USED" if fts_failed else "not_used",
                 "reranker": reranker_status,
             },
-            "fallback_used": fts_failed,
+            "fallback_used": bool(fallbacks) or fts_failed,
             "reindex_required": has_stale_embedding_rows,
             **({"embedding_space_id": embedding_space} if has_stale_embedding_rows and embedding_space_resolved else {}),
             **({"vector_rows_scored":rows_seen,"vector_scan_complete":not bool(uncertain_paths) and not has_stale_embedding_rows} if managed else {}),

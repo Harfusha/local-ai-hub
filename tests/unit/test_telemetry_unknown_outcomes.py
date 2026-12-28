@@ -27,7 +27,7 @@ def test_unmeasured_success_is_not_reported_as_failure(tmp_path):
             "failure_rate": None,
             "outcomes_observed": 0,
             "outcomes_unknown": 1,
-            "avg_ms": 0.0,
+            "avg_ms": None,
         }
         assert summary["http_outcomes"] == {"unknown": {"events": 1, "failures": 0}}
         http_cohort = summary["cohorts"]["agent_http"]

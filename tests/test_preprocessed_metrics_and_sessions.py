@@ -229,3 +229,17 @@ def test_preprocessed_query_hit_rate_telemetry(tmp_path: Path):
         assert summary.get("preprocessed_query_hit_rate") == 0.5
     finally:
         telemetry.close()
+
+
+def test_preprocessed_query_hit_rate_is_unknown_without_query_samples(tmp_path: Path):
+    telemetry = TelemetryStore(tmp_path, enabled=True, flush_interval_seconds=0.05)
+    try:
+        summary = telemetry.summary(days=30)
+        assert summary.get("preprocessed_query_hits") == 0
+        assert summary.get("preprocessed_query_events") == 0
+        assert summary.get("preprocessed_query_hit_rate") is None
+
+        status = telemetry.realtime_summary(scope="window")
+        assert status["preprocessed_query_hit_rate"] is None
+    finally:
+        telemetry.close()

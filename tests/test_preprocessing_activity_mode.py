@@ -736,7 +736,7 @@ def test_isolated_igpu_configuration_preserves_explicit_managed_artifacts(tmp_pa
 
     if os.name != "nt":
         pytest.skip("managed Intel SYCL provisioner is Windows-specific")
-    primary = "qwen3.5:4b-q4_K_M"
+    primary = "fixture-preprocess:primary"
     refiner = "fixture-preprocess:refiner"
     root = tmp_path / "models"
     root.mkdir()

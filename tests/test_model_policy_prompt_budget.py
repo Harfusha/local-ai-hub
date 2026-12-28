@@ -2,6 +2,20 @@ from local_ai_hub.model_policy import ModelExecutionPolicy
 import pytest
 
 
+@pytest.mark.parametrize("role", ["classify", "extract", "summarize"])
+def test_short_assistance_disables_implicit_thinking(role):
+    policy = ModelExecutionPolicy({"model_execution": {"fast": {"reasoning_effort": "medium"}}})
+    payload, profile = policy.apply_payload(
+        "minicpm5:15b", {"prompt": "fixture"}, role=role, task_strategy="fast",
+        input_tokens=100, output_tokens=128, host_memory_free_mb=8192,
+    )
+    assert profile.think is False and profile.reasoning_effort == "none"
+    assert payload["think"] is False
+    explicit = policy.profile("minicpm5:15b", role=role, task_strategy="fast",
+                              input_tokens=100, output_tokens=128, force_think=True)
+    assert explicit.think is True
+
+
 def test_small_feasible_prompt_budget_is_reported_without_inflating_context():
     policy = ModelExecutionPolicy({"model_execution": {"fast": {
         "context_tokens": 4096, "large_context_tokens": 4096,

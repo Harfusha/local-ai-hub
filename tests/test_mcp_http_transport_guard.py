@@ -12,6 +12,99 @@ from mcp.server.fastmcp import FastMCP
 from local_ai_hub.mcp_http import _DisconnectCancellation, create_app
 
 
+def test_asgi_cancellation_notifies_sdk_for_active_tool():
+    async def run():
+        started, notified = asyncio.Event(), asyncio.Event()
+        async def sdk(scope, receive, send):
+            event = await receive()
+            message = json.loads(event["body"])
+            if message["method"] == "notifications/cancelled":
+                assert message["params"]["requestId"] == 7
+                notified.set()
+                return
+            started.set()
+            await asyncio.Future()
+
+        body = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call"}).encode()
+        first = True
+        async def receive():
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Future()
+
+        async def send(_message):
+            pass
+
+        scope = {"type": "http", "method": "POST", "path": "/mcp",
+                 "headers": [(b"mcp-session-id", b"fixture")]}
+        guard = _DisconnectCancellation(sdk)
+        request = asyncio.create_task(guard(scope, receive, send))
+        await asyncio.wait_for(started.wait(), 1)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert notified.is_set()
+        assert not guard._active_requests
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_cancel_notification_timeout_preserves_request_cleanup(monkeypatch, disconnect):
+    async def run():
+        started, disconnected, cleaned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        original_wait_for = asyncio.wait_for
+
+        async def short_wait_for(awaitable, timeout):
+            return await original_wait_for(awaitable, 0.02 if timeout == 2 else timeout)
+
+        monkeypatch.setattr(asyncio, "wait_for", short_wait_for)
+
+        async def sdk(scope, receive, send):
+            event = await receive()
+            message = json.loads(event["body"])
+            if message["method"] == "notifications/cancelled":
+                await asyncio.Future()
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaned.set()
+
+        body = json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/call"}).encode()
+        first = True
+
+        async def receive():
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": body, "more_body": False}
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            pass
+
+        scope = {"type": "http", "method": "POST", "path": "/mcp",
+                 "headers": [(b"mcp-session-id", b"fixture")]}
+        guard = _DisconnectCancellation(sdk)
+        request = asyncio.create_task(guard(scope, receive, send))
+        await started.wait()
+        if disconnect:
+            disconnected.set()
+            await request
+        else:
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        assert cleaned.is_set()
+        assert not guard._active_requests
+
+    asyncio.run(run())
+
+
 HEADERS = {"Accept": "application/json, text/event-stream"}
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "protocolVersion": "2025-03-26", "capabilities": {},

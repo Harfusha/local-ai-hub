@@ -265,7 +265,14 @@ fn workspace_inventory_rows(
     let columns = if show_verification_column { 6.0 } else { 5.0 };
     let weight = if show_verification_column { 100.0 } else { 82.0 };
     let unit = (width - (columns - 1.0) * ui.spacing().item_spacing.x - 2.0) / weight;
-    let widths = [30.0, 18.0, 18.0, 15.0, 10.0, 9.0];
+    let widths = [30.0, 15.0, 18.0, 21.0, 8.0, 8.0];
+    let button_width = ui.painter().layout_no_wrap(
+        tr("Details").to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    ).size().x + 2.0 * ui.spacing().button_padding.x;
+    let title_width = (unit * widths[0] - button_width.ceil()
+        - ui.spacing().item_spacing.x - 2.0).max(20.0);
     ui.spacing_mut().item_spacing.y = 3.0;
     let headings = [
         "Workspace",
@@ -288,9 +295,11 @@ fn workspace_inventory_rows(
                 if header {
                     label = label.small();
                 }
-                let response = ui
-                    .add(egui::Label::new(label).truncate())
-                    .on_hover_text(text);
+                // The recorded preprocessing state follows its source label.
+                // Keep both visible even when the translated label fills the cell.
+                let label = egui::Label::new(label);
+                let label = if col == 3 && !header { label.wrap() } else { label.truncate() };
+                let response = ui.add(label).on_hover_text(text);
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Label, true, text)
                 });
@@ -367,7 +376,7 @@ fn workspace_inventory_rows(
                 }
             });
         } else {
-            ui.horizontal_top(|ui| {
+            ui.horizontal(|ui| {
                 for (col, value) in values
                     .iter()
                     .enumerate()
@@ -380,7 +389,6 @@ fn workspace_inventory_rows(
                             |ui| {
                                 ui.set_width(unit * widths[col]);
                                 ui.horizontal(|ui| {
-                                    let title_width = (unit * widths[col] - 100.0).max(20.0);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(title_width, 20.0),
                                         egui::Layout::top_down(egui::Align::Min),
@@ -487,12 +495,8 @@ fn model_overview_metric(snapshot: Option<&Value>, path: &str) -> String {
     model_overview_metric_for(crate::settings::Locale::English, snapshot, path)
 }
 
-fn model_overview_metric_for(
-    locale: crate::settings::Locale,
-    snapshot: Option<&Value>,
-    path: &str,
-) -> String {
-    let value = snapshot
+fn observed_model_count(snapshot: Option<&Value>, path: &str) -> Option<u64> {
+    snapshot
         .filter(|snapshot| {
             snapshot["success"] != false
                 && snapshot["outcome_unknown"] != true
@@ -528,8 +532,16 @@ fn model_overview_metric_for(
                     None
                 }
             })
-        });
-    value
+        })
+}
+
+#[cfg(test)]
+fn model_overview_metric_for(
+    locale: crate::settings::Locale,
+    snapshot: Option<&Value>,
+    path: &str,
+) -> String {
+    observed_model_count(snapshot, path)
         .map_or_else(
             || translations::text(locale, "Not reported").into(),
             |value| value.to_string(),
@@ -832,6 +844,136 @@ fn model_configuration_category(locale: crate::settings::Locale, category: &str)
     translations::text(locale, label)
 }
 
+fn is_model_assignment(key: &str) -> bool {
+    matches!(key, "models.background_code" | "models.draft_code" | "models.fast_code"
+        | "models.heavy_code" | "models.reasoning" | "models.general" | "models.opencode"
+        | "models.vision" | "models.context_relevance_model" | "models.compression_fallback"
+        | "models.embedding" | "models.reranker")
+}
+
+fn configuration_display_value<'a>(locale: crate::settings::Locale, key: &str, value: &'a str) -> &'a str {
+    use crate::settings::Locale;
+    match (locale, value) {
+        (Locale::Czech, "not configured") => "Nenastaveno",
+        (Locale::English, "not configured") => "Not configured",
+        _ if is_model_assignment(key) => value,
+        (Locale::Czech, "true") => "Ano",
+        (Locale::Czech, "false") => "Ne",
+        (Locale::English, "true") => "Yes",
+        (Locale::English, "false") => "No",
+        _ => value,
+    }
+}
+
+// One destination can serve several roles. Preserve exact tags, case and order.
+// Group after filtering so a search never brings back a nonmatching setting.
+fn assignment_groups(entries: &[(String, String)]) -> Vec<(&str, Vec<&str>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (key, value) in entries {
+        if !is_model_assignment(key) { continue; }
+        if let Some((_, roles)) = groups.iter_mut().find(|(target, _)| *target == value.as_str()) {
+            roles.push(key);
+        } else {
+            groups.push((value, vec![key]));
+        }
+    }
+    groups
+}
+
+/// Compact, grouped settings. All labels and values originate in the redacted
+/// configuration allowlist, including the comparison limit for profile bars.
+fn render_model_settings(
+    ui: &mut egui::Ui,
+    locale: crate::settings::Locale,
+    category: &str,
+    entries: &[(String, String)],
+    series: usize,
+) {
+    let tint = theme::series_color(ui, series);
+    theme::card(ui).inner_margin(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(model_configuration_category(locale, category), 17.0));
+            theme::badge(ui, &entries.len().to_string(), tint);
+        });
+        if category == "models" {
+            for (target, roles) in assignment_groups(entries) {
+                ui.separator();
+                let title = configuration_display_value(locale, roles[0], target);
+                let color = if target == "not configured" { theme::muted(ui) } else { tint };
+                ui.add(egui::Label::new(theme::title(title, 14.0).color(color)).wrap().selectable(true));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for role in roles {
+                        theme::badge(ui, &model_configuration_field(locale, role), theme::muted(ui))
+                            .on_hover_text(role);
+                    }
+                });
+            }
+            if entries.iter().any(|(key, _)| !is_model_assignment(key)) {
+                ui.separator();
+            }
+        }
+        let mut previous = String::new();
+        for (key, value) in entries {
+            if is_model_assignment(key) { continue; }
+            let full = model_configuration_field(locale, key);
+            let (group, label): (&str, &str) = if category == "model_execution" || key.starts_with("llama_cpp.models.") {
+                full.rsplit_once(" · ").unwrap_or(("", &full))
+            } else {
+                ("", full.as_str())
+            };
+            if group != previous {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add(egui::Label::new(theme::title(group, 14.0).color(tint)).wrap());
+                previous = group.to_owned();
+            }
+            let fraction = key.rsplit_once('.').and_then(|(profile, field)| {
+                if category != "model_execution" || !matches!(field,
+                    "context_tokens" | "large_context_tokens" | "background_context_tokens"
+                    | "max_prompt_tokens" | "context_reserve_tokens") {
+                    return None;
+                }
+                let maximum = format!("{profile}.max_context_tokens");
+                let limit = entries.iter().find(|(k, _)| k == &maximum)?.1.parse::<u64>().ok()?;
+                let count = value.parse::<u64>().ok()?;
+                (limit > 0 && count <= limit).then(|| (count as f32 / limit as f32, limit))
+            });
+            let field = |ui: &mut egui::Ui| {
+                ui.add(egui::Label::new(egui::RichText::new(label)
+                    .size(12.0).color(theme::muted(ui))).wrap()).on_hover_text(key);
+            };
+            let setting = |ui: &mut egui::Ui| {
+                let displayed = configuration_display_value(locale, key, value);
+                if matches!(value.as_str(), "true" | "false") {
+                    let color = if value == "true" { theme::accent(ui) } else { theme::muted(ui) };
+                    ui.horizontal_wrapped(|ui| {
+                        theme::badge(ui, displayed, color).on_hover_text(value);
+                    });
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(displayed)
+                        .size(14.0).strong()).wrap().selectable(true));
+                }
+                if let Some((ratio, limit)) = fraction {
+                    theme::progress_track(ui, ratio, ui.available_width(), tint)
+                        .on_hover_text(format!("{value} / {limit} · {}", translations::text(locale, "Maximum context tokens")));
+                }
+            };
+            if ui.available_width() < 285.0 {
+                field(ui);
+                setting(ui);
+            } else {
+                ui.columns(2, |cols| {
+                    field(&mut cols[0]);
+                    setting(&mut cols[1]);
+                });
+            }
+        }
+    });
+}
+
 fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> String {
     let parts = key.split('.').collect::<Vec<_>>();
     let field = parts.last().copied().unwrap_or(key);
@@ -842,6 +984,16 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
         "fast_code" => translations::text(locale, "Fast code").to_owned(),
         "heavy_code" => translations::text(locale, "High-complexity code").to_owned(),
         "general" => translations::text(locale, "General model").to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "vision" => translations::text(locale, "Vision").to_owned(),
+        "reasoning" | "embedding" | "reranker" => match (locale, field) {
+            (crate::settings::Locale::Czech, "reasoning") => "Uvažování",
+            (crate::settings::Locale::Czech, "embedding") => "Vektorizace",
+            (crate::settings::Locale::Czech, _) => "Přeřazení výsledků",
+            (_, "reasoning") => "Reasoning",
+            (_, "embedding") => "Embedding",
+            _ => "Reranker",
+        }.to_owned(),
         "context_relevance_model" => translations::text(locale, "Context relevance").to_owned(),
         "compression_fallback" => translations::text(locale, "Compression fallback").to_owned(),
         "embedding_backend" => translations::text(locale, "Embedding backend").to_owned(),
@@ -864,6 +1016,10 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
         "mode" => translations::text(locale, "Mode").to_owned(),
         "context_tokens" => translations::text(locale, "Context tokens").to_owned(),
         "large_context_tokens" => translations::text(locale, "Large context tokens").to_owned(),
+        "background_context_tokens" => match locale {
+            crate::settings::Locale::Czech => "Kontext na pozadí v tokenech".to_owned(),
+            crate::settings::Locale::English => "Background context tokens".to_owned(),
+        },
         "max_context_tokens" => translations::text(locale, "Maximum context tokens").to_owned(),
         "parallel" => translations::text(locale, "Parallel requests").to_owned(),
         "max_prompt_tokens" => translations::text(locale, "Maximum prompt tokens").to_owned(),
@@ -883,7 +1039,7 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
             _ => parts[1],
         };
         format!("{profile} · {label}")
-    } else if parts.first() == Some(&"token_saving") {
+    } else if parts.first() == Some(&"token_saving") || (parts.first() == Some(&"models") && parts.len() == 2) {
         label
     } else if parts.first() == Some(&"llama_cpp") && parts.len() == 2 {
         label
@@ -1091,23 +1247,47 @@ impl Desktop {
             .inner_margin(10)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let running = observed_model_count(snapshot, "/scheduler/inflight");
+                let queued = observed_model_count(snapshot, "/scheduler/pending_jobs_total");
+                let active = observed_model_count(snapshot, "/observability/active_request_count");
+                let total = running.zip(queued)
+                    .map(|(r, q)| r as f64 + q as f64)
+                    .filter(|sum| *sum > 0.0);
+                let items = [
+                    ("Active requests", active, 2),
+                    ("Running", running, 0),
+                    ("Queued", queued, 1),
+                ];
+                let columns = if ui.available_width() < 360.0 { 1 } else { 3 };
+                for row in items.chunks(columns) {
+                    ui.columns(columns, |cells| {
+                        for (ui, &(label, count, series)) in cells.iter_mut().zip(row) {
+                            let label = translations::text(self.locale, label);
+                            let value = count.map_or_else(|| "—".into(), |n| n.to_string());
+                            let color = if count.is_some() {
+                                theme::series_color(ui, series)
+                            } else {
+                                theme::muted(ui)
+                            };
+                            let title = format!("{label}: {value}");
+                            ui.add(egui::Label::new(theme::title(&title, 16.0).color(color)).wrap())
+                                .on_hover_text(translations::text(self.locale, "Refresh to load runtime activity. A dash means the Hub has not reported this value."));
+                            // Active HTTP requests aren't part of the scheduler queue.
+                            if series != 2 {
+                                if let Some((n, sum)) = count.zip(total) {
+                                    let fraction = (n as f64 / sum) as f32;
+                                    let hint = format!("{title} · {:.1}%", fraction * 100.0);
+                                    theme::progress_track(ui, fraction, ui.available_width(), color)
+                                        .on_hover_text(hint);
+                                }
+                            }
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
-                    for (label, path) in [
-                        ("Active requests", "/observability/active_request_count"),
-                        ("Queued", "/scheduler/pending_jobs_total"),
-                        ("Running", "/scheduler/inflight"),
-                    ] {
-                        let label = translations::text(self.locale, label);
-                        let value = model_overview_metric_for(self.locale, snapshot, path);
-                        let compact = if value == translations::text(self.locale, "Not reported") { "—" } else { &value };
-                    ui.label(theme::title(format!("{label}: {compact}"), 15.0)
-                        .color(if compact == "—" { theme::muted(ui) } else { theme::section_color(ui, 4) }))
-                            .on_hover_text(format!("{label}: {value} · {}", translations::text(self.locale, "Last observed")));
-                    }
-                    ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") })
-                        .on_hover_text(translations::text(self.locale, "Refresh to load runtime activity. A dash means the Hub has not reported this value."));
+                    ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") });
+                    ui.small(translations::text(self.locale, "Active request count covers the current Hub process."));
                 });
-                ui.small(translations::text(self.locale, "Active request count covers the current Hub process."));
             });
         ui.add_space(12.0);
         if ui.available_width() >= 680.0 {
@@ -1485,7 +1665,12 @@ impl Desktop {
                             input.request_focus();
                         }
                     });
-                    ui.data_mut(|data| data.insert_temp(search_id, query.clone()));
+                    ui.data_mut(|data| {
+                        if data.get_temp::<String>(search_id).as_deref() != Some(query.as_str()) {
+                            data.remove::<String>(search_id.with("category"));
+                        }
+                        data.insert_temp(search_id, query.clone());
+                    });
                     let term = query.trim().to_lowercase();
                     let mut groups =
                         std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
@@ -1493,6 +1678,7 @@ impl Desktop {
                         let category = key.split('.').next().unwrap_or("Models").to_owned();
                         let label = model_configuration_field(self.locale, &key);
                         if term.is_empty() || [key.as_str(), &value, &label,
+                            configuration_display_value(self.locale, &key, &value),
                             model_configuration_category(self.locale, &category)]
                             .iter().any(|part| part.to_lowercase().contains(&term)) {
                             groups.entry(category).or_default().push((key, value));
@@ -1501,39 +1687,37 @@ impl Desktop {
                     if groups.is_empty() {
                         theme::empty_state(ui, t("No matching settings"), t("Try a shorter name or clear the filter."));
                     }
-                    let columns = if groups.len() > 1 && ui.available_width() >= 900.0 { 2 } else { 1 };
-                    ui.columns(columns, |columns| {
-                        let column_count = columns.len();
-                        for (index, (category, entries)) in groups.iter().enumerate() {
-                            let ui = &mut columns[index % column_count];
-                            theme::card(ui).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(theme::title(
-                                        model_configuration_category(self.locale, category),
-                                        15.0,
-                                    ));
-                                    ui.small(entries.len().to_string());
-                                });
-                                ui.separator();
-                                for (index, (key, value)) in entries.iter().enumerate() {
-                                    if index > 0 { ui.separator(); }
-                                    let label = model_configuration_field(self.locale, key);
-                                    let field = egui::Label::new(egui::RichText::new(label).small()).wrap();
-                                    let setting = egui::Label::new(egui::RichText::new(value)
-                                        .monospace().strong()).wrap().selectable(true);
-                                    if ui.available_width() < 340.0 {
-                                        ui.add(field).on_hover_text(key);
-                                        ui.add(setting);
-                                    } else {
-                                        ui.horizontal_top(|ui| {
-                                            let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.55;
-                                            ui.add_sized([width, 0.0], field).on_hover_text(key);
-                                            ui.add_sized([ui.available_width(), 0.0], setting);
-                                        });
-                                    }
+                    let mut ordered = groups.iter().collect::<Vec<_>>();
+                    ordered.sort_by_key(|(key, _)| match key.as_str() {
+                        "models" => 0,
+                        "llama_cpp" => 1,
+                        "model_execution" => 2,
+                        _ => 3,
+                    });
+                    if ordered.len() > 1 && ordered.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 18 {
+                        let tab_id = search_id.with("category");
+                        let mut selected = ui.data(|d| d.get_temp::<String>(tab_id)).unwrap_or_default();
+                        if !groups.contains_key(&selected) { selected.clear(); }
+                        ui.horizontal_wrapped(|ui| {
+                            let all = match self.locale {
+                                crate::settings::Locale::English => "All",
+                                crate::settings::Locale::Czech => "Vše",
+                            };
+                            if theme::tab(ui, all, selected.is_empty()).clicked() { selected.clear(); }
+                            for (category, _) in &ordered {
+                                if theme::tab(ui, model_configuration_category(self.locale, category), &selected == *category).clicked() {
+                                    selected.clone_from(category);
                                 }
-                            });
+                            }
+                        });
+                        if !selected.is_empty() { ordered.retain(|(category, _)| *category == &selected); }
+                        ui.data_mut(|d| d.insert_temp(tab_id, selected));
+                    }
+                    let columns = if ordered.len() > 1 && ui.available_width() >= 800.0 { 2 } else { 1 };
+                    ui.columns(columns, |columns| {
+                        for (index, (category, rows)) in ordered.into_iter().enumerate() {
+                            let col = index % columns.len();
+                            render_model_settings(&mut columns[col], self.locale, category, rows, index);
                         }
                     });
                 }
@@ -1555,36 +1739,63 @@ impl Desktop {
         ui.separator();
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
-                let label = ui.label(translations::text(self.locale, "Model (empty uses the configured default)"));
-                ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
-                    .labelled_by(label.id);
-                let label = ui.label(translations::text(self.locale, "Prompt sent to the benchmark model"));
-                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(3).desired_width(f32::INFINITY))
-                    .labelled_by(label.id);
-                let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
-                ui.horizontal_wrapped(|ui| {
-                    let label = ui.label(translations::text(self.locale, "Output token limit"));
-                    ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000))
+                let columns = if ui.available_width() >= 760.0 { 2 } else { 1 };
+                ui.columns(columns, |cells| {
+                    let ui = &mut cells[0];
+                    let label = ui.label(translations::text(self.locale, "Model (empty uses the configured default)"));
+                    ui.add(egui::TextEdit::singleline(&mut self.benchmark_model).char_limit(160).desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Configured default")))
                         .labelled_by(label.id);
-                    let label = ui.label(translations::text(self.locale, "Requested context tokens"));
-                    ui.add(
-                        egui::DragValue::new(&mut self.benchmark_context_tokens)
-                            .range(4096..=32768),
-                    )
-                    .labelled_by(label.id);
+                    let label = ui.label(translations::text(self.locale, "Prompt sent to the benchmark model"));
+                    ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).char_limit(12000).desired_rows(3).desired_width(f32::INFINITY))
+                        .labelled_by(label.id);
+                    ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
+                    let ui = &mut cells[columns - 1];
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Output token limit"));
+                        ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000))
+                            .labelled_by(label.id);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(translations::text(self.locale, "Requested context tokens"));
+                        ui.add(egui::DragValue::new(&mut self.benchmark_context_tokens).range(4096..=32768))
+                            .labelled_by(label.id);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for tokens in [4096, 8192, 16384, 32768] {
+                            let label = format!("{}k", tokens / 1024);
+                            if ui.selectable_label(self.benchmark_context_tokens == tokens, label)
+                                .on_hover_text(format!("{tokens} {}", translations::text(self.locale, "tokens")))
+                                .clicked()
+                            {
+                                self.benchmark_context_tokens = tokens;
+                            }
+                        }
+                    });
+                    ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 });
+                let empty = self.benchmark_prompt.trim().is_empty();
+                let enabled = self.can_edit_context() && !empty;
                 let target = match self.benchmark_model.trim() {
                     "" => translations::text(self.locale, "Configured default"),
                     name => name,
                 };
+                ui.separator();
                 let run = ui.horizontal_wrapped(|ui| {
-                    let response = ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Run hardware benchmark")));
-                    ui.add(egui::Label::new(format!("{} · {target}", translations::text(self.locale, "One request"))).wrap());
+                    let response = ui.add_enabled_ui(enabled, |ui| {
+                        theme::primary_button(ui, translations::text(self.locale, "Run hardware benchmark"))
+                    }).inner;
+                    if empty {
+                        ui.small(match self.locale {
+                            crate::settings::Locale::English => "Enter a prompt to enable the benchmark.",
+                            crate::settings::Locale::Czech => "Pro spuštění benchmarku vyplňte zadání.",
+                        });
+                    } else {
+                        theme::badge(ui, translations::text(self.locale, "One request"), theme::accent(ui));
+                        ui.add(egui::Label::new(target).wrap());
+                    }
                     response.clicked()
                 }).inner;
-                ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
                 ui.small(translations::text(self.locale, "The benchmark stores prompt-free measurements in its own history. Detailed telemetry is not required."));
-                ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 if run {
                     self.confirm(
                         translations::text(self.locale, "Run hardware benchmark"),
@@ -1810,14 +2021,16 @@ impl Desktop {
                                         None => translations::text(self.locale, "Not reported").into(),
                                     }
                                 };
-                                let presentation_color = theme::accent(ui);
+                                let presentation_color = theme::series_color(ui, [2, 2, 0, 1][index]);
                                 let detail = match key {
                                     "ttft_ms" => translations::text(self.locale, "Streamed first-token timing"),
                                     "call_latency_ms" => translations::text(self.locale, "Stored call measurement"),
                                     "tokens_per_second" => speed_detail,
                                     _ => translations::text(self.locale, "Speed index; task quality untested"),
                                 };
-                                theme::metric(ui, label, &value, detail, presentation_color);
+                                ui.vertical(|ui| {
+                                    theme::metric(ui, label, &value, detail, presentation_color);
+                                });
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
@@ -2807,6 +3020,25 @@ mod tests {
             "An unavailable configuration needs visible recovery guidance: {text}"
         );
         assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn model_route_groups_keep_exact_aliases_and_exclude_configuration_switches() {
+        let entries = vec![
+            ("models.general".into(), "Example:9B".into()),
+            ("models.fast_code".into(), "example:9B".into()),
+            ("models.opencode".into(), "Example:9B".into()),
+            ("models.allow_hf_downloads".into(), "true".into()),
+        ];
+        assert_eq!(super::assignment_groups(&entries), vec![
+            ("Example:9B", vec!["models.general", "models.opencode"]),
+            ("example:9B", vec!["models.fast_code"]),
+        ]);
+        let cz = crate::settings::Locale::Czech;
+        assert_eq!(super::configuration_display_value(cz, "models.allow_hf_downloads", "true"), "Ano");
+        assert_eq!(super::configuration_display_value(cz, "models.general", "true"), "true");
+        assert_eq!(super::configuration_display_value(cz, "models.general", "not configured"), "Nenastaveno");
+        assert_eq!(super::model_configuration_field(cz, "models.reasoning"), "Uvažování");
     }
 
     #[test]

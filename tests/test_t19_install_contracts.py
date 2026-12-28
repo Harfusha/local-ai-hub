@@ -100,11 +100,9 @@ def test_agent_config_merge_is_idempotent_and_parses_every_supported_host(tmp_pa
         payload = json.loads((home / relative).read_text(encoding="utf-8"))
         assert payload["user_settings"] == {"keep": True}
         assert payload[container]["external"]["command"] == "keep"
-        assert ("local-ai" not in payload[container]) is (relative == ".gemini/config/mcp_config.json")
-    antigravity_plugin = json.loads(
-        (home / ".gemini/config/plugins/local-ai-hub/mcp_config.json").read_text(encoding="utf-8")
-    )
-    assert "local-ai" in antigravity_plugin["mcpServers"]
+        # This fixture has no generated Antigravity plugin source. Setup retains
+        # the standalone MCP configuration until the plugin can be verified.
+        assert "local-ai" in payload[container]
     codex_payload = tomllib.loads(codex_config.read_text(encoding="utf-8"))
     assert codex_payload["model"]["provider"] == "user"
     assert codex_payload["mcp_servers"]["external"]["command"] == "keep"
@@ -189,7 +187,10 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
                 assert f"`{models[key]}`" in model_docs, f"{profile}.{key} missing from model docs"
 
     effective = deep_merge(defaults, config)
-    setup.write_generated_agent_manifests(install_dir, Path(sys.executable), None, effective)
+    # The copied plugin files have a known portable baseline in this fixture.
+    setup.write_generated_agent_manifests(
+        install_dir, Path(sys.executable), None, effective, verified_portable_root=ROOT,
+    )
     from local_ai_hub.model_capability_matrix import load_execution_manifest
     generated_config = {**effective, "_execution_manifest": load_execution_manifest(effective)}
     expected_schemas = generate_mcp_tool_schemas(generated_config)
@@ -251,7 +252,9 @@ def test_setup_generated_work_surface_tracks_effective_capability_profile(tmp_pa
         )
 
     for profile in ("base", "cpu", "balanced", "medium", "high", "max"):
-        allowed = profile in {"high", "max"}
+        # Explicit configuration and the execution manifest enable this surface
+        # on every profile. Runtime admission still checks resource limits.
+        allowed = True
         assert ("submit" in generated[profile][0]) == allowed
         assert generated[profile][0] == generated[profile][1]
         assert ('local_ai_work(action="submit", mode="bounded")' in generated[profile][2]) == allowed

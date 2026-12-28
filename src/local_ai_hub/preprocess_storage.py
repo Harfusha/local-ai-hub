@@ -596,7 +596,7 @@ class PreprocessStorageMixin:
             pass
 
     def _repair_registry(self) -> None:
-        """Discard unsafe registrations and restore preprocessing slots."""
+        """Preserve registrations and restore safe preprocessing slots."""
         from . import preprocess as services_module
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -604,18 +604,14 @@ class PreprocessStorageMixin:
                 for row in rows:
                     root = str(row["root"])
                     if self._is_internal_root(root) or self._is_ephemeral_root(root):
-                        con.execute("DELETE FROM projects WHERE root=?", (root,))
-                        con.execute("DELETE FROM file_refs WHERE root=?", (root,))
-                        con.execute("DELETE FROM source_index WHERE root=?", (root,))
-                        self._delete_fts_rows(con, "root=?", (root,))
-                        con.execute("DELETE FROM module_cards WHERE root=?", (root,))
-                        con.execute("DELETE FROM project_cards WHERE root=?", (root,))
-                        con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (root,))
-                        con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (root,))
-                        con.execute("DELETE FROM hot_query_state WHERE root=?", (root,))
-                        con.execute("DELETE FROM task_capsules WHERE root=?", (root,))
-                        con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
-                        self._forget_project_runtime(root)
+                        # Retain previously registered data even when the root
+                        # is no longer eligible for background preprocessing.
+                        # Preserve explicit pauses and unresolved error checkpoints.
+                        con.execute(
+                            "UPDATE projects SET status='paused',paused=1,"
+                            "last_error='project_root_policy_excluded',next_check_at=0 "
+                            "WHERE root=? AND paused=0 AND status<>'error'", (root,)
+                        )
                     else:
                         state = self._project_root_state(root)
                         reason = {
@@ -960,6 +956,9 @@ class PreprocessStorageMixin:
         if not self._db_maintenance_lock.acquire(blocking=False):
             return False
         try:
+            last_attempt = getattr(self, "_last_missing_project_cleanup_attempt", None)
+            if last_attempt is not None and 0 <= now - last_attempt < 300:
+                return False
             with self._db_lock, services_module.closing(self._connect()) as con:
                 rows = con.execute("SELECT root,status,paused,last_error,next_check_at,retry_after FROM projects").fetchall()
             candidates = (
@@ -974,17 +973,14 @@ class PreprocessStorageMixin:
                 for row in candidates
             ):
                 return False
+            # A partial cleanup must not postpone the full maintenance pass.
+            self._last_missing_project_cleanup_attempt = now
             result = self._cleanup_deleted_projects_locked(prune_missing=False)
-            self._last_db_maintenance = now
             if not isinstance(result, dict) or result.get("success") is not True:
-                self._db_maintenance_retry_interval = 300
                 services_module.logger.warning("Deleted-project cleanup remains incomplete")
-            else:
-                self._db_maintenance_retry_interval = None
             return True
         except Exception as exc:
-            self._last_db_maintenance = now
-            self._db_maintenance_retry_interval = 300
+            self._last_missing_project_cleanup_attempt = now
             services_module.logger.warning(
                 "Idle deleted-project cleanup failed (%s)", type(exc).__name__
             )

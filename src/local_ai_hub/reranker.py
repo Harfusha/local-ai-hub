@@ -332,17 +332,20 @@ class Reranker:
         from .gpu_sharing import capacity_guard
 
         lost = threading.Event()
+        cleanup_confirmed = True
         try:
             with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
                 if lost is not None and lost.is_set():
                     return False
+                cleanup_confirmed = False
                 ready = self._ensure_model()
+                cleanup_confirmed = "cleanup unconfirmed" not in (self._load_error or "").casefold()
             if lost is not None and lost.is_set():
-                self.release()
+                cleanup_confirmed = self.release()
                 return False
             return ready
         finally:
-            if lost is not None and not lost.is_set():
+            if cleanup_confirmed and lost is not None and not lost.is_set():
                 self._release_gpu_reservation(reservation)
 
     def active_model_name(self) -> str:
@@ -430,7 +433,12 @@ class Reranker:
             for _attempt in range(_DEFERRED_RELEASE_ATTEMPTS):
                 if not self._release_is_pending():
                     return
-                if self.release(timeout_seconds=0.1):
+                try:
+                    released = self.release(timeout_seconds=0.1)
+                except Exception:
+                    # Keep ownership and retry within the bounded cleanup window.
+                    released = False
+                if released:
                     with self._release_state_lock:
                         self._deferred_cleanup_state = "released"
                     return
@@ -722,6 +730,22 @@ class Reranker:
         """Treat configured CPU placement as a primary route, not a fallback."""
         return str(self.device or "").strip().casefold() == "cpu"
 
+    def _discard_failed_owned_load(self, backend: str, device: str) -> bool:
+        model = self._model
+        if model is None or getattr(model, "owned_process", False) is not True:
+            self._model = None
+            return True
+        try:
+            model.close()
+            release_model(self, used_cuda=uses_torch_cuda(backend, device))
+        except Exception:
+            # Keep the exact worker reachable until release confirms cleanup.
+            self.active_backend, self.active_device = backend, device
+            self._queue_deferred_release()
+            return False
+        self._model = None
+        return True
+
     def _load_candidate(self, index: int, *, qualification: dict[str, Any] | None = None) -> bool:
         candidates = self._candidate_specs()
         if index < 0 or index >= len(candidates):
@@ -1004,32 +1028,36 @@ class Reranker:
             # A cancelled/expired verification is not a failed model identity or
             # a reason to block the next independently funded physical load.
             self._candidates, self._candidate_index = previous_candidates, previous_index
-            self._model = None
+            cleanup_confirmed = self._discard_failed_owned_load(backend, device)
             self._snapshot_path = None
             self._loaded_model_path = None
             self._snapshot_digest_value = None
             self._runtime_fingerprint_value = None
             self._loaded_onnx_artifact_sha256 = None
-            self.active_backend = None
-            self.active_device = None
+            if cleanup_confirmed:
+                self.active_backend = None
+                self.active_device = None
             raise
         except Exception as exc:
-            self._model = None
+            cleanup_confirmed = self._discard_failed_owned_load(backend, device)
             self._snapshot_path = None
             self._loaded_model_path = None
             self._snapshot_digest_value = None
             self._runtime_fingerprint_value = None
             self._loaded_onnx_artifact_sha256 = None
-            self._load_error = f"{backend}/{device}: {exc}"
+            self._load_error = f"{backend}/{device}: {exc}" + ("; cleanup unconfirmed" if not cleanup_confirmed else "")
             self._load_error_time = time.time()
             self._load_retry_seconds = _reranker_load_retry_seconds(exc)
             outcome = ("reranker_load_timeout" if isinstance(exc, TimeoutError)
                        else "reranker_load_resource_pressure" if self._load_retry_seconds == _MEMORY_LOAD_RETRY_SECONDS
                        else "reranker_load_failed")
             self._last_load_attempt = (outcome, started, time.monotonic(), remaining)
+            from .owned_model import DrainedModelLoadTimeout
+            self._execution_local.load_drained = isinstance(exc, DrainedModelLoadTimeout)
             self._execution_local.load_failure_code = outcome
-            self.active_backend = None
-            self.active_device = None
+            if cleanup_confirmed:
+                self.active_backend = None
+                self.active_device = None
             return False
 
     def _load_failure_result(self) -> dict[str, Any]:
@@ -1038,7 +1066,8 @@ class Reranker:
         # fresh timeout or change the existing retry/capacity policy.
         return {"success": False, "results": [],
                 "error": self._load_error or "reranker disabled",
-                "error_code": getattr(self._execution_local, "load_failure_code", "reranker_load_unavailable")}
+                "error_code": getattr(self._execution_local, "load_failure_code", "reranker_load_unavailable"),
+                **({"cleanup_unconfirmed": True, "outcome_unknown": True} if self._release_is_pending() else {})}
 
     def _last_load_attempt_status(self) -> dict[str, Any] | None:
         attempt = self._last_load_attempt
@@ -1111,8 +1140,11 @@ class Reranker:
                     and str(candidates[index][1]).strip().lower().startswith("cpu")
                 ):
                     continue
+                self._execution_local.load_drained = False
                 if self._load_candidate(index, qualification=qualification):
                     return not _deadline_expired(deadline)
+                if self._release_is_pending():
+                    return False
             return False
 
     def release(self, timeout_seconds: float = 3.0) -> bool:
@@ -1124,8 +1156,11 @@ class Reranker:
             model = self._model
             if model is None:
                 return False
-            if getattr(model, "owned_process", False) is True:
+            owned_process = getattr(model, "owned_process", False) is True
+            if owned_process:
                 model.close()
+                # Preserve the owner until the lifecycle registration is cleared.
+                release_model(self, used_cuda=uses_torch_cuda(self.active_backend, self.active_device))
             shape = model_static_shape(model)
             if shape is not None:
                 shape.release()
@@ -1141,7 +1176,8 @@ class Reranker:
             self._candidates = None
             self._candidate_index = -1
             del model
-            release_model(self, used_cuda=used_cuda)
+            if not owned_process:
+                release_model(self, used_cuda=used_cuda)
             with self._release_state_lock:
                 self._release_pending = False
                 if self._deferred_cleanup_state in {"pending", "pending_timeout"}:
@@ -1648,6 +1684,7 @@ class Reranker:
             }
         result: dict[str, Any] | None = None
         lease_lost: threading.Event | None = None
+        self._execution_local.load_drained = False
         try:
             if isinstance(reservation, tuple):
                 store = getattr(self, "_gpu_reservation_store", None)
@@ -1707,7 +1744,15 @@ class Reranker:
             result = {**error.result(), "results": []}
             return result
         finally:
-            uncertain = not isinstance(result, dict) or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+            from .auxiliary_execution import auxiliary_result_is_terminal
+
+            # A failed constructor never populates self._model. Keep the caller's
+            # timeout, but release this call's capacity after verified worker exit.
+            drained_load = (getattr(self._execution_local, "load_drained", False) is True
+                            and self._model is None and isinstance(result, dict)
+                            and result.get("error_code") == "deadline_exceeded")
+            self._execution_local.load_drained = False
+            uncertain = not auxiliary_result_is_terminal(result) and not drained_load
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:

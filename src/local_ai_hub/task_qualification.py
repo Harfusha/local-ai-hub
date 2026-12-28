@@ -134,11 +134,13 @@ class BackendMemorySampler:
     time, never an executable-name guess. Permission errors produce unknown RAM.
     """
 
-    def __init__(self, base_url: str, *, vram_sampler: Any = None, psutil_module: Any = None):
+    def __init__(self, base_url: str, *, vram_sampler: Any = None, psutil_module: Any = None,
+                 owned_process: Any = None):
         self.vram_sampler = vram_sampler
         self._lock = threading.Lock()
         self._process = None
         self._started = None
+        self._owned_process = owned_process
         self.peak_ram_bytes = 0
         self.ram_budget_bytes = 0
         self.ram_samples = 0
@@ -148,6 +150,8 @@ class BackendMemorySampler:
             if psutil_module is None:
                 import psutil as psutil_module
             self._psutil = psutil_module
+            if callable(owned_process):
+                return
             url = urlsplit(base_url)
             if url.scheme != "http" or url.hostname not in {"127.0.0.1", "::1"} or not url.port:
                 return
@@ -170,6 +174,18 @@ class BackendMemorySampler:
             self._process = None
 
     def sample_vram(self) -> dict[str, Any]:
+        if callable(self._owned_process):
+            try:
+                identity = self._owned_process()
+                if identity is None:
+                    self._process = None
+                else:
+                    pid, created = identity
+                    process = self._psutil.Process(pid)
+                    self._process = process if process.create_time() == created else None
+                    self._started = created
+            except Exception:
+                self._process = None
         process = self._process
         if process is not None:
             try:
@@ -343,7 +359,7 @@ class _PreparedRuntime:
     def __init__(self, runtime: Any, *, system: str, prompt: str, output_tokens: int,
                  deadline: MonotonicDeadline, budget: ExecutionBudget, calibrate_cold: bool = True,
                  native_identity: Mapping[str, Any] | None = None, cpu_threads: int | None = None,
-                 output_format: Any = "json"):
+                 output_format: Any = "json", magnitude: bool = False):
         self.runtime, self.system, self.prompt = runtime, system, prompt
         self.output_tokens, self.deadline = output_tokens, deadline
         self.calibrate_cold = calibrate_cold
@@ -353,10 +369,12 @@ class _PreparedRuntime:
         self.payload: dict[str, Any] = {}
         self._transport_dispatch_count = 0
         self._transport_dispatch_observable = (
-            native_identity is not None
+            magnitude or native_identity is not None
             or getattr(runtime, "_supports_http_attempt_telemetry", False) is True
         )
         self.native_identity = dict(native_identity) if native_identity else None
+        self.magnitude = magnitude
+        self.observed_identity: dict[str, Any] | None = None
         self.cpu_threads = cpu_threads
         self.output_format = output_format
         self.native_load_state = ""
@@ -473,7 +491,12 @@ class _PreparedRuntime:
                 # keep_alive=0 can unload before the post-response inventory read.
                 # Observe once while generation still owns the runner.
                 placement_pending = False
-                self._cold_placement = self._observe_ollama_placement()
+                if self.magnitude:
+                    provider = getattr(self.runtime, "magnitude", None)
+                    snapshot = provider.inventory() if provider is not None else {}
+                    self._cold_placement = snapshot.get("models", []) if snapshot.get("complete") is True else []
+                else:
+                    self._cold_placement = self._observe_ollama_placement()
 
         # Reserve in the worker thread that actually invokes the runtime. Its
         # internal retry and OOM paths see this same ledger and cannot silently
@@ -481,7 +504,23 @@ class _PreparedRuntime:
         with execution_budget_scope(self.budget) as budget:
             ticket = budget.reserve(payload["model"], estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32,
                                     self.output_tokens)
-            if self.native_identity is not None:
+            if self.magnitude:
+                # The scheduler prepared this job's private service. Observe
+                # identity while the job still owns its GPU lease.
+                before = self.runtime.execution_identity(payload["model"], provider="magnitude", payload=applied)
+                if before is None:
+                    raise ValueError("Magnitude execution identity unavailable")
+                with qualification_boundary(getattr(self.runtime, "config", {}), endpoint=endpoint,
+                                            payload=applied, provider="magnitude"):
+                    result = self.runtime.request_stream(endpoint, applied, record_delta,
+                        timeout=min(timeout or self.deadline.remaining_seconds, self.deadline.remaining_seconds),
+                        on_request_attempt=self._record_transport_dispatch, single_attempt=True)
+                after = self.runtime.execution_identity(payload["model"], provider="magnitude", payload=applied)
+                if after != before:
+                    raise ValueError("Magnitude execution identity changed")
+                self.observed_identity = after
+                self.observed_load_state = "cold"
+            elif self.native_identity is not None:
                 result = self._native_request(endpoint, applied, record_delta, timeout)
             else:
                 self.observed_load_state = _ollama_load_state(
@@ -509,6 +548,8 @@ class _PreparedRuntime:
             return result
 
     def model_digest(self, model: str) -> Any:
+        if getattr(self, "magnitude", False):
+            return self.observed_identity.get("model_digest") if self.observed_identity else None
         if self.native_identity is not None:
             observed = observe_llama_cpp_identity(self.runtime, model, payload=self.payload, deadline=self.deadline)
             return observed.get("model_digest") if observed is not None else None
@@ -607,8 +648,8 @@ def run_task_cases(
         raise ValueError("timeout_seconds must be finite and between 0 and 3600")
     if type(calibrate_cold) is not bool:
         raise ValueError("calibrate_cold must be an explicit boolean")
-    if provider not in {"ollama", "llama_cpp"}:
-        raise ValueError("qualification provider must be ollama or llama_cpp")
+    if provider not in {"ollama", "llama_cpp", "magnitude"}:
+        raise ValueError("qualification provider must be ollama, llama_cpp or magnitude")
     if cpu_threads is not None and (type(cpu_threads) is not int or not 1 <= cpu_threads <= 256):
         raise ValueError("cpu_threads must be an explicit integer between 1 and 256")
     scope, cases = _validated_suite(suite, max_calls)
@@ -618,6 +659,11 @@ def run_task_cases(
         raise ValueError("the existing runtime and scheduler are required")
     deadline = MonotonicDeadline(timeout_seconds)
     runtime = runner.runtime
+    magnitude = provider == "magnitude"
+    magnitude_route = getattr(getattr(runtime, "magnitude", None), "route", None) if magnitude else None
+    if magnitude and (magnitude_route is None or magnitude_route.model != model
+                      or not calibrate_cold or cpu_threads is not None):
+        raise ValueError("Magnitude qualification requires its configured model and cold GPU jobs")
     def ollama_metadata(endpoint: str) -> dict[str, Any]:
         reader = getattr(runtime, "native_ollama_metadata", None)
         if not callable(reader):
@@ -627,7 +673,21 @@ def run_task_cases(
     native = observe_llama_cpp_identity(runtime, model, deadline=deadline) if provider == "llama_cpp" else None
     if provider == "llama_cpp" and native is None:
         raise ValueError("native evaluation requires an already loaded CPU model with observable listener ownership, GGUF, /props and explicit thread settings")
-    tags = {"models": [{"name": model, "digest": native["model_digest"], "size": native["size_bytes"]}]} if native else ollama_metadata("/api/tags")
+    candidate_provenance: dict[str, Any] | None = None
+    if magnitude:
+        # Hash the local artifact before any GPU lease is acquired. Each
+        # case still observes the native identity inside its owned job.
+        candidate = runtime.magnitude.verify_candidate(deadline=deadline.deadline)
+        # Preserve the operator-declared revision separately from observed
+        # byte hashes. This does not establish upstream publisher provenance.
+        candidate_provenance = {key: candidate[key] for key in (
+            "schema", "model", "declared_revision", "model_sha256", "model_bytes",
+            "executable", "executable_sha256", "manifest", "manifest_sha256", "native_build",
+        )}
+        tags = {"models": [{"name": model, "digest": candidate["model_sha256"],
+                            "size": candidate["model_bytes"]}]}
+    else:
+        tags = {"models": [{"name": model, "digest": native["model_digest"], "size": native["size_bytes"]}]} if native else ollama_metadata("/api/tags")
     entries = tags.get("models", []) if isinstance(tags, Mapping) else []
     def matches_model(entry: Any) -> bool:
         if not isinstance(entry, Mapping):
@@ -640,20 +700,20 @@ def run_task_cases(
     installed = next((entry for entry in entries if matches_model(entry)), None)
     if installed is None or not installed.get("digest"):
         raise ValueError("model must already be installed with a verified digest")
-    details = {} if native else ollama_metadata("/api/show")
-    version = {"version": native["runtime_version"]} if native else ollama_metadata("/api/version")
-    if not native and (not isinstance(details, Mapping) or type(details.get("template")) is not str or not details["template"]):
+    details = {} if native or magnitude else ollama_metadata("/api/show")
+    version = {"version": native["runtime_version"]} if native else ({} if magnitude else ollama_metadata("/api/version"))
+    if not native and not magnitude and (not isinstance(details, Mapping) or type(details.get("template")) is not str or not details["template"]):
         raise ValueError("installed template identity is unavailable")
     model_info = details.get("model_info", {})
     model_info = model_info if isinstance(model_info, Mapping) else {}
-    contexts = [native["max_context_tokens"]] if native else [value for key, value in model_info.items() if key.endswith(".context_length")
+    contexts = [magnitude_route.context] if magnitude else [native["max_context_tokens"]] if native else [value for key, value in model_info.items() if key.endswith(".context_length")
                 and type(value) is int and value > 0]
-    quantization = native["quantization"] if native else details.get("details", {}).get("quantization_level") if isinstance(details.get("details"), Mapping) else None
-    if not contexts or type(quantization) is not str or not quantization:
+    quantization = None if magnitude else native["quantization"] if native else details.get("details", {}).get("quantization_level") if isinstance(details.get("details"), Mapping) else None
+    if not contexts or (not magnitude and (type(quantization) is not str or not quantization)):
         raise ValueError("verified model context and quantization are required")
     if native and cpu_threads is not None and cpu_threads != native["cpu_threads"]:
         raise ValueError("requested CPU thread count differs from the actual native server")
-    if cpu_threads is None:
+    if cpu_threads is None and not magnitude:
         cpu_threads = native["cpu_threads"] if native else (1 if runner.config.get("_hardware", {}).get("profile") == "cpu" else None)
     budget = ExecutionBudget({
         "timeout_seconds": timeout_seconds, "max_model_calls": max_calls,
@@ -684,18 +744,20 @@ def run_task_cases(
         prepared = _PreparedRuntime(runtime, system=system, prompt=prompt,
                                     output_tokens=scope["max_output_tokens"], deadline=deadline, budget=budget,
                                     calibrate_cold=calibrate_cold, native_identity=native, cpu_threads=cpu_threads,
-                                    output_format=output_format)
+                                    output_format=output_format, magnitude=magnitude)
         cfg = deepcopy(runner.config)
         cfg.setdefault("server", {})["request_timeout_seconds"] = deadline.remaining_seconds
         gpus = runner.config.get("_hardware", {}).get("gpus", [])
         sampler = BackendMemorySampler(native["endpoint_url"] if native else str(getattr(runtime, "base_url", "")),
-                                        vram_sampler=runner.vram_balancer if gpus and not native else None)
+                                        vram_sampler=runner.vram_balancer if gpus and not native else None,
+                                        owned_process=runtime.magnitude.owned_process_identity if magnitude else None)
         case_runner = HardwareBenchmarkRunner(runner.benchmarks_path, runtime=prepared,
                                               vram_balancer=sampler, config=cfg,
                                               scheduler=runner.scheduler)
         observed = case_runner.run_t12_case(task=scope["task_kind"], model=model, prompt=prompt,
                                             num_tokens=scope["max_output_tokens"], expected=case["expected"],
-                                            evidence_paths=case.get("evidence_paths", []))
+                                            evidence_paths=case.get("evidence_paths", []),
+                                            case_deadline=deadline.deadline)
         sampler.sample_vram()
         observed.update(sampler.measured_ram())
         if native and prepared.native_load_state:
@@ -714,13 +776,14 @@ def run_task_cases(
         if observed.get("model_digest") != digest:
             observed = {**observed, "success": False, "error": "verified_model_digest_changed_or_missing"}
         payload = prepared.payload
-        if payload:
+        identity = prepared.observed_identity if magnitude else native
+        if payload and (not magnitude or identity is not None):
             current = {
-                "model": model, "model_digest": digest, "provider": native["provider"] if native else "ollama",
-                "quantization": quantization,
-                "tokenizer_digest": native["tokenizer_digest"] if native else _hash({"artifact": digest, "metadata": {
+                "model": model, "model_digest": digest, "provider": identity["provider"] if identity else "ollama",
+                "quantization": identity["quantization"] if identity else quantization,
+                "tokenizer_digest": identity["tokenizer_digest"] if identity else _hash({"artifact": digest, "metadata": {
                     key: value for key, value in model_info.items() if "tokenizer" in key}}),
-                "template_digest": native["template_digest"] if native else hashlib.sha256(details["template"].encode()).hexdigest(),
+                "template_digest": identity["template_digest"] if identity else hashlib.sha256(details["template"].encode()).hexdigest(),
                 "prompt_contract": (hashlib.sha256(system.encode("utf-8")).hexdigest()
                                      if scope["task_kind"] == "preprocess" else BOUNDED_ASSIST_PROMPT_CONTRACT),
                 "recipe_version": "direct-v1",
@@ -730,12 +793,14 @@ def run_task_cases(
                 "installed": True, "identity_verified": True, "backend_compatible": True,
                 "max_context_tokens": min(contexts), "provider_max_context_tokens": min(contexts),
                 "context_reserve_tokens": 0, "host_id": host_id,
-                "runtime_version": str(version.get("version", "")) if isinstance(version, Mapping) else "",
-                "size_bytes": installed.get("size", 0), "device": native["device"] if native else "unmeasured",
-                **({"device_kind": "cpu", "cpu_threads": cpu_threads} if cpu_threads is not None else {}),
+                "runtime_version": identity.get("runtime_version", "") if identity else str(version.get("version", "")),
+                "size_bytes": installed.get("size", 0), "device": identity["device"] if identity else "unmeasured",
+                **({"device_kind": "gpu"} if magnitude else
+                   {"device_kind": "cpu", "cpu_threads": cpu_threads} if cpu_threads is not None else {}),
             }
             execution = execution or current
-            if execution_identity(execution) != execution_identity(current):
+            if (execution_identity(execution) != execution_identity(current)
+                    or magnitude and any(execution.get(k) != current.get(k) for k in ("runtime_version", "device"))):
                 observed = {**observed, "success": False, "error": "execution_identity_changed"}
         try:
             output = json.loads("".join(prepared.raw_text))
@@ -771,7 +836,19 @@ def run_task_cases(
     identity_recheck = "unavailable"
     if execution and deadline.remaining_seconds >= 0.05:
         try:
-            if native:
+            if magnitude:
+                from .magnitude_candidate import _digest
+                owner = runtime.magnitude
+                owner._check_model_unchanged()
+                current = owner._candidate
+                proof = candidate_provenance
+                matches = (proof is not None and current is not None
+                           and all(current.get(key) == proof[key] for key in (
+                               "model_sha256", "executable_sha256", "manifest_sha256"))
+                           and proof["model_sha256"] == digest
+                           and _digest(magnitude_route.executable) == proof["executable_sha256"]
+                           and _digest(magnitude_route.installation) == proof["manifest_sha256"])
+            elif native:
                 latest = observe_llama_cpp_identity(runtime, model, deadline=deadline)
                 keys = ("model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
                         "provider_settings_hash", "max_context_tokens", "allocated_context_tokens",
@@ -810,6 +887,7 @@ def run_task_cases(
     )
     return {
         "schema": "task_qualification_run.v1", "run_id": run_id,
+        **({"candidate_provenance": candidate_provenance} if candidate_provenance is not None else {}),
         "suite_version": str(suite.get("suite_version", "1")), "scope": scope,
         "inventory": execution or {}, "cases": rows,
         "requested_case_count": len(cases), "complete": len(rows) == len(cases) and identity_recheck == "matched",

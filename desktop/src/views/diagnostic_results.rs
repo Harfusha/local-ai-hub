@@ -39,7 +39,8 @@ impl Verdict {
     fn color(self, ui: &egui::Ui) -> egui::Color32 {
         match self {
             Self::Failed => ui.visuals().error_fg_color,
-            Self::Warning | Self::Unreported => ui.visuals().warn_fg_color,
+            Self::Warning => ui.visuals().warn_fg_color,
+            Self::Unreported => theme::series_color(ui, 2),
             Self::Disabled => ui.visuals().weak_text_color(),
             Self::Passed => theme::status_color(ui, Some(true)),
         }
@@ -49,7 +50,7 @@ impl Verdict {
 fn related_workspace(component: &str) -> Option<(&'static str, &'static str)> {
     match component {
         "Inference Backend (Ollama)" => Some(("Inspect Ollama", "Ollama management")),
-        "Inference Backend (llama.cpp)" | "Inference Backend" => {
+        "Inference Backend (llama.cpp)" | "Inference Backend (Basalt)" | "Inference Backend" => {
             Some(("Inspect model configuration", "Model configuration"))
         }
         "NVIDIA GPU" => Some(("Inspect GPU", "GPU")),
@@ -57,6 +58,87 @@ fn related_workspace(component: &str) -> Option<(&'static str, &'static str)> {
         "Preprocessor" => Some(("Inspect projects", "Projects")),
         _ => None,
     }
+}
+
+fn component_title(component: &str, locale: crate::settings::Locale) -> &str {
+    let czech = locale == crate::settings::Locale::Czech;
+    match component {
+        "Inference Backend (Ollama)" => "Ollama",
+        "Inference Backend (llama.cpp)" => "llama.cpp",
+        "Inference Backend (Basalt)" => "Basalt",
+        "Inference Backend" if czech => "Modely",
+        "SQLite Databases" if czech => "Databáze SQLite",
+        "Preprocessor" if czech => "Indexování projektů",
+        _ => component,
+    }
+}
+
+fn check_summary(component: &str, detail: &str, locale: crate::settings::Locale) -> String {
+    if locale != crate::settings::Locale::Czech {
+        return detail.to_owned();
+    }
+    match component {
+        "Inference Backend (Ollama)" => detail
+            .replace("Combined installed inventory: unavailable", "Společný seznam modelů není dostupný")
+            .replace("Combined installed inventory: ", "Instalované modely celkem · ")
+            .replace("Installed models: ", "Instalované modely · "),
+        "Inference Backend (llama.cpp)" if detail.starts_with("Selected provider: ") => detail
+            .replacen("Selected provider: ", "", 1)
+            .replacen("(managed)", "(spravováno)", 1)
+            .replacen("; server online", " · Server je online", 1)
+            .replacen("; server unavailable", " · Server není dostupný", 1)
+            .replacen("; execution device: device unreported", " · Zařízení neuvedeno", 1)
+            .replacen("; execution device: ", " · ", 1),
+        "Inference Backend (Basalt)" => detail
+            .replace("Installed identity verified: ", "Ověřené modely · ")
+            .replace("Installed inventory unavailable or incomplete (", "Neúplný nebo nedostupný seznam (")
+            .replace(" configured)", " nastaveno)")
+            .replace("; residency not checked", " · Načtení do paměti neověřeno"),
+        "Inference Backend" if detail == "Ollama and llama.cpp are disabled." => "Ollama a llama.cpp jsou vypnuté.".to_owned(),
+        "SQLite Databases" => detail.split_once(" active databases in ")
+            .map(|(count, folder)| format!("Aktivní databáze · {count} · {folder}"))
+            .unwrap_or_else(|| detail.to_owned()),
+        "Preprocessor" => detail.strip_suffix(" projects tracked")
+            .map(|count| format!("Sledované projekty · {count}"))
+            .unwrap_or_else(|| detail.to_owned()),
+        _ => detail.to_owned(),
+    }
+}
+
+fn diagnostic_vram(detail: &str) -> Option<f32> {
+    let (_, usage) = detail.rsplit_once(" · ")?;
+    let (pair, _) = usage.split_once(" MB VRAM (")?;
+    let (used, total) = pair.split_once(" / ")?;
+    let used = used.parse::<u64>().ok()?;
+    let total = total.parse::<u64>().ok()?;
+    // The producer can use zero as a placeholder for missing telemetry.
+    (used > 0 && used <= total).then(|| used as f32 / total as f32)
+}
+
+fn check_matches(check: &Value, needle: &str, locale: crate::settings::Locale) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let component = check["component"].as_str().unwrap_or_default();
+    let raw = check["detail"].as_str().unwrap_or_default();
+    let matches = |s: &str| s.to_lowercase().contains(needle);
+    matches(component) || matches(component_title(component, locale))
+        || matches(raw) || matches(check["status"].as_str().unwrap_or_default())
+        || matches(Verdict::observed(check).label(locale))
+        || matches(&check_summary(component, raw, locale))
+}
+
+#[test]
+fn diagnostic_filter_understands_czech_and_preserves_original_evidence() {
+    let check = serde_json::json!({"component":"Preprocessor", "status":"OK", "detail":"70 projects tracked"});
+    let locale = crate::settings::Locale::Czech;
+    for needle in ["preprocessor", "indexování", "v pořádku", "sledované projekty", "70 projects tracked"] {
+        assert!(check_matches(&check, needle, locale), "{needle}");
+    }
+    assert!(!check_matches(&check, "unknown", locale));
+    assert_eq!(diagnostic_vram("GPU · 512 / 1024 MB VRAM (44°C)"), Some(0.5));
+    assert_eq!(diagnostic_vram("GPU · 0 / 0 MB VRAM (0°C)"), None);
+    assert_eq!(diagnostic_vram("GPU · 2048 / 1024 MB VRAM (0°C)"), None);
 }
 
 fn diagnostic_log_context(locale: crate::settings::Locale, checks: Option<&Vec<Value>>) -> String {
@@ -105,6 +187,8 @@ impl Desktop {
         let mut destination = None;
         let mut open_logs = false;
         let mut focus_export_tab = false;
+        let mut filter_choice = None;
+        let czech = self.locale == crate::settings::Locale::Czech;
         let mut rerun = false;
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -132,12 +216,33 @@ impl Desktop {
                 &snapshot["timestamp"],
                 now,
             );
+            let parts = [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported]
+                .map(|verdict| {
+                    let count = checks.map_or(0, |items| {
+                        items.iter().filter(|check| Verdict::observed(check) == verdict).count()
+                    });
+                    (verdict.label(self.locale), count as u64, verdict.color(ui))
+                });
+            if parts.iter().filter(|(_, count, _)| *count > 0).count() > 1 {
+                theme::distribution_track(ui, &parts);
+            }
             ui.horizontal_wrapped(|ui| {
                 if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
-                    for verdict in [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported] {
-                        let count = checks.iter().filter(|check| Verdict::observed(check) == verdict).count();
+                    for (label, count, color) in parts {
                         if count > 0 {
-                            theme::badge(ui, &format!("{}: {count}", verdict.label(self.locale)), verdict.color(ui));
+                            let active = self.filter == label;
+                            let text = egui::RichText::new(format!("{label}: {count}")).color(color).strong();
+                            let response = ui.add(egui::Button::selectable(active, text)).on_hover_text(
+                                match (czech, active) {
+                                    (true, true) => "Zobrazit všechny kontroly",
+                                    (true, false) => "Zobrazit jen tento stav",
+                                    (false, true) => "Show all checks",
+                                    (false, false) => "Show only this status",
+                                }
+                            );
+                            if response.clicked() {
+                                filter_choice = Some(if active { String::new() } else { label.to_owned() });
+                            }
                         }
                     }
                     if snapshot["success"] == true && snapshot["outcome_unknown"] != true
@@ -178,12 +283,16 @@ impl Desktop {
             None => theme::empty_state(ui, translations::text(self.locale, "Check results unavailable"), translations::text(self.locale, "The response did not contain a check list. Run the checks again to obtain an observed result.")),
             Some(checks) if checks.is_empty() => theme::empty_state(ui, translations::text(self.locale, "No checks reported"), translations::text(self.locale, "An empty report does not establish that the Hub is healthy.")),
             Some(checks) => {
-                let needle = self.filter.to_lowercase();
-                let mut matching: Vec<_> = checks.iter().filter(|check| {
-                    needle.is_empty() || ["component", "status", "detail"].iter()
-                        .any(|field| check[*field].as_str().is_some_and(|text| text.to_lowercase().contains(&needle)))
+                let needle = self.filter.trim().to_lowercase();
+                let selected_status = [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported]
+                    .into_iter().find(|status| status.label(self.locale) == self.filter);
+                let mut matching: Vec<_> = checks.iter().enumerate().filter(|(_, check)| {
+                    if let Some(status) = selected_status {
+                        return Verdict::observed(check) == status;
+                    }
+                    check_matches(check, &needle, self.locale)
                 }).collect();
-                matching.sort_by_key(|check| Verdict::observed(check));
+                matching.sort_by_key(|(_, check)| Verdict::observed(check));
                 if matching.is_empty() {
                     theme::empty_state(ui, translations::text(self.locale, "No matching checks"), translations::text(self.locale, "Clear or change the filter to see the report."));
                 } else if !needle.is_empty() || matching.len() > MAX_CHECKS {
@@ -197,46 +306,80 @@ impl Desktop {
                         .replacen("{}", &checks.len().to_string(), 1),
                     );
                 }
-                for (index, check) in matching.into_iter().take(MAX_CHECKS).enumerate() {
-                    ui.push_id(("diagnostic_check", index), |ui| {
-                        theme::card(ui).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            let component = check["component"].as_str().filter(|text| !text.trim().is_empty())
-                                .unwrap_or(translations::text(self.locale, "Component not reported"));
-                            let verdict = Verdict::observed(check);
-                            ui.horizontal_wrapped(|ui| {
-                                theme::badge(ui, verdict.label(self.locale), verdict.color(ui));
-                                ui.add(egui::Label::new(egui::RichText::new(bounded_text(component, 256).0).strong()).wrap());
-                            });
-                            if verdict == Verdict::Unreported {
-                                if let Some(status) = check["status"].as_str().filter(|status| !status.is_empty()) {
-                                    ui.small(format!("{}: {}", translations::text(self.locale, "Unrecognized reported status"), bounded_text(status, 128).0));
-                                }
-                            }
-                            if let Some(detail) = check["detail"].as_str().filter(|text| !text.trim().is_empty()) {
-                                let (text, truncated) = bounded_text(detail, MAX_DETAIL_CHARS);
-                                ui.add(egui::Label::new(text).wrap());
-                                if truncated {
-                                    ui.small(translations::text(self.locale, "Showing the first 4,096 characters. Copy check details for the complete recorded value."));
-                                }
-                            } else {
-                                ui.weak(translations::text(self.locale, "No detail supplied for this check."));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if let Some((label, target)) = related_workspace(component) {
-                                    if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, label))).clicked() {
-                                        destination = view_destination(target);
+                matching.truncate(MAX_CHECKS);
+                let columns = if ui.available_width() >= 820.0 { 2 } else { 1 };
+                for row in matching.chunks(columns) {
+                    ui.columns(row.len(), |cells| {
+                        for (ui, &(index, check)) in cells.iter_mut().zip(row) {
+                            ui.push_id(("diagnostic_check", self.scope_id, index, check["component"].as_str()), |ui| {
+                                theme::card(ui).inner_margin(10).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    let component = check["component"].as_str().filter(|text| !text.trim().is_empty())
+                                        .unwrap_or(translations::text(self.locale, "Component not reported"));
+                                    let verdict = Verdict::observed(check);
+                                    ui.horizontal_wrapped(|ui| {
+                                        theme::badge(ui, verdict.label(self.locale), verdict.color(ui));
+                                        let title = component_title(component, self.locale);
+                                        ui.add(egui::Label::new(theme::title(bounded_text(title, 256).0, 16.0)).wrap());
+                                    });
+                                    if verdict == Verdict::Unreported {
+                                        if let Some(status) = check["status"].as_str().filter(|status| !status.is_empty()) {
+                                            ui.small(format!("{}: {}", translations::text(self.locale, "Unrecognized reported status"), bounded_text(status, 128).0));
+                                        }
                                     }
-                                }
-                                if ui.small_button(translations::text(self.locale, "Copy check details")).clicked() {
-                                    ui.ctx().copy_text(serde_json::to_string_pretty(check).unwrap_or_default());
-                                }
+                                    if let Some(detail) = check["detail"].as_str().filter(|text| !text.trim().is_empty()) {
+                                        let (text, truncated) = bounded_text(detail, MAX_DETAIL_CHARS);
+                                        let summary = check_summary(component, &text, self.locale);
+                                        let (brief, more) = bounded_text(&summary, 140);
+                                        ui.add(egui::Label::new(if more { format!("{brief}…") } else { brief }).wrap());
+                                        if component == "NVIDIA GPU" && verdict == Verdict::Passed {
+                                            if let Some(usage) = diagnostic_vram(detail) {
+                                                let tint = theme::series_color(ui, 2);
+                                                theme::progress_track(ui, usage, ui.available_width(), tint)
+                                                    .on_hover_text(format!("VRAM · {:.1}%", usage * 100.0));
+                                            }
+                                        }
+                                        if truncated {
+                                            ui.small(translations::text(self.locale, "Showing the first 4,096 characters. Copy check details for the complete recorded value."));
+                                        }
+                                    } else {
+                                        ui.weak(translations::text(self.locale, "No detail supplied for this check."));
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        if let Some((label, target)) = related_workspace(component) {
+                                            if ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, label))).clicked() {
+                                                destination = view_destination(target);
+                                            }
+                                        }
+                                        if verdict == Verdict::Failed && related_workspace(component).is_none()
+                                            && ui.add_enabled(self.can_navigate(), egui::Button::new(translations::text(self.locale, "Open service logs"))).clicked() {
+                                            open_logs = true;
+                                        }
+                                        let label = if czech { "Detail kontroly" } else { "Check details" };
+                                        ui.menu_button(label, |ui| {
+                                            ui.set_max_width(ui.available_width().min(360.0));
+                                            ui.strong(bounded_text(component, 256).0);
+                                            if ui.button(translations::text(self.locale, "Copy check details")).clicked() {
+                                                ui.ctx().copy_text(serde_json::to_string_pretty(check).unwrap_or_default());
+                                                ui.close();
+                                            }
+                                            if let Some(detail) = check["detail"].as_str() {
+                                                egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                                                    ui.add(egui::Label::new(bounded_text(detail, MAX_DETAIL_CHARS).0).wrap());
+                                                });
+                                            }
+                                        });
+                                    });
+                                });
                             });
-                        });
+                        }
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                 }
             }
+        }
+        if let Some(filter) = filter_choice {
+            self.filter = filter;
         }
         if rerun {
             self.refresh(ctx);

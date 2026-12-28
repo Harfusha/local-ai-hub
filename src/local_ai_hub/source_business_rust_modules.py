@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 _PATH = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*::)*[A-Za-z_][A-Za-z_0-9]*\Z")
@@ -13,9 +14,9 @@ def extract_rust_calls(root: Any, source: bytes) -> dict[str, Any]:
         return source[node.start_byte:node.end_byte].decode("utf-8") if node is not None else ""
 
     def location(node: Any, end: Any = None) -> tuple[int, int]:
-        return node.start_point.row + 1, (end or node).end_point.row + 1
+        return int(node.start_point.row) + 1, int((end or node).end_point.row) + 1
 
-    def walk(node: Any):
+    def walk(node: Any) -> Iterator[Any]:
         pending = [node] if node is not None else []
         while pending:
             current = pending.pop()
@@ -49,7 +50,7 @@ def extract_rust_calls(root: Any, source: bytes) -> dict[str, Any]:
         elif node.type == "use_declaration":
             argument = node.child_by_field_name("argument")
 
-            def use_paths(item: Any, prefix: str = ""):
+            def use_paths(item: Any, prefix: str = "") -> Iterator[tuple[str, str]]:
                 if item is None:
                     return
                 if item.type == "scoped_use_list":

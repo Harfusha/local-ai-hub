@@ -121,6 +121,8 @@ def windowed_rerank(reranker: Any, query: str, documents: list[str], **options: 
         return {"success": False, "error_code": "reranker_window_coverage_unavailable", "results": []}
     requested_top_k = options.pop("top_k", None)
     rr = reranker.rerank(query, [documents[i][start:end] for i, start, end in windows], top_k=None, **options)
+    if not isinstance(rr, dict):
+        return {"success": False, "error_code": "reranker_window_scores_incomplete", "results": []}
     if not rr.get("success") or any(rr.get(flag) is True for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled")):
         return rr
     if not reranker.rag_window_identity_matches():
@@ -133,14 +135,16 @@ def windowed_rerank(reranker: Any, query: str, documents: list[str], **options: 
             if not isinstance(row, dict):
                 break
             index, score = row.get("index"), row.get("score")
-            if type(index) is not int or index in seen or not 0 <= index < len(windows) or type(score) not in (int, float) or not math.isfinite(score):
+            if (type(index) is not int or index in seen or not 0 <= index < len(windows)
+                    or not isinstance(score, (int, float)) or type(score) not in (int, float)
+                    or not math.isfinite(score)):
                 break
             seen.add(index)
             document, start, end = windows[index]
             current = best.get(document)
             if current is None or (float(score), -start) > (current[0], -current[1]):
                 best[document] = (float(score), start, end)
-    if len(seen) != len(windows) or len(best) != len(documents) or len(rows) != len(windows):
+    if not isinstance(rows, list) or len(seen) != len(windows) or len(best) != len(documents) or len(rows) != len(windows):
         return {"success": False, "error_code": "reranker_window_scores_incomplete", "results": []}
     ordered = sorted(best.items(), key=lambda item: (-item[1][0], item[0]))
     results = [{"index": i, "score": score, "rerank_window": {"start_char": start, "end_char": end,

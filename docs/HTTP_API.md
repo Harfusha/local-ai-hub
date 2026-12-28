@@ -278,6 +278,8 @@ and release operations, remain measured and unchanged.
 
 `POST /api/leases/claim_batch` returns HTTP 200 only when the full requested scope is leased. Active-scope conflicts and lease deadlocks return HTTP 409 with `success: false`, `status_code: 409`, and the conflicting scope details. Invalid claim requests return HTTP 400.
 
+`GET /api/metrics?days=7` includes `metrics.retrieval_fallbacks`. Its `daily` and `total` count fallback responses by kind and reason. Ordinary deterministic searches are excluded. `details` groups backend and request observations by UTC day, state, reason and cache status. Latency averages and maxima use measured samples only. Evidence averages use measured evidence counts. Missing measurements are null. Backend timings cover instrumented execution, and a timed-out worker may not have a recorded duration. Cache hits reuse prior results and do not rerun backends. `writer_health` describes the current process queue, including overflow and post-acceptance loss, across all telemetry. Counts include only persisted observations. Daily aggregates follow telemetry rollup retention (default 365 days). Days are UTC calendar days. Older retained fallback snapshots are incorporated when daily aggregation starts. Pending telemetry may require `flush=1` to become visible. Minimal or disabled telemetry reports unavailable. Reasons outside the allowlist are grouped as `other`.
+
 `GET /api/telemetry/report?error_limit=25&error_cursor=` starts a stable error-group snapshot; continue with returned `report.error_fingerprints_page.next_cursor`. Cursor pages order by fingerprint, type, component and operation; cursor carries an error-row ID watermark and fixed cutoff, so later writes or rolling-window expiry do not move groups mid-walk. Normal telemetry retention cleanup can still remove expired rows. Offset paging is retired for this endpoint. Malformed cursors return HTTP 400.
 `error_fingerprints[].count` counts persisted error records (`record_error` rows), not unique requests or mirrored `events`. `first_seen` and `last_seen` are timestamps for those records; `request_count` counts distinct IDs verified exact when written, `unattributed_events` counts rows with no ID, and `unverified_request_id_events` counts non-empty IDs without an exactness marker. Historical rows migrated from the prior schema stay unverified. `error_fingerprints_page.request_overlaps` reports at most 32 pairs of error types and the number of distinct verified request IDs containing both types. Cursor pages calculate overlaps from the same cutoff and error-row ID watermark as their error-group snapshot. The response exposes aggregate counts only, never request IDs; these fields remain behind the existing detailed-diagnostics gate.
 The `by_model` rows in telemetry reports and detailed runtime status retain `calls`, `failures`, and `last_used_at` as logical inference-event aggregates, including cache/coalesced result events. `cache_or_coalesced_calls` counts logical results served without provider dispatch. They also expose `inference_attempts` and `inference_attempts_status` as aggregate measurement fields, available without detailed diagnostics. `by_model_page` reports the row limit, returned count, total number of models with inference or attempt events, and whether that model listing is truncated. With detailed diagnostics enabled, rows additionally expose `last_attempt_at`, `last_attempt_status`, nullable `last_attempt_success`, and nullable `last_attempt_error_type`. The latter contains only bounded categories such as `timeout`, `http_503`, `model_output_truncated`, or `transport_error`; an HTTP category records only its numeric status, never the response body. Unrecognized labels remain `null`. The built-in Ollama producer records each actual `/api/generate` HTTP dispatch, including retries. The built-in llama.cpp router reports its generation HTTP dispatches, recovery retry and redirects through the same callback. Hub code-assist, proxy, vision, background-preprocessing, and tool-agent callers attach the callback across standard, interruptible, and streamed calls only when the runtime explicitly advertises support; tool-agent stage actions use `pipeline:<role>`. A final marker distinguishes confirmed `success` and `failure`; timeout, transport uncertainty, or an incomplete stream reports `unknown` and leaves `last_attempt_success` null while retaining a known timeout/transport category when available. This is backend-attempt outcome, not proof that the endpoint response was useful or that a caller used it. Other runtime clients without an explicit callback, and llama.cpp calls that bypass Hub's instrumented runtime, remain unknown. `inference_attempts_status="observed_zero"` means the model had logical inference events in the window, every one was explicitly cache-hit or coalesced, and none dispatched a backend request. `unknown` means there is no attempt marker and the logical events do not establish that zero, for example an uncached request from an uninstrumented runtime. `enabled=false` means collection is off; `status="unavailable"` with `reason="telemetry_mode_minimal"` means detailed model measurement is not collected. `by_model_page.truncated=true` means the model list is incomplete. Any zero is scoped to the bounded window and Hub telemetry coverage; it does not prove that no attempt occurred outside recorded coverage. These aggregates contain no prompt or response text.
@@ -583,6 +585,29 @@ revision. A null next scope offset means no further observed range. MCP uses
 the same fields and `state_revision` for the scope revision. If the registry
 changes, restart from zero. A partitioned result does not establish a global
 sort or total.
+
+### Retrieval diagnostics
+
+`GET /api/metrics?days=7` exposes `metrics.retrieval_fallbacks`.
+`latency_percentiles` reports sample counts and histogram upper bounds for
+P95/P99 by backend and metric. Queue time is measured from submission until
+the worker starts. Fallback time measures the additional fallback stage's
+wall time, including failed attempts. It does not estimate the time an
+unexecuted alternative would have taken.
+
+Retrieval responses can include an opaque `retrieval_trace_id`. Pass it to
+`GET /api/metrics?retrieval_trace_id=<id>&flush=1` to read up to 100 retained
+events in `metrics.retrieval_trace`. Trace details follow raw telemetry
+retention. Daily histograms follow rollup retention. Events contain no query
+or source text.
+
+`reviewed_quality` contains daily metrics for explicitly evaluated,
+source-verified human-reviewed slates. The internal
+`record_reviewed_quality` function accepts the reviewed candidate store,
+repository policy, exact reviewed query, actual ranked document IDs and
+optional retrieval trace ID. It does not automatically label live results.
+Incomplete judgments remain unmeasured. Recall and NDCG refer to the
+reviewed slate, not the entire repository.
 
 ### Scoped stored-vector coverage
 

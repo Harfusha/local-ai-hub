@@ -3,11 +3,45 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 from typing import Callable
 
 
 _SUFFIXES = (".py", ".php", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".cs")
+_MAX_SOURCE_BYTES = 4 * 1024 * 1024
+_MAX_INVENTORY_BYTES = 256 * 1024 * 1024
+
+
+def _content_digest(path: Path, root: Path, before: os.stat_result,
+                    is_symlink_or_reparse_point: Callable[[Path], bool]) -> bytes:
+    """Hash a bounded regular file, rejecting path or identity changes during read."""
+    def identity(value: os.stat_result) -> tuple[int, ...]:
+        return (value.st_dev, value.st_ino, value.st_mode, value.st_size, value.st_mtime_ns)
+
+    if (not stat.S_ISREG(before.st_mode) or before.st_size > _MAX_SOURCE_BYTES
+            or is_symlink_or_reparse_point(path) or not path.resolve(strict=True).is_relative_to(root.resolve())):
+        raise ValueError("unverifiable source file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if identity(opened) != identity(before):
+            raise ValueError("source changed before hashing")
+        content = hashlib.sha256()
+        size = 0
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(chunk)
+            if size > _MAX_SOURCE_BYTES:
+                raise ValueError("source exceeds hashing limit")
+            content.update(chunk)
+        after = os.fstat(stream.fileno())
+    current = path.stat(follow_symlinks=False)
+    if (size != before.st_size or identity(opened) != identity(after) or identity(after) != identity(current)
+            or opened.st_ctime_ns != after.st_ctime_ns or before.st_ctime_ns != current.st_ctime_ns
+            or is_symlink_or_reparse_point(path) or not path.resolve(strict=True).is_relative_to(root.resolve())):
+        raise ValueError("source changed during hashing")
+    return content.digest()
 
 
 def source_inventory_revision(
@@ -18,24 +52,24 @@ def source_inventory_revision(
     *,
     is_symlink_or_reparse_point: Callable[[Path], bool],
 ) -> str | None:
-    """Hash source path/identity metadata; return None when verification fails.
+    """Hash bounded source contents and metadata; return None when unverifiable.
 
-    This detects normal editor saves, inserts and deletions across pages.
-    Metadata-preserving rewrites require an immutable checkout for strict
-    cross-request consistency. No source bytes are loaded for the inventory.
+    Each file is checked before and after reading. The inventory is a sequential
+    scan, not an atomic filesystem snapshot.
     """
     digest = hashlib.sha256()
-    digest.update(b"structural-inventory-v1\0")
+    digest.update(b"structural-inventory-v2\0")
     digest.update(os.fsencode(str(root)))
     digest.update(b"\0")
     digest.update(pattern.encode("utf-8", errors="replace"))
     digest.update(b"\0")
     digest.update(os.fsencode(path.relative_to(root).as_posix()) if path is not None else b"*")
     count = 0
+    total_bytes = 0
     failed = False
 
     def feed(candidate: Path) -> bool:
-        nonlocal count
+        nonlocal count, total_bytes
         count += 1
         if count > 100_401:
             return False
@@ -51,6 +85,11 @@ def source_inventory_revision(
             digest.update(rel)
             digest.update(repr(stat_fields).encode("ascii"))
             digest.update(b"\0")
+            if not stat.S_ISDIR(item.st_mode):
+                total_bytes += item.st_size
+                if total_bytes > _MAX_INVENTORY_BYTES:
+                    return False
+                digest.update(_content_digest(candidate, root, item, is_symlink_or_reparse_point))
             return True
         except (OSError, RuntimeError, ValueError):
             return False

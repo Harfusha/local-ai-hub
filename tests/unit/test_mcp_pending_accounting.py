@@ -46,11 +46,13 @@ def test_telemetry_modules_import_in_either_order(first):
 
 def test_connected_mcp_submit_is_not_recorded_as_completed(mcp_diagnostics_enabled, monkeypatch, tmp_path):
     import asyncio
+    from types import SimpleNamespace
     from unittest.mock import Mock, patch
     from mcp.shared.memory import create_connected_server_and_client_session
     from local_ai_hub import mcp_server
 
     monkeypatch.setattr(mcp_server.FEATURES, "async_jobs", True)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _path: SimpleNamespace(mode="active", degraded=False))
     adoption = Mock()
     monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", adoption)
     from local_ai_hub.endpoint_stats import EndpointStatsStore
@@ -63,9 +65,9 @@ def test_connected_mcp_submit_is_not_recorded_as_completed(mcp_diagnostics_enabl
     async def exercise():
         async with create_connected_server_and_client_session(mcp_server.mcp) as session:
             result = await session.call_tool("local_ai_task", {
-                "action": "submit", "job_action": "reason", "task": "Compute 2 + 2",
+                "action": "submit", "job_action": "route", "task": "Compute 2 + 2",
             })
-            assert result.structuredContent["state"] == "queued"
+            assert result.structuredContent.get("state") == "queued", result.structuredContent
 
     with patch.object(mcp_server.CLIENT, "post", return_value=response):
         asyncio.run(exercise())
@@ -108,6 +110,9 @@ def test_protocol_accounting_queue_drop_count_is_bounded_process_diagnostic(monk
         "queue_capacity": 1,
         "queue_depth": 0,
         "dropped_events": 0,
+        "delivery_unconfirmed_events": 0,
+        "delivery_rejected_events": 0,
+        "delivery_skipped_events": 0,
     }
     reporter.record({"outcome": "used"})
     reporter.record({"outcome": "failed"})
@@ -119,6 +124,9 @@ def test_protocol_accounting_queue_drop_count_is_bounded_process_diagnostic(monk
         "queue_capacity": 1,
         "queue_depth": 1,
         "dropped_events": 1,
+        "delivery_unconfirmed_events": 0,
+        "delivery_rejected_events": 0,
+        "delivery_skipped_events": 0,
     }
     assert reporter.diagnostic_snapshot(enabled=False) == {
         "state": "disabled",
@@ -126,7 +134,51 @@ def test_protocol_accounting_queue_drop_count_is_bounded_process_diagnostic(monk
         "queue_capacity": None,
         "queue_depth": None,
         "dropped_events": None,
+        "delivery_unconfirmed_events": None,
+        "delivery_rejected_events": None,
+        "delivery_skipped_events": None,
     }
+
+
+@pytest.mark.parametrize("ack,expected", [
+    ({"success": True, "accepted": 1, "rejected": 1}, (0, 1, 0)),
+    ({"success": True, "accepted": 2, "rejected": 0}, (0, 0, 0)),
+    ({"success": True, "accepted": 1}, (2, 0, 0)),
+    (RuntimeError("transport failed"), (2, 0, 0)),
+])
+def test_accounting_delivery_reports_acknowledged_rejected_and_unknown(monkeypatch, ack, expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from local_ai_hub import mcp_accounting, mcp_server
+
+    reporter = mcp_accounting._ProtocolAccountingReporter()
+    monkeypatch.setattr(mcp_accounting, "telemetry_mode_settings", lambda _cfg: ("active", True))
+    monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: False)
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _path: SimpleNamespace(mode="active"))
+    post = Mock(side_effect=ack) if isinstance(ack, Exception) else Mock(return_value=ack)
+    reporter._send([{"tool": "fixture"}, {"tool": "fixture"}], client=SimpleNamespace(post=post))
+    snapshot = reporter.diagnostic_snapshot(enabled=True)
+    assert tuple(snapshot[key] for key in (
+        "delivery_unconfirmed_events", "delivery_rejected_events", "delivery_skipped_events",
+    )) == expected
+    post.assert_called_once()
+
+
+def test_accounting_delivery_skipped_in_inactive_mode(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from local_ai_hub import mcp_accounting, mcp_server
+
+    reporter = mcp_accounting._ProtocolAccountingReporter()
+    monkeypatch.setattr(mcp_accounting, "telemetry_mode_settings", lambda _cfg: ("active", True))
+    monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: False)
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _path: SimpleNamespace(mode="gaming"))
+    post = Mock()
+    reporter._send([{"tool": "fixture"}], client=SimpleNamespace(post=post))
+    assert reporter.diagnostic_snapshot(enabled=True)["delivery_skipped_events"] == 1
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize("diagnostics_enabled", [False, True])
@@ -179,15 +231,15 @@ def test_connected_status_tool_preserves_accounting_diagnostic_contract(mcp_diag
     from unittest.mock import Mock, patch
 
     from mcp.shared.memory import create_connected_server_and_client_session
-    from local_ai_hub import mcp_server
+    from local_ai_hub import mcp_accounting, mcp_server
 
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: True)
     monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _args=None: True)
-    reporter = Mock()
-    reporter.diagnostic_snapshot.return_value = {
-        "state": "enabled", "scope": "process", "queue_capacity": 2048,
-        "queue_depth": 3, "dropped_events": 2,
-    }
+    reporter = mcp_accounting._ProtocolAccountingReporter()
+    reporter.record = Mock()
+    reporter._dropped_events = 2
+    reporter._count_delivery("_delivery_unconfirmed_events", 3)
+    reporter._count_delivery("_delivery_rejected_events", 1)
     monkeypatch.setattr(mcp_server, "_ACCOUNTING_REPORTER", reporter)
     payload = {
         "success": True,
@@ -205,4 +257,5 @@ def test_connected_status_tool_preserves_accounting_diagnostic_contract(mcp_diag
         result = asyncio.run(exercise())
 
     assert result.structuredContent["mcp_accounting"]["dropped_events"] == 2
-    reporter.diagnostic_snapshot.assert_called_once_with(enabled=True)
+    assert result.structuredContent["mcp_accounting"]["delivery_unconfirmed_events"] == 3
+    assert result.structuredContent["mcp_accounting"]["delivery_rejected_events"] == 1

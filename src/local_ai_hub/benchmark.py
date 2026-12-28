@@ -54,7 +54,42 @@ _T12_TASK_MODEL_KEYS = {
 _T12_SCENARIO_NAMES = frozenset({"scheduler", "batch", "deadline", "overload", "cancel", "fallback"})
 
 
+def _positive_metric_int(value: Any) -> int | None:
+    """Accept finite positive backend metrics without coercing strings or booleans."""
+    if type(value) not in (int, float):
+        return None
+    try:
+        if not math.isfinite(value) or value < 1:
+            return None
+        return int(value)
+    except (OverflowError, ValueError):
+        return None
+
+
+_isolated_measurement_lock = threading.Lock()
+
+
 def run_isolated_measurements(
+    operation: Callable[[], Any],
+    *,
+    workload_id: str,
+    environment_id: str,
+    warmups: int = 1,
+    repeats: int = 5,
+) -> dict[str, Any]:
+    """Run one process-wide allocation measurement at a time."""
+    if not _isolated_measurement_lock.acquire(blocking=False):
+        raise RuntimeError("another isolated benchmark is running")
+    try:
+        return _run_isolated_measurements(
+            operation, workload_id=workload_id, environment_id=environment_id,
+            warmups=warmups, repeats=repeats,
+        )
+    finally:
+        _isolated_measurement_lock.release()
+
+
+def _run_isolated_measurements(
     operation: Callable[[], Any],
     *,
     workload_id: str,
@@ -188,6 +223,7 @@ class HardwareBenchmarkRunner:
         num_tokens: int,
         expected: dict[str, Any],
         evidence_paths: list[str],
+        case_deadline: float | None = None,
     ) -> dict[str, Any]:
         """Run one live T12 case and persist only measured, prompt-free data."""
         if not self.runtime:
@@ -318,8 +354,13 @@ class HardwareBenchmarkRunner:
             "temperature": 0,
         }
 
+        case_effective_deadline: float | None = None
+
         def execute() -> dict[str, Any]:
             nonlocal sampler_thread
+            if case_effective_deadline is not None and time.monotonic() >= case_effective_deadline:
+                return {"success": False, "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False, "error": "qualification deadline expired"}
             if callable(getattr(self.vram_balancer, "sample_vram", None)):
                 sampler_thread = threading.Thread(target=sample_vram_loop, name="t12-vram-sampler", daemon=True)
                 sampler_thread.start()
@@ -356,7 +397,8 @@ class HardwareBenchmarkRunner:
                             "format": "json",
                         },
                         append_visible,
-                        timeout=wait_timeout,
+                        timeout=(max(0.0, case_effective_deadline - time.monotonic())
+                                 if case_effective_deadline is not None else wait_timeout),
                     )
                     if not isinstance(response, Mapping):
                         return {"success": False, "transport_success": False, "error": "Runtime returned a non-object response"}
@@ -397,6 +439,7 @@ class HardwareBenchmarkRunner:
                     sampler_thread.join(timeout=0.5)
 
         call_started_at = time.perf_counter()
+        call_started_monotonic = time.monotonic()
         scheduler_result: Mapping[str, Any] = {}
         submit_error = ""
         timeout_details: dict[str, Any] = {}
@@ -407,12 +450,32 @@ class HardwareBenchmarkRunner:
             getattr(self.scheduler, "default_caller_wait_timeout", 120.0),
         )
         try:
-            wait_timeout = max(0.05, min(120.0, float(configured_timeout)))
-            scheduler_limit = getattr(self.scheduler, "max_caller_wait_timeout", wait_timeout)
-            if isinstance(scheduler_limit, (int, float)) and not isinstance(scheduler_limit, bool):
-                wait_timeout = min(wait_timeout, max(0.05, float(scheduler_limit)))
+            configured_seconds = float(configured_timeout)
+            if not math.isfinite(configured_seconds):
+                raise ValueError("nonfinite timeout")
         except (TypeError, ValueError, OverflowError):
-            wait_timeout = 30.0
+            configured_seconds = 30.0
+        if case_deadline is None:
+            wait_timeout = max(0.05, min(120.0, configured_seconds))
+        else:
+            # Explicit qualification may include a long cold load. The
+            # scheduler and the enclosing request still enforce their caps.
+            if not math.isfinite(case_deadline):
+                return {"success": False, "operation_not_started": True, "terminal": True,
+                        "retryable": False, "error": "invalid qualification deadline"}
+            wait_timeout = min(configured_seconds, case_deadline - time.monotonic())
+            if wait_timeout <= 0:
+                return {"success": False, "operation_not_started": True, "terminal": True,
+                        "retryable": False, "error": "qualification deadline expired"}
+        scheduler_limit = getattr(self.scheduler, "max_caller_wait_timeout", wait_timeout)
+        if isinstance(scheduler_limit, (int, float)) and not isinstance(scheduler_limit, bool):
+            wait_timeout = min(wait_timeout, max(0.05, float(scheduler_limit)))
+        if case_deadline is not None:
+            case_effective_deadline = min(case_deadline, call_started_monotonic + wait_timeout)
+            wait_timeout = case_effective_deadline - time.monotonic()
+            if wait_timeout <= 0:
+                return {"success": False, "operation_not_started": True, "terminal": True,
+                        "retryable": False, "error": "qualification deadline expired"}
         try:
             scheduler_result_raw = self.scheduler.submit(
                 target_model, source="benchmark", execute=execute, priority=2, wait_timeout=wait_timeout,
@@ -637,7 +700,9 @@ class HardwareBenchmarkRunner:
             if isinstance(model_digest, str) and model_digest:
                 measurements["model_digest"] = model_digest
 
-        deadline_ms = round(wait_timeout * 1000.0, 2)
+        deadline_seconds = (case_effective_deadline - call_started_monotonic
+                            if case_effective_deadline is not None else wait_timeout)
+        deadline_ms = round(deadline_seconds * 1000.0, 2)
         measurements["deadline_ms"] = deadline_ms
         measurements["deadline_exceeded"] = measurements["end_to_end_latency_ms"] > deadline_ms
         if measurements["deadline_exceeded"]:
@@ -950,10 +1015,23 @@ class HardwareBenchmarkRunner:
             }
         generation_options: dict[str, Any] = {
             "num_predict": max(1, int(num_tokens)),
-            "think": False,
         }
         if context_tokens is not None:
             generation_options["num_ctx"] = context_tokens
+
+        # Hash large local candidates before acquiring a GPU lease or starting the load timer.
+        owner = getattr(self.runtime, "fast", self.runtime)
+        magnitude = getattr(owner, "magnitude", None)
+        if magnitude is not None and magnitude.supports(target_model):
+            budget = current_deadline()
+            deadline = (budget.deadline if budget is not None else time.monotonic() +
+                        float(self.config.get("server", {}).get("request_timeout_seconds", 30)))
+            try:
+                magnitude.verify_candidate(deadline=deadline)
+            except Exception as exc:
+                return {"success": False, "model": target_model, "error": "Magnitude candidate verification failed",
+                        "failure_type": type(exc).__name__, "operation_not_started": True,
+                        "terminal": True, "retryable": False}
 
         from .model_policy import resource_device_for_model
         cpu_route = resource_device_for_model(self.runtime, target_model) == "cpu"
@@ -967,7 +1045,7 @@ class HardwareBenchmarkRunner:
         if context_tokens is not None and not cpu_route:
             if not callable(sample_vram):
                 return {
-                    "success": False,
+                    "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
                     "error": "current dynamic VRAM context budget unavailable",
                 }
@@ -975,7 +1053,7 @@ class HardwareBenchmarkRunner:
                 initial_vram = sample_vram()
             except Exception:
                 return {
-                    "success": False,
+                    "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
                     "error": "current dynamic VRAM context budget unavailable",
                 }
@@ -991,13 +1069,13 @@ class HardwareBenchmarkRunner:
                 or dynamic_context_tokens < 4096
             ):
                 return {
-                    "success": False,
+                    "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
                     "error": "current dynamic VRAM context budget unavailable",
                 }
             if context_tokens > dynamic_context_tokens:
                 return {
-                    "success": False,
+                    "success": False, "operation_not_started": True, "terminal": True, "retryable": False,
                     "model": target_model,
                     "error": "context_tokens exceeds current dynamic VRAM context budget",
                 }
@@ -1171,7 +1249,7 @@ class HardwareBenchmarkRunner:
                     for chunk in self.runtime.generate_stream(
                         target_model,
                         prompt,
-                        options=generation_options,
+                        options={**generation_options, "think": False},
                     ):
                         if isinstance(chunk, Mapping):
                             provider = chunk.get("_lah_provider")
@@ -1206,13 +1284,13 @@ class HardwareBenchmarkRunner:
                                 and prompt_duration >= 0
                             ):
                                 prompt_eval_duration_ns = int(prompt_duration)
-                            eval_count = chunk.get("eval_count")
-                            if isinstance(eval_count, (int, float)) and math.isfinite(eval_count) and eval_count > 0:
-                                tokens_count = int(eval_count)
+                            eval_count = _positive_metric_int(chunk.get("eval_count"))
+                            if eval_count is not None:
+                                tokens_count = eval_count
                                 token_count_estimated = False
-                            eval_duration = chunk.get("eval_duration")
-                            if isinstance(eval_duration, (int, float)) and math.isfinite(eval_duration) and eval_duration > 0:
-                                generation_duration_ns = int(eval_duration)
+                            eval_duration = _positive_metric_int(chunk.get("eval_duration"))
+                            if eval_duration is not None:
+                                generation_duration_ns = eval_duration
                             visible = str(chunk.get("response", chunk.get("text", "")) or "")
                             response_text += visible
                             thinking_chars += len(str(chunk.get("thinking", "") or ""))
@@ -1304,9 +1382,9 @@ class HardwareBenchmarkRunner:
                     if not response_text:
                         response_text = str(result.get("response", result.get("text", "")) or "")
                     thinking_chars = len(str(result.get("thinking", "") or ""))
-                    tokens_count = int(result.get("eval_count", 0) or 0)
+                    tokens_count = _positive_metric_int(result.get("eval_count")) or 0
                     token_count_estimated = tokens_count <= 0
-                    generation_duration_ns = int(result.get("eval_duration", 0) or 0) or None
+                    generation_duration_ns = _positive_metric_int(result.get("eval_duration"))
                     load_duration = result.get("load_duration")
                     if isinstance(load_duration, (int, float)) and math.isfinite(load_duration) and load_duration >= 0:
                         load_duration_ns = int(load_duration)
@@ -1336,7 +1414,7 @@ class HardwareBenchmarkRunner:
                     res = self.runtime.generate(
                         target_model,
                         prompt,
-                        options=generation_options,
+                        options={**generation_options, "think": False},
                     )
                     if not isinstance(res, dict):
                         return {"success": False, "error": "benchmark runtime returned a non-object response"}
@@ -1354,9 +1432,9 @@ class HardwareBenchmarkRunner:
                         context_recovery = dict(recovery)
                     response_text = str(res.get("response", res.get("text", "")) or "")
                     thinking_chars = len(str(res.get("thinking", "") or ""))
-                    tokens_count = int(res.get("eval_count", 0) or 0)
+                    tokens_count = _positive_metric_int(res.get("eval_count")) or 0
                     token_count_estimated = tokens_count <= 0
-                    generation_duration_ns = int(res.get("eval_duration", 0) or 0) or None
+                    generation_duration_ns = _positive_metric_int(res.get("eval_duration"))
                     load_duration = res.get("load_duration")
                     if isinstance(load_duration, (int, float)) and math.isfinite(load_duration) and load_duration >= 0:
                         load_duration_ns = int(load_duration)
@@ -1482,6 +1560,13 @@ class HardwareBenchmarkRunner:
                         result["outcome_unknown"] = True
                 return result
         else:
+            magnitude_config = self.config.get("magnitude", {})
+            if ((magnitude is not None and magnitude.supports(target_model)) or
+                    (isinstance(magnitude_config, Mapping) and magnitude_config.get("enabled") is True
+                     and magnitude_config.get("model") == target_model)):
+                return {"success": False, "model": target_model,
+                        "error": "Scheduler required for Magnitude benchmark admission",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
             llama_config = self.config.get("llama_cpp", {})
             if isinstance(llama_config, Mapping) and llama_config.get("managed_with_ollama") is True:
                 return {"success": False, "model": target_model,

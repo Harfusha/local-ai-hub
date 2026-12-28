@@ -12,6 +12,7 @@ def test_agent_os_recipe_limits_receipts_to_formal_acceptance():
 def test_failed_quality_evidence_does_not_report_enabled_feature_as_blocked():
     config = {
         "features": {"tasks": True},
+        "models": {"vision": "fixture-image"},
         "vision": {"enabled": True},
         "_execution_manifest": {
             "generation_id": "fixture",
@@ -28,6 +29,7 @@ def test_failed_quality_evidence_does_not_report_enabled_feature_as_blocked():
 def test_missing_task_qualification_does_not_disable_configured_model_actions():
     config = {
         "features": {"tasks": True, "local_models": True},
+        "models": {"general": "test-model"},
         "_execution_manifest": {
             "schema_version": 3,
             "generation_id": "fixture",

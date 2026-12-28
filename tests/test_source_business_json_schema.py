@@ -60,7 +60,7 @@ def test_limit_and_pointer_escaping(tmp_path):
     text = '{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"a/b~c":{"minimum":0,"maximum":10}}}'
     source, digest = write_source(tmp_path, text)
     evidence = json_schema_constraint_evidence(source, digest, 1)
-    assert len(evidence) == 1, projection
+    assert len(evidence) == 1, evidence
     assert "#/properties/a~1b~0c/minimum" in evidence[0]["value"]
 
 

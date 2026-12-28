@@ -419,16 +419,24 @@ fn render_entries(
         .iter()
         .filter(|entry| entry.matches_context(state, current_scope, locale))
         .collect();
+    let counts = Filter::ALL.map(|filter| {
+        let count = context.iter().filter(|entry| filter.matches(entry.outcome)).count();
+        let color = match filter {
+            Filter::All => ui.visuals().text_color(),
+            Filter::Running => Outcome::Running.color(ui),
+            Filter::Attention => ui.visuals().warn_fg_color,
+            Filter::Completed => Outcome::Completed.color(ui),
+        };
+        (filter.label(locale), count as u64, color)
+    });
+    // The All selector is a total, not a fourth group.
+    theme::distribution_track(ui, &counts[1..]);
     ui.horizontal_wrapped(|ui| {
-        for filter in Filter::ALL {
-            let count = context
-                .iter()
-                .filter(|entry| filter.matches(entry.outcome))
-                .count();
+        for (filter, (label, count, color)) in Filter::ALL.into_iter().zip(counts) {
             ui.selectable_value(
                 &mut state.filter,
                 filter,
-                format!("{} ({count})", filter.label(locale)),
+                egui::RichText::new(format!("{label} ({count})")).color(color),
             );
         }
     });

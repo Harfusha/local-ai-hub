@@ -379,7 +379,19 @@ fn view_search_aliases(view: &str) -> &'static [&'static str] {
         "Model inventory" => &["installed", "nainstalované", "seznam modelů"],
         "Resident inventory" => &["loaded", "v paměti", "načtené"],
         "GPU" => &["vram", "grafická karta", "gpu memory"],
-        "Service health" => &["logs", "logy", "logy služby"],
+        "Runtime health" => &[
+            "hub offline", "hub is offline", "hub neodpovídá", "hub je offline",
+            "hub nereaguje", "hub not responding", "stav služby", "health check",
+        ],
+        "Service health" => &["logs", "logy", "logy služby", "service log", "protokol služby"],
+        "Endpoint analytics" => &[
+            "slow", "slow responses", "pomalé odpovědi", "pomalé požadavky",
+            "pomalý hub", "latence", "latency", "p95",
+        ],
+        "Diagnostics" => &["connection test", "test spojení", "ověřit připojení", "kontrola závislostí"],
+        "Repair priorities" => &["what to fix", "co opravit", "co opravit nejdřív", "troubleshoot"],
+        "Scheduler queue" => &["stuck queue", "zaseknutá fronta", "čekající požadavky", "waiting requests"],
+        "Trace index" => &["request id", "trace id", "id požadavku", "najít stopu"],
         "Changes & commits" => &["git", "commit", "commity", "změny souborů"],
         "Project and diagnostics archives" => &["backup", "záloha", "zálohy", "restore", "obnova"],
         "Settings" => &["jazyk", "language", "theme", "vzhled", "dark mode", "tmavý režim"],
@@ -396,6 +408,7 @@ fn view_search_aliases(view: &str) -> &'static [&'static str] {
             "re\u{017e}im \u{010d}innosti",
         ],
         "Recent errors" => &[
+            "errors", "chyby", "poslední chyba", "timeout", "vypršel čas", "selhání",
             "transport closed",
             "transport disconnected",
             "spojen\u{00ed} ukon\u{010d}eno",
@@ -597,6 +610,24 @@ mod catalog_tests {
             normalized_search_text("Nastaven\u{00ed} / U\u{0301}koly"),
             "nastaveni ukoly"
         );
+    }
+
+    #[test]
+    fn symptoms_resolve_without_diacritics_in_either_locale() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            for (query, target) in [
+                ("hub neodpovida", "Runtime health"),
+                ("pomalé odpovědi", "Endpoint analytics"),
+                ("stuck queue", "Scheduler queue"),
+                ("co opravit", "Repair priorities"),
+                ("trace id", "Trace index"),
+                ("test spojeni", "Diagnostics"),
+                ("timeout", "Recent errors"),
+            ] {
+                assert_eq!(search_views_for_locale(query, locale).first().copied(),
+                    view_destination(target), "{query}");
+            }
+        }
     }
 
     #[test]

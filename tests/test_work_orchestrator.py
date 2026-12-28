@@ -64,7 +64,7 @@ def test_work_order_inventory_is_root_scoped_paged_and_metadata_only(tmp_path):
     repo.mkdir()
     other.mkdir()
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}}, tmp_path / "state",
+        {"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state",
         SimpleNamespace(), SimpleNamespace(), FakeLeases(), FakeArtifacts(),
     )
     with closing(sqlite3.connect(orchestrator.path)) as db:
@@ -129,7 +129,7 @@ def test_bounded_submit_validates_task_without_holding_work_order_write_lock(tmp
     record = SimpleNamespace(status=TaskStatus.ACTIVE, owner="operator")
     task_store = SimpleNamespace()
     orchestrator = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True}},
+        {"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}},
         state_dir,
         SimpleNamespace(),
         SimpleNamespace(),
@@ -250,7 +250,7 @@ class FakeServices:
 
 
 def config(state: Path):
-    return {"work_orchestrator": {"enabled": True, "max_steps": 16, "max_llm_steps": 10, "max_seconds": 60, "step_retry_limit": 0}}
+    return {"models": {"fast_code": "fixture-model"}, "work_orchestrator": {"enabled": True, "max_steps": 16, "max_llm_steps": 10, "max_seconds": 60, "step_retry_limit": 0}}
 
 
 def init_repo(tmp_path: Path) -> Path:
@@ -534,7 +534,7 @@ def test_work_id_is_bounded_before_persistence(tmp_path):
     {"acceptance_criteria": ["done"], "keep_failed_workspace": 0},
 ])
 def test_submit_rejects_invalid_contract_before_enqueue(tmp_path, monkeypatch, extra):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
     try:
         result = wo.submit({"root": str(tmp_path.resolve()), "task": "inspect", **extra})
@@ -546,7 +546,7 @@ def test_submit_rejects_invalid_contract_before_enqueue(tmp_path, monkeypatch, e
 
 
 def test_submit_default_step_budget_is_accepted_by_planner(tmp_path, monkeypatch):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
     try:
         result = wo.submit({"root": str(tmp_path.resolve()), "task": "inspect", "acceptance_criteria": ["done"]})
@@ -560,7 +560,7 @@ def test_submit_default_step_budget_is_accepted_by_planner(tmp_path, monkeypatch
 
 @pytest.mark.parametrize('task', [None, False, 123, [], 'bad\x00task', 'x' * 24001], ids=['null', 'bool', 'number', 'list', 'nul', 'oversized'])
 def test_submit_rejects_invalid_task_before_enqueue(tmp_path, monkeypatch, task):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
     try:
         result = wo.submit({"root": str(tmp_path.resolve()), "task": task, "acceptance_criteria": ["done"]})
@@ -571,7 +571,7 @@ def test_submit_rejects_invalid_task_before_enqueue(tmp_path, monkeypatch, task)
 
 
 def test_submit_preserves_explicit_planner_budgets(tmp_path, monkeypatch):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
     budget = {"max_steps": 8, "max_edits": 0, "max_commands": 1, "max_tokens": 512, "max_llm_calls": 2, "max_seconds": 60}
     try:
@@ -584,7 +584,7 @@ def test_submit_preserves_explicit_planner_budgets(tmp_path, monkeypatch):
 
 
 def test_submit_preserves_explicit_permission_denial(tmp_path, monkeypatch):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, '_ensure_workers', lambda: None)
     try:
         result = wo.submit({'root':str(tmp_path.resolve()), 'task':'inspect', 'acceptance_criteria':['done'], 'permissions':{'edit':False}})
@@ -596,7 +596,7 @@ def test_submit_preserves_explicit_permission_denial(tmp_path, monkeypatch):
 
 
 def test_plan_only_accepts_disabled_validation_permissions(tmp_path, monkeypatch):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, '_ensure_workers', lambda: None)
     try:
         result = wo.submit({'root':str(tmp_path.resolve()), 'task':'inspect', 'acceptance_criteria':['done'], 'mode':'plan', 'permissions':{'tests':False, 'build':False}})
@@ -607,7 +607,7 @@ def test_plan_only_accepts_disabled_validation_permissions(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("permissions", [{"tests": False}, {"build": False}, {"tests": False, "build": False}])
 def test_execute_accepts_selective_validation_permissions(tmp_path, monkeypatch, permissions):
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
     try:
         result = wo.submit({"root": str(tmp_path.resolve()), "task": "inspect", "mode": "execute",
@@ -691,7 +691,7 @@ def test_explicit_null_object_is_rejected_at_registered_mcp_boundary(tmp_path, m
     import asyncio
     import mcp.types as mcp_types
     from local_ai_hub import mcp_server
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, '_ensure_workers', lambda: None)
     client = mcp_server.HubClient(auto_start=False)
     monkeypatch.setattr(mcp_server.FEATURES, 'work_orchestrator', True)
@@ -710,7 +710,7 @@ def test_explicit_null_object_is_rejected_at_registered_mcp_boundary(tmp_path, m
 
 def test_mcp_work_does_not_promote_scalar_acceptance_criteria(tmp_path, monkeypatch):
     from local_ai_hub import mcp_server
-    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}, "models": {"fast_code": "fixture-model"}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(wo, '_ensure_workers', lambda: None)
     client = mcp_server.HubClient(auto_start=False)
     monkeypatch.setattr(mcp_server.FEATURES, 'work_orchestrator', True)
@@ -2082,6 +2082,14 @@ enabled = true
 
 [features]
 bounded_local_work = true
+tasks = true
+local_models = true
+
+[ollama]
+enabled = true
+
+[models]
+fast_code = "fixture-model"
 ''',
         encoding="utf-8",
     )
@@ -2135,15 +2143,16 @@ def test_work_order_http_schema_rejects_oversized_identifier():
 def test_direct_http_model_routes_do_not_require_a_qualified_hardware_tier():
     from local_ai_hub.http_server import _http_hardware_capability_error
 
-    low = {"hardware": {"profile": "low"}}
-    balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}}
+    models = {"fast_code": "fixture-model"}
+    low = {"hardware": {"profile": "low"}, "models": models}
+    balanced = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}, "models": models}
 
     assert _http_hardware_capability_error("/api/reason", {}, low) is None
     assert _http_hardware_capability_error("/api/reason", {}, balanced) is None
     assert _http_hardware_capability_error("/api/second-opinion", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/delegate/repo", {}, low) is None
-    high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
+    high = {"features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}, "models": models}
     assert _http_hardware_capability_error("/api/solve/repo", {}, balanced) is None
     assert _http_hardware_capability_error("/api/solve/repo", {}, high) is None
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, balanced) is None
@@ -2350,6 +2359,7 @@ def test_local_service_forwards_receipt_opt_out_and_keeps_work_id():
 
     broker = Broker()
     services = object.__new__(LocalAIServices)
+    services.config = {}
     services.commands = broker
     services.agent_state = None
 

@@ -42,8 +42,10 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
         result = run_hidden(["git", "--no-pager", "--literal-pathspecs", *args], cwd=root,
                             capture_output=True, check=True, timeout=5, env=clean_git_env(),
                             max_output_bytes=limit, **hidden_run_kwargs())
-        if result.stdout_truncated:
+        if getattr(result, "stdout_truncated"):
             raise ValueError("Graph Git output limit")
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Invalid graph Git output")
         return result.stdout
 
     def batch(args: list[str], data: bytes) -> bytes:
@@ -51,8 +53,10 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
         result = run_hidden(["git", "--no-pager", "cat-file", *args], cwd=root, input=data,
                             capture_output=True, check=True, timeout=5, env=clean_git_env(),
                             max_output_bytes=limit, **hidden_run_kwargs())
-        if result.stdout_truncated:
+        if getattr(result, "stdout_truncated"):
             raise ValueError("Graph Git object output limit")
+        if not isinstance(result.stdout, bytes):
+            raise ValueError("Invalid graph Git object output")
         return result.stdout
 
     try:
@@ -76,9 +80,9 @@ def graph_history(root: Path, kind: str, record_id: str, project_id: str, *,
             for entry in tree.split(b"\0"):
                 if not entry:
                     continue
-                meta, path = entry.split(b"\t", 1)
+                meta, path_bytes = entry.split(b"\t", 1)
                 mode, typ, oid = meta.decode("ascii").split()
-                path = path.decode("utf-8")
+                path = path_bytes.decode("utf-8")
                 if not path.endswith(".json"):
                     continue
                 if mode not in {"100644", "100755"} or typ != "blob" or not _HASH.fullmatch(oid):

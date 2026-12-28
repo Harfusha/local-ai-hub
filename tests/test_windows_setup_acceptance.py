@@ -44,6 +44,9 @@ def simulated_acceptance(tmp_path, monkeypatch, mutate=lambda *_args: None):
             "report": str(report_path), "needs_repair": False,
             "desktop": {"status": "not_selected"},
         }
+        service = install / "tools" / "service.py"
+        service.parent.mkdir(exist_ok=True)
+        service.write_bytes((acceptance.ROOT / "tools" / "service.py").read_bytes())
         mutate(attempt, result, report, desktop_disabled)
         report_path.write_text(json.dumps(report), encoding="utf-8")
         return result
@@ -73,6 +76,16 @@ def test_complete_headless_installation_and_repair_are_accepted(tmp_path, monkey
     assert simulation.attempts == [0, 1]
     assert len(simulation.probes) == 2
     assert (tmp_path / "State/operator-note.txt").read_text() == "preserve this state"
+
+
+def test_installed_service_mismatch_fails_acceptance(tmp_path, monkeypatch):
+    def mutate(attempt, result, report, marker):
+        if attempt == 1:
+            (marker.parent / "tools" / "service.py").write_bytes(b"stale service")
+
+    simulation = simulated_acceptance(tmp_path, monkeypatch, mutate)
+    with pytest.raises(RuntimeError, match="service source differs"):
+        simulation.invoke()
 
 
 def test_service_source_evidence_compares_installed_bytes_without_paths(tmp_path):

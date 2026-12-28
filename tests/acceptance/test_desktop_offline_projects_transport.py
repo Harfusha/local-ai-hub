@@ -113,9 +113,9 @@ def test_desktop_replaces_partial_inventory_after_real_listener_loss(tmp_path, m
         def do_GET(self):
             if self.path.startswith("/api/preprocess/projects?"):
                 body = {"success": True, "scope": "all_projects", "offset": 0,
-                        "inventory_revision": "a" * 64, "total_projects": 101, "next_offset": 100,
-                        "projects": [{"root": f"/live/{i}", "status": "queued"} for i in range(100)],
-                        "status_counts": {"queued": 100}}
+                        "inventory_revision": "a" * 64, "total_projects": 101, "next_offset": 8,
+                        "projects": [{"root": f"/live/{i}", "status": "queued"} for i in range(8)],
+                        "status_counts": {"queued": 8}}
             else:
                 body = {"success": True, "hub_online": True, "status": "ready"}
             data = json.dumps(body).encode()

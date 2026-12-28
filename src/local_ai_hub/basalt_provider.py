@@ -507,9 +507,10 @@ class BasaltProviderRouter:
                 raise ValueError("Basalt model mapping identity mismatch")
             merged = {**common, **model_settings, "model": logical}
             if experimental_mini(logical):
-                merged = configured_basalt_routes(config).get(logical)
-                if merged is None:
+                mini_route = configured_basalt_routes(config).get(logical)
+                if mini_route is None:
                     raise ValueError("Invalid experimental MiniCPM route")
+                merged = mini_route
             if detected is None:
                 profile = config.get("hardware", {})
                 requested = str(profile.get("profile", "auto")) if isinstance(profile, dict) else "auto"

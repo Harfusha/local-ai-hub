@@ -141,6 +141,10 @@ class PreprocessRegistryMixin:
                 pass
         try:
             install_p = self.install_root.resolve()
+            # Build and verification fixtures are not source projects.
+            build_p = install_p / "artifacts" / "build"
+            if path == build_p or path.is_relative_to(build_p):
+                return True
             # If the user is actively working on the local-ai-hub repo itself (it has .git or pyproject.toml)
             if (path == install_p or path.is_relative_to(install_p)) and ((install_p / ".git").exists() or (install_p / "pyproject.toml").exists()):
                 return False
@@ -774,7 +778,14 @@ class PreprocessRegistryMixin:
                 # One unavailable registered root must not terminate the watchdog
                 # dispatch thread or prevent events from reaching other projects.
                 continue
-            rel = self._watch_relevant(root_path, changed)
+            try:
+                rel = self._watch_relevant(root_path, changed)
+            except (OSError, RuntimeError, ValueError):
+                # ProjectConfigError (ValueError) can signal that policy changed
+                # during resolution. Never infer eligibility from stale defaults.
+                # Defer this registered root and keep the shared observer alive.
+                self._defer_watch_reconciliation(str(row[0]), content_recheck=True)
+                continue
             if rel is None:
                 continue
             root = str(root_path)
@@ -1485,6 +1496,7 @@ class PreprocessRegistryMixin:
             error = self._write_retry(pause_project, actor_priority=0)
             if error:
                 return error
+        self._invalidate_status_cache()
         self._wake_all(); return self.status(resolved)
 
     @staticmethod
@@ -1660,6 +1672,7 @@ class PreprocessRegistryMixin:
         error = self._write_retry(_resume_tx, actor_priority=0)
         if error:
             return error
+        self._invalidate_status_cache()
         if resolved in getattr(self, "_unconfirmed_writes", ()):
             with self._step_locks_guard:
                 self._unconfirmed_writes.discard(resolved)

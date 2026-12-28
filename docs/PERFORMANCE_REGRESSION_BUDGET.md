@@ -17,6 +17,23 @@ Use the runner's supported arguments and preserve the resulting host, workload
 and timing metadata. The gate's synthetic workloads are not a promise for live
 HTTP/MCP latency, an entire repository or an active GPU model.
 
+For an opt-in live lexical search measurement against an already-running
+configured loopback Hub, run:
+
+```bash
+python tools/perf_gate.py --repository-root . --repository-repeats 3 --output /path/outside/checkout/report.json
+```
+
+Select individual source-anchored cases with repeated `--repository-case`.
+The report separates first and repeated request timings from observed
+application-cache misses, hits and unknown states. Repeated requests do not
+establish cache hits. Client Git-visible candidate identity is recorded before
+and after. Missing coverage, quality or candidate stability makes the run
+incomplete. Filesystem cache state and the server candidate remain unverified.
+This measurement does not establish a regression budget, model inference
+performance, or the separate 10k/100k-file pipeline acceptance requirement.
+No live requests run without `--repository-root`.
+
 ## Evaluate an optimization
 
 Compare the same workload before and after, including setup/allocation costs

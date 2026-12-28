@@ -4,8 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.knowledge_wheel_check import _copy_candidate_input
+from tools.knowledge_wheel_check import SUPPORT, _copy_candidate_input
 from tools.release_check import candidate_identity
+
+
+def test_staged_desktop_tests_include_their_command_helper():
+    assert "tests/source_desktop_command.py" in SUPPORT
 
 
 def test_staging_verifies_captured_content(tmp_path):

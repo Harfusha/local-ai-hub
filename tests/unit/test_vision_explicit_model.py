@@ -4,15 +4,19 @@ from local_ai_hub.features import FeatureSet
 from local_ai_hub.vision_request import select_vision_model, vision_feature_error
 
 
-@pytest.mark.parametrize("default", ["", None, 42])
-def test_explicit_vision_model_does_not_require_a_default(default):
-    config = {"models": {"vision": default}}
+def test_explicit_vision_model_does_not_require_a_default():
+    config = {"models": {"vision": ""}}
     features = FeatureSet(config)
     assert features.operation_enabled("local_ai_task", "vision")
     assert features.vision_model == ""
     assert select_vision_model({"model": "local-vision"}, config) == ("local-vision", None)
     model, error = select_vision_model({}, config)
     assert not model and error is not None
+
+
+@pytest.mark.parametrize("default", [None, 42])
+def test_invalid_vision_configuration_disables_discovery(default):
+    assert not FeatureSet({"models": {"vision": default}}).operation_enabled("local_ai_task", "vision")
 
 
 def test_explicit_vision_opt_out_is_respected():

@@ -7,6 +7,7 @@ never overwrites a task, canonical record, or source changed by another writer.
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
 import hashlib
@@ -16,7 +17,10 @@ from pathlib import Path
 import re
 import stat
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
 import uuid
 
 from .agent_events import AgentEvent
@@ -65,7 +69,7 @@ def assert_no_pending_rollback(task_id: str, root: str) -> None:
         raise TaskRollbackRecoveryError(task_id)
 
 
-def assert_no_pending_rollbacks(root: str, task_ids) -> None:
+def assert_no_pending_rollbacks(root: str, task_ids: Iterable[str]) -> None:
     """Check the shared parent once when no recovery records exist."""
     repository = checked_root(Path(root))
     directory = confined_path(repository, repository / ".local-ai-hub" / "local" / "task-rollbacks")
@@ -293,7 +297,7 @@ def _writer_guard(store: Any, root: str, task_id: str, paths: list[str]) -> Iter
 
 
 def _same_identity(snapshot: TaskScopeSnapshot, record: dict[str, Any]) -> bool:
-    return (
+    return bool(
         snapshot.root == record["root"] and snapshot.project_id == record["project_id"]
         and snapshot.worktree_id == record["worktree_id"]
         and list(snapshot.fingerprint[:2]) == record["root_identity"]
@@ -438,7 +442,7 @@ def _updated_state(store: Any, current: TaskState) -> TaskState:
                    heartbeat_expires_at=now + store.default_heartbeat_ttl if status == TaskStatus.ACTIVE else current.heartbeat_expires_at)
 
 
-def rollback_task(store: Any, task_id: str, *, actor: str, idempotency_key: str, reason: str,
+def rollback_task(store: TaskStore, task_id: str, *, actor: str, idempotency_key: str, reason: str,
                   response_budget_tokens: int | None) -> TaskState:
     for value, name in ((actor, "actor"), (reason, "reason")):
         if not isinstance(value, str) or not value.strip() or "\x00" in value:
@@ -458,6 +462,8 @@ def rollback_task(store: Any, task_id: str, *, actor: str, idempotency_key: str,
             if replay.kind != "task.rolled_back" or replay.actor != actor or replay.payload.get("reason") != reason:
                 raise TaskIdempotencyConflictError("rollback idempotency key was already used for another request")
             current = store.get(task_id)
+            if current is None:
+                raise KeyError(f"Task {task_id} not found")
             store._preflight_response_budget(current, response_budget_tokens)
             _sync_plan(store, current)
             return current
@@ -531,7 +537,10 @@ def rollback_task(store: Any, task_id: str, *, actor: str, idempotency_key: str,
                                                   _rollback_snapshot=changed_scope, _plan_commit_lock_held=True)
                 except Exception as exc:
                     try:
-                        result = store.get(task_id)
+                        recovered = store.get(task_id)
+                        if recovered is None:
+                            raise KeyError(f"Task {task_id} not found during recovery")
+                        result = recovered
                         committed = _recover_locked(store, result, path, record)
                     except Exception as recovery_error:
                         raise TaskRollbackRecoveryError(task_id, outcome_unknown=True) from recovery_error

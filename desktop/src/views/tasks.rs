@@ -640,8 +640,30 @@ fn task_inventory_text(ui: &mut egui::Ui, text: &str, heading: bool, rows: usize
     };
     let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, ui.available_width());
     job.wrap.max_rows = rows;
-    ui.add(egui::Label::new(job).wrap().selectable(false))
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.add(egui::Label::new(galley).selectable(false))
         .on_hover_text(text);
+}
+
+fn task_inventory_action(
+    ui: &mut egui::Ui,
+    label: &str,
+    text: &str,
+    color: egui::Color32,
+    rows: usize,
+) {
+    // One text run for accessibility and truncation, with a distinct lead-in
+    // so the user's next step is easy to find while scanning a long list.
+    let mut font = egui::TextStyle::Body.resolve(ui.style());
+    font.size = 12.5;
+    let mut job = egui::text::LayoutJob::simple(format!("{label} · "), font.clone(), color, ui.available_width());
+    job.append(text, 0.0, egui::TextFormat {
+        font_id: font, color: theme::muted(ui), ..Default::default()
+    });
+    job.wrap.max_rows = rows;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.add(egui::Label::new(galley).selectable(false))
+        .on_hover_text(format!("{label} · {text}"));
 }
 
 fn task_inventory_card_fields(task: &Value) -> Value {
@@ -874,7 +896,7 @@ fn task_inventory_card(
             .show(ui, |ui| {
                 ui.set_width(content_width);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.vertical(|ui| {
+                let heading = |ui: &mut egui::Ui| {
                     ui.set_width(ui.available_width());
                     task_inventory_text(ui, title, true, 2);
                     ui.horizontal_wrapped(|ui| {
@@ -888,37 +910,45 @@ fn task_inventory_card(
                                 .size(12.0).color(theme::muted(ui))).truncate());
                         }
                     });
-                });
-                if identity.is_none() {
-                    task_inventory_text(
-                        ui,
-                        translations::text(locale, "Reload tasks to open this item."),
-                        false,
-                        2,
-                    );
+                };
+                let details = |ui: &mut egui::Ui| {
+                    if identity.is_none() {
+                        task_inventory_text(
+                            ui,
+                            translations::text(locale, "Reload tasks to open this item."),
+                            false,
+                            2,
+                        );
+                    } else {
+                        if let Some(reason) = blocker.filter(|_| matches!(state, "blocked" | "waiting"))
+                        {
+                            task_inventory_action(ui, translations::text(locale, "Waiting on"),
+                                reason, ui.visuals().warn_fg_color, if content_width >= 830.0 { 3 } else { 2 });
+                        }
+                        if let Some(next) = next_step.filter(|text| {
+                            Some(*text) != blocker || !matches!(state, "blocked" | "waiting")
+                        }) {
+                            task_inventory_action(ui, translations::text(locale, "Next"),
+                                next, theme::accent(ui), if content_width >= 830.0 { 3 } else { 2 });
+                        }
+                        if !metadata.is_empty() && content_width < 480.0 {
+                            task_inventory_text(ui, &metadata.join(" · "), false, 1);
+                        }
+                    }
+                };
+                if content_width >= 830.0 && (blocker.is_some() || next_step.is_some()) {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    let top = ui.cursor().top();
+                    let split = ui.max_rect().center().x;
+                    ui.columns(2, |cols| {
+                        heading(&mut cols[0]);
+                        details(&mut cols[1]);
+                    });
+                    ui.painter().vline(split, top..=ui.min_rect().bottom(),
+                        ui.visuals().widgets.noninteractive.bg_stroke);
                 } else {
-                    if let Some(reason) = blocker.filter(|_| matches!(state, "blocked" | "waiting"))
-                    {
-                        task_inventory_text(
-                            ui,
-                            &format!("{} · {reason}", translations::text(locale, "Waiting on")),
-                            false,
-                            2,
-                        );
-                    }
-                    if let Some(next) = next_step.filter(|text| {
-                        Some(*text) != blocker || !matches!(state, "blocked" | "waiting")
-                    }) {
-                        task_inventory_text(
-                            ui,
-                            &format!("{} · {next}", translations::text(locale, "Next")),
-                            false,
-                            2,
-                        );
-                    }
-                    if !metadata.is_empty() && content_width < 480.0 {
-                        task_inventory_text(ui, &metadata.join(" · "), false, 1);
-                    }
+                    ui.vertical(heading);
+                    details(ui);
                 }
             });
         let response = ui.interact(
@@ -936,6 +966,8 @@ fn task_inventory_card(
                 10,
                 if active {
                     ui.visuals().widgets.hovered.bg_fill
+                } else if matches!(state, "blocked" | "waiting") {
+                    theme::series_card(ui, 1).fill
                 } else {
                     ui.visuals().window_fill
                 },
@@ -2132,6 +2164,25 @@ impl Desktop {
                 translations::text(self.locale, "Receipt details were not reported in this response.")
             });
         }
+        // A receipt is one observation. Several may refer to a single criterion.
+        if receipts.len() > 1 {
+            let mut counts = [0_u64; 3];
+            for receipt in &receipts {
+                let bucket = match receipt.get("passed").and_then(Value::as_bool) {
+                    Some(true) => 0,
+                    Some(false) => 1,
+                    None => 2,
+                };
+                counts[bucket] += 1;
+            }
+            let parts = [
+                (translations::text(self.locale, "Passing evidence"), counts[0], theme::status_color(ui, Some(true))),
+                (translations::text(self.locale, "Evidence did not pass"), counts[1], ui.visuals().error_fg_color),
+                (translations::text(self.locale, "Evidence outcome unavailable"), counts[2], theme::muted(ui)),
+            ];
+            let reported: Vec<_> = parts.into_iter().filter(|(_, n, _)| *n > 0).collect();
+            let _ = theme::distribution(ui, &reported, false);
+        }
         for (index, receipt) in receipts.iter().take(100).enumerate() {
             let trace_id = linked_trace(receipt)
                 .or_else(|| receipt.get("details").and_then(linked_trace))
@@ -2388,7 +2439,7 @@ impl Desktop {
                 });
             }
             if index + 1 < records.len() {
-                ui.separator();
+                ui.add_space(3.0);
             }
         }
         selected
@@ -3369,7 +3420,8 @@ impl Desktop {
             let mut open_repository_knowledge = false;
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!memory_draft_dirty, |ui| {
-                    egui::ComboBox::from_label(translations::text(self.locale, "Memory scope"))
+                    let label = ui.label(translations::text(self.locale, "Memory scope"));
+                    egui::ComboBox::from_id_salt("memory_scope")
                         .selected_text(translations::scope_label(self.locale, &self.memory_scope))
                         .show_ui(ui, |ui| {
                             for scope in [
@@ -3387,12 +3439,14 @@ impl Desktop {
                                     translations::scope_label(self.locale, scope),
                                 );
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(label.id);
                 });
                 if self.memory_scope == "repository" {
-                    ui.small(translations::text(self.locale, "Repository scope uses Knowledge for writes."));
+                    ui.small(translations::text(self.locale, "Save project notes in Knowledge."));
                     open_repository_knowledge = ui
-                        .small_button(translations::text(self.locale, "Open repository Knowledge"))
+                        .button(translations::text(self.locale, "Open repository Knowledge"))
                         .clicked();
                 }
             });
@@ -3469,23 +3523,32 @@ impl Desktop {
                     let previous_query = self.memory_query.clone();
                     let mut search_requested = false;
                     ui.horizontal_wrapped(|ui| {
-                        let label = ui.label(translations::text(self.locale, "Search query"));
+                        let label = ui.strong(translations::text(self.locale, "Search query"));
+                        let remaining = ui.available_size_before_wrap().x;
+                        let field_width = if remaining >= 300.0 {
+                            (remaining - 178.0).clamp(120.0, 620.0)
+                        } else {
+                            (remaining - 20.0).max(96.0)
+                        };
                         let query = ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.memory_query)
                                     .hint_text(translations::text(self.locale, "Search memory…"))
-                                    .desired_width(300.0),
+                                    .min_size(egui::vec2(0.0, 30.0))
+                                    .desired_width(field_width),
                             )
                             .labelled_by(label.id);
                         let enter = (query.has_focus() || query.lost_focus())
                             && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        search_requested = enter
-                            || ui.button(translations::text(self.locale, "Search memory")).clicked();
+                        let search = theme::primary_button(ui, translations::text(self.locale, "Search memory"));
+                        search_requested = enter || search.clicked();
                     });
                     let previous_key = self.memory_search_key.clone();
                     let previous_status = self.memory_status.clone();
                     let previous_limit = self.memory_limit;
-                    egui::CollapsingHeader::new(translations::text(self.locale, "More search options"))
+                    let filtered = !self.memory_search_key.is_empty()
+                        || !self.memory_status.is_empty() || self.memory_limit != 100;
+                    let options = egui::CollapsingHeader::new(translations::text(self.locale, "More search options"))
                         .id_salt(("memory_search_options", self.scope_id))
                         .show(ui, |ui| {
                             ui.small(
@@ -3520,6 +3583,27 @@ impl Desktop {
                                 self.clear_response();
                             }
                         });
+                    // Keep restrictive choices visible even with the options folded.
+                    if filtered && options.body_response.is_none() {
+                        ui.horizontal_wrapped(|ui| {
+                            if !self.memory_search_key.is_empty() {
+                                ui.add(egui::Label::new(format!("{} · {}",
+                                    translations::text(self.locale, "Exact key"), self.memory_search_key)).wrap());
+                            }
+                            if !self.memory_status.is_empty() {
+                                theme::badge(ui, memory_status_label(self.locale, &self.memory_status), theme::series_color(ui, 2));
+                            }
+                            if self.memory_limit != 100 {
+                                ui.small(format!("{} {}", translations::text(self.locale, "up to"), self.memory_limit));
+                            }
+                            if ui.small_button(translations::text(self.locale, "Reset memory search")).clicked() {
+                                self.memory_query.clear();
+                                self.memory_search_key.clear();
+                                self.memory_status.clear();
+                                self.memory_limit = 100;
+                            }
+                        });
+                    }
                     if previous_key != self.memory_search_key
                         || previous_status != self.memory_status
                         || previous_limit != self.memory_limit
@@ -3535,7 +3619,11 @@ impl Desktop {
                         && self.snapshot.as_ref().is_some_and(|snapshot| snapshot["success"] == true)
                     {
                         if let Some(records) = self.snapshot.as_ref().and_then(|snapshot| snapshot["records"].as_array()) {
-                            ui.small(translations::text(self.locale, "Loaded matches: {count}").replace("{count}", &records.len().to_string()));
+                            if !records.is_empty() {
+                                let label = translations::text(self.locale, "Loaded matches: {count}")
+                                    .replace("{count}", &records.len().to_string());
+                                theme::badge(ui, &label, theme::accent(ui));
+                            }
                         }
                     }
                 }

@@ -45,7 +45,8 @@ def test_explicit_workflow_budget_still_limits_nested_calls():
 
 def test_compression_maps_and_reduces_with_a_shared_budget():
     class Compression:
-        config = {"_execution_manifest": {}, "token_saving": {"compression_chunk_tokens": 512}}
+        config = {"_execution_manifest": {}, "models": {"general": "fixture"},
+                  "token_saving": {"compression_chunk_tokens": 512}}
         deterministic = None
 
         class artifacts:

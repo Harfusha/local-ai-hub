@@ -3727,7 +3727,7 @@ class PreprocessCardsMixin:
             result = run_rag_search_with_fallback(self.rag.search, query, {
                 "workspace": workspace, "top_k": int(self.cfg.get("hot_query_top_k", 8)),
                 "use_reranker": use_reranker, "priority": 0, "deadline": semantic_deadline,
-            }, deadline)
+            }, deadline, telemetry=getattr(self.services, "telemetry", None))
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error", "hot query failed")))
             if result.get("index_revision") and result["index_revision"] != revision:

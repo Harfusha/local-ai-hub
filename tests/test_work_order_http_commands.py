@@ -23,7 +23,8 @@ def test_http_work_order_runs_only_explicit_commands(running_http_hub, tmp_path,
             return super().command(args, request_cancel_event=request_cancel_event)
 
     services = Services()
-    work = WorkOrchestrator(config(tmp_path), tmp_path / "work-state", services, None, FakeLeases(), FakeArtifacts())
+    cfg = {**config(tmp_path), "models": {"fast_code": "fixture-model"}}
+    work = WorkOrchestrator(cfg, tmp_path / "work-state", services, None, FakeLeases(), FakeArtifacts())
 
     def submit(commands, root):
         body = {"action": "submit", "root": str(root), "task": "change old to new",
@@ -46,7 +47,8 @@ def test_http_work_order_runs_only_explicit_commands(running_http_hub, tmp_path,
     try:
         with monkeypatch.context() as patch:
             patch.setattr(app, "work_orchestrator", work)
-            patch.setitem(app.config, "features", {**app.config.get("features", {}), "work_orchestrator": True})
+            patch.setitem(app.config, "features", {**app.config.get("features", {}), "tasks": True, "local_models": True, "work_orchestrator": True, "bounded_local_work": True})
+            patch.setitem(app.config, "models", {"fast_code": "fixture-model"})
             submit([], root)
             assert services.commands_run == []
             services.delegate_calls = 0
@@ -61,7 +63,8 @@ def test_http_work_order_runs_only_explicit_commands(running_http_hub, tmp_path,
 def test_work_tool_advertises_only_supported_submit_mode():
     from local_ai_hub.generator import generate_mcp_tool_schemas
 
-    config = {"features": {"bounded_local_work": True}, "work_orchestrator": {"enabled": True}}
+    config = {"features": {"bounded_local_work": True}, "work_orchestrator": {"enabled": True},
+              "models": {"fast_code": "fixture-model"}}
     schema = generate_mcp_tool_schemas(config)["local_ai_work"]["parameters"]
     assert schema["properties"]["mode"]["enum"] == ["bounded"]
 
@@ -71,7 +74,8 @@ def test_work_tool_forwards_explicit_commands_without_extra_dispatch(tmp_path, m
     from local_ai_hub import mcp_server
     from local_ai_hub.features import FeatureSet
 
-    config = {"features": {"bounded_local_work": True}, "work_orchestrator": {"enabled": True}}
+    config = {"features": {"bounded_local_work": True}, "work_orchestrator": {"enabled": True},
+              "models": {"fast_code": "fixture-model"}}
     monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(config))
     calls = []
 
@@ -94,7 +98,8 @@ def test_work_tool_forwards_explicit_commands_without_extra_dispatch(tmp_path, m
 
 def test_disabled_work_keeps_existing_orders_manageable(running_http_hub, tmp_path, monkeypatch):
     base_url, app = running_http_hub
-    work = WorkOrchestrator(config(tmp_path), tmp_path / "work-state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    cfg = {**config(tmp_path), "models": {"fast_code": "fixture-model"}}
+    work = WorkOrchestrator(cfg, tmp_path / "work-state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
     monkeypatch.setattr(work, "_ensure_workers", lambda: None)
     root = init_repo(tmp_path)
     try:
@@ -199,6 +204,7 @@ def test_work_without_commands_or_coordination_uses_internal_fence(tmp_path):
 
     cfg = config(tmp_path)
     cfg["features"] = {"bounded_local_work": True, "commands": False, "coord": False}
+    cfg["models"] = {"fast_code": "fixture-model"}
     features = FeatureSet(cfg)
     assert features.operation_enabled("local_ai_work", "submit")
     root = init_repo(tmp_path)

@@ -34,6 +34,7 @@ mod trace_workspace;
 #[path = "i18n/main.rs"]
 mod translations;
 mod transport;
+mod installed_verification;
 mod tray;
 mod views;
 mod window;
@@ -3497,14 +3498,6 @@ impl Desktop {
             }
             return;
         }
-        if view == "Async jobs" && self.repo.trim().is_empty() {
-            self.status = translations::text(
-                self.locale,
-                "Select a repository root to list its async jobs.",
-            )
-            .into();
-            return;
-        }
         if view == "Work orders" && self.repo.trim().is_empty() {
             self.status = translations::text(
                 self.locale,
@@ -3772,6 +3765,9 @@ fn run_desktop() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-installed")) {
+        std::process::exit(installed_verification::run(std::env::args_os().skip(2)));
+    }
     if let Err(error) = run_desktop() {
         let message = format!(
             "Local AI Hub could not start / Local AI Hub se nepodařilo spustit.\n\n{error}"

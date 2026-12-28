@@ -136,7 +136,7 @@ class AsyncJobManager:
         self._delayed_dispatch: dict[str, threading.Timer] = {}
         self._dispatchers: set[Future[Any] | threading.Thread] = set()
         self._workers: set[Future[Any] | threading.Thread] = set()
-        self._processes: dict[str, list[Any]] = {}
+        self._processes: dict[str | tuple[str, int], list[Any]] = {}
         self._shutdown = threading.Event()
         self._stats = {"submitted": 0, "coalesced": 0, "completed": 0, "failed": 0, "cancelled": 0, "recovered": 0, "expired": 0}
         self._initialized = False
@@ -277,7 +277,7 @@ class AsyncJobManager:
 
     @classmethod
     def _validate_task_lists(cls, payload: dict[str, Any]) -> None:
-        pending = [(payload.get("tasks"), 0, frozenset())] if "tasks" in payload else []
+        pending: list[tuple[Any, int, frozenset[int]]] = [(payload.get("tasks"), 0, frozenset())] if "tasks" in payload else []
         inspected = 0
         while pending:
             value, depth, ancestors = pending.pop()
@@ -383,9 +383,10 @@ class AsyncJobManager:
             root = decoded.get("root")
             workspace = decoded.get("workspace")
             try:
-                previous_budget = ExecutionBudget.from_snapshot(
-                    decoded.get(AsyncJobManager.EXECUTION_BUDGET_STATE),
-                )
+                budget_state = decoded.get(AsyncJobManager.EXECUTION_BUDGET_STATE)
+                if not isinstance(budget_state, dict):
+                    raise ValueError("missing execution budget snapshot")
+                previous_budget = ExecutionBudget.from_snapshot(budget_state)
                 no_provider_usage = previous_budget is not None and not any(
                     previous_budget.snapshot()["usage"].values()
                 )
@@ -519,7 +520,7 @@ class AsyncJobManager:
             return self._cancel_jobs_blocked_by_mode(normalized)
 
     @contextmanager
-    def operational_mode_change_guard(self):
+    def operational_mode_change_guard(self) -> Iterator[None]:
         """Serialize mode persistence and cancellation against executor admission."""
         with self._mode_transition_lock:
             yield
@@ -1479,11 +1480,12 @@ class AsyncJobManager:
         """Check the stored scope without loading the job result."""
         from .repository_scope import RepositoryScopeError, authorize_async_repository_payload
 
-        def read():
+        def read() -> tuple[Any, ...] | None:
             with closing(self._connect()) as con:
-                return con.execute(
+                row = con.execute(
                     "SELECT action,payload_json FROM async_jobs WHERE job_id=?", (job_id,)
                 ).fetchone()
+                return tuple(row) if row is not None else None
 
         row = retry_busy(read, retries=3)
         if row is None:
@@ -1500,7 +1502,10 @@ class AsyncJobManager:
         def read() -> sqlite3.Row | None:
             with closing(self._connect()) as con:
                 con.row_factory = sqlite3.Row
-                return con.execute("SELECT * FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
+                row = con.execute("SELECT * FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
+                if row is not None and not isinstance(row, sqlite3.Row):
+                    raise TypeError("unexpected async job row factory")
+                return row
         return retry_busy(read, retries=3)
 
     def _status_row(self, job_id: str) -> sqlite3.Row | None:
@@ -1508,13 +1513,16 @@ class AsyncJobManager:
         def read() -> sqlite3.Row | None:
             with closing(self._connect()) as con:
                 con.row_factory = sqlite3.Row
-                return con.execute(
+                row = con.execute(
                     "SELECT state,attempts,cancel_requested,created_at,updated_at,expires_at,"
                     "trace_id,error,artifact_id,CASE WHEN state='done' THEN "
                     "CASE WHEN json_valid(result_json) THEN CASE WHEN json_type(result_json,'$.success')='true' "
                     "THEN '{\"success\":true}' ELSE '' END ELSE '' END ELSE result_json END AS result_json "
                     "FROM async_jobs WHERE job_id=?", (job_id,),
                 ).fetchone()
+                if row is not None and not isinstance(row, sqlite3.Row):
+                    raise TypeError("unexpected async job row factory")
+                return row
         return retry_busy(read, retries=3)
     def _dispatch(self, job_id: str) -> None:
         if not self.enabled or self._shutdown.is_set():
@@ -2317,7 +2325,7 @@ class AsyncJobManager:
         if self.debug_traces is not None and trace_id:
             try:
                 trace_state = {"completed": "done", "failed": "failed", "cancelled": "cancelled"}.get(
-                    stats_counter, "outcome_unknown" if final.get("outcome_unknown") else "queued",
+                    stats_counter or "", "outcome_unknown" if final.get("outcome_unknown") else "queued",
                 )
                 if deferred_for_resource_release or deferred_for_queue_retry_seconds is not None:
                     self.debug_traces.update(trace_id, state="queued", error="")
@@ -2486,7 +2494,7 @@ class AsyncJobManager:
             state = "outcome_unknown"
         job_age_ms = max(0.0, (time.time() - float(row["created_at"])) * 1000.0)
         queue_age_ms = self._queue_age_ms(state, row["attempts"], job_age_ms)
-        result = {
+        result: dict[str, Any] = {
             "success": True,
             "job_id": job_id,
             "state": state,

@@ -270,7 +270,7 @@ class DeterministicBuildMixin:
         prior_manifest_hash = str(row[0]) if row else None
         if prior_manifest_hash == mh:
             self._stats["manifest_cache_hits"] += 1
-            return {"success": True, "cached": True, "manifests": len(manifests)}
+            return {"success": True, "cached": True, "manifests": len(manifests), "manifest_hash": mh}
 
         # Parse/content-cache outside the project write transaction. This avoids a
         # second connection contending on our own SQLite writer and keeps the lock
@@ -294,7 +294,7 @@ class DeterministicBuildMixin:
             current_hash = str(current[0]) if current else None
             if current_hash == mh:
                 self._stats["manifest_cache_hits"] += 1
-                return {"success": True, "cached": True, "manifests": len(manifests)}
+                return {"success": True, "cached": True, "manifests": len(manifests), "manifest_hash": mh}
             if current_hash != prior_manifest_hash:
                 # Preserve a different manifest projection committed by another
                 # refresh while this one parsed; never overwrite it with an
@@ -311,7 +311,8 @@ class DeterministicBuildMixin:
             )
             self._bump_generation(con, root_s)
         self._stats["manifest_refreshes"] += 1
-        return {"success": True, "cached": False, "manifests": len(manifests), "dependencies": len(dep_rows), "scripts": len(script_rows)}
+        return {"success": True, "cached": False, "manifests": len(manifests), "manifest_hash": mh,
+                "dependencies": len(dep_rows), "scripts": len(script_rows)}
 
     @staticmethod
     def _terms(query: str) -> list[str]:

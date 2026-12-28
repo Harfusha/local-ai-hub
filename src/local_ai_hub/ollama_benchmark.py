@@ -7,7 +7,7 @@ import json
 import math
 import threading
 import time
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from . import model_quality
 from .benchmark_sampling import benchmark_sample_interval
@@ -15,6 +15,11 @@ from .model_retirement import retired_benchmark_response
 
 
 class OllamaBenchmarkMixin:
+    config: dict[str, Any]
+
+    if TYPE_CHECKING:
+        def request_interruptible(self, endpoint: str, payload: dict[str, Any] | None, should_stop: Any, *, timeout: float | None = None, deadline: float | None = None, on_request_attempt: Any | None = None, task_strategy: str | None = None) -> dict[str, Any]: ...
+
     def run_benchmark_scenario(
         self,
         *,
@@ -122,7 +127,10 @@ class OllamaBenchmarkMixin:
             or not isinstance(floor, (int, float)) or not 0 <= float(floor) <= 100
         ):
             return {"success": False, "error_type": "invalid_scenario_inputs"}
-        for candidate in (model, fallback_model) if name == "fallback" else (model,):
+        candidates = [model]
+        if name == "fallback" and isinstance(fallback_model, str):
+            candidates.append(fallback_model)
+        for candidate in candidates:
             if rejection := retired_benchmark_response(candidate):
                 return {**rejection, "error_type": "retired_benchmark_model"}
         overload_count = inputs.get("overload_count", len(normalized_items))
@@ -181,7 +189,7 @@ class OllamaBenchmarkMixin:
                 or not math.isfinite(available_mb) or available_mb < 0
             ):
                 available_mb = max(0.0, float(total_mb) - float(used_mb))
-            row = {
+            row: dict[str, Any] = {
                 "used_mb": float(used_mb),
                 "total_mb": float(total_mb),
                 "available_mb": min(float(total_mb), float(available_mb)),
@@ -201,7 +209,7 @@ class OllamaBenchmarkMixin:
         def run_item(
             item: dict[str, str],
             *,
-            request_model: str = model,
+            request_model: str = str(model),
             source_suffix: str = name,
             inject_failure: bool = False,
             token_budget: int | None = None,
@@ -241,7 +249,7 @@ class OllamaBenchmarkMixin:
                     timer.start()
                 try:
                     remaining = max(0.05, absolute_deadline - time.monotonic())
-                    payload = {
+                    payload: dict[str, Any] = {
                         "model": request_model,
                         "prompt": item["prompt"],
                         "stream": False,
@@ -598,7 +606,7 @@ class OllamaBenchmarkMixin:
             cancellation_requested = cancel_event.is_set()
             scheduler_job = record["scheduler_job"]
             scheduler_job_done = getattr(scheduler_job, "done", None)
-            if cancellation_requested and hasattr(scheduler_job_done, "wait"):
+            if cancellation_requested and isinstance(scheduler_job_done, threading.Event):
                 scheduler_job_done.wait(timeout=min(2.0, timeout_seconds))
                 cleanup_complete = bool(scheduler_job_done.is_set()) and (
                     not record["request_started"] or record["execute_finished"].is_set()
@@ -627,6 +635,7 @@ class OllamaBenchmarkMixin:
                 metrics["cancel_to_stop_ms"] = round(max(0.0, (stopped_at - cancel_signal_at[0]) * 1000), 2)
 
         if name == "fallback":
+            assert isinstance(fallback_model, str) and isinstance(expected, dict) and isinstance(floor, (int, float))
             primary = records[0]
             def quality(row: dict[str, Any]) -> float | None:
                 if not row["ok"]:

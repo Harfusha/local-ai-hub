@@ -47,7 +47,7 @@ COMPACT_FILE_CARD_SYSTEM = (
 )
 
 
-def compact_file_card_schema(flow_schema):
+def compact_file_card_schema(flow_schema: dict[str, object]) -> dict[str, object]:
     span = {"start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}
     claim = {"type": "object", "additionalProperties": False,
              "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 500}, **span},

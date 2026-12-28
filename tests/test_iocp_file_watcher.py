@@ -4,6 +4,7 @@ import ctypes
 import struct
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,22 +35,19 @@ def test_iocp_watcher_live_file_events() -> None:
             test_file = watch_path / "hello.py"
             test_file.write_text("print('hello')\n", encoding="utf-8")
 
-            # Wait for kernel event propagation
-            time.sleep(0.3)
+            deadline = time.monotonic() + 5
+            while not any(e.path == str(test_file) for e in captured_events) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert any(e.path == str(test_file) for e in captured_events)
 
-            events = watcher.poll_events()
-            all_events = captured_events + events
-            assert len(all_events) > 0
-            paths = [e.path for e in all_events]
-            assert any("hello.py" in p for p in paths)
-
-            # Modify file
+            # Wait past the configured debounce and require a new notification.
+            time.sleep(0.06)
+            captured_events.clear()
             test_file.write_text("print('updated')\n", encoding="utf-8")
-            time.sleep(0.3)
-
-            events2 = watcher.poll_events()
-            all_events2 = captured_events + events2
-            assert len(all_events2) >= 2
+            deadline = time.monotonic() + 5
+            while not any(e.path == str(test_file) and e.action == "modified" for e in captured_events) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert any(e.path == str(test_file) and e.action == "modified" for e in captured_events)
         finally:
             watcher.stop()
 
@@ -61,6 +59,20 @@ def test_iocp_watcher_graceful_stop_without_start() -> None:
         watcher.stop()
         events = watcher.poll_events()
         assert events == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows IOCP tests require win32 platform")
+def test_iocp_watcher_restarts_after_cancelled_read(tmp_path):
+    watcher = IOCPFileWatcher(directory=tmp_path)
+    for _ in range(3):
+        watcher.start()
+        with pytest.raises(RuntimeError, match="already running"):
+            watcher.start()
+        watcher.stop()
+        assert not watcher._thread.is_alive()
+        assert watcher._dir_handle is None
+        assert watcher._iocp_handle is None
+        assert watcher._read_buffer is None
 
 
 def test_callback_only_watcher_does_not_accumulate_events_or_paths(tmp_path):
@@ -76,6 +88,38 @@ def test_callback_only_watcher_does_not_accumulate_events_or_paths(tmp_path):
     assert [event.action for event in received] == ["modified", "modified", "watcher_error"]
     assert watcher.poll_events() == []
     assert watcher._recent_events == {}
+
+
+def test_debounce_preserves_different_actions_for_same_path(tmp_path):
+    watcher = IOCPFileWatcher(directory=tmp_path, debounce_ms=5000)
+    name = "sample.py".encode("utf-16le")
+    for action in (1, 3, 3):
+        notification = struct.pack("<III", 0, action, len(name)) + name
+        assert watcher._parse_notifications(notification, len(notification))
+    assert [event.action for event in watcher.poll_events()] == ["created", "modified"]
+
+
+def test_debounce_cache_is_bounded(monkeypatch, tmp_path):
+    monkeypatch.setattr("local_ai_hub.iocp_file_watcher.MAX_DEBOUNCE_ENTRIES", 2)
+    watcher = IOCPFileWatcher(directory=tmp_path, debounce_ms=5000)
+    for path in ("a", "b", "c"):
+        name = path.encode("utf-16le")
+        batch = struct.pack("<III", 0, 3, len(name)) + name
+        assert watcher._parse_notifications(batch, len(batch))
+    assert len(watcher._recent_events) == 2
+    assert len(watcher.poll_events()) == 3
+
+
+def test_callback_can_drain_queue_without_deadlock(tmp_path):
+    received = []
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=lambda event: received.extend(watcher.poll_events()))
+    name = "sample.py".encode("utf-16le")
+    batch = struct.pack("<III", 0, 3, len(name)) + name
+    worker = threading.Thread(target=watcher._parse_notifications, args=(batch, len(batch)), daemon=True)
+    worker.start()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert [event.action for event in received] == ["modified"]
 
 
 @pytest.mark.parametrize("batch", [
@@ -113,6 +157,17 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
 
     class FakeKernel32:
         calls = 0
+        cancelled = False
+
+        def CancelIoEx(self, *_args):
+            self.cancelled = True
+            return 1
+
+        def GetOverlappedResult(self, *_args):
+            return 0
+
+        def CloseHandle(self, *_args):
+            return 1
 
         def ReadDirectoryChangesW(self, *args):
             arms.append(args)
@@ -122,6 +177,9 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
             return 0
 
         def GetQueuedCompletionStatus(self, _port, byte_count, _key, overlapped, _timeout):
+            if self.cancelled:
+                ctypes.cast(overlapped, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(1)
+                return 0
             self.calls += 1
             if self.calls == 1:
                 result, count, pending = first_result, first_count, 1

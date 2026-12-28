@@ -264,7 +264,7 @@ def test_revision_guard_rechecks_after_source_read_during_page(tmp_path):
 
 
 
-def test_mcp_structural_search_transports_revision_and_cursor(monkeypatch):
+def test_mcp_structural_search_transports_revision_and_cursor(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server
 
     token = "a" * 64
@@ -282,7 +282,7 @@ def test_mcp_structural_search_transports_revision_and_cursor(monkeypatch):
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", fake_post)
     response = mcp_server._local_ai_repo_impl(
-        "structural_search", root="/tmp/repo", query="fn:needle",
+        "structural_search", root=str(tmp_path), query="fn:needle",
         file_offset=2, match_offset=3, expected_revision=token,
     )
     assert len(calls) == 1

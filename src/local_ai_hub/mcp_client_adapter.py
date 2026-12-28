@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+from urllib.parse import urlencode
 
 from local_ai_hub.client import HubClient
 
@@ -80,12 +81,18 @@ class _MCPHubClientAdapter:
         self, detail: str = "brief", scope: str = "process", *,
         min_duration_ms: int = 0, trace_action: str = "",
     ) -> Any:
+        if not isinstance(min_duration_ms, int) or isinstance(min_duration_ms, bool) or not 0 <= min_duration_ms <= 86_400_000:
+            return {"success": False, "error": "min_duration_ms must be an integer between 0 and 86400000", "status_code": 400, "terminal": True, "retryable": False}
+        if not isinstance(trace_action, str) or len(trace_action) > 64:
+            return {"success": False, "error": "trace_action must be a string of at most 64 characters", "status_code": 400, "terminal": True, "retryable": False}
+        if detail == "traces":
+            query = urlencode({"min_duration_ms": min_duration_ms, "action": trace_action.strip(), "limit": 20})
+            return self.get(f"/api/debug-traces?{query}")
+        if min_duration_ms or trace_action:
+            return {"success": False, "error": "trace filters require detail=traces",
+                    "status_code": 400, "terminal": True, "retryable": False}
         if detail == "agent_state":
             return self.get("/api/status?detail=agent_state")
-        if detail == "traces":
-            return self._client.status(
-                detail, scope, min_duration_ms=min_duration_ms, trace_action=trace_action,
-            )
         return self.get(f"/api/live/status?light=1&scope={scope}&detail={detail}")
 
     def close(self) -> None:

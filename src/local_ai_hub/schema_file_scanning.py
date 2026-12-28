@@ -60,7 +60,7 @@ def scan_schema_files(
                 candidate = current / entry.name
                 if migrations_only and not any(
                     part.lower() in {"migration", "migrations"}
-                    for part in candidate.parent.relative_to(root).parts
+                    for part in candidate.parent.relative_to(canonical_root).parts
                 ):
                     continue
                 candidates.append(candidate)

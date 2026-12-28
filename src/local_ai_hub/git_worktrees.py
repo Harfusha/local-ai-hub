@@ -616,8 +616,12 @@ def remove_git_worktree(
             return {"success": False, "error": "worktree owner metadata does not match"}
 
         try:
-            created_at = float(metadata.get("created_at"))
-            ttl_seconds = float(metadata.get("ttl_seconds"))
+            created_at_raw = metadata.get("created_at")
+            ttl_seconds_raw = metadata.get("ttl_seconds")
+            if created_at_raw is None or ttl_seconds_raw is None:
+                raise ValueError("missing worktree time metadata")
+            created_at = float(created_at_raw)
+            ttl_seconds = float(ttl_seconds_raw)
             expires_at_raw = metadata.get("expires_at")
             expires_at = float(expires_at_raw) if expires_at_raw is not None else None
         except (TypeError, ValueError):

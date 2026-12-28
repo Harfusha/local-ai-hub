@@ -11,6 +11,63 @@ from src.local_ai_hub.preprocess_watchdog import (
 )
 
 
+def test_iocp_fallback_coalesces_trailing_events_and_forwards_controls(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from src.local_ai_hub import iocp_file_watcher, preprocess_watchdog
+
+    watchers = []
+    changes = []
+    delivered = threading.Event()
+
+    class FakeWatcher:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+            watchers.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    def callback(root, path, action):
+        changes.append((path, action))
+        if action == "modified":
+            delivered.set()
+
+    monkeypatch.setattr(preprocess_watchdog, "_WATCHDOG_AVAILABLE", False)
+    monkeypatch.setattr(preprocess_watchdog.sys, "platform", "win32")
+    monkeypatch.setattr(iocp_file_watcher, "IOCPFileWatcher", FakeWatcher)
+    daemon = PreprocessWatchdogDaemon(callback=callback, debounce_window_s=0.1)
+    assert daemon.start([str(tmp_path)])
+    try:
+        options = watchers[0].options
+        assert options["debounce_ms"] == 0
+        assert options["queue_events"] is False
+        emit = options["callback"]
+        emit(SimpleNamespace(path=str(tmp_path), action="rescan_required"))
+        assert changes == [(".", "rescan_required")]
+        path = str(tmp_path / "sample.py")
+        emit(SimpleNamespace(path=path, action="modified"))
+        emit(SimpleNamespace(path=path, action="modified"))
+        assert delivered.wait(3)
+        assert changes == [(".", "rescan_required"), ("sample.py", "modified")]
+    finally:
+        daemon.stop()
+
+
+def test_cancelled_timer_cannot_dispatch_or_remove_newer_event(tmp_path):
+    seen = []
+    handler = _DebouncedEventHandler(str(tmp_path), lambda *args: seen.append(args))
+    path = str(tmp_path / "sample.py")
+    newer = threading.Timer(60, lambda: None)
+    handler._pending_timers[path] = newer
+    handler._dispatch_debounced(path, "sample.py", "deleted")
+    assert handler._pending_timers[path] is newer
+    assert seen == []
+    handler.cancel_all()
+
+
 def test_ignored_names_are_relative_to_workspace(tmp_path):
     root = tmp_path / ".local-ai-hub"
     root.mkdir()
@@ -94,11 +151,16 @@ def test_iocp_fallback_uses_workspace_relative_exclusions(tmp_path, monkeypatch)
     root = tmp_path / ".local-ai-hub"
     root.mkdir()
     seen = []
-    watcher = PreprocessWatchdogDaemon(lambda *args: seen.append(args))
+    delivered = threading.Event()
+    def callback(*args):
+        seen.append(args)
+        delivered.set()
+    watcher = PreprocessWatchdogDaemon(callback, debounce_window_s=0.01)
     try:
         assert watcher.start([str(root)])
         callbacks[0](SimpleNamespace(path=str(root / "src" / "module.py"), action="modified"))
         callbacks[0](SimpleNamespace(path=str(root / ".local-ai-hub" / "plan.json"), action="modified"))
+        assert delivered.wait(3)
         assert seen == [(str(root), os.path.join("src", "module.py"), "modified")]
     finally:
         watcher.stop()

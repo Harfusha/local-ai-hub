@@ -222,7 +222,7 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
     timing = None
 
     def fail(reason: str, **extra: Any) -> dict[str, Any]:
-        return {"success": False, "error": reason, "_lah_provider": PROVIDER,
+        return {"success": False, "error": reason.replace("Basalt", provider_name), "_lah_provider": provider,
                 "_lah_partial_response": bool(text or thinking_seen or calls), "retryable": False,
                 **({"reasoning_control": control} if control else {}), **extra}
 
@@ -299,7 +299,7 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                         on_chunk(content)
                 if reasoning:
                     thinking_seen = True
-                    if watch is not None and not visible_seen and (evidence := watch.push(reasoning)):
+                    if watch is not None and answer_now is not None and not visible_seen and (evidence := watch.push(reasoning)):
                         watch = None  # one attempt, including refused/unknown control outcomes
                         if should_stop and should_stop():
                             return fail("Basalt request cancelled", preempted=True)
@@ -367,7 +367,7 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                     _lah_backend_completed=True, terminal=True, error_code="basalt_reasoning_loop_no_answer")
     result: dict[str, Any] = {"done": True, "model": model, "response": "".join(text),
                              "prompt_eval_count": counts[0], "eval_count": counts[1],
-                             "done_reason": finish, "_lah_retry_count": 0, "_lah_provider": PROVIDER}
+                             "done_reason": finish, "_lah_retry_count": 0, "_lah_provider": provider}
     if control:
         result["reasoning_control"] = control
     details = usage.get("completion_tokens_details")

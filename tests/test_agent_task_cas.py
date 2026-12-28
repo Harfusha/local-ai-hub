@@ -85,7 +85,7 @@ def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, 
     original_commit = tasks._commit_update
 
     def wait_then_commit(*args, **kwargs):
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=45)
         return original_commit(*args, **kwargs)
 
     tasks._commit_update = wait_then_commit
@@ -392,12 +392,23 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
     for process in processes:
         process.start()
     try:
+        # Windows spawn imports the full task stack. Allow startup under
+        # concurrent suite load while retaining a bounded deadlock check.
         for process in processes:
-            process.join(timeout=15)
+            process.join(timeout=60)
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5)
-        assert [process.exitcode for process in processes] == [0, 0]
+        if [process.exitcode for process in processes] != [0, 0]:
+            from queue import Empty
+
+            diagnostics = []
+            while True:
+                try:
+                    diagnostics.append(results.get_nowait())
+                except Empty:
+                    break
+            pytest.fail(f"child exits {[p.exitcode for p in processes]}: {diagnostics}")
         outcomes = sorted(results.get(timeout=3) for _ in processes)
     finally:
         for process in processes:

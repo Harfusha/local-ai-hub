@@ -124,6 +124,8 @@ def test_preparation_result_preserves_gpu_certainty(failure_kind):
         def prepare_model(self, _model, *, post_unload_admission=None, **_kwargs):
             if failure_kind == "admission_rejected":
                 admission = post_unload_admission()
+                assert admission["operation_not_started"] is True
+                assert admission["retryable"] is False
                 admission.update(state="rejected", reason="capacity")
                 exc = PreparationFailure("admission rejected")
                 exc.admission = admission
@@ -137,6 +139,9 @@ def test_preparation_result_preserves_gpu_certainty(failure_kind):
 
     scheduler = object.__new__(AffinityScheduler)
     scheduler.runtime = Runtime()
+    scheduler._post_unload_vram_admission = lambda *_a, **_kw: {
+        "state": "rejected", "reason": "capacity",
+    }
     scheduler.config = {}
     scheduler._cond = threading.Condition()
     scheduler._pending = []

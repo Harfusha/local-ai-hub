@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 _NAME = re.compile(r"(?:global::)?[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*\Z")
@@ -9,7 +10,7 @@ _TYPES = {"class_declaration", "struct_declaration", "record_declaration"}
 _SCOPES = _TYPES | {"local_function_statement", "lambda_expression", "anonymous_method_expression"}
 
 
-def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
+def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict[str, Any]]]:
     if root.descendant_count > 100000:
         raise ValueError("C# traversal limit")
 
@@ -17,12 +18,12 @@ def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
         return source[node.start_byte:node.end_byte].decode("utf-8") if node is not None else ""
 
     def line(node: Any) -> int:
-        return node.start_point.row + 1
+        return int(node.start_point.row) + 1
 
     def header(node: Any, name: Any) -> tuple[int, int]:
         return line(node), name.end_point.row + 1 if name is not None else line(node)
 
-    def walk(node: Any):
+    def walk(node: Any) -> Iterator[Any]:
         pending = [node] if node is not None else []
         while pending:
             current = pending.pop()
@@ -30,7 +31,7 @@ def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
             if current.type not in _SCOPES:
                 pending.extend(reversed(current.named_children))
 
-    def using(node: Any) -> dict | None:
+    def using(node: Any) -> dict[str, Any] | None:
         alias = node.child_by_field_name("name")
         children = [child for child in node.named_children if alias is None or child != alias]
         if not children:
@@ -45,7 +46,7 @@ def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
 
     types, callers = [], []
 
-    def visit_scope(nodes: list[Any], namespace: str, ns_lines: list[tuple[int, int]], inherited: list[dict]) -> None:
+    def visit_scope(nodes: list[Any], namespace: str, ns_lines: list[tuple[int, int]], inherited: list[dict[str, Any]]) -> None:
         local_usings = []
         file_namespace = ""
         for node in nodes:
@@ -103,7 +104,7 @@ def extract_csharp_calls(root: Any, source: bytes) -> dict[str, list[dict]]:
                     if method_body is None:
                         continue
                     shadowed = set(member_names)
-                    receivers: dict[str, list[dict]] = {}
+                    receivers: dict[str, list[dict[str, Any]]] = {}
                     type_parameters = {text(item.child_by_field_name("name"))
                                        for child in method.named_children if child.type == "type_parameter_list"
                                        for item in child.named_children if item.type == "type_parameter"}

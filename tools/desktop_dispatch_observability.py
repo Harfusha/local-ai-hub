@@ -39,10 +39,30 @@ def log_cursor(value: Any) -> str:
     return value
 
 
+def read_reachable(client: Any, *, confirm_timeout: bool = True) -> bool:
+    """A slow readiness check does not establish that the Hub is offline."""
+    if client._online(timeout=2.0) is True:
+        return True
+    readiness = getattr(client, "_readiness_local", None)
+    if getattr(readiness, "connection_refused", False) is True:
+        return False
+    retryable = getattr(readiness, "retryable", None)
+    timed_out = (getattr(readiness, "transport_timeout", None) is True
+                 and getattr(client, "auto_start", None) is False)
+    if retryable is not True and not (confirm_timeout and timed_out and retryable is None):
+        return False
+    # The independent liveness endpoint is cheap. Do not retry the operation,
+    # auto-start the service or infer permission to perform a write.
+    health = client.get("/health", timeout=2.0, requires_heavy_work=False,
+                        startup_preflight_complete=True)
+    return (isinstance(health, dict) and health.get("success") is True
+            and health.get("hub_online") is True and not health.get("outcome_unknown"))
+
+
 def checked_get(control: Any, path: str, *, offline_fallback: Any = None) -> dict[str, Any]:
     client = control._client()
     try:
-        if not client._online(timeout=2.0):
+        if not read_reachable(client, confirm_timeout=offline_fallback is None):
             # A timeout alone does not establish absence. On Windows the
             # listener table can independently confirm that the port is free.
             readiness = getattr(client, "_readiness_local", None)

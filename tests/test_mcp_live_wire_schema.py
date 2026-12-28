@@ -267,7 +267,7 @@ def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(
     config_path.write_text(config_path.read_text(encoding="utf-8") +
                            '\n[models]\nprimary="fixture:3b"\n[ollama]\nenabled=true\n', encoding="utf-8")
     deferred = FeatureSet(load_config(config_path, probe_hardware=False, include_capability_evidence=False))
-    assert not deferred.complex_text_enabled
+    assert deferred.complex_text_enabled  # A configured text route is discoverable before probing.
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _profile: {
         "profile": "high", "platform": "win32", "os": "windows", "arch": "AMD64",
         "ram": {"total_gb": 32, "available_gb": 12}, "gpus": [
@@ -316,11 +316,8 @@ def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(
     assert passive_log.read_text(encoding="utf-8").splitlines() == ["static"]
     assert actions == set(expected.supported_task_actions())
     semantic = {"review", "reason", "second_opinion"}
-    if receipt_state == "current":
-        assert semantic <= actions
-        assert "model" in task_schema["properties"]
-    else:
-        assert not semantic & actions
+    assert semantic <= actions
+    assert "model" in task_schema["properties"]
     assert "compress" in actions and "status" in actions
 
 
@@ -390,6 +387,42 @@ print("fallback-ok")
     assert "fallback-ok" in completed.stdout
 
 
+_READINESS_PROBE = """
+import json as _json, os as _os, time as _time
+import urllib.request as _request
+from urllib.error import HTTPError as _HTTPError, URLError as _URLError
+_original_urlopen = _request.urlopen
+_probe_count = 0
+def _observed_urlopen(request, *args, **kwargs):
+    global _probe_count
+    url = getattr(request, "full_url", request)
+    if url != _os.environ.get("LOCAL_AI_TEST_READY_URL") or _probe_count >= 512:
+        return _original_urlopen(request, *args, **kwargs)
+    _probe_count += 1
+    started = _time.monotonic()
+    record = {"elapsed": round(started - float(_os.environ["LOCAL_AI_TEST_STARTED"]), 3)}
+    try:
+        response = _original_urlopen(request, *args, **kwargs)
+        record["status"] = response.status
+        return response
+    except Exception as exc:
+        record["exception"] = type(exc).__name__
+        if isinstance(exc, _HTTPError):
+            record["status"] = exc.code
+        if isinstance(exc, _URLError):
+            record["reason_type"] = type(exc.reason).__name__
+        raise
+    finally:
+        record["duration"] = round(_time.monotonic() - started, 3)
+        try:
+            with open(_os.environ["LOCAL_AI_TEST_READY_LOG"], "a", encoding="utf-8") as stream:
+                stream.write(_json.dumps(record) + "\\n")
+        except OSError:
+            pass
+_request.urlopen = _observed_urlopen
+"""
+
+
 def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path) -> None:
     from local_ai_hub.process_utils import pid_alive, terminate_tree
 
@@ -410,11 +443,16 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
         "        if '-m' in command and any(part.startswith('local_ai_hub') for part in command):\n"
         "            with open(os.environ['LOCAL_AI_TEST_CHILD_LOG'], 'a', encoding='ascii') as stream:\n"
         "                stream.write(str(self.pid) + '\\n')\n"
-        "subprocess.Popen = _TrackedPopen\n",
+        "subprocess.Popen = _TrackedPopen\n" + _READINESS_PROBE,
         encoding="utf-8",
     )
     env = _mcp_env(root, config_path, tmp_path)
     env["LOCAL_AI_TEST_CHILD_LOG"] = str(child_log)
+    ready_log = tmp_path / "readiness.jsonl"
+    started = time.monotonic()
+    env["LOCAL_AI_TEST_READY_URL"] = f"http://127.0.0.1:{port}/ready"
+    env["LOCAL_AI_TEST_READY_LOG"] = str(ready_log)
+    env["LOCAL_AI_TEST_STARTED"] = str(started)
     messages = [
         {
             "jsonrpc": "2.0",
@@ -534,7 +572,20 @@ def test_stdio_status_call_cold_starts_isolated_hub_and_cleans_up(tmp_path: Path
                 for block in result.get("content", [])
                 if block.get("type") == "text"
             )
-        assert payload.get("success") is True, payload
+        if payload.get("success") is not True:
+            from collections import deque
+
+            observations = []
+            if ready_log.is_file():
+                with ready_log.open(encoding="utf-8") as stream:
+                    observations = list(deque(stream, maxlen=12))
+            fields = ("success", "status_code", "terminal", "retryable",
+                      "request_not_sent", "outcome_unknown", "connection_refused")
+            safe_payload = {key: payload[key] for key in fields if key in payload}
+            pytest.fail(
+                f"cold start failed after {time.monotonic() - started:.3f}s; "
+                f"status={safe_payload}; readiness={''.join(observations)!r}"
+            )
         gpu_response = next((item for item in responses if item.get("id") == 3), None)
         assert gpu_response is not None, completed.stdout[-1400:]
         gpu_result = gpu_response.get("result", {})

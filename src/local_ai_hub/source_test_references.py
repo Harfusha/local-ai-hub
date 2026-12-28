@@ -7,6 +7,7 @@ import io
 import posixpath
 import re
 import tokenize
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -64,9 +65,9 @@ def _relative_import_module(root: str, test_path: str, node: ast.ImportFrom) -> 
     return ".".join(resolved)
 
 
-def _test_calls(test: ast.FunctionDef | ast.AsyncFunctionDef):
+def _test_calls(test: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[ast.Call, int | None]]:
     """Yield calls in this test's scope and their enclosing assertion line."""
-    pending = [(node, None) for node in reversed(test.body)]
+    pending: list[tuple[ast.AST, int | None]] = [(node, None) for node in reversed(test.body)]
     while pending:
         node, assertion_line = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
@@ -219,16 +220,16 @@ def _find_js_ts_test_source_references(
             }
             if len(matches) == 1:
                 imported_targets.setdefault(binding["local"], set()).update(matches)
-        binding = _namespace_import(text, test_path, edge)
-        if binding is not None:
+        namespace_binding = _namespace_import(text, test_path, edge)
+        if namespace_binding is not None:
             matches = {
                 (target["path"], target["name"])
                 for target in targets
-                if _module_targets_source(binding["module_base"], target["path"])
+                if _module_targets_source(namespace_binding["module_base"], target["path"])
                 and _evidence_path_under_root(root, target["path"], strict=True) is not None
             }
             if matches:
-                namespace_targets.append((binding["local"], matches))
+                namespace_targets.append((namespace_binding["local"], matches))
     digest = hashlib.sha256(data).hexdigest()
     result: list[dict[str, Any]] = []
     for reference in references[:256]:
@@ -628,8 +629,9 @@ def _local_python_instances(
         elif isinstance(node, ast.ExceptHandler) and node.name:
             local_names.add(node.name)
     shadowed = shadowed | local_names
-    instances = {}
+    instances: dict[str, tuple[str, str, int]] = {}
     for statement in test.body:
+        value: ast.expr | None
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
             target, value = statement.targets[0], statement.value
         elif isinstance(statement, ast.AnnAssign):
@@ -718,7 +720,7 @@ def find_test_source_references(root: str, test_path: str, symbols: list[dict[st
         instances = _local_python_instances(test, imports, shadowed)
         for call, assertion_line in _test_calls(test):
             func = call.func
-            possible = []
+            possible: list[tuple[str, str]] = []
             if isinstance(func, ast.Name) and func.id in imports and func.id not in shadowed:
                 module, name = imports[func.id]
                 if name is not None:

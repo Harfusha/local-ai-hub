@@ -990,9 +990,16 @@ def _hybrid_context(
         and result.get("stale") is True
     )
     if quality_first and (stale_hybrid or empty_adaptive_result):
-        fallback = self.fast_context(ContextRequest(
-            task_id="", query=query, root=root, token_budget=max_tokens, phase="fast",
-        ))
+        fallback_started = time.perf_counter()
+        try:
+            fallback = self.fast_context(ContextRequest(
+                task_id="", query=query, root=root, token_budget=max_tokens, phase="fast",
+            ))
+        except Exception:
+            from .retrieval_observability import emit_detail
+            emit_detail(getattr(self, "telemetry", None), "deterministic", "failed", "fallback_failed",
+                        fallback_ms=(time.perf_counter() - fallback_started) * 1000)
+            raise
         if (
             isinstance(fallback, dict)
             and fallback.get("success") is True
@@ -1000,7 +1007,10 @@ def _hybrid_context(
         ):
             if stale_hybrid:
                 fallback_reason = "adaptive_stale_evidence"
-            elif isinstance(backend_selection, dict) and backend_selection.get("decision") == "deadline_exhausted":
+            elif (isinstance(backend_selection, dict) and backend_selection.get("decision") == "deadline_exhausted") or (
+                isinstance(retrieval, dict) and any("timeout" in str(w) or "deadline" in str(w)
+                                                    for w in retrieval.get("warnings", []))
+            ):
                 fallback_reason = "adaptive_deadline_empty"
             else:
                 fallback_reason = "adaptive_optional_empty"
@@ -1011,6 +1021,13 @@ def _hybrid_context(
                 "degraded_reason": fallback_reason,
                 "fallback_from": "adaptive-hybrid",
             }
+            from .retrieval_observability import emit_detail
+            emit_detail(getattr(self, "telemetry", None), "deterministic", "used",
+                        fallback_ms=(time.perf_counter() - fallback_started) * 1000)
+        else:
+            from .retrieval_observability import emit_detail
+            emit_detail(getattr(self, "telemetry", None), "deterministic", "failed", "fallback_failed",
+                        fallback_ms=(time.perf_counter() - fallback_started) * 1000)
     if isinstance(result, dict): result.setdefault("context_source", "adaptive-hybrid" if quality_first else "hybrid")
     if isinstance(result, dict) and result.get("success") is True and query.strip():
         result = _append_business_logic_context(self, result, root, query, max_tokens)
@@ -1169,6 +1186,8 @@ def _hybrid_context_uncached(
     retrieval_weights: dict[str, float] | None = None,
     prefetched_rag_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    from .retrieval_observability import BackendTimings, emit_context_details
+    timings = BackendTimings()
     started_at = time.perf_counter()
     search_cfg = self.config.get("search", {})
 
@@ -1209,6 +1228,7 @@ def _hybrid_context_uncached(
     candidate_paths: list[str] = []
     path_groups: dict[str, list[str]] = {}
     backend_states: dict[str, str] = {}
+    backend_reasons: dict[str, str] = {}
     deterministic_result: dict[str, Any] | None = None
     # Prioritize files explicitly named in the query/task (e.g. AGENTS.md, src/main.py)
     root_path = Path(root)
@@ -1228,7 +1248,7 @@ def _hybrid_context_uncached(
         try:
             if quality_first:
                 try:
-                    deterministic_result = self.deterministic_query(root, query, 30)
+                    deterministic_result = timings.call("deterministic", self.deterministic_query, root, query, 30)
                 except Exception:
                     deterministic_result = None
             related_kwargs: dict[str, Any] = {"limit": 28}
@@ -1243,7 +1263,7 @@ def _hybrid_context_uncached(
                         related_kwargs["result"] = deterministic_result
                 except Exception:
                     pass
-            path_groups["deterministic"] = list(self.deterministic.related_paths(root, query, **related_kwargs))
+            path_groups["deterministic"] = list(timings.call("deterministic", self.deterministic.related_paths, root, query, **related_kwargs))
             backend_states["deterministic"] = "used"
         except Exception as exc:
             backend_states["deterministic"] = "degraded"
@@ -1270,7 +1290,7 @@ def _hybrid_context_uncached(
                 except Exception:
                     pass
             path_groups["code_index"] = list(
-                self.code_index.related_paths(root, query, **code_index_kwargs)
+                timings.call("code_index", self.code_index.related_paths, root, query, **code_index_kwargs)
             )
             backend_states["code_index"] = "used"
         except Exception as exc:
@@ -1303,8 +1323,10 @@ def _hybrid_context_uncached(
     if self.preprocessor is not None:
         if remaining_budget <= 0.0:
             backend_states["preprocessor"] = "skipped"
+            backend_reasons["preprocessor"] = "deadline"
         elif not _PREPROCESSOR_CONTEXT_ADMISSION.acquire(blocking=False):
             backend_states["preprocessor"] = "degraded"
+            backend_reasons["preprocessor"] = "busy"
             retrieval_warnings.append("preprocessor busy")
         else:
             try:
@@ -1312,8 +1334,8 @@ def _hybrid_context_uncached(
                     12,
                     int(self.config.get("preprocessing", {}).get("lookup_file_cards", 5)) * 4,
                 )
-                preprocessor_future = _CONTEXT_BACKEND_POOLS["preprocessor"].submit(
-                    self.preprocessor.candidate_paths,
+                preprocessor_future = timings.submit(
+                    _CONTEXT_BACKEND_POOLS["preprocessor"], "preprocessor", self.preprocessor.candidate_paths,
                     root,
                     query,
                     limit=preprocessor_limit,
@@ -1346,8 +1368,8 @@ def _hybrid_context_uncached(
             and not (reranker_obj and active_device == "cpu")
         )
         rag_cancel_event = threading.Event()
-        rag_future = rag_pool.submit(
-            self.rag.search, query, workspace=target_workspace,
+        rag_future = timings.submit(
+            rag_pool, "rag", self.rag.search, query, workspace=target_workspace,
             top_k=10, use_reranker=rag_use_reranker,
             deadline=backend_deadline,
             cancel_event=rag_cancel_event,
@@ -1356,15 +1378,18 @@ def _hybrid_context_uncached(
         backend_states["rag"] = "skipped"
     elif rag_configured and not rag_revision_available:
         backend_states["rag"] = "degraded"
+        backend_reasons["rag"] = "revision_unavailable"
     else:
         backend_states["rag"] = "skipped"
     if confident_builtin:
         backend_states["serena"] = "skipped"
+        backend_reasons["serena"] = "confident_builtin"
     elif quality_first and remaining_budget <= 0.0:
         backend_states["serena"] = "skipped"
+        backend_reasons["serena"] = "deadline"
     elif quality_first:
-        external_groups, external_warnings, external_states = self._external_context_candidates(
-            root, query, timeout_budget=remaining_budget,
+        external_groups, external_warnings, external_states = timings.call(
+            "serena", self._external_context_candidates, root, query, timeout_budget=remaining_budget,
         )
         path_groups.update(external_groups)
         backend_states.update(external_states)
@@ -1729,8 +1754,8 @@ def _hybrid_context_uncached(
                     supports_priority_paths = False
                 if supports_priority_paths:
                     pack_kwargs["priority_paths"] = list(source_priority_paths)
-            lexical = self.repo_tools.context_pack_paths(
-                root, query, candidate_paths, **pack_kwargs,
+            lexical = timings.call(
+                "lexical", self.repo_tools.context_pack_paths, root, query, candidate_paths, **pack_kwargs,
             )
         elif path_controls_active:
             lexical = {
@@ -1738,8 +1763,8 @@ def _hybrid_context_uncached(
                 "scanned_files": 0, "targeted": True,
             }
         else:
-            lexical = self.repo_tools.context_pack(
-                root, query, max_tokens=lexical_tokens,
+            lexical = timings.call(
+                "lexical", self.repo_tools.context_pack, root, query, max_tokens=lexical_tokens,
                 top_k=int(search_cfg.get("context_top_k", 14)),
             )
     except Exception as exc:
@@ -2131,6 +2156,10 @@ def _hybrid_context_uncached(
         for name, state in sorted(backend_states.items())
         if name != "lexical" and state == "degraded" and backend_states.get("lexical") == "used"
     ]
+    emit_context_details(getattr(self, "telemetry", None), {"retrieval": {
+        "backend_states": backend_states, "backend_selection": backend_selection, "warnings": retrieval_warnings,
+        "backend_reasons": backend_reasons,
+    }}, timings)
     return {
         "success": True, "root": lexical["root"], "query": query, "context": context,
         "evidence": evidence, "estimated_tokens": estimate_tokens(context),

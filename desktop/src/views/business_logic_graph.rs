@@ -194,6 +194,8 @@ fn draw_graph_canvas(
             state.set_open(!state.is_open());
         }
         state.store(ui.ctx());
+        // The node opens evidence details. Expose the same state to screen readers.
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(state.is_open()));
 
         let visuals = ui.style().interact_selectable(&response, state.is_open());
         painter.rect_filled(node_rect, 6.0, visuals.bg_fill);
@@ -460,6 +462,7 @@ mod tests {
     #[test]
     fn clicking_a_graph_node_expands_its_details() {
         let context = egui::Context::default();
+        context.enable_accesskit();
         let entities = json!([{"id": "customer", "title": "Customer"}]);
         let mut node_center = egui::Pos2::ZERO;
         let mut graph_state = GraphCanvasState::default();
@@ -473,6 +476,12 @@ mod tests {
                 graph_state = draw_graph_canvas(ui, entities.as_array().unwrap(), &[]);
             });
         });
+        assert_eq!(
+            output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+                .find(|(_, node)| node.label() == Some("Customer"))
+                .and_then(|(_, node)| node.is_expanded()),
+            Some(false)
+        );
         output.textures_delta.clear();
 
         let mut input = egui::RawInput::default();
@@ -506,5 +515,11 @@ mod tests {
         output.textures_delta.clear();
 
         assert_eq!(graph_state.expanded_entities, vec![0]);
+        assert_eq!(
+            output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+                .find(|(_, node)| node.label() == Some("Customer"))
+                .and_then(|(_, node)| node.is_expanded()),
+            Some(true)
+        );
     }
 }

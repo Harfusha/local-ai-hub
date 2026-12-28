@@ -155,10 +155,9 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     assert repo == set(features.supported_repo_actions())
     assert work == set(features.supported_work_actions())
 
-    # The explicit text role is usable for bounded assistance on every tier,
-    # while unconstrained semantic/code/work actions need a complex-capable
-    # profile. AST review itself remains deterministic on every tier.
-    complex_tasks = profile in {"balanced", "medium", "high", "max"}
+    # Configured routes remain discoverable on every profile. Runtime admission
+    # checks actual resources; AST review also works without a text route.
+    complex_tasks = True
     review = complex_tasks
     whole_work = complex_tasks
     assert features.tasks and features.has_any_model() and features.search_summaries
@@ -478,7 +477,7 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     ("external", {"local_models": False}, "high", False),
     ("external", {"tasks": False}, "high", False),
     ("external", {"vision": False}, "high", False),
-    ("external", {}, "low", False),
+    ("external", {}, "low", True),
     ("unmapped", {}, "high", False),
     ("managed_unpinned", {}, "high", False),
     ("basalt_text", {}, "high", False),

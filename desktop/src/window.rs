@@ -17,6 +17,15 @@ fn concise_duration_ms(value: &Value) -> String {
         .unwrap_or_else(|| records::display(value))
 }
 
+pub(super) fn elapsed_age(ms: u64) -> String {
+    match ms {
+        0..=999 => format!("{ms} ms"),
+        1000..=59999 => format!("{}.{:01} s", ms / 1000, ms / 100 % 10),
+        60000..=3599999 => format!("{} min {:02} s", ms / 60000, ms / 1000 % 60),
+        _ => format!("{} h {:02} min", ms / 3600000, ms / 60000 % 60),
+    }
+}
+
 fn request_duration_labels(value: &Value) -> (String, String) {
     let Some(milliseconds) = value.as_f64().filter(|value| value.is_finite()) else {
         return ("—".to_owned(), "—".to_owned());
@@ -301,8 +310,23 @@ fn record_detail_identity(view: &str, record: &Value) -> egui::Id {
     egui::Id::unique((view, "unidentified_record"))
 }
 
+fn inventory_records<'a>(view: &str, snapshot: &'a Value) -> Option<records::Records<'a>> {
+    if view != "Audit" {
+        return records::records(view, snapshot);
+    }
+    // A failed or disabled audit read is a diagnostic result, not an empty page.
+    if snapshot["success"] != true || snapshot["state"] != "available" {
+        return None;
+    }
+    Some(records::Records {
+        columns: &["action", "success", "created_at", "duration_ms", "agent"],
+        values: snapshot["events"].as_array()?.iter().take(100).collect(),
+        present: true,
+    })
+}
+
 fn record_row_focus_identity(view: &str, record: &Value) -> Option<String> {
-    if view == "Telemetry history" {
+    if matches!(view, "Telemetry history" | "Audit") {
         return record["id"].as_i64().map(|id| id.to_string())
             .or_else(|| record["id"].as_str().map(str::to_owned));
     }
@@ -683,7 +707,10 @@ fn show_virtual_rows(
     let rows_screen_top = ui.cursor().min.y;
     let rows_top = rows_screen_top - content_viewport_top + viewport.min.y;
     let visible_rows = table_row_range(viewport, rows_top, row_height, row_count);
-    ui.set_height((row_height * row_count as f32 - spacing.y).max(0.0));
+    // set_height measures from the UI origin. Reserve the table header too,
+    // or the scroll limit grows only once the final rows have been rendered.
+    let before_rows = (rows_screen_top - ui.min_rect().top()).max(0.0);
+    ui.set_height(before_rows + (row_height * row_count as f32 - spacing.y).max(0.0));
 
     let y_min = rows_screen_top + visible_rows.start as f32 * row_height;
     let y_max = rows_screen_top + visible_rows.end as f32 * row_height;
@@ -1076,6 +1103,7 @@ impl Desktop {
         }
         self.draft_dialogs(ctx);
         let mut open_filtered_requests = false;
+        let mut plan_lifecycle_choice = None;
         let mut open_trace = None;
         let mut open_request_trace = None;
         let mut open_request_logs = None;
@@ -1118,7 +1146,7 @@ impl Desktop {
                     }
                 });
                 ui.separator();
-                if current_view == "Telemetry history" {
+                if matches!(current_view.as_str(), "Telemetry history" | "Audit") {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(translations::text(self.locale, "Event result"));
                         ui.label(records::telemetry_outcome(self.locale, record));
@@ -1241,7 +1269,7 @@ impl Desktop {
                 }
                 if matches!(
                     current_view.as_str(),
-                    "Requests" | "Active requests" | "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history"
+                    "Requests" | "Active requests" | "Recovery journal" | "Activity" | "Agent event stream" | "Telemetry history" | "Audit"
                 ) {
                     if let Some(request_id) = records::recovery_request_id(record)
                         .filter(|_| current_view != "Activity" || exact_activity_request)
@@ -1341,12 +1369,21 @@ impl Desktop {
                 return;
             }
             if self.current() == "Architecture connections" {
+                self.shell_page_heading(ui, ctx);
                 egui::ScrollArea::vertical().id_salt("architecture_content").show(ui, |ui| {
-                    self.render_architecture(ui, ctx);
+                    if self.raw_view {
+                        self.render_architecture_technical(ui);
+                    } else {
+                        self.render_architecture(ui, ctx);
+                    }
                 });
                 return;
             }
             if global_tasks::catalog_view(self.current()) && self.repo.trim().is_empty() {
+                self.shell_page_heading(ui, ctx);
+                if !global_tasks::catalog_view(self.current()) {
+                    return;
+                }
                 egui::ScrollArea::vertical().id_salt(match self.current() {
                     "Run history" => "global_run_history_content",
                     "Work Center" => "global_work_center_content",
@@ -1648,16 +1685,17 @@ impl Desktop {
                         ui.horizontal_wrapped(|ui| {
                             if self.current() != "Memory" {
                                 theme::section(ui, translations::text(self.locale, "ACTIONS"));
-                                if ui.small_button(translations::text(self.locale, "Expand workspace")).on_hover_text(translations::text(self.locale, "Open all controls with more room. Your result and edits are kept.")).clicked() {
+                                if ui.button(translations::text(self.locale, "Expand workspace")).on_hover_text(translations::text(self.locale, "Open all controls with more room. Your result and edits are kept.")).clicked() {
                                     self.shell.expanded_actions = true;
                                 }
                         }
                             if matches!(self.current(), "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
                                 let previous = self.metrics_period.clone();
-                                egui::ComboBox::from_label(translations::text(self.locale, "Metrics period")).selected_text(translations::text(self.locale, if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" })).show_ui(ui, |ui| {
+                                let period = ui.label(translations::text(self.locale, "Metrics period"));
+                                egui::ComboBox::from_id_salt("metrics_period").selected_text(translations::text(self.locale, if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" })).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.metrics_period, "process".into(), translations::text(self.locale, "Since restart"));
                                     ui.selectable_value(&mut self.metrics_period, "window".into(), translations::text(self.locale, "Last 30 days"));
-                                });
+                                }).response.labelled_by(period.id);
                                 if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
                             }
                         });
@@ -1680,10 +1718,11 @@ impl Desktop {
             if !form_first && !has_controls && matches!(self.current(), "Models & search" | "Telemetry report" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
                 ui.horizontal_wrapped(|ui| {
                     let previous = self.metrics_period.clone();
-                    egui::ComboBox::from_label(translations::text(self.locale, "Metrics period")).selected_text(translations::text(self.locale, if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" })).show_ui(ui, |ui| {
+                    let period = ui.label(translations::text(self.locale, "Metrics period"));
+                    egui::ComboBox::from_id_salt("metrics_period").selected_text(translations::text(self.locale, if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" })).show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.metrics_period, "process".into(), translations::text(self.locale, "Since restart"));
                         ui.selectable_value(&mut self.metrics_period, "window".into(), translations::text(self.locale, "Last 30 days"));
-                    });
+                    }).response.labelled_by(period.id);
                     if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
                 });
             }
@@ -1756,7 +1795,12 @@ impl Desktop {
             let memory_panel = if self.current() == "Memory" { self.memory_panel_key(ctx) } else { "search" };
             let has_inventory = self.current() == "Plan board"
                 || (self.current() != "Memory" || memory_panel == "search")
-                    && self.snapshot.as_ref().is_some_and(|snapshot| records::records(self.current(), snapshot).is_some());
+                    && self.snapshot.as_ref().is_some_and(|snapshot| {
+                        inventory_records(self.current(), snapshot).is_some_and(|rows| {
+                            !matches!(self.current(), "Memory" | "Audit" | "Recent errors" | "Process sessions" | "Recovery journal" | "File leases" | "Worktrees")
+                                || !rows.values.is_empty() || !self.filter.is_empty()
+                        })
+                    });
             let plan_filter_id = egui::Id::unique(("plan_local_filter", self.scope_id));
             let plan_filter = self.current() == "Plans" && self.filter.is_empty()
                 && !ctx.memory(|m| m.has_focus(plan_filter_id))
@@ -2098,7 +2142,7 @@ impl Desktop {
                         ui.small(translations::text(self.locale, "Up to 5 matches per ranking · API and MCP calls can run without a model."));
                         self.render_endpoint_benchmarks(ui);
                     }
-                    if let Some(table) = records::records(self.current(), snapshot)
+                    if let Some(table) = inventory_records(self.current(), snapshot)
                         .filter(|_| self.current() != "Memory" || memory_panel == "search")
                     {
                         let repository_memory_scope = self.current() == "Memory"
@@ -2134,8 +2178,19 @@ impl Desktop {
                         } else {
                             self.filter.to_lowercase()
                         };
-                        let mut filtered: Vec<&Value> = table.values.into_iter().filter(|item|
-                            needle.is_empty() || item.to_string().to_lowercase().contains(&needle)).collect();
+                        let mut filtered: Vec<&Value> = table.values.into_iter().filter(|item| {
+                            needle.is_empty() || item.to_string().to_lowercase().contains(&needle)
+                                || match self.current() {
+                                    "Recent errors" => item["error_type"].as_str().is_some_and(|name|
+                                        inspector::diagnostic_error_name(self.locale, name).to_lowercase().contains(&needle)),
+                                    "Recovery journal" => item["action"].as_str().is_some_and(|name|
+                                        inspector::journal_action_name(self.locale, name).to_lowercase().contains(&needle)),
+                                    "Audit" => records::telemetry_outcome(self.locale, item).to_lowercase().contains(&needle)
+                                        || item["action"].as_str().and_then(|action| views::known_request_action_label(self.locale, action))
+                                            .is_some_and(|title| title.to_lowercase().contains(&needle)),
+                                    _ => false,
+                                }
+                        }).collect();
                         if self.current() == "Memory" {
                             filtered.retain(|item| memory_record_id_for_scope(
                                 item, &self.memory_scope, &self.memory_scope_id, &self.repo,
@@ -2264,6 +2319,9 @@ impl Desktop {
                             || loaded_count > 0
                             || self.current() == "Requests";
                         ui.horizontal_wrapped(|ui| {
+                            if ui.available_width() >= 540.0 {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                            }
                             if self.current() != "Requests" && show_empty_record_count {
                                 let heading = match self.current() {
                                     "Tasks" => "Tasks",
@@ -2507,21 +2565,35 @@ impl Desktop {
                             } else {
                                 None
                             };
-                            let route_empty_copy = trace_empty_copy.or(route_empty_copy);
                             let response_incomplete = snapshot["success"] != true
                                 || snapshot["partial"] == true
                                 || snapshot["degraded"] == true
                                 || snapshot["outcome_unknown"] == true
                                 || snapshot["snapshot_stale"] == true
                                 || snapshot["snapshot_warming"] == true;
+                            let diagnostic_empty = if loaded_count == 0 && !local_filter_active && !response_incomplete {
+                                match (self.current(), self.locale) {
+                                    ("Audit", settings::Locale::Czech) => Some(("V auditu nejsou žádné události", "Po další akci obnovte seznam.")),
+                                    ("Audit", _) => Some(("No audit events returned", "Refresh after your next operation.")),
+                                    ("Process sessions", settings::Locale::Czech) => Some(("Žádné relace v tomto období", "Vyberte delší období metrik a obnovte seznam.")),
+                                    ("Process sessions", _) => Some(("No sessions in this period", "Choose a longer metrics period and refresh.")),
+                                    ("Recovery journal", settings::Locale::Czech) => Some(("Žádné záznamy obnovy", "Rozšiřte období nebo vyberte všechny stavy.")),
+                                    ("Recovery journal", _) => Some(("No recovery entries returned", "Try a longer period or select all states.")),
+                                    _ => None,
+                                }
+                            } else { None };
+                            let route_empty_copy = trace_empty_copy.or(route_empty_copy).or(diagnostic_empty);
                             let request_search_empty = self.current() == "Requests"
                                 && !self.filter.trim().is_empty()
                                 && loaded_count == 0;
                             let task_inventory_loading = self.task_inventory_loading();
+                            let memory_view = self.current() == "Memory";
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(theme::title(if task_inventory {
                                     if task_search_active || loaded_count > 0 { translations::text(self.locale, "No tasks match this search") } else { translations::text(self.locale, "Start with a clear outcome") }
+                                } else if memory_view && loaded_count == 0 && !response_incomplete && !local_filter_active {
+                                    if self.locale == settings::Locale::Czech { "Hledání v paměti nevrátilo žádné záznamy" } else { "No memory entries returned" }
                                 } else if request_search_empty && response_incomplete {
                                     translations::text(self.locale, "Records unavailable")
                                 } else if let Some((title, _)) = route_empty_copy {
@@ -2533,6 +2605,12 @@ impl Desktop {
                                     translations::text(self.locale, "Choose New task to describe what you want to achieve and how you will check the result.")
                                 } else if task_inventory {
                                     translations::text(self.locale, "Try a different goal, choose another state, or clear the search.")
+                                } else if memory_view && loaded_count == 0 && !response_incomplete && !local_filter_active {
+                                    if self.locale == settings::Locale::Czech {
+                                        "Zkuste kratší dotaz nebo ověřte, že hledáte ve správném projektu."
+                                    } else {
+                                        "Try a shorter query or check that you’re searching the right project."
+                                    }
                                 } else if request_search_empty && response_incomplete {
                                     translations::text(self.locale, "The response is partial or its freshness is unverified; an empty list does not confirm that no records exist.")
                                 } else if request_search_empty {
@@ -2561,7 +2639,7 @@ impl Desktop {
                                     if task_inventory {
                                         if task_search_active && ui.add_enabled(!task_inventory_loading, egui::Button::new(translations::text(self.locale, "Clear task search"))).clicked() { clear_task_search = true; }
                                     } else if trace_query_active && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
-                                    else if route_empty_copy.is_none() && loaded_count == 0
+                                    else if !memory_view && route_empty_copy.is_none() && loaded_count == 0
                                         && !local_filter_active && !response_incomplete
                                         && ui.button(translations::text(self.locale, "Review actions & filters")).clicked() { self.shell.expanded_actions = true; }
                                 });
@@ -2614,7 +2692,7 @@ impl Desktop {
                         let mut selected = if self.current() == "Tasks" {
                             Self::task_inventory_cards(ui, self.locale, &filtered, self.can_edit_context())
                         } else if self.current() == "Plans" {
-                            self.plan_inventory_rows(ui, &filtered)
+                            self.plan_inventory_rows(ui, &filtered, &mut plan_lifecycle_choice)
                         } else if matches!(self.current(), "Semaphores" | "File leases" | "Worktrees") {
                             self.coordination_rows(ui, &filtered)
                         } else { None };
@@ -2813,7 +2891,7 @@ impl Desktop {
                                     });
                                 } else {
                                 ui.push_id(("request_history_row", self.scope_id, index, request_id.unwrap_or("")), |ui| ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.spacing_mut().item_spacing.y = 4.0;
                                     let outcome_color = ui.visuals().text_color();
                                     let outcome_width = ui.fonts_mut(|fonts| {
                                         fonts.layout_no_wrap(
@@ -2968,10 +3046,42 @@ impl Desktop {
                                 }
                             }
                         }
-                        if self.current() == "Telemetry history" && records_available {
+                        if matches!(self.current(), "Telemetry history" | "Audit") && records_available {
                             let row_width = ui.available_width();
                             let wide_rows = row_width >= 760.0;
+                            let outcome_width = (row_width * 0.36).min(155.0);
+                            let timestamp_width = (row_width * 0.23).min(96.0);
+                            let duration_width = if wide_rows { 98.0 } else { 0.0 };
+                            let agent_width = if wide_rows { 132.0 } else { 0.0 };
+                            let spacing = if wide_rows { 12.0 } else { 8.0 };
+                            let action_inset = if wide_rows { 14.0 } else { 10.0 };
+                            let action_width = (row_width - outcome_width - timestamp_width - duration_width
+                                - agent_width - spacing * if wide_rows { 4.0 } else { 2.0 }).max(40.0);
                             ui.add_space(4.0);
+                            let header_bg = ui.painter().add(egui::Shape::Noop);
+                            let header = ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = spacing;
+                                for (field, width) in [
+                                    ("action", action_width), ("outcome", outcome_width),
+                                    ("timestamp", timestamp_width), ("duration_ms", duration_width), ("agent", agent_width),
+                                ] {
+                                    if width <= 0.0 { continue; }
+                                    let title = records::localized_column_label(self.locale, field);
+                                    let label = egui::Label::new(egui::RichText::new(&title).size(12.0).strong().color(theme::muted(ui))).truncate();
+                                    if field == "action" {
+                                        ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.set_width(width);
+                                            ui.add_space(action_inset);
+                                            ui.add(label).on_hover_text(title);
+                                        });
+                                    } else {
+                                        ui.add_sized([width, 28.0], label).on_hover_text(title);
+                                    }
+                                }
+                            });
+                            ui.painter().set(header_bg, egui::Shape::rect_filled(
+                                header.response.rect, 5.0, ui.visuals().widgets.inactive.weak_bg_fill,
+                            ));
                             for item in &filtered {
                                 let event_id = item["id"].as_i64().map(|id| id.to_string())
                                     .or_else(|| item["id"].as_str().map(str::to_owned))
@@ -3008,11 +3118,12 @@ impl Desktop {
                                     action
                                 };
                                 let outcome = records::telemetry_outcome(self.locale, item);
+                                let time_field = if self.current() == "Audit" { "created_at" } else { "timestamp" };
                                 let timestamp = records::localized_relative_time(
-                                    self.locale, "timestamp", &item["timestamp"], now,
-                                ).unwrap_or_else(|| if item["timestamp"].is_null() {
+                                    self.locale, time_field, &item[time_field], now,
+                                ).unwrap_or_else(|| if item[time_field].is_null() {
                                     "—".to_owned()
-                                } else { records::display(&item["timestamp"]) });
+                                } else { records::display(&item[time_field]) });
                                 let duration = item["duration_ms"].as_f64()
                                     .filter(|duration| duration.is_finite())
                                     .map(|_| format!("{} ms", concise_duration_ms(&item["duration_ms"])));
@@ -3030,14 +3141,11 @@ impl Desktop {
                                     }
                                 }
                                 let enabled = self.can_edit_context();
-                                let outcome_width = 155.0;
-                                let timestamp_width = 96.0;
-                                let duration_width = if wide_rows { 78.0 } else { 0.0 };
-                                let agent_width = if wide_rows { 132.0 } else { 0.0 };
-                                let field_count = 3 + usize::from(duration_width > 0.0) + usize::from(agent_width > 0.0);
-                                let spacing = 6.0;
-                                let action_width = (row_width - outcome_width - timestamp_width - duration_width
-                                    - agent_width - spacing * (field_count - 1) as f32).max(40.0);
+                                let outcome_color = match records::telemetry_outcome(settings::Locale::English, item).as_str() {
+                                    "Model succeeded" | "Succeeded" => theme::status_color(ui, Some(true)),
+                                    "Model failed" | "Failed" => ui.visuals().error_fg_color,
+                                    _ => theme::muted(ui),
+                                };
                                 let response = ui.add_enabled_ui(enabled, |ui| {
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(row_width, 40.0),
@@ -3051,7 +3159,7 @@ impl Desktop {
                                                     egui::Layout::left_to_right(egui::Align::Center),
                                                     |cell_ui| {
                                                         cell_ui.set_width(action_width);
-                                                        cell_ui.add_space(8.0);
+                                                        cell_ui.add_space(action_inset);
                                                         let painter = cell_ui.painter().clone();
                                                         let background_shape = painter.add(egui::Shape::Noop);
                                                         let border_shape = painter.add(egui::Shape::Noop);
@@ -3065,7 +3173,7 @@ impl Desktop {
                                                 ).inner;
                                                 ui.add_sized(
                                                     [outcome_width, 40.0],
-                                                    egui::Label::new(egui::RichText::new(&outcome).size(12.0)).truncate(),
+                                                    egui::Label::new(egui::RichText::new(&outcome).size(12.0).strong().color(outcome_color)).truncate(),
                                                 ).on_hover_text(&outcome);
                                                 ui.add_sized(
                                                     [timestamp_width, 40.0],
@@ -3113,6 +3221,10 @@ impl Desktop {
                                                 4.0,
                                                 visuals.bg_fill,
                                             ));
+                                            painter.rect_filled(
+                                                egui::Rect::from_min_size(row_rect.min + egui::vec2(1.0, 7.0), egui::vec2(3.0, 26.0)),
+                                                1.5, outcome_color,
+                                            );
                                             painter.set(border_shape, egui::Shape::rect_stroke(
                                                 row_rect,
                                                 4.0,
@@ -3140,7 +3252,7 @@ impl Desktop {
                                 }
                             }
                         }
-                        if !matches!(self.current(), "Tasks" | "Plans" | "Semaphores" | "File leases" | "Worktrees" | "Incidents" | "Telemetry history") && !narrow_request_history {
+                        if !matches!(self.current(), "Tasks" | "Plans" | "Semaphores" | "File leases" | "Worktrees" | "Incidents" | "Telemetry history" | "Audit") && !narrow_request_history {
                         let has_request_ids = self.current() == "Requests" && filtered.iter()
                             .any(|item| records::recovery_request_id(item).is_some());
                         let has_request_projects = self.current() == "Requests"
@@ -3186,6 +3298,15 @@ impl Desktop {
                             "Active requests" if ui.available_width() >= 720.0 && has_active_request_ids => &["action", "agent", "age_ms", "request_id"],
                             "Active requests" if ui.available_width() >= 720.0 => &["action", "agent", "age_ms"],
                             "Active requests" => &["action", "age_ms"],
+                            "Recent errors" if ui.available_width() >= 900.0 => &["error_type", "component", "operation", "count", "recovered_count", "last_seen"],
+                            "Recent errors" if ui.available_width() >= 540.0 => &["error_type", "component", "count", "last_seen"],
+                            "Recent errors" => &["error_type", "count", "last_seen"],
+                            "Process sessions" if ui.available_width() >= 800.0 => &["session_id", "pid", "status", "started_at", "events", "version"],
+                            "Process sessions" if ui.available_width() >= 540.0 => &["session_id", "pid", "status", "started_at"],
+                            "Process sessions" => &["session_id", "pid", "status"],
+                            "Recovery journal" if ui.available_width() >= 800.0 => &["action", "state", "updated_at", "status_code", "request_id"],
+                            "Recovery journal" if ui.available_width() >= 560.0 => &["action", "state", "updated_at", "request_id"],
+                            "Recovery journal" => &["action", "state", "updated_at"],
                             _ if table.columns.iter().map(|column| records::column_width(column)).sum::<f32>()
                                 + 10.0 * table.columns.len().saturating_sub(1) as f32 > ui.available_width() =>
                             {
@@ -3202,6 +3323,9 @@ impl Desktop {
                         } else {
                             10.0
                         };
+                        let leading_text_column = matches!(columns.first().copied(),
+                            Some("action" | "goal" | "name" | "title" | "path" | "error_type"));
+                        let leading_inset = if ui.available_width() < 640.0 { 6.0 } else { 10.0 };
                         let fit_table_width = true;
                         let table_available_width = ui.available_width();
                         let compact_trace_width_scale = if compact_trace_index_columns {
@@ -3269,13 +3393,17 @@ impl Desktop {
                             "records", self.scope_id, self.page, self.view, self.raw_view,
                         )).show(ui, |ui| {
                             if self.current() == "Endpoint analytics" {
-                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.spacing_mut().item_spacing.y = 6.0;
                             }
                             let header_bg = ui.painter().add(egui::Shape::Noop);
                             let header = ui.horizontal(|ui| {
                                 if fit_table_width { ui.spacing_mut().item_spacing.x = column_spacing; }
                                 for column in columns {
-                                    let full_label = records::localized_column_label(self.locale, column);
+                                    let full_label = if self.current() == "Active requests" && *column == "age_ms" {
+                                        (if self.locale == settings::Locale::Czech { "Uplynulo" } else { "Elapsed" }).to_owned()
+                                    } else {
+                                        records::localized_column_label(self.locale, column)
+                                    };
                                     let label = if compact_endpoint_table && *column == "success_rate" {
                                         translations::text(self.locale, "Success")
                                     } else if compact_endpoint_p95_header && *column == "p95_ms" {
@@ -3295,16 +3423,7 @@ impl Desktop {
                                             .color(theme::muted(ui)),
                                         )
                                         .truncate();
-                                    let header = if self.current() == "Endpoint analytics"
-                                        && *column == "name"
-                                    {
-                                        header.halign(egui::Align::Min)
-                                    } else {
-                                        header
-                                    };
-                                    let response = if self.current() == "Endpoint analytics"
-                                        && *column == "name"
-                                    {
+                                    let response = if leading_text_column && Some(column) == columns.first() {
                                         ui.allocate_ui_with_layout(
                                             egui::vec2(width, 32.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
@@ -3312,7 +3431,8 @@ impl Desktop {
                                                 ui.set_width(width);
                                                 ui.set_min_width(width);
                                                 ui.set_max_width(width);
-                                                ui.add(header)
+                                                ui.add_space(leading_inset);
+                                                ui.add(header.halign(egui::Align::Min))
                                             },
                                         )
                                         .inner
@@ -3342,7 +3462,7 @@ impl Desktop {
                             ui.painter().set(header_bg, egui::Shape::rect_filled(
                                 header.response.rect, 5.0, ui.visuals().widgets.inactive.weak_bg_fill,
                             ));
-                            ui.add_space(1.0);
+                            ui.add_space(if request_table { 1.0 } else { 3.0 });
                             let height = if request_table {
                                 28.0
                             } else if self.current() == "Endpoint analytics" {
@@ -3365,6 +3485,10 @@ impl Desktop {
                             }
                             let call_peak = if columns.contains(&"calls") && (2..=5000).contains(&filtered.len()) {
                                 filtered.iter().filter_map(|row| row["calls"].as_u64()).max().filter(|n| *n > 0)
+                            } else { None };
+                            let duration_peak = if request_table && columns.contains(&"duration_ms") && (2..=5000).contains(&filtered.len()) {
+                                filtered.iter().filter_map(|row| row["duration_ms"].as_f64())
+                                    .filter(|ms| ms.is_finite() && *ms > 0.0).reduce(f64::max)
                             } else { None };
                             show_virtual_rows(ui, viewport, content_viewport_top, height, filtered.len(), |ui, range| {
                                 for index in range {
@@ -3417,7 +3541,11 @@ impl Desktop {
                                             } else {
                                                 records::display(records::field(&displayed, field))
                                             };
-                                            let presented = if request_table && *field == "action" {
+                                            let presented = if self.current() == "Recent errors" && *field == "error_type" {
+                                                inspector::diagnostic_error_name(self.locale, &value).to_owned()
+                                            } else if self.current() == "Recovery journal" && *field == "action" {
+                                                inspector::journal_action_name(self.locale, &value)
+                                            } else if request_table && *field == "action" {
                                                 self.request_action_title(item["action"].as_str().unwrap_or(""))
                                             } else if self.current() == "Trace index" && *field == "action" {
                                                 views::known_request_action_label(self.locale, &value)
@@ -3427,6 +3555,8 @@ impl Desktop {
                                                 value.clone()
                                             } else if self.current() == "Requests" && *field == "project" {
                                                 value.clone()
+                                            } else if self.current() == "Active requests" && *field == "age_ms" {
+                                                item["age_ms"].as_u64().map(elapsed_age).unwrap_or_else(|| "—".to_owned())
                                             } else if self.current() == "Requests" && *field == "duration_ms"
                                                 && value != "—"
                                             {
@@ -3471,7 +3601,10 @@ impl Desktop {
                                                 } else {
                                                     self.can_edit_context()
                                                 };
-                                                let hover = if self.current() == "Requests" {
+                                                let hover = if self.current() == "Recent errors" {
+                                                    let fingerprint = displayed["fingerprint"].as_str().unwrap_or("—");
+                                                    format!("{value}\n{fingerprint}")
+                                                } else if self.current() == "Requests" {
                                                     let mut details = vec![presented.clone()];
                                                     if let Some(agent) = records::field(item, "agent")
                                                         .as_str().filter(|agent| !agent.trim().is_empty())
@@ -3493,7 +3626,7 @@ impl Desktop {
                                                 };
                                                 let endpoint_name = self.current() == "Endpoint analytics"
                                                     && *field == "name";
-                                                let button = if endpoint_name {
+                                                let button = if leading_text_column {
                                                     egui::Button::new(())
                                                         .left_text(
                                                             egui::RichText::new(&presented)
@@ -3511,7 +3644,11 @@ impl Desktop {
                                                 };
                                                 let response = ui
                                                     .add_enabled_ui(enabled, |ui| {
-                                                        ui.add_sized([width, height], button)
+                                                        let inset = if leading_text_column { leading_inset } else { 0.0 };
+                                                        if inset > 0.0 {
+                                                            ui.add_space(inset);
+                                                        }
+                                                        ui.add_sized([width - inset, height], button)
                                                     })
                                                     .inner
                                                     .on_hover_text(hover);
@@ -3536,11 +3673,7 @@ impl Desktop {
                                             } else if request_table && *field == "outcome" {
                                                 let text = egui::RichText::new(&presented).color(theme::state_color(ui, records::request_outcome_label(item))).strong().size(12.0);
                                                 let response = ui.add_sized([width, height], egui::Label::new(text).truncate());
-                                                if *field == "request_id" {
-                                                    response.on_hover_text(records::recovery_request_id(item).unwrap_or(""));
-                                                } else {
-                                                    response.on_hover_text(&value);
-                                                }
+                                                response.on_hover_text(&value);
                                             } else if self.current() == "Requests" && *field == "agent" {
                                                 let agent = records::field(item, "agent").as_str().unwrap_or("");
                                                 let response = ui.add_sized(
@@ -3623,12 +3756,14 @@ impl Desktop {
                                                     "success_rate" if self.current() == "Endpoint analytics" => number.as_f64()
                                                         .filter(|n| (0.0..=100.0).contains(n)).map(|n| n / 100.0),
                                                     "calls" => number.as_u64().zip(call_peak).map(|(n, peak)| n as f64 / peak as f64),
+                                                    "duration_ms" => number.as_f64().filter(|ms| ms.is_finite() && *ms >= 0.0)
+                                                        .zip(duration_peak).map(|(ms, peak)| ms / peak),
                                                     _ => None,
                                                 };
-                                                if let Some(fraction) = fraction.filter(|_| width > 28.0 && height >= 32.0) {
+                                                if let Some(fraction) = fraction.filter(|_| width > 28.0 && height >= 28.0) {
                                                     let start = cell.rect.left_bottom() + egui::vec2(6.0, -3.0);
                                                     let span = egui::vec2(width - 12.0, 0.0);
-                                                    let color = if *field == "calls" { theme::series_color(ui, 2) } else { theme::accent(ui) };
+                                                    let color = if matches!(*field, "calls" | "duration_ms") { theme::series_color(ui, 2) } else { theme::accent(ui) };
                                                     ui.painter().line_segment([start, start + span], egui::Stroke::new(3.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
                                                     if fraction > 0.0 {
                                                         ui.painter().line_segment([start, start + span * fraction as f32], egui::Stroke::new(3.0, color));
@@ -3637,6 +3772,11 @@ impl Desktop {
                                                 if let ("calls", Some(peak)) = (*field, call_peak) {
                                                     let max = if self.locale == settings::Locale::Czech { "Maximum ve výběru" } else { "Largest filtered count" };
                                                     cell.on_hover_text(format!("{value} · {max} {peak}"));
+                                                } else if let ("duration_ms", Some(peak)) = (*field, duration_peak) {
+                                                    let max = if self.locale == settings::Locale::Czech { "Maximum ve výběru" } else { "Longest filtered duration" };
+                                                    cell.on_hover_text(format!("{value} ms · {max} {peak} ms"));
+                                                } else if *field == "age_ms" && item["age_ms"].is_u64() {
+                                                    cell.on_hover_text(format!("{value} ms"));
                                                 } else { cell.on_hover_text(&value); }
                                             }
                                         }
@@ -3672,6 +3812,11 @@ impl Desktop {
                                             }
                                         }
                                     }).response;
+                                    let separator_y = row_response.rect.bottom() + ui.spacing().item_spacing.y * 0.5;
+                                    ui.painter().line_segment(
+                                        [egui::pos2(row_response.rect.left(), separator_y), egui::pos2(row_response.rect.right(), separator_y)],
+                                        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.55)),
+                                    );
                                     let hovered = ui.rect_contains_pointer(row_response.rect);
                                     if hovered || index % 2 == 0 {
                                         ui.painter().set(background, egui::Shape::rect_filled(row_response.rect.expand2(egui::vec2(0.0, 3.0)), 5.0,
@@ -3806,6 +3951,9 @@ impl Desktop {
         });
         if review_raster {
             self.open_raster_review(ctx);
+        }
+        if let Some(state) = plan_lifecycle_choice {
+            self.apply_plan_chart_filter(ctx, state);
         }
         if open_filtered_requests {
             if let Some((page, view)) = view_destination("Requests") {
@@ -9050,6 +9198,20 @@ mod event_follow_tests {
             let bounds = row.1.bounds().expect("incident row button bounds");
             assert!(bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
                 "incident row extends past available width {width}: {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn audit_records_distinguish_empty_events_from_disabled_or_failed_reads() {
+        let response = json!({"success":true, "state":"available", "events":[{"id":123,"created_at":47}]});
+        let table = inventory_records("Audit", &response).unwrap();
+        assert_eq!(table.values.len(), 1);
+        assert_eq!(record_row_focus_identity("Audit", table.values[0]).as_deref(), Some("123"));
+        let empty = json!({"success":true,"state":"available","events":[]});
+        assert!(inventory_records("Audit", &empty).unwrap().values.is_empty());
+        for state in ["disabled", "flush_incomplete", "storage_unavailable"] {
+            let failed = json!({"success":false,"state":state,"events":[]});
+            assert!(inventory_records("Audit", &failed).is_none());
         }
     }
 

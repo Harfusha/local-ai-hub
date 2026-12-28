@@ -4,6 +4,7 @@ import logging
 
 from .execution_admission import request_budgeted
 from .model_policy import explicit_relevance_model
+from .retrieval_trace import retrieval_operation
 
 logger = logging.getLogger(__name__)
 
@@ -774,6 +775,7 @@ class ServiceContextMixin:
         if worker is not None:
             worker.close()
 
+    @retrieval_operation
     def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "adaptive", since_hash: str = "") -> dict[str, Any]:
         from .service_hybrid_context import adaptive_context_pack as _impl_adaptive_pack
         return _impl_adaptive_pack(self, request, mode=mode, since_hash=since_hash)
@@ -784,6 +786,7 @@ class ServiceContextMixin:
             self, request.root, request.task_id if request.query is None else request.query, request.token_budget,
         )
 
+    @retrieval_operation
     def _hybrid_context(self, *args: Any, **kwargs: Any) -> Any:
         from .service_hybrid_context import _hybrid_context as _impl_hybrid_context
         from .repo_knowledge import attach_knowledge_context, reserve_knowledge_context
@@ -803,7 +806,15 @@ class ServiceContextMixin:
                     kwargs = {**kwargs, "max_tokens": technical_budget}
             except Exception:
                 knowledge = {"status": "unavailable", "text": "", "needs_revalidation": True}
+        import time
+        from .retrieval_observability import emit_request_detail
+        retrieval_started = time.perf_counter()
         packed = _impl_hybrid_context(self, *packed_args, **kwargs)
+        if isinstance(packed, dict):
+            emit_request_detail(getattr(self, "telemetry", None), packed, (time.perf_counter() - retrieval_started) * 1000)
+        if isinstance(packed, dict) and packed.get("context_source") == "deterministic-fast-fallback":
+            from .retrieval_fallback_metrics import record_retrieval_fallback
+            record_retrieval_fallback(getattr(self, "telemetry", None), "adaptive_to_deterministic", packed.get("degraded_reason"))
         return (
             attach_knowledge_context(packed, knowledge, token_budget=token_budget)
             if isinstance(packed, dict) and type(token_budget) is int else packed

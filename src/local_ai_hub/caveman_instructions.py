@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -33,7 +33,7 @@ class StagedInstruction:
     duration_seconds: float
 
 
-def caveman_flags(config: dict, model: str) -> tuple[bool, bool]:
+def caveman_flags(config: dict[str, Any], model: str) -> tuple[bool, bool]:
     """Resolve exact names before ordered boolean globs, then global flags."""
     from fnmatch import fnmatchcase
     saving = config.get("token_saving", {})
@@ -548,7 +548,7 @@ def review_instruction_semantics(original: str, candidate: str, *, model: str, e
         f"Original:\n{original}\nProposed:\n{candidate}\n\n"
         "Are the rules equivalent? Return equivalent and lists of missing, changed, weakened or uncertain rules."
     )
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "temperature": 0,
         "max_tokens": 512,
@@ -603,7 +603,9 @@ def review_instruction_semantics(original: str, candidate: str, *, model: str, e
         }
 
     class _NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def redirect_request(
+            self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str,
+        ) -> None:
             raise HTTPError(req.full_url, code, "redirect refused for local model endpoint", headers, fp)
 
     request = Request(
@@ -628,7 +630,7 @@ def review_instruction_semantics(original: str, candidate: str, *, model: str, e
             content = content[len("```json\n"):-len("\n```")].strip()
         elif content.startswith("```\n") and content.endswith("\n```"):
             content = content[4:-4].strip()
-    def unique_fields(pairs):
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         fields = dict(pairs)
         if len(fields) != len(pairs):
             raise ValueError("duplicate review field")
@@ -773,7 +775,9 @@ def compress_with_caveman(text: str, *, skill_dir: Path | None = None, model: st
     }
 
     class _NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def redirect_request(
+            self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str,
+        ) -> None:
             raise HTTPError(req.full_url, code, "redirect refused for local model endpoint", headers, fp)
 
     request = Request(

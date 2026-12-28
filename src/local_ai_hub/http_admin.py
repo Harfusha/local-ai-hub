@@ -11,6 +11,24 @@ def _admin_audit_disabled(telemetry: Any) -> bool:
     return getattr(telemetry, "enabled", None) is False and getattr(telemetry, "mode", None) == "off"
 
 
+def _save_settings_with_revision(
+    config_path: str, patch: dict[str, Any], *, reset: bool = False,
+    expected_revision: str | None = None,
+) -> tuple[Path, str]:
+    """Return the revision of this write while competing writers are excluded."""
+    from . import http_server as services_module
+    from .config import runtime_override_path
+    from .file_locks import exclusive_file_update
+
+    target = runtime_override_path(config_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with exclusive_file_update(target, reentrant=True):
+        saved = services_module.save_runtime_overrides(
+            config_path, patch, reset=reset, expected_revision=expected_revision,
+        )
+        return saved, services_module.runtime_override_revision(config_path)
+
+
 @lru_cache(maxsize=1)
 def _installed_hub_version() -> str | None:
     try:
@@ -92,7 +110,7 @@ class HTTPAdminMixin:
             return
         if action == "reset":
             try:
-                target = services_module.save_runtime_overrides(
+                target, revision = _save_settings_with_revision(
                     config_path, {}, reset=True, expected_revision=expected_revision
                 )
             except (services_module.ConfigError, OSError) as exc:
@@ -106,7 +124,7 @@ class HTTPAdminMixin:
             self._send(200, {
                 "success": True, "restart_required": True,
                 "runtime_override_path": services_module._safe_config_file_label(target),
-                "revision": services_module.runtime_override_revision(config_path),
+                "revision": revision,
                 "reset": True,
             })
             return
@@ -124,7 +142,7 @@ class HTTPAdminMixin:
             prospective = services_module.deep_merge(app.config, patch)
             services_module.validate_config(prospective)
             failure_stage = "persistence"
-            target = services_module.save_runtime_overrides(
+            target, revision = _save_settings_with_revision(
                 config_path, patch, expected_revision=expected_revision
             )
         except (services_module.ConfigError, OSError, ValueError) as exc:
@@ -154,7 +172,7 @@ class HTTPAdminMixin:
             "restart_required": not applied_live,
             "applied_live": applied_live,
             "runtime_override_path": services_module._safe_config_file_label(target),
-            "revision": services_module.runtime_override_revision(config_path),
+            "revision": revision,
             "settings": requested,
         })
 
@@ -488,7 +506,9 @@ class HTTPAdminMixin:
             self._send(400, {"success": False, "error": "error_offset must be an integer between 0 and 100000", "terminal": True, "retryable": False}); return
         status = services_module.project_status_response(services_module.APP.status(scope="process"), enabled=diagnostics_enabled)
         telemetry = services_module.project_aggregate_response(
-            services_module.APP.telemetry.report(days=7, recent_errors=100, _error_offset=error_offset, scope="window"),
+            services_module.APP.telemetry.report(
+                days=7, recent_errors=100, _error_offset=error_offset, scope="window", _repair_only=True,
+            ),
             enabled=diagnostics_enabled,
         )
         endpoint_stats = getattr(services_module.APP, "endpoint_stats", None)
@@ -564,7 +584,7 @@ class HTTPAdminMixin:
         registered_routes = {str(item.get("name")) for item in (stats.get("items") or []) if isinstance(item, dict) and item.get("type") == "endpoint" and item.get("name") != path}
         unobserved_routes = sorted(registered_routes - observed_routes)
         error_page = telemetry.get("error_fingerprints_page") or {}
-        complete = bool(status) and telemetry_available and bool(stats.get("success")) and diagnostics_enabled and error_page.get("next_offset") is None
+        complete = bool(status) and telemetry_available and bool(stats.get("success")) and diagnostics_enabled and error_page.get("next_offset") is None and telemetry.get("flush_complete") is not False
         self._send(200, {
             "success": True, "generated_at": services_module.datetime.now(services_module.timezone.utc).isoformat(),
             "window": {"telemetry_days": 7, "endpoint_stats": "catalog_only; lifetime counts excluded from priority"},
@@ -735,7 +755,8 @@ class HTTPAdminMixin:
     def _handle_models_action(self, action: str, model_name: str) -> dict[str, Any]:
         from . import http_server as services_module
         if not model_name:
-            return {"success": False, "error": "model parameter required"}
+            return {"success": False, "error": "model parameter required", "status_code": 400,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         if services_module.APP is None:
             return {"success": False, "error": "Hub app not initialized"}
         if action == "pull":

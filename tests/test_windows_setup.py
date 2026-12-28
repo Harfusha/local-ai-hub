@@ -785,7 +785,8 @@ def test_native_plan_preserves_raw_provider_or_tuning(paths,raw):
 
 
 def test_cli_fresh_staged_config_plans_only_explicit_model_download(paths,monkeypatch):
-    import argparse,tomllib
+    import argparse
+    import tomllib
     home,scratch=paths
     root=home/"direct"
     source=scratch/"direct.toml"
@@ -808,8 +809,27 @@ def test_cli_fresh_staged_config_plans_only_explicit_model_download(paths,monkey
     assert "lazy_load_models" not in source.read_text(encoding="utf-8")
 
 
+def test_managed_llama_review_uses_runtime_default_model_filename():
+    from local_ai_hub.llama_cpp_runtime import DEFAULT_MANAGED_MODEL_FILENAME
+
+    cfg = {
+        "models": {},
+        "ollama": {"enabled": False},
+        "llama_cpp": {"mode": "on", "backend": "cuda"},
+        "features": {},
+    }
+    choices = {"pull_ollama_models": True, "local_nlp": False,
+               "openvino": False, "download_hf_models": False, "laya_runtime": False}
+
+    models = windows_setup._models(cfg, choices, {})
+
+    assert models[0]["model"] == DEFAULT_MANAGED_MODEL_FILENAME
+    assert models[0]["source"] == "Managed llama.cpp"
+
+
 def test_windows_native_review_forwards_opt_in_without_ollama_arguments(paths,monkeypatch):
-    import argparse,tomllib
+    import argparse
+    import tomllib
     home,scratch=paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
     request={"backend":"preserve","desktop":False,"choices":{"pull_ollama_models":True,"service":False}}

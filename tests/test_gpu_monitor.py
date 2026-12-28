@@ -12,6 +12,38 @@ from local_ai_hub import gpu_monitor
 
 
 class GpuMonitorTests(unittest.TestCase):
+    def test_nvidia_invalid_memory_is_not_a_valid_device_sample(self):
+        for used, total in (("nan", "16000"), ("100", "N/A"), ("16001", "16000"), ("0", "0")):
+            sample = gpu_monitor.subprocess.CompletedProcess(
+                [], 0, f"GPU, N/A, {used}, {total}, N/A, N/A, 100, 0, GPU-12345678\\n", ""
+            )
+            with patch.object(gpu_monitor.shutil, "which", return_value="nvidia-smi"), \
+                    patch.object(gpu_monitor.subprocess, "run", return_value=sample):
+                self.assertIsNone(gpu_monitor._nvidia_live())
+
+    def test_nvidia_nonfinite_free_memory_cannot_be_used_for_admission(self):
+        sample = gpu_monitor.subprocess.CompletedProcess(
+            [], 0, "GPU, 20, 100, 16000, 50, 30, nan, 0, GPU-12345678\n", ""
+        )
+        with patch.object(gpu_monitor.shutil, "which", return_value="nvidia-smi"), \
+                patch.object(gpu_monitor.subprocess, "run", return_value=sample):
+            result = gpu_monitor._nvidia_live()
+        self.assertIsNotNone(result)
+        self.assertIsNone(result["vram_available_mb"])
+
+    def test_gpu_cache_expires_independently_of_wall_clock(self):
+        with patch.multiple(gpu_monitor, _GPU_CACHE={"available": True, "old": True}, _GPU_CACHE_TIME=10.0), \
+                patch.object(gpu_monitor.time, "monotonic", return_value=12.0), \
+                patch.object(gpu_monitor.time, "time", return_value=1.0), \
+                patch.object(gpu_monitor, "_nvidia_live", return_value={"available": True, "fresh": True}) as sample:
+            self.assertTrue(gpu_monitor.get_gpu_telemetry()["fresh"])
+            sample.assert_called_once()
+
+    def test_nonfinite_driver_metrics_remain_unknown(self):
+        for value in ("nan", "inf", "-inf", "N/A"):
+            self.assertIsNone(gpu_monitor._safe_float(value, default=None))
+        self.assertEqual(gpu_monitor._safe_float("42 W"), 42.0)
+
     def test_windows_engine_usage_sums_processes_per_engine_and_separates_npu(self):
         counters = [
             {"Name": "pid_7_luid_0x00000000_0x00014AA2_phys_0_eng_0_engtype_3D", "UtilizationPercentage": 25},

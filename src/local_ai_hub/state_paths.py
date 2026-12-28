@@ -70,17 +70,17 @@ def configured_state_dir(config: Mapping[str, Any] | None, *, create: bool = Tru
 
     pid = os.getpid()
     with _FALLBACK_LOCK:
-        path = _FALLBACK_BY_PID.get(pid)
-        if path is None:
-            path = Path(tempfile.mkdtemp(prefix=f"local-ai-hub-{pid}-"))
+        fallback_path = _FALLBACK_BY_PID.get(pid)
+        if fallback_path is None:
+            fallback_path = Path(tempfile.mkdtemp(prefix=f"local-ai-hub-{pid}-"))
             try:
-                path.chmod(0o700)
+                fallback_path.chmod(0o700)
             except OSError:
                 pass
-            _FALLBACK_BY_PID[pid] = path
+            _FALLBACK_BY_PID[pid] = fallback_path
     if create:
-        path.mkdir(parents=True, exist_ok=True)
-    return path
+        fallback_path.mkdir(parents=True, exist_ok=True)
+    return fallback_path
 
 
 def configured_cache_dir(config: Mapping[str, Any] | None, *, create: bool = True) -> Path:

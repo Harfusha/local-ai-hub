@@ -1872,6 +1872,18 @@ class LayaCandidateStore:
             if any(len(splits) != 1 for splits in group_splits.values()):
                 raise ValueError("snapshot group leakage detected")
 
+            # The frozen identity covers every split. Validate non-test content
+            # too, even though only test rows contribute to paired metrics.
+            for row in assignments:
+                if row["split_name"] == "test":
+                    continue
+                encoded = str(row["candidate_json"])
+                if (row["status"] not in {"verified", "exported"}
+                        or hashlib.sha256(encoded.encode("utf-8")).hexdigest() != row["content_hash"]
+                        or not _candidate_hash_matches(row["current_hash"], scope, str(row["task_id"]),
+                                                       str(row["session_id"]), encoded)):
+                    raise ValueError("non-test candidate content changed since snapshot")
+
             category_rows: dict[str, list[dict[str, Any]]] = {}
             category_tests: dict[str, int] = {}
             language_tests: dict[str, dict[str, int]] = {}

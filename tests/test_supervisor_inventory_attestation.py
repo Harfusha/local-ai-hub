@@ -68,6 +68,47 @@ def sibling(tmp_path, monkeypatch):
                            receipt=tmp_path / "llama.cpp.inventory-owner.json")
 
 
+def test_mixed_cuda_residency_is_bound_to_launch_listener_and_asset(sibling, monkeypatch):
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    s = sibling
+    digest = "a" * 64
+    for managed in (s.owner, s.client):
+        managed.llama_config.update(managed_with_ollama=True, backend="cuda", managed_model_logicals=[LOGICAL])
+        managed.llama_config["models"][LOGICAL].update(model_filename="test.gguf", model_sha256=digest)
+        monkeypatch.setattr(managed, "model_dir", s.state)
+    monkeypatch.setattr(native, "catalog_pinned_model_entry", lambda name, entry: entry)
+    asset = s.state / "test.gguf"
+    asset.write_bytes(b"fixture")
+    s.owner._managed_process.args[-1] = "CUDA0"
+    s.owner._managed_device = "CUDA0"
+    s.owner.mode_path.write_text("CUDA0", encoding="utf-8")
+    s.owner._verified_preset_models = {LOGICAL: {
+        "path": asset, "digest": digest, "stat": model_file_stat_identity(asset),
+        "preset_stat": model_file_stat_identity(s.preset)}}
+    assert not s.owner.publish_supervisor_residency()
+    s.owner._launched_model_digests = ((103, 1030), {LOGICAL: digest})
+    assert s.owner.publish_supervisor_residency()
+    s.current[0] = 102
+    assert s.client.supervisor_inventory_identity(URL) is None
+    assert s.client.mixed_residency(LOGICAL) == ((103, 1030), URL, ALIAS, digest)
+    row = dict(name=LOGICAL, served_model=ALIAS, endpoint_url=URL, backend="llama.cpp-cuda",
+               status="loaded", placement_observed=True)
+    monkeypatch.setattr(s.rt.llama_cpp, "loaded_model_inventory", lambda **kw: dict(complete=True, models=[row]))
+    assert s.rt.loaded_model_details_for_strategy(LOGICAL) == [{**row, "digest": digest}]
+    assert s.rt.resident_model_digest(LOGICAL) == digest
+    for key, value in (("served_model", "other"), ("status", "loading"), ("placement_observed", False)):
+        original = row[key]
+        row[key] = value
+        assert s.rt.loaded_model_details_for_strategy(LOGICAL) == []
+        row[key] = original
+    s.listener[0] = 104
+    assert s.client.mixed_residency(LOGICAL) is None
+    s.listener[0] = 103
+    asset.write_bytes(b"changed weights")
+    assert s.rt.resident_model_digest(LOGICAL) is None
+
+
 def test_inventory_preset_hash_reused_until_file_changes(sibling, monkeypatch):
     runtime = sibling.client
     original = runtime._sha256

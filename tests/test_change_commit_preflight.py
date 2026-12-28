@@ -62,6 +62,22 @@ def test_incomplete_dependency_evidence_is_not_verified_grouping():
     assert result["commit_ready"] is False
 
 
+def test_missing_dependency_component_is_reported_as_incomplete():
+    plan = _plan(("a.py", "M "))
+    del plan["clusters"][0]["dependency_component_keys"]
+    result = commit_preflight(plan, ["a.py"], "a" * 64)
+    assert "partial_dependency_component" in result["dependency_advisories"]
+    assert not result["commit_ready"]
+
+
+def test_oversized_dependency_component_is_reported_as_incomplete():
+    plan = _plan(("a.py", "M "))
+    plan["clusters"][0]["dependency_component_keys"] = ["a.py"] * 256 + ["other.py"]
+    result = commit_preflight(plan, ["a.py"], "a" * 64)
+    assert "incomplete_dependency_context" in result["dependency_advisories"]
+    assert not result["commit_ready"]
+
+
 def test_staged_scope_does_not_prove_validation():
     result = commit_preflight(_plan(("a.py", "M ")), ["a.py"], "a" * 64)
     assert result["index_scope_matches_selection"]

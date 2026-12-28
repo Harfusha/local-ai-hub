@@ -9,7 +9,7 @@ import tokenize
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from .source_business_documents import DOCUMENT_SUFFIXES, document_requirement_evidence
 from .source_business_json_schema import json_schema_constraint_evidence
@@ -32,16 +32,19 @@ def _source_byte_lines(text: str) -> tuple[bytes, ...]:
     return tuple(text.encode("utf-8").splitlines(keepends=True))
 
 
-def _source_segment(text: str, node: ast.AST) -> str | None:
+def _source_segment(text: str, node: ast.AST | None) -> str | None:
     """Read AST byte offsets without splitting the entire source for every node."""
-    try:
-        if node.end_lineno is None or node.end_col_offset is None:
-            return None
-        first, last = node.lineno - 1, node.end_lineno - 1
-        start, end = node.col_offset, node.end_col_offset
-    except AttributeError:
+    first_line = getattr(node, "lineno", None)
+    last_line = getattr(node, "end_lineno", None)
+    start = getattr(node, "col_offset", None)
+    end = getattr(node, "end_col_offset", None)
+    if not (isinstance(first_line, int) and isinstance(last_line, int)
+            and isinstance(start, int) and isinstance(end, int)):
         return None
+    first, last = first_line - 1, last_line - 1
     lines = _source_byte_lines(text)
+    if not 0 <= first <= last < len(lines):
+        return None
     if first == last:
         return lines[first][start:end].decode("utf-8")
     return (lines[first][start:] + b"".join(lines[first + 1:last]) + lines[last][:end]).decode("utf-8")
@@ -106,7 +109,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
         guard_quotes = {(item.get("line_start"), item.get("quote")) for item in guards if isinstance(item, dict)}
         items = (guards + [item for item in observations.get("business_decisions", []) if (item.get("line_start"), item.get("quote")) not in guard_quotes]
                  + observations.get("business_transitions", []))
-    unique = {}
+    unique: dict[tuple[object, object, str, str], dict[str, Any]] = {}
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("quote"), str) or not isinstance(item.get("value"), str):
             continue
@@ -115,7 +118,7 @@ def source_business_rule_evidence(source: Path, expected_digest: str, *, strict:
 
 
 def _parsed_business_observations(source: Path, expected_digest: str, *, strict: bool = False,
-                                  full: bool = False) -> dict[str, Any]:
+                                  full: bool = False) -> _BusinessObservations:
     language = BUSINESS_LANGUAGES.get(source.suffix.lower())
     if language is None:
         return {}
@@ -140,21 +143,29 @@ def _parsed_business_observations(source: Path, expected_digest: str, *, strict:
         return {}
 
 
+class _BusinessObservations(TypedDict, total=False):
+    business_guards: list[dict[str, Any]]
+    business_decisions: list[dict[str, Any]]
+    business_transitions: list[dict[str, Any]]
+    business_sequences: list[dict[str, Any]]
+    business_conditional_flows: list[dict[str, Any]]
+
+
 class _BusinessParserUnavailable(Exception):
     pass
 
 
 @lru_cache(maxsize=64)
-def _cached_parsed_business_observations(text: str, language: str) -> dict[str, Any]:
+def _cached_parsed_business_observations(text: str, language: str) -> _BusinessObservations:
     return _parse_business_observations(text, language)
 
 
 @lru_cache(maxsize=2)
-def _cached_full_business_observations(text: str, language: str) -> dict[str, Any]:
+def _cached_full_business_observations(text: str, language: str) -> _BusinessObservations:
     return _parse_business_observations(text, language, full=True)
 
 
-def _parse_business_observations(text: str, language: str, full: bool = False) -> dict[str, Any]:
+def _parse_business_observations(text: str, language: str, full: bool = False) -> _BusinessObservations:
     from .treesitter_parser import parse_treesitter_with_status
 
     result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True)
@@ -330,7 +341,8 @@ def python_assigned_expression_evidence(source: Path, expected_digest: str, *,
                 continue
             if (not isinstance(target, ast.Name) or not _arithmetic_expression(assignment.value)
                     or not isinstance(terminal, ast.Return) or not isinstance(terminal.value, ast.Name)
-                    or terminal.value.id != target.id or assignment.end_lineno >= terminal.lineno):
+                    or terminal.value.id != target.id or assignment.end_lineno is None
+                    or assignment.end_lineno >= terminal.lineno):
                 continue
             expression = _source_segment(text, assignment.value) or ""
             quote = "".join(lines[assignment.lineno - 1:terminal.end_lineno]).lstrip().rstrip("\r\n")
@@ -366,10 +378,10 @@ def python_lookup_table_evidence(source: Path, expected_digest: str, *,
         return node.targets[0].id
 
     module_tables: dict[str, ast.Assign] = {}
-    for node in tree.body:
-        name = table_assignment(node)
-        if name and name.isupper():
-            module_tables[name] = node
+    for module_node in tree.body:
+        name = table_assignment(module_node)
+        if isinstance(module_node, ast.Assign) and name and name.isupper():
+            module_tables[name] = module_node
     unsafe = set()
     scope_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
                    ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -522,7 +534,7 @@ def python_lookup_table_evidence(source: Path, expected_digest: str, *,
             declaration = module_tables.get(name)
             if index:
                 previous = function.body[index - 1]
-                if table_assignment(previous) == name:
+                if isinstance(previous, ast.Assign) and table_assignment(previous) == name:
                     declaration = previous
             if declaration is not None and declaration is module_tables.get(name):
                 if bound is None:
@@ -537,9 +549,12 @@ def python_lookup_table_evidence(source: Path, expected_digest: str, *,
             expression = _source_segment(text, value) or ""
             if not (0 < len(expression) <= 150 and 4 <= len(quote) <= 500):
                 continue
+            if not isinstance(declaration.value, ast.Dict):
+                continue
             entries = [
-                f"{key.value!r}: {value.value!r}"
-                for key, value in zip(declaration.value.keys, declaration.value.values)
+                f"{key.value!r}: {entry.value!r}"
+                for key, entry in zip(declaration.value.keys, declaration.value.values)
+                if isinstance(key, ast.Constant) and isinstance(entry, ast.Constant)
             ]
             table = ", ".join(entries)
             detail = f" ({table})" if len(entries) <= 6 and len(table) <= 120 else ""
@@ -574,10 +589,11 @@ def python_boolean_return_pair_evidence(source: Path, expected_digest: str, *,
                 continue
             yes = boolean_return(statement.body)
             no = boolean_return(statement.orelse) if statement.orelse else boolean_return(function.body[index + 1:index + 2])
-            if yes is None or no is None or yes.value.value == no.value.value:
+            if (yes is None or no is None or not isinstance(yes.value, ast.Constant)
+                    or not isinstance(no.value, ast.Constant) or yes.value.value == no.value.value):
                 continue
             condition = _source_segment(text, statement.test) or ""
-            quote = "".join(lines[statement.lineno - 1:max(yes.end_lineno, no.end_lineno)]).lstrip().rstrip("\r\n")
+            quote = "".join(lines[statement.lineno - 1:max(yes.end_lineno or yes.lineno, no.end_lineno or no.lineno)]).lstrip().rstrip("\r\n")
             if not 0 < len(condition) <= 150 or not 4 <= len(quote) <= 500:
                 continue
             evidence.append({
@@ -685,7 +701,7 @@ def python_state_transition_evidence(source: Path, expected_digest: str, *,
         return []
     text, tree = parsed
     lines = text.splitlines(keepends=True)
-    evidence = []
+    evidence: list[dict[str, Any]] = []
 
     def state_target(node: ast.AST) -> bool:
         names = {"state", "status", "phase"}
@@ -817,8 +833,8 @@ def python_state_transition_evidence(source: Path, expected_digest: str, *,
             for child in final_else:
                 visit(child, function)
             return
-        for child in ast.iter_child_nodes(node):
-            visit(child, function)
+        for child_node in ast.iter_child_nodes(node):
+            visit(child_node, function)
 
     try:
         visit(tree)
@@ -884,6 +900,9 @@ def source_state_transition_processes(source: Path, expected_digest: str, *,
                             break
                         pattern = _source_segment(text, case.pattern) or ""
                         result_node = case.body[-1]
+                        if not isinstance(result_node, ast.Return):
+                            valid = False
+                            break
                         result = _source_segment(text, result_node.value) or ""
                         guard = _source_segment(text, case.guard) if case.guard else ""
                         condition = f"{pattern} when {guard}" if guard else pattern

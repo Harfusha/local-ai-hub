@@ -126,6 +126,22 @@ fn tr(locale: settings::Locale, en: &'static str, cs: &'static str) -> &'static 
     }
 }
 
+// The page can be partial. Count only its visible rows, never extrapolate from known_total.
+fn operation_buckets(rows: &[Value]) -> [u64; 5] {
+    let mut counts = [0; 5];
+    for row in rows {
+        let index = match row["state"].as_str().unwrap_or_default() {
+            "queued" | "pending" => 0,
+            "running" | "planning" | "executing" | "integrating" | "verifying" | "finalizing" => 1,
+            "complete" | "completed" | "done" => 2,
+            "failed" | "error" => 3,
+            _ => 4,
+        };
+        counts[index] += 1;
+    }
+    counts
+}
+
 pub(super) fn operation_state_label<'a>(locale: settings::Locale, state: &'a str) -> &'a str {
     let (en, cs) = match state {
         "queued" => ("Queued", "Ve frontě"),
@@ -251,23 +267,51 @@ impl Desktop {
         } else {
             t("Total", "Celkem")
         };
-        ui.label(format!("{}: {}", total_label, page_total(snapshot).expect("validated total")));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(format!("{}: {}", total_label, page_total(snapshot).expect("validated total")), 20.0));
+            if !rows.is_empty() {
+                ui.small(format!("{}: {}", t("On this page", "Na této stránce"), rows.len()));
+            }
+        });
+        if !rows.is_empty() {
+            let counts = operation_buckets(rows);
+            let labels = [
+                (t("Waiting", "Čeká"), "queued"),
+                (t("In progress", "Probíhá"), "running"),
+                (t("Done", "Hotovo"), "done"),
+                (t("Failed", "Selhalo"), "failed"),
+                (t("Other", "Ostatní"), "other"),
+            ];
+            let parts: Vec<_> = labels.iter().zip(counts)
+                .filter(|(_, n)| *n > 0)
+                .map(|(&(label, state), n)| (label, n, theme::state_color(ui, state)))
+                .collect();
+            let _ = theme::distribution(ui, &parts, false);
+        }
         if snapshot["scope"]["partial"] == true {
-            for (key, label) in [
+            let scope_counts = [
                 ("registered_count", t("Registered projects", "Registrované projekty")),
                 ("authorized_count", t("Authorized projects", "Povolené projekty")),
                 ("excluded_count", t("Excluded projects", "Vynechané projekty")),
                 ("unchecked_count", t("Unchecked projects", "Neověřené projekty")),
                 ("unavailable_count", t("Unavailable projects", "Nedostupné projekty")),
                 ("invalid_count", t("Invalid registrations", "Neplatné registrace")),
-            ] {
-                if let Some(count) = snapshot["scope"][key].as_u64() {
-                    ui.small(format!("{label}: {count}"));
+            ];
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in scope_counts {
+                    if let Some(count) = snapshot["scope"][key].as_u64() {
+                        let color = match key {
+                            "registered_count" | "authorized_count" => theme::accent(ui),
+                            _ if count > 0 => ui.visuals().warn_fg_color,
+                            _ => theme::muted(ui),
+                        };
+                        theme::badge(ui, &format!("{label}: {count}"), color);
+                    }
                 }
-            }
+            });
         }
         if snapshot["scope"]["partial"] == true || snapshot["pagination_limited"] == true {
-            ui.small(t("Results are incomplete.", "Výsledky jsou neúplné."));
+            ui.colored_label(ui.visuals().warn_fg_color, t("Results are incomplete.", "Výsledky jsou neúplné."));
         }
         if rows.is_empty() {
             ui.small(t(
@@ -282,7 +326,8 @@ impl Desktop {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.strong(id);
-                ui.label(operation_state_label(locale, row["state"].as_str().unwrap_or_default()));
+                let state = row["state"].as_str().unwrap_or_default();
+                theme::badge(ui, operation_state_label(locale, state), theme::state_color(ui, state));
                 if ui
                     .add_enabled(
                         self.can_navigate() && row["root_available"] != false,
@@ -365,6 +410,15 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_counts_each_loaded_operation_once_including_unknown_states() {
+        let rows = ["queued", "pending", "executing", "verifying", "done", "completed",
+            "error", "failed", "paused", "outcome_unknown", "unrecognized"]
+            .map(|state| json!({"state": state}));
+        assert_eq!(operation_buckets(&rows), [2, 2, 2, 2, 3]);
+        assert_eq!(operation_buckets(&[]), [0; 5]);
+    }
 
     #[test]
     fn continuation_sends_observed_scope_revision() {

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from .agent_task_contract import TaskStoreContract
+
 from contextlib import closing
 import math
 from pathlib import Path
@@ -23,10 +27,13 @@ from .task_memory_wire import mcp_wire_tokens
 from .project_identity import project_scope_id, worktree_scope_id
 
 
-TaskStore = None
+if TYPE_CHECKING:
+    from .agent_tasks import TaskStore
+else:
+    TaskStore = None
 
 
-class TaskWorktreeMixin:
+class TaskWorktreeMixin(TaskStoreContract):
     def cleanup_worktree(
         self,
         task_id: str,

@@ -43,7 +43,7 @@ def test_support_snapshot_removes_candidate_text_hashes_and_capture_traces(tmp_p
         db_path, redact_candidates=True, redact_traces=True
     )
 
-    assert removed == {"candidate_rows": 1, "candidate_tables": 4, "trace_records": 1}
+    assert removed == {"candidate_rows": 1, "retrieval_candidate_rows": 0, "candidate_tables": 4, "trace_records": 1}
     assert candidate_text.encode() not in db_path.read_bytes()
     assert b"sensitive-hash" not in db_path.read_bytes()
     sanitized = sqlite3.connect(db_path)
@@ -70,7 +70,7 @@ def test_support_snapshot_sanitizer_is_noop_when_laya_tables_are_absent(tmp_path
         db_path, redact_candidates=True, redact_traces=True
     )
 
-    assert removed == {"candidate_rows": 0, "candidate_tables": 0, "trace_records": 0}
+    assert removed == {"candidate_rows": 0, "retrieval_candidate_rows": 0, "candidate_tables": 0, "trace_records": 0}
     sanitized = sqlite3.connect(db_path)
     try:
         assert sanitized.execute("SELECT payload FROM events").fetchall() == [("keep",)]
