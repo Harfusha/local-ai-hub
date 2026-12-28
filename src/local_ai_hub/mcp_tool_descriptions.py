@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from .agent_instruction_contracts import business_logic_discovery_hint
+from .agent_instruction_contracts import HUB_POST_CALL_FALLBACK, business_logic_discovery_hint
 
 
 def describe_status(specialized_note: Callable[[str], str]) -> str:
@@ -442,13 +442,15 @@ def describe_repo(
             " Semantic generation, reasoning, review, independent second opinions, and compression are unavailable until a local model backend is enabled."
             " Use deterministic/indexed or authorized native evidence for exact facts, symbols, diffs, and checks when useful."
             " If no exposed Hub action covers an operation (for example `git worktree list`), skip Hub and use the authorized native tool directly; no Hub error or fallback flag is needed."
-            " After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false."
+            f" {HUB_POST_CALL_FALLBACK}"
             " Use when: indexed repository evidence is needed."
             " Skip when: the task is not repository-scoped or fresh evidence already answers it."
         )
     if lean_schemas:
         return tier_repo_description(
-            "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; exact work uses zero model calls, including when complete exact evidence satisfies a quality-mode request. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope; supplied diff and the final rendered prompt must fit the configured request/context budget. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
+            "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; exact work uses zero model calls, including when complete exact evidence satisfies a quality-mode request."
+            f" {HUB_POST_CALL_FALLBACK}"
+            " For `review_diff`, prefer Hub-computed root/base/path scope; supplied diff and the final rendered prompt must fit the configured request/context budget. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
             f"{semantic_note}{solve_note}{semantic_handoff_contract(semantic_enabled, features.status)}"
             " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
             " Use when: repository facts, indexed search or a bounded Hub operation would help."
@@ -479,7 +481,7 @@ def describe_repo(
         " `in_progress` means another owner is doing identical work; retryable/429/503 means back off;"
         " degraded/stale means verify only the affected slice."
         " If no exposed Hub action covers an operation (for example `git worktree list`), skip Hub and use the authorized native tool directly; no Hub error or fallback flag is needed."
-        " After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false."
+        f" {HUB_POST_CALL_FALLBACK}"
         " Always pass the stable absolute project root; never rely on MCP cwd. Never loop or increase timeouts indefinitely."
         f"{argument_note}"
         " Use when: repository facts, indexed search or a bounded Hub operation would help."

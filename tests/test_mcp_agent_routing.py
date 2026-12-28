@@ -1029,7 +1029,8 @@ def test_dynamic_descriptions_make_first_choice_routing_explicit() -> None:
     assert "eligible qualified local_ai_task" not in descriptions["repo"]
     assert "scoped implementation" in descriptions["work"]
     assert "model benchmark and task qualification are not required" in descriptions["work"]
-    assert "terminal=true and retryable=false" in descriptions["repo"]
+    from local_ai_hub.agent_instruction_contracts import HUB_POST_CALL_FALLBACK
+    assert HUB_POST_CALL_FALLBACK in descriptions["repo"]
 
 
 def test_repo_surface_does_not_advertise_or_route_codegraph() -> None:
