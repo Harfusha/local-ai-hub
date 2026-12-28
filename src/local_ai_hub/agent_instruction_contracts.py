@@ -25,6 +25,12 @@ def business_logic_discovery_hint(repo_actions: Iterable[str]) -> str:
             ' Follow returned next_query/restart_query only as needed. Check coverage, source freshness and review provenance;'
             ' drafts and matching source citations are not runtime verification.'
         )
+    if "preprocess_status" in actions:
+        hints.append(
+            ' For recorded business-source publication and synthesis progress of one project, use'
+            ' `preprocess_status` with its authorized absolute root (ordinary scoped status).'
+            ' business_logic_progress is cached card metadata, not a fresh source check; all-project status does not measure it.'
+        )
     if "preprocess_business_logic_refresh" in actions:
         hints.append(
             ' Use `preprocess_business_logic_refresh` with the project root only for an explicitly requested, authorized refresh.'

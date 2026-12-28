@@ -68,6 +68,10 @@ def test_discovery_matches_advertised_business_actions(profile, local_models, re
             "drafts and matching source citations are not runtime verification",
         ):
             assert (hint in surface) == ("knowledge_query" in actions)
+        assert ("business_logic_progress is cached card metadata, not a fresh source check" in surface) == (
+            "preprocess_status" in actions
+        )
+        assert ("all-project status does not measure it" in surface) == ("preprocess_status" in actions)
         assert ("only for an explicitly requested, authorized refresh" in surface) == (
             "preprocess_business_logic_refresh" in actions
         )
@@ -96,6 +100,11 @@ def test_overview_recipe_and_browsing_commands_match_current_action_contracts():
     assert business_logic_command("business logic search refund") == ("search", "refund")
     assert business_logic_command("business logic source page 0") == ("page", (0, None))
     assert business_record_page_target("business logic records page 0") == (0, None)
+    if "preprocess_status" in features.supported_repo_actions():
+        status = {"action": "preprocess_status", "root": "/repo"}
+        for compact in (False, True):
+            Draft202012Validator(operation_tool_input_schema("local_ai_repo", features, compact=compact)).validate(status)
+        assert validate_operation_call("local_ai_repo", status, features) is None
     if "preprocess_business_logic_refresh" in features.supported_repo_actions():
         refresh = {"action": "preprocess_business_logic_refresh", "root": "/repo"}
         for compact in (False, True):
