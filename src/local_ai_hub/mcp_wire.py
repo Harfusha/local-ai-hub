@@ -539,6 +539,38 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                         return content, trial
     return None
 
+def _binary_artifact_metadata_wire(value: dict[str, Any], artifact_id: Any, requested: int, *,
+                                   enabled: bool, include_budget: bool) -> Any:
+    """The complete public metadata receipt fits, or both channels fail honestly."""
+    services_module = _get_services_module()
+    from .mcp_response_budget import binary_artifact_metadata_receipt, invalid_binary_artifact_metadata
+
+    receipt = binary_artifact_metadata_receipt(value, artifact_id)
+    if receipt is not None:
+        if enabled and include_budget:
+            receipt["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0,
+                                          "truncated": False, "unit": "estimated_tokens"}
+            for _ in range(16):
+                measured = services_module.json_tokens(services_module._mcp_wire_view(receipt, structured=True))
+                if receipt["response_budget"]["returned_tokens"] == measured:
+                    break
+                receipt["response_budget"]["returned_tokens"] = measured
+        wire = services_module._mcp_wire_view(receipt, structured=True)
+        if not enabled or services_module.json_tokens(wire) <= requested:
+            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], receipt
+        failure = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                   "error": "Binary metadata exceeds response budget; increase max_response_tokens"}
+    else:
+        failure = invalid_binary_artifact_metadata()
+    short = {"success": False, "status_code": failure["status_code"], "terminal": True, "retryable": False,
+             "error": "Binary metadata exceeds budget" if failure["status_code"] == 413 else "Invalid binary metadata"}
+    for candidate in (failure, short):
+        wire = services_module._mcp_wire_view(candidate, structured=True)
+        if not enabled or services_module.json_tokens(wire) <= requested:
+            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(short))], short
+
+
 def _evidence_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
                         include_budget: bool) -> Any:
     """Emit the same exact stored evidence receipt in both MCP channels.
@@ -882,9 +914,12 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
     budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
-    from .mcp_response_budget import is_evidence_page, is_file_page, is_workspace_page
+    from .mcp_response_budget import is_binary_artifact_metadata, is_evidence_page, is_file_page, is_workspace_page
     from .structural_page_contract import is_structural_page
     from .api_spec_page import is_api_spec_page
+    if is_binary_artifact_metadata(value, name, arguments):
+        return _binary_artifact_metadata_wire(value, arguments.get("artifact_id"), requested,
+                                              enabled=enabled, include_budget=budget_enabled)
     if is_file_page(value, name, arguments.get("action")):
         return _complete_inventory_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
     if is_workspace_page(value, name, arguments.get("action")):
@@ -2123,10 +2158,11 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     payload.setdefault("required_tokens", required)
         return payload
 
-    from .mcp_response_budget import is_evidence_page, is_file_page, is_workspace_page
+    from .mcp_response_budget import is_binary_artifact_metadata, is_evidence_page, is_file_page, is_workspace_page
     from .structural_page_contract import is_structural_page
     from .api_spec_page import is_api_spec_page
-    if (is_evidence_page(value, name, arguments.get("action"))
+    if (is_binary_artifact_metadata(value, name, arguments)
+            or is_evidence_page(value, name, arguments.get("action"))
             or is_structural_page(value, name, arguments.get("action"))
             or is_api_spec_page(value, name, arguments.get("action"))
             or is_file_page(value, name, arguments.get("action"))

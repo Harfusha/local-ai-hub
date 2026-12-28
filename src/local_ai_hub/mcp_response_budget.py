@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextvars import ContextVar
 import math
+import re
 import threading
 from typing import Any
 import weakref
@@ -27,6 +28,50 @@ def is_evidence_page(value: Any, tool: str, action: Any) -> bool:
         and isinstance(value, dict) and value.get("success") is True
         and isinstance(value.get("evidence_id"), str) and "artifact_id" not in value
     )
+
+
+# Binary MCP calls request stored metadata only. Never return inline bytes or
+# imply this receipt reverified the underlying payload digest.
+BINARY_ARTIFACT_METADATA_FIELDS = ("success", "artifact_id", "kind", "mime_type", "encoding",
+                                   "size_bytes", "sha256", "identity", "binary_payload", "request_id")
+_BINARY_ARTIFACT_POINTER = "available through /api/artifact/get with binary=true"
+
+
+def is_binary_artifact_metadata(value: Any, tool: str, arguments: dict[str, Any]) -> bool:
+    return (tool == "local_ai_artifact" and arguments.get("action") in (None, "", "get", "slice")
+            and arguments.get("binary") is True and isinstance(value, dict) and value.get("success") is True)
+
+
+def binary_artifact_metadata_receipt(value: dict[str, Any], artifact_id: Any) -> dict[str, Any] | None:
+    kind, mime = value.get("kind"), value.get("mime_type")
+    size, digest, identity = value.get("size_bytes"), value.get("sha256"), value.get("identity")
+    if (value.get("success") is not True or not isinstance(artifact_id, str) or not artifact_id
+            or value.get("artifact_id") != artifact_id or not isinstance(kind, str)
+            or not isinstance(mime, str) or not (mime.startswith("image/") or mime == "application/octet-stream")
+            or value.get("encoding") != "base64" or type(size) is not int or size < 0
+            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or not isinstance(identity, dict) or type(identity.get("size_bytes")) is not int
+            or any(key in value for key in ("data_base64", "blob", "binary_data", "text", "slices"))
+            or value.get("binary_payload", _BINARY_ARTIFACT_POINTER) != _BINARY_ARTIFACT_POINTER):
+        return None
+    # The current store publishes these exact six identity fields. Unknown
+    # extensions are not a license to send more artifact data to the agent.
+    expected = {"artifact_id": artifact_id, "kind": kind, "mime_type": mime,
+                "encoding": "base64", "size_bytes": size, "checksum": digest}
+    if any(identity.get(key) != item for key, item in expected.items()):
+        return None
+    receipt = {"success": True, **{key: item for key, item in expected.items() if key != "checksum"},
+               "sha256": digest, "identity": expected, "binary_payload": _BINARY_ARTIFACT_POINTER}
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        receipt["request_id"] = request_id
+    return receipt
+
+
+def invalid_binary_artifact_metadata() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "Artifact server returned invalid binary metadata. Update or repair Hub runtime."}
 
 
 # File inventory rows are complete relative paths from a single backend page.

@@ -641,13 +641,14 @@ def _agent_output(
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
     from .mcp_response_budget import (
-        EVIDENCE_PAGE_FIELDS, FILE_PAGE_FIELDS, WORKSPACE_PAGE_FIELDS,
-        is_evidence_page, is_file_page, is_workspace_page,
+        BINARY_ARTIFACT_METADATA_FIELDS, EVIDENCE_PAGE_FIELDS, FILE_PAGE_FIELDS, WORKSPACE_PAGE_FIELDS,
+        is_binary_artifact_metadata, is_evidence_page, is_file_page, is_workspace_page,
     )
     from .structural_page_contract import STRUCTURAL_PAGE_FIELDS, is_structural_page
     from .api_spec_page import API_SPEC_PAGE_FIELDS, is_api_spec_page
     api_spec_page = is_api_spec_page(value, tool, arguments.get("action"))
     evidence_page = is_evidence_page(value, tool, arguments.get("action"))
+    binary_metadata = is_binary_artifact_metadata(value, tool, arguments)
     file_page = is_file_page(value, tool, arguments.get("action"))
     workspace_page = is_workspace_page(value, tool, arguments.get("action"))
     structural_page = is_structural_page(value, tool, arguments.get("action"))
@@ -656,7 +657,7 @@ def _agent_output(
                      and isinstance(value, dict) and value.get("success") is True
                      and isinstance(value.get(arguments["action"]), list))
     if (profile == "minimal" and tool != "local_ai_status" and not source_slice
-            and not evidence_page and not structural_page and not relation_page and not api_spec_page and not file_page and not workspace_page
+            and not evidence_page and not structural_page and not relation_page and not api_spec_page and not file_page and not workspace_page and not binary_metadata
             and isinstance(result, dict) and result.get("success") is True):
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
@@ -800,6 +801,8 @@ def _agent_output(
     if evidence_page and isinstance(projected, dict):
         projected.update({key: services_module.copy.deepcopy(value[key])
                           for key in EVIDENCE_PAGE_FIELDS if key in value})
+    if binary_metadata and isinstance(projected, dict):
+        projected.update({key: value[key] for key in BINARY_ARTIFACT_METADATA_FIELDS if key in value})
     if file_page and isinstance(projected, dict):
         projected.update({key: value[key] for key in FILE_PAGE_FIELDS if key in value})
     if workspace_page and isinstance(projected, dict):

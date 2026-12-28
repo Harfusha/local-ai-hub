@@ -131,9 +131,16 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     if binary:
         request_payload["metadata_only"] = True
     result = services_module.CLIENT.post("/api/artifact/get", request_payload)
-    if binary and isinstance(result, dict) and result.get("success"):
-        result = {key: value for key, value in result.items() if key != "data_base64"}
-        result["binary_payload"] = "available through /api/artifact/get with binary=true"
+    if binary and isinstance(result, dict) and result.get("success") is True:
+        from .mcp_response_budget import binary_artifact_metadata_receipt, invalid_binary_artifact_metadata
+
+        receipt = binary_artifact_metadata_receipt(result, artifact_id)
+        if receipt is None:
+            return invalid_binary_artifact_metadata()
+        # Do not project or account unrecognized backend fields. Only the
+        # returned stored metadata and our constant retrieval pointer are public.
+        return services_module.account_projection(
+            {key: item for key, item in receipt.items() if key != "binary_payload"}, receipt)
     elif isinstance(result, dict) and result.get("success") is True and max_chars != requested_max_chars:
         total = result.get("total_chars")
         text = result.get("text")

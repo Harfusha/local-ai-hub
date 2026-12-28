@@ -2905,9 +2905,13 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         "properties": {
             "success": {"const": True}, "artifact_id": {"type": "string"},
             "kind": {"type": "string"}, "mime_type": {"type": "string"},
-            "encoding": {"type": "string"}, "size_bytes": {"type": "integer"},
-            "sha256": {"type": "string"},
-            "identity": {"type": "object"}, "binary_payload": {"type": "string"},
+            "encoding": {"type": "string", "const": "base64"}, "size_bytes": {"type": "integer", "minimum": 0},
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Stored checksum; metadata retrieval does not rehash binary bytes."},
+            "identity": {"type": "object", "required": ["artifact_id", "kind", "mime_type", "encoding", "size_bytes", "checksum"],
+                "properties": {"artifact_id": {"type": "string"}, "kind": {"type": "string"}, "mime_type": {"type": "string"},
+                    "encoding": {"type": "string", "const": "base64"}, "size_bytes": {"type": "integer", "minimum": 0},
+                    "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, "additionalProperties": False},
+            "binary_payload": {"type": "string"},
         },
         "additionalProperties": True,
     }
