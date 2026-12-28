@@ -1349,8 +1349,13 @@ impl Desktop {
                                 ui.small(translations::text(locale, "No current cited declarations or drafts matched."));
                             }
                             for statement in statements {
-                                if statement["origin_kind"] == "generated_draft" {
-                                    ui.small(translations::text(locale, "Generated draft for review"));
+                                let provisional_label = match statement["origin_kind"].as_str() {
+                                    Some("source_candidate") => Some("Source candidate for review"),
+                                    Some("generated_draft") => Some("Generated draft for review"),
+                                    _ => None,
+                                };
+                                if let Some(label) = provisional_label {
+                                    ui.small(translations::text(locale, label));
                                 }
                                 ui.add(egui::Label::new(statement["statement"].as_str().unwrap_or_default()).wrap());
                                 if let Some(sources) = statement["sources"].as_array() {
@@ -4974,6 +4979,54 @@ mod tests {
         assert!(workflow.chat_current.is_some());
         workflow.ensure_scope(2, "project-b");
         assert!(workflow.chat_current.is_none());
+    }
+
+    #[test]
+    fn private_chat_distinguishes_source_candidates_from_generated_drafts() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.chat_current = Some(json!({
+                "id":"synthetic-chat", "revision":1,
+                "turns":[{
+                    "question":"Synthetic question",
+                    "answer":{"selection_complete":true,"statements":[
+                        {"origin_kind":"source_candidate","layer":"interpretation","source_candidate":true,
+                         "statement":"Source-only claim","sources":[{"path":"source.py","start_line":1,"end_line":2}]},
+                        {"origin_kind":"generated_draft","layer":"interpretation",
+                         "statement":"Generated-only claim","sources":[{"path":"generated.py","start_line":3,"end_line":4}]},
+                        {"origin_kind":"human_review","layer":"intended",
+                         "statement":"Reviewed claim","sources":[{"path":"reviewed.py","start_line":5,"end_line":6}]},
+                        {"origin_kind":"future_kind","statement":"Unknown origin claim"},
+                        {"statement":"Missing origin claim"}
+                    ]}
+                }]
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(1000.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_private_chat(ui, &context),
+            );
+            let visible = rendered_text(&output);
+            let source = translations::text(locale, "Source candidate for review");
+            let generated = translations::text(locale, "Generated draft for review");
+            assert!(visible.contains(&format!("{source}\nSource-only claim")));
+            assert!(visible.contains(&format!("{generated}\nGenerated-only claim")));
+            assert_eq!(visible.matches(source).count(), 1);
+            assert_eq!(visible.matches(generated).count(), 1);
+            for text in ["source.py:1–2", "generated.py:3–4", "reviewed.py:5–6",
+                         "Reviewed claim", "Unknown origin claim", "Missing origin claim"] {
+                assert!(visible.contains(text), "{text}: {visible}");
+            }
+            assert!(app.operations.is_empty());
+        }
     }
 
     #[test]

@@ -68,6 +68,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Chat", "Chat"),
     ("No private conversations in this project.", "V tomto projektu zatím nejsou žádné soukromé konverzace."),
     ("Generated draft for review", "Vygenerovaný návrh ke kontrole"),
+    ("Source candidate for review", "Kandidát ze zdroje ke kontrole"),
     ("Inspect business test receipt", "Zkontrolovat potvrzení testu"),
     ("Use the task and command IDs from a verification receipt.", "Použijte ID úlohy a příkazu z potvrzení ověření."),
     ("Task ID", "ID úlohy"),
