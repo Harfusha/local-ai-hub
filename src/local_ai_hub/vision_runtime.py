@@ -129,7 +129,10 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
                 **{key: response[key] for key in ("error_code", "cancelled", "preempted") if key in response}}
     if response.get("error"):
         error_text = str(response.get("error", "")).lower()
-        missing_model = is_vision_model_missing_error(error_text)
+        # A typed physical HTTP failure is not proof of missing model support,
+        # even if a generic server-error body happens to mention a model.
+        missing_model = (response.get("error_code") != "provider_http_error"
+                         and is_vision_model_missing_error(error_text))
         if missing_model:
             return {
                 "success": False,
@@ -141,12 +144,29 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
                 "error": f"Vision model '{model_name}' is unavailable. Configure an existing vision-capable local backend and models.vision; no runtime is installed automatically.",
             }
         transient = _transient(error_text)
+        reported_terminal = response.get("terminal")
+        reported_retryable = response.get("retryable")
+        # Typed provider receipts outrank text heuristics. For example, an
+        # HTTP 503 after physical inference is explicitly not auto-retryable.
+        # Preserve nonterminal/no-retry results, and resolve contradictory
+        # terminal/retryable receipts conservatively without inviting replay.
+        terminal = reported_terminal if type(reported_terminal) is bool else not transient
+        retryable = reported_retryable if type(reported_retryable) is bool else transient
+        if type(reported_terminal) is not bool and reported_retryable is True:
+            terminal = False
+        if terminal:
+            retryable = False
+        code = response.get("error_code")
+        # Machine-readable label only; never expose arbitrary provider payloads.
+        code_metadata = ({"error_code": code} if isinstance(code, str) and 0 < len(code) <= 128
+                         and code.isascii() and all(c.islower() or c.isdigit() or c == "_" for c in code) else {})
         return {
             "success": False,
             "model": model_name,
-            "terminal": not transient,
-            "retryable": transient,
-            "error": "Vision service temporarily unavailable; retry the request." if transient else "Vision runtime returned an error; inspect the configured local backend and vision model.",
+            "terminal": terminal,
+            "retryable": retryable,
+            "error": "Vision service temporarily unavailable; retry the request." if retryable else "Vision runtime returned an error; inspect the configured local backend and vision model.",
+            **code_metadata,
         }
     if not isinstance(response.get("response", ""), str):
         return {
