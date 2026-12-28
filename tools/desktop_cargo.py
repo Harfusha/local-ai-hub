@@ -1,4 +1,4 @@
-"""Build the native desktop without installing or launching it."""
+"""Build or type-check the native desktop without installing or launching it."""
 from __future__ import annotations
 
 import argparse
@@ -66,13 +66,16 @@ def desktop_invocation(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--debug", action="store_true", help="Build the existing debug profile instead of release.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--debug", action="store_true", help="Build the existing debug profile instead of release.")
+    mode.add_argument("--check", action="store_true",
+                      help="Type-check the desktop in the dev profile; do not build a desktop executable or run tests.")
     parser.add_argument("--offline", action="store_true", help="Use cached Cargo dependencies only.")
     parser.add_argument("--timings", action="store_true",
-                        help="Ask Cargo for its timing report from this build; no additional build is run.")
+                        help="Ask Cargo for its timing report from this command; no additional build is run.")
     options = parser.parse_args(argv)
-    args = ["build", "--manifest-path", _MANIFEST]
-    if not options.debug:
+    args = ["check" if options.check else "build", "--manifest-path", _MANIFEST]
+    if not options.debug and not options.check:
         args.append("--release")
     args.append("--locked")
     if options.offline:
@@ -85,12 +88,16 @@ def main(argv: list[str] | None = None) -> int:
         command, env = desktop_invocation(args, os.environ, root=ROOT)
         completed = subprocess.run(command, cwd=ROOT, env=env)
     except (OSError, ValueError) as exc:
-        parser.exit(2, f"Desktop build could not start: {exc}\n")
+        operation = "check" if options.check else "build"
+        parser.exit(2, f"Desktop {operation} could not start: {exc}\n")
     if command[0] != "cargo" and completed.returncode == 75:
         print("Adaptive Cargo resource HOLD; no direct retry.", file=sys.stderr)
     if completed.returncode == 0:
-        profile = "debug" if options.debug else "release"
-        print(f"Desktop {profile} build finished; no installation or launch performed.")
+        if options.check:
+            print("Desktop source check finished; no desktop executable built or tests run.")
+        else:
+            profile = "debug" if options.debug else "release"
+            print(f"Desktop {profile} build finished; no installation or launch performed.")
     return completed.returncode
 
 
