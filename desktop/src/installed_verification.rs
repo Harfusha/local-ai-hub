@@ -35,7 +35,7 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         let probe = call("probe", json!({}))?;
         report["checks"]["hub_online"] = probe["online"].clone();
         if probe["online"] != true {
-            return Err("Hub is offline".into());
+            return Err("Hub readiness was not confirmed".into());
         }
         let projects = call("read", json!({"view": "Projects"}))?;
         report["checks"]["projects_read"] =

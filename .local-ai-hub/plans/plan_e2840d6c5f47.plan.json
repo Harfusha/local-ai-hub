@@ -285,7 +285,7 @@
         "Evaluation reports candidate evidence without implicitly activating or promoting a model.",
         "Model/category promotion and training occur only through their explicit approved workflow."
       ],
-      "blocker": "Local Laya focused gate passed 156 tests on unchanged candidate 6c50f63f8f808c5bf83fa21bbd2b5dad17e3197e13baf7ba82125a2842b108d4 at HEAD b68dd4d4. Target-digest binding and explicit reconfirmation are covered. Independent paired labels and authorized live promotion remain unverified.",
+      "blocker": "Completion-gap evaluation excludes incompatible ready/not_ready baseline labels and reports baseline_task_mismatch. Three focused regressions passed. Independent paired labels and live promotion remain unverified.",
       "clarifications": [],
       "depends_on": [
         {
@@ -295,7 +295,7 @@
       ],
       "description": "Verify explicit candidate inventory, authentic example/outcome links, provenance, independent labels, and group-safe paired evaluation. Ordinary configured Laya advisory remains available without candidate evaluation receipts. Model/category promotion or training remains a separate explicit decision; evaluation results describe evidence and do not silently promote.",
       "kind": "code",
-      "next_action": "Verify independent paired labels and authorized live promotion on current candidate.",
+      "next_action": "Verify comparable independent paired labels and authorized live promotion on current candidate.",
       "results": [
         {
           "evidence_id": "1c3b025609175089a25aa84cac62758cdf9dee8afd2aded32bf4a27ae77bf217",
@@ -417,12 +417,12 @@
     },
     "task_visual_hub": {
       "acceptance_criteria": [],
-      "blocker": "Read actual Local AI Hub 8.2.1 window accessibility tree: overview, project navigation, cached refresh, not-reported model state, and usage controls present. Window was minimized again before project navigation could be verified. Installed binary predates current source; current native build deferred while external workloads run.",
+      "blocker": "Source fixes cover offscreen restored windows, text-editing history shortcuts and stale Home metric counts. Rust formatting checks on targeted tests and diff checks passed; native compilation and platform focus behavior remain unverified. Earlier installed UI observation predates these fixes.",
       "clarifications": [],
       "depends_on": [],
       "description": "",
       "kind": "code",
-      "next_action": "Verify current native source in a serialized test slot, then validate remaining live navigation and installed acceptance.",
+      "next_action": "Run a serialized native candidate build and focused platform UI acceptance once user-owned builds finish.",
       "title": "Native Hub visual hierarchy and interaction redesign across all areas",
       "work_phase": "verification",
       "work_status": "in_progress"
