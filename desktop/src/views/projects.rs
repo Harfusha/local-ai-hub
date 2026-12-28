@@ -208,6 +208,128 @@ fn missing_folder_count_label(locale: crate::settings::Locale, count: usize) -> 
 #[path = "project_progress.rs"]
 mod project_progress;
 
+fn business_progress_state_key(value: &Value) -> Option<&'static str> {
+    if value["scope"] != "selected_project_cached_card_metadata"
+        || value["source_freshness_checked"].as_bool() != Some(false) {
+        return None;
+    }
+    Some(match value["state"].as_str()? {
+        "recorded" => "Stored business metadata available",
+        "partial" => "Stored business metadata partial",
+        "no_project_card" => "No stored project card",
+        "invalid_card" => "Stored project card invalid",
+        "card_too_large" => "Stored project card exceeds safe read limit",
+        "not_reported" => "Cached business progress not reported",
+        "unavailable" => "Cached business progress unavailable",
+        _ => return None,
+    })
+}
+
+fn business_progress_scan_key(value: &Value) -> &'static str {
+    match value.as_str() {
+        Some("pending") => "Pending",
+        Some("complete") => "Complete",
+        Some("partial") => "Partial",
+        Some("disabled") => "Disabled",
+        Some("authorization_unavailable") => "Source authorization unavailable",
+        Some("publication_unavailable") => "Source publication unavailable",
+        Some("unknown") => "Unknown",
+        _ => "Not reported",
+    }
+}
+
+fn business_progress_failure_key(value: &Value) -> Option<&'static str> {
+    Some(match value.as_str()? {
+        "not_authorized" => "Source authorization unavailable",
+        "not_shared" => "Source is not shared",
+        "uninitialized" => "Source analysis not initialized",
+        "changed" | "source_changed" => "Source changed during analysis",
+        "source_unavailable" => "Source unavailable",
+        "source_read_error" => "Source read failed",
+        "writer_unavailable" => "Source analysis writer unavailable",
+        "analysis_limited" => "Source analysis limit reached",
+        "unexpected_publication_outcome" => "Source publication outcome unconfirmed",
+        _ => return None,
+    })
+}
+
+fn business_progress_count(locale: crate::settings::Locale, value: &Value) -> String {
+    value.as_u64().map(|count| count.to_string())
+        .unwrap_or_else(|| translations::text(locale, "Not reported").into())
+}
+
+fn business_progress_flag(locale: crate::settings::Locale, value: &Value) -> &'static str {
+    translations::text(locale, match value.as_bool() {
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "Not reported",
+    })
+}
+
+fn project_business_progress_lines(locale: crate::settings::Locale, progress: Option<&Value>,
+    now: Option<f64>) -> Vec<String> {
+    let unavailable = || vec![translations::text(locale, "Cached business progress unavailable").into()];
+    let Some(progress) = progress else { return unavailable() };
+    if progress.is_null() {
+        return vec![translations::text(locale, "Cached business progress not reported").into()];
+    }
+    let Some(state) = business_progress_state_key(progress) else { return unavailable() };
+    let mut lines = vec![translations::text(locale, state).to_owned()];
+    let updated = records::localized_relative_time(locale, "updated_at", &progress["card_updated_at"], now)
+        .unwrap_or_else(|| translations::text(locale, "Not reported").into());
+    lines.push(format!("{}: {updated}", translations::text(locale, "Stored project-card update")));
+    if !matches!(progress["state"].as_str(), Some("recorded" | "partial")) {
+        return lines;
+    }
+    for (heading, section, fields) in [
+        ("Business source scan", "source_scan", &[
+            ("Source paths scanned", "scanned_files"),
+            ("Source files skipped", "skipped_files"),
+            ("Source files limited", "limited_files"),
+            ("Current-file observations processed", "current_file_observations_processed"),
+        ][..]),
+        ("Business page scan", "page_scan", &[
+            ("Files processed", "processed_files"),
+            ("Pages generated", "generated_pages"),
+            ("Pages failed", "failed_pages"),
+            ("Files truncated", "truncated_files"),
+            ("Uncited evidence", "uncited_evidence"),
+        ][..]),
+    ] {
+        let section = &progress[section];
+        lines.push(format!("{}: {}", translations::text(locale, heading),
+            translations::text(locale, business_progress_scan_key(&section["status"]))));
+        if section.is_object() {
+            lines.push(fields.iter().map(|(label, key)| format!("{}: {}",
+                translations::text(locale, *label), business_progress_count(locale, &section[*key])))
+                .collect::<Vec<_>>().join(" · "));
+        }
+    }
+    if let Some(failure) = business_progress_failure_key(&progress["source_scan"]["last_failure_code"]) {
+        lines.push(format!("{}: {}", translations::text(locale, "Last recorded source failure"),
+            translations::text(locale, failure)));
+    }
+    let coverage = &progress["coverage"];
+    lines.push(format!("{}: {}", translations::text(locale, "Stored coverage marked complete"),
+        business_progress_flag(locale, &coverage["complete"])));
+    if coverage.is_object() {
+        lines.push([
+            ("Recorded source files", "source_files"),
+            ("Files with recorded current cards", "files_with_current_cards"),
+            ("Files with business evidence", "files_with_business_evidence"),
+        ].iter().map(|(label, key)| format!("{}: {}", translations::text(locale, *label),
+            business_progress_count(locale, &coverage[*key]))).collect::<Vec<_>>().join(" · "));
+        lines.push([
+            ("Stored coverage truncated", "truncated"),
+            ("Stored source check limit reached", "source_check_limit_reached"),
+        ].iter().map(|(label, key)| format!("{}: {}", translations::text(locale, *label),
+            business_progress_flag(locale, &coverage[*key]))).collect::<Vec<_>>().join(" · "));
+    }
+    lines.push(format!("{}: {}", translations::text(locale, "Model synthesis marked pending"),
+        business_progress_flag(locale, &progress["synthesis_pending"])));
+    lines
+}
+
 fn stored_vector_counts(measurement: &Value) -> Option<(u64, u64)> {
     if measurement["state"] != "measured" {
         return None;
@@ -2059,6 +2181,38 @@ impl Desktop {
                 ui.small(translations::text(locale, "Stored vector coverage unknown"));
             }
         }
+        ui.separator();
+        ui.strong(translations::text(locale, "Cached business logic progress"));
+        ui.small(translations::text(locale, "Stored project-card metadata only. Current source freshness was not checked."));
+        let business_request = request("preprocess_business_progress", json!({"root":root}));
+        let (business_key, _) = request_operation_key(&business_request);
+        let business_pending = self.operation_conflicts_in_scope(&business_key, false, root);
+        let business_available = !status_stale && !project_is_missing(project);
+        if ui.add_enabled(business_available && !business_pending,
+            egui::Button::new(translations::text(locale, "Read cached business progress"))).clicked() {
+            self.submit(ctx, "Read cached business progress".into(), business_request);
+        }
+        let receipt = self.project_business_progress.get(root)
+            .filter(|(scope, view, _, _)| *scope == self.scope_id && *view == self.view_id);
+        if !business_available {
+            ui.small(translations::text(locale, "Reload the project inventory before reading cached business progress."));
+        } else if business_pending {
+            ui.small(translations::text(locale, "Reading cached business progress…"));
+        } else if let Some((_, _, read_id, progress)) = receipt {
+            let mut fence = json!({});
+            self.fence_project_registry_read("Projects", *read_id, &mut fence);
+            if fence["registry_invalidated"] == true {
+                ui.small(translations::text(locale, "Project registration changed. Read cached business progress again."));
+            } else {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .ok().map(|duration| duration.as_secs_f64());
+                for line in project_business_progress_lines(locale, progress.as_ref(), now) {
+                    ui.add(egui::Label::new(line).wrap());
+                }
+            }
+        } else {
+            ui.small(translations::text(locale, "Cached business progress not loaded."));
+        }
         let directory = translations::text(locale, "Repository directory");
         egui::CollapsingHeader::new(directory)
             .id_salt(("repository-paths", root))
@@ -2949,6 +3103,38 @@ mod project_context_tests {
         assert!(translated.contains("4/6 souborů (66.7%)"));
         assert!(translated.ends_with("Čeká na doplnění: 2"));
         assert_eq!(phase_message(Locale::Czech, "unknown cause 921"), "unknown cause 921");
+    }
+
+    #[test]
+    fn cached_business_progress_labels_separate_unknown_partial_zero_and_disabled() {
+        use crate::settings::Locale;
+        let progress = json!({"scope":"selected_project_cached_card_metadata","state":"partial",
+            "source_freshness_checked":false,"source_scan":{"status":"partial","scanned_files":0,
+                "current_file_observations_processed":16,"last_failure_code":"source_read_error"},
+            "page_scan":{"status":"disabled"},"coverage":{"complete":false,"source_files":17,
+                "files_with_current_cards":4},"synthesis_pending":true});
+        for (locale, zero, unknown, offset, partial, disabled, missing, failure) in [
+            (Locale::English, "Source paths scanned: 0", "Source files skipped: Not reported",
+                "Current-file observations processed: 16", "Stored business metadata partial",
+                "Business page scan:", "Cached business progress not reported", "Source read failed"),
+            (Locale::Czech, "Prohledané zdrojové cesty: 0", "Přeskočené zdrojové soubory: Neuvedeno",
+                "Zpracované poznatky aktuálního souboru: 16", "Uložená metadata logiky projektu jsou částečná",
+                "Analýza stránek logiky projektu:", "Průběh logiky projektu v uložených datech nebyl uveden", "Čtení zdroje selhalo"),
+        ] {
+            let lines = project_business_progress_lines(locale, Some(&progress), None).join("\n");
+            for label in [zero, unknown, offset, partial, disabled, failure] {
+                assert!(lines.contains(label), "{label}: {lines}");
+            }
+            assert!(!lines.contains("Pages generated: 0"));
+            assert_eq!(project_business_progress_lines(locale, Some(&Value::Null), None), vec![missing.to_owned()]);
+            let mut foreign = progress.clone();
+            foreign["scope"] = json!("all_projects");
+            assert_eq!(project_business_progress_lines(locale, Some(&foreign), None),
+                project_business_progress_lines(locale, None, None));
+            let mut malformed = progress.clone();
+            malformed["source_scan"]["scanned_files"] = json!("0");
+            assert!(!project_business_progress_lines(locale, Some(&malformed), None).join("\n").contains(zero));
+        }
     }
 
     #[test]

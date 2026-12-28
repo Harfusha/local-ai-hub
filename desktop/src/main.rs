@@ -628,6 +628,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "worktrees"
             | "project_config"
             | "preprocess_vector_coverage"
+            | "preprocess_business_progress"
             | "semaphores"
             | "update_status"
             | "vision_inspect"
@@ -671,6 +672,7 @@ fn operation_result_label(
     });
     match operation {
         Some("trace_content") => translations::text(locale, "Trace content").into(),
+        Some("preprocess_business_progress") => translations::text(locale, "Read cached business progress").into(),
         Some("vision_artifact_list") => translations::text(locale, "Vision captures").into(),
         Some("vision_review" | "vision_bundle_review") => {
             translations::text(locale, "Vision review").into()
@@ -1064,6 +1066,8 @@ struct Desktop {
     rows: Vec<Row>,
     snapshot: Option<Value>,
     project_vector_coverage: BTreeMap<String, Value>,
+    // Explicit, per-root cached business reads; never a primary inventory result.
+    project_business_progress: BTreeMap<String, (u64, u64, u64, Option<Value>)>,
     response_error: Option<feedback::Failure>,
     snapshot_view: String,
     live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
@@ -1371,6 +1375,7 @@ impl Desktop {
             rows: Vec::new(),
             snapshot: None,
             project_vector_coverage: BTreeMap::new(),
+            project_business_progress: BTreeMap::new(),
             response_error: None,
             snapshot_view: String::new(),
             live_telemetry_samples: Vec::new(),
@@ -1889,7 +1894,7 @@ impl Desktop {
             && !trace_content_read
             && !matches!(
                 payload["op"].as_str(),
-                Some("probe" | "log_sources" | "operator_catalog" | "preprocess_vector_coverage")
+                Some("probe" | "log_sources" | "operator_catalog" | "preprocess_vector_coverage" | "preprocess_business_progress")
             )
         {
             self.latest_view_read = Some((scope_id, view_id, request_id));
@@ -2100,6 +2105,29 @@ impl Desktop {
                 }
             }
             self.status = identity_mismatch_status(self.locale, &label);
+            return;
+        }
+        if operation.key.starts_with("preprocess_business_progress:") {
+            if operation.scope_id == self.scope_id && operation_view_id == self.view_id {
+                let root = &operation.conflict_scope;
+                let receipt = done.result.as_ref().ok().and_then(|value| {
+                    let mut value = value.clone();
+                    self.fence_project_registry_read("Projects", operation.request_id, &mut value);
+                    if value["success"] != true || value["root"].as_str() != Some(root.as_str())
+                        || value["outcome_unknown"] == true || value["snapshot_stale"] == true
+                        || value["registry_invalidated"] == true {
+                        return None;
+                    }
+                    value.get("business_logic_progress").cloned()
+                });
+                if self.project_business_progress.len() >= 100 && !self.project_business_progress.contains_key(root) {
+                    if let Some(old) = self.project_business_progress.keys().next().cloned() {
+                        self.project_business_progress.remove(&old);
+                    }
+                }
+                self.project_business_progress.insert(root.clone(),
+                    (operation.scope_id, operation_view_id, operation.request_id, receipt));
+            }
             return;
         }
         if operation.key.starts_with("preprocess_vector_coverage:") {
@@ -4104,6 +4132,65 @@ mod async_status_tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn cached_business_progress_receipt_never_replaces_primary_inventory_or_crosses_scope() {
+        for mode in ["recorded", "missing", "wrong_root", "failure", "other_scope", "other_view", "registry_changed"] {
+            let mut app = Desktop::ready_for_test();
+            let root = "/fixture/a".to_owned();
+            let scope = app.scope_id;
+            let view = app.view_id;
+            let snapshot = json!({"projects":[{"root":root,"phase":"inventory"}]});
+            app.snapshot = Some(snapshot.clone());
+            app.snapshot_view = "Projects".into();
+            app.latest_view_read = Some((scope, view, 99));
+            let (sender, receiver) = mpsc::channel();
+            app.next_request_id = 2;
+            app.operation_views.insert(1, view);
+            app.operations.push(RunningOperation {
+                request_id: 1, scope_id: scope,
+                key: "preprocess_business_progress:fixture".into(),
+                conflict_scope: root.clone(), label: "Read cached business progress".into(),
+                mutating: false, lifecycle_restart: false, receiver,
+            });
+            if mode == "other_scope" { app.scope_id = scope.wrapping_add(1); }
+            if mode == "other_view" { app.view_id = view.wrapping_add(1); }
+            if mode == "registry_changed" { app.invalidate_project_registry(); }
+            let progress = json!({"scope":"selected_project_cached_card_metadata",
+                "state":"recorded","source_freshness_checked":false,
+                "source_scan":{"status":"complete","scanned_files":0}});
+            sender.send(Completed {
+                request_id: 1, scope_id: scope, view_id: view, label: "Read cached business progress".into(),
+                result: if mode == "failure" { Err("fixture unavailable".into()) } else {
+                    Ok(json!({"success":true,"root":if mode == "wrong_root" { "/fixture/b" } else { root.as_str() },
+                        "business_logic_progress":if mode == "missing" { Value::Null } else { progress.clone() }}))
+                }, probe: false, live: false,
+            }).unwrap();
+            app.receive();
+            if mode != "registry_changed" { assert_eq!(app.snapshot.as_ref(), Some(&snapshot)); }
+            assert_eq!(app.latest_view_read, Some((scope, view, 99)));
+            match mode {
+                "other_scope" | "other_view" => assert!(app.project_business_progress.is_empty()),
+                "recorded" => assert_eq!(app.project_business_progress[&root].3.as_ref(), Some(&progress)),
+                "missing" => assert_eq!(app.project_business_progress[&root].3.as_ref(), Some(&Value::Null)),
+                _ => assert!(app.project_business_progress[&root].3.is_none()),
+            }
+        }
+        let (_, mutating) = request_operation_key(&request("preprocess_business_progress", json!({"root":"/fixture/a"})));
+        assert!(!mutating);
+        let mut app = Desktop::ready_for_test();
+        let owner = (app.scope_id, app.view_id, 99);
+        app.latest_view_read = Some(owner);
+        let payload = request("preprocess_business_progress", json!({"root":"/fixture/a"}));
+        let ctx = egui::Context::default();
+        app.submit(&ctx, "Read cached business progress".into(), payload.clone());
+        assert_eq!(app.latest_view_read, Some(owner));
+        assert_eq!(app.operations.len(), 1);
+        assert!(!app.operations[0].mutating);
+        assert_eq!(app.operations[0].conflict_scope, "/fixture/a");
+        app.submit(&ctx, "Read cached business progress".into(), payload);
+        assert_eq!(app.operations.len(), 1);
     }
 
     #[test]
