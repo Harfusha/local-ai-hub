@@ -718,7 +718,7 @@ def _include_verified_source_links(
     sources = {item["id"]: item["source"] for item in graph.get("evidence", [])
                if isinstance(item, dict) and isinstance(item.get("source"), dict)}
     groups = []
-    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust"} else 4, limit // 3))
+    group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust", "php"} else 4, limit // 3))
     seen_groups: set[str] = set()
     for relation in graph.get("relationships", []):
         refs = relation.get("evidence_ids", [])
@@ -874,7 +874,7 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
         ordinary = [i for i, item in enumerate(evidence)
                     if item.get("retrieval_hint") not in {"shared_identifier", "direct_python_link", "direct_sql_link",
                                                           "direct_javascript_link", "direct_csharp_link", "direct_rust_link",
-                                                          "direct_go_link"}]
+                                                          "direct_go_link", "direct_php_link"}]
         largest = max(ordinary or range(len(evidence)),
                       key=lambda i: len(json.dumps(evidence[i], ensure_ascii=False, separators=(",", ":"))))
         group = evidence[largest].get("source_relation_id")
@@ -1378,7 +1378,7 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         if (isinstance(item, dict) and isinstance(item.get("source_relation_id"), str)
                 and item.get("retrieval_hint") in {
                     "direct_python_link", "direct_javascript_link", "direct_csharp_link",
-                    "direct_rust_link", "direct_go_link",
+                    "direct_rust_link", "direct_go_link", "direct_php_link",
                 }):
             direct_groups.setdefault(item["source_relation_id"], []).append(item)
     entity_limit = 16 if per_kind_limit is None else per_kind_limit
@@ -3496,12 +3496,13 @@ class PreprocessCardsMixin:
         from .business_logic_csharp_graph import project_csharp_graph
         from .business_logic_rust_graph import project_rust_graph
         from .business_logic_go_graph import project_go_graph
+        from .business_logic_php_graph import project_php_graph
 
         inventory = _project_business_logic_evidence(root, rows, total_files=total_files, max_evidence=limit)
         kinds = [("python", ".py", project_python_graph), ("sql", ".sql", project_sql_graph),
                  ("javascript", (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), project_js_graph),
                  ("csharp", ".cs", project_csharp_graph), ("rust", ".rs", project_rust_graph),
-                 ("go", ".go", project_go_graph)]
+                 ("go", ".go", project_go_graph), ("php", ".php", project_php_graph)]
         if limit < 3:
             return inventory
         paths = [str(row["path"]).lower() for row in rows]
@@ -3509,7 +3510,7 @@ class PreprocessCardsMixin:
         for kind, suffix, scan in kinds:
             if not any(path.endswith(suffix) for path in paths):
                 continue
-            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go"} else 5.0)
+            deadline = services_module.time.monotonic() + (15.0 if kind in {"javascript", "csharp", "rust", "go", "php"} else 5.0)
             try:
                 with services_module.closing(self._read_connection(deadline=deadline)) as con:
                     graph = scan(con, root, deadline=deadline)

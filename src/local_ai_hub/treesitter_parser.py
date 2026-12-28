@@ -589,7 +589,7 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 error_count_truncated = True
 
         if module_links_only:
-            if has_syntax_errors or key not in ("javascript", "typescript", "tsx", "csharp", "rust", "go"):
+            if has_syntax_errors or key not in ("javascript", "typescript", "tsx", "csharp", "rust", "go", "php"):
                 return {"status": "syntax_error" if has_syntax_errors else "unavailable", "module_links": None}
             try:
                 if key == "go":
@@ -604,6 +604,10 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                     from .source_business_csharp_modules import extract_csharp_calls
 
                     links = extract_csharp_calls(root, source_bytes)
+                elif key == "php":
+                    from .source_business_php_modules import extract_php_static_references
+
+                    links = extract_php_static_references(root, source_bytes)
                 else:
                     from .source_business_js_modules import extract_module_calls
 
@@ -739,7 +743,7 @@ def _worker_module_links(items: list[tuple[str, str]]) -> list[dict[str, Any]]:
     return [_worker_parse(text, language, module_links_only=True) if text.strip() else
             {"status": "ok", "module_links": ({"package": "", "imports": [], "functions": []} if language == "go" else
                                              {"modules": [], "imports": [], "functions": []} if language == "rust" else
-                                             {"types": [], "callers": []} if language == "csharp" else
+                                             {"types": [], "callers": []} if language in {"csharp", "php"} else
                                               {"imports": [], "exports": [], "callers": []})}
             for text, language in items]
 

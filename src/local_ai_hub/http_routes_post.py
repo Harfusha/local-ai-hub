@@ -89,7 +89,7 @@ def attach_project_business_logic_draft(
         from .business_logic_commands import business_logic_command
 
         command = business_logic_command(query)
-        if command and command[0] in {"sql_graph", "python_graph", "javascript_graph", "csharp_graph", "rust_graph", "go_graph"}:
+        if command and command[0] in {"sql_graph", "python_graph", "javascript_graph", "csharp_graph", "rust_graph", "go_graph", "php_graph"}:
             kind = command[0].removesuffix("_graph")
             query_prefix = f"business logic {kind} " + ("graph" if kind == "sql" else "calls")
             offset, expected = command[1]
@@ -103,6 +103,8 @@ def attach_project_business_logic_draft(
                 graph = preprocessor.project_business_logic_csharp_graph(root)
             elif kind == "rust":
                 graph = preprocessor.project_business_logic_rust_graph(root)
+            elif kind == "php":
+                graph = preprocessor.project_business_logic_php_graph(root)
             else:
                 graph = preprocessor.project_business_logic_go_graph(root)
             status, revision = graph.get("status"), graph.get("revision")

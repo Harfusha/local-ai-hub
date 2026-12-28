@@ -20,7 +20,8 @@ def business_logic_discovery_hint(repo_actions: Iterable[str]) -> str:
         hints.append(
             ' Business logic: `local_ai_repo` action `knowledge_query`, authorized absolute root:'
             ' query="business logic" (overview, limit=8), query="business logic search <term>" (drafts; 2–120 characters),'
-            ' query="business logic source page 0" (sources), or query="business logic records page 0" (declarations/reviewed records).'
+            ' query="business logic source page 0" (sources), query="business logic records page 0" (declarations/reviewed records),'
+            ' or query="business logic php calls" (explicit static source references).'
             ' Follow returned next_query/restart_query only as needed. Check coverage, source freshness and review provenance;'
             ' drafts and matching source citations are not runtime verification.'
         )

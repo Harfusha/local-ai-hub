@@ -505,11 +505,16 @@ def iter_business_logic_report(con: sqlite3.Connection, root: str) -> Iterator[s
 
     from .business_logic_rust_graph import project_rust_graph
     from .business_logic_go_graph import project_go_graph
+    from .business_logic_php_graph import project_php_graph
 
     for title, scan in (("JavaScript and TypeScript", project_js_graph), ("C#", project_csharp_graph),
-                        ("Rust", project_rust_graph), ("Go", project_go_graph)):
+                        ("Rust", project_rust_graph), ("Go", project_go_graph), ("PHP", project_php_graph)):
         graph = scan(con, root, deadline=time.monotonic() + 15.0)
-        yield f"\n## Cross-file {title} calls\n\n"
+        if title == "PHP":
+            yield "\n## Cross-file PHP static references\n\n"
+            yield "Explicit source references only; runtime/autoload and business meaning are not verified.\n\n"
+        else:
+            yield f"\n## Cross-file {title} calls\n\n"
         if graph["status"] != "available":
             yield f"Call evidence unavailable ({_text(graph['status'])}).\n"
             continue
