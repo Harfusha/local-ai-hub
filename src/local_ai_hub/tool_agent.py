@@ -22,6 +22,12 @@ from .telemetry_attempts import inference_attempt_callback
 from .trace_context import observer
 
 
+def _native_tool_format_unavailable(runtime: Any, model: str) -> bool:
+    """The selected native adapter's known negative is stronger than partial metadata."""
+    from .magnitude_transport import predispatch_rejection
+    return predispatch_rejection(runtime, model, "/api/chat", {"model": model, "tools": []}) is not None
+
+
 def tool_format_unavailable(result: Any) -> bool:
     """Identify a rejected tool format without treating every tool error as one."""
     if not isinstance(result, dict):
@@ -247,7 +253,9 @@ class ToolAwareLocalAgent:
 
     @staticmethod
     def _tool_capability(runtime: Any, model: str, *, task_strategy: str | None = None) -> bool | None:
-        """Use backend metadata, never the model name, to authorize tool schemas."""
+        """Use the selected native contract or backend metadata, never a name heuristic."""
+        if _native_tool_format_unavailable(runtime, model):
+            return False
         try:
             result = runtime.request("/api/show", {"name": model}, timeout=1.0,
                                      **({"task_strategy": task_strategy} if task_strategy is not None else {}))
@@ -791,12 +799,18 @@ class ToolAwareLocalAgent:
             messages: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             tools = [] if direct else selected_tools
             # Cached and direct-synthesis answers do not need tool metadata.
-            tool_capability = (
-                self._tool_capability(self.services.runtime, model, **({"task_strategy": task_strategy}
-                    if (getattr(self.services.runtime, "supports_task_strategy_routing", False) is True or getattr(self.services.runtime, "supports_task_strategy_requests", False) is True) else {}))
-                if tools and tool_capability_observation is ... else
-                tool_capability_observation if tools else None
-            )
+            if (tools and tool_capability_observation is not ...
+                    and _native_tool_format_unavailable(self.services.runtime, model)):
+                # A previous positive (or unknown) observation cannot authorize
+                # tool schemas against this exact current text-only adapter.
+                tool_capability = False
+            else:
+                tool_capability = (
+                    self._tool_capability(self.services.runtime, model, **({"task_strategy": task_strategy}
+                        if (getattr(self.services.runtime, "supports_task_strategy_routing", False) is True or getattr(self.services.runtime, "supports_task_strategy_requests", False) is True) else {}))
+                    if tools and tool_capability_observation is ... else
+                    tool_capability_observation if tools else None
+                )
             # Missing metadata is not evidence that the backend cannot accept
             # tools. Let the actual request decide; only skip known non-tools.
             tool_fallback = bool(tools and tool_capability is False)
