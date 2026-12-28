@@ -831,9 +831,15 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
                                "business_logic_evidence": [],
                                "business_logic_coverage": coverage}
 
-    def fits() -> bool:
-        return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= limit
+    def encoded_length(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
+    # Compact JSON has no surrounding whitespace. Replacing an empty object
+    # or appending complete array members changes only their own encoded
+    # character lengths and the exact comma separators. Keep the existing
+    # character budget, not the UTF-8 byte length, and render the final JSON
+    # once instead of repeatedly serializing every accepted earlier item.
+    used = encoded_length(payload)
     ids: set[str] = set()
     for group in groups:
         if len(group) > _MAX_BUSINESS_CITATIONS:
@@ -843,22 +849,25 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
         # Short request-local citations are mapped back to source identities
         # during validation. Models need not reproduce long hashes.
         start = len(payload["business_logic_evidence"])
-        for item in group:
-            alias = f"E{len(payload['business_logic_evidence']) + 1}"
-            payload["business_logic_evidence"].append({**item, "id": alias})
-        if not fits():
-            del payload["business_logic_evidence"][start:]
+        aliased = [{**item, "id": f"E{start + index}"}
+                   for index, item in enumerate(group, start=1)]
+        added = sum(map(encoded_length, aliased)) + len(aliased) - int(start == 0)
+        if not used + added <= limit:
             continue
+        payload["business_logic_evidence"].extend(aliased)
+        used += added
         ids.update(item["id"] for item in group)
     for key, value in (("profile", profile), ("repo_map", repo_map)):
-        payload[key] = value
-        if not fits():
-            payload[key] = {}
+        added = encoded_length(value) - 2  # replaces the existing empty object
+        if used + added <= limit:
+            payload[key] = value
+            used += added
     for module in modules:
-        payload["modules"].append(module)
-        if not fits():
-            payload["modules"].pop()
+        added = encoded_length(module) + int(bool(payload["modules"]))
+        if not used + added <= limit:
             break
+        payload["modules"].append(module)
+        used += added
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ids
 
 
