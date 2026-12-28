@@ -308,9 +308,11 @@ it manually. During preparation, the Hub checks the available accelerators and
 builds the recommended selection for that profile.
 
 Recommended setup installs the Hub and desktop, offers to connect detected
-coding agents, and preselects local inference and semantic search on fresh
-default installations. Downloads start when you confirm the review. The
-optional components follow their prerequisites, hardware profile and detected
+coding agents, and offers separate opt-in selections for foreground model
+provisioning and semantic search downloads. Both are unchecked on fresh default
+installations; foreground provisioning is disabled when no automatic route is
+qualified for the hardware. Selected downloads start when you confirm the
+review. The optional components follow their prerequisites, hardware profile and detected
 coding agents. For example, OpenVINO follows the configured Intel route and
 Laya is selected on every hardware profile when enabled and configured.
 Setup can download its pinned weights separately from the search models. On
