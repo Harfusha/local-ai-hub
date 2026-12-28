@@ -3317,20 +3317,42 @@ class PreprocessCardsMixin:
                     return False
                 con.execute("DELETE FROM project_business_logic_pages WHERE root=? AND path=? AND input_digest<>?",
                             (root, selected["path"], digest))
+                # A verified cached page is already the current search snapshot.
+                # Replacing identical bytes would churn terms and invalidate cursors.
                 con.execute(
-                    """INSERT OR REPLACE INTO project_business_logic_pages
-                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)""",
+                    """INSERT INTO project_business_logic_pages
+                       (root,path,input_digest,draft_json,updated_at) VALUES(?,?,?,?,?)
+                       ON CONFLICT(root,path,input_digest) DO UPDATE SET
+                       draft_json=excluded.draft_json,updated_at=excluded.updated_at
+                       WHERE project_business_logic_pages.draft_json IS NOT excluded.draft_json""",
                     (root, selected["path"], digest, services_module.json_dumps(draft, ensure_ascii=False),
                      services_module.time.time()),
                 )
                 if draft.get("status") == "in_progress":
                     return True
-                con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?", (root, selected["path"]))
-                if draft.get("status") in {"generated_draft", "partial_evidence"}:
+                desired_terms = (
+                    {(term, digest) for term in _business_logic_draft_terms(str(selected["path"]), draft)}
+                    if draft.get("status") in {"generated_draft", "partial_evidence"} else set()
+                )
+                current_terms = {(item["term"], item["input_digest"]) for item in con.execute(
+                    "SELECT term,input_digest FROM project_business_logic_terms WHERE root=? AND path=?",
+                    (root, selected["path"]),
+                )}
+                removed = current_terms - desired_terms
+                added = desired_terms - current_terms
+                if removed == current_terms and removed:
+                    # Changed input digest invalidates the entire prior term set.
+                    con.execute("DELETE FROM project_business_logic_terms WHERE root=? AND path=?",
+                                (root, selected["path"]))
+                elif removed:
                     con.executemany(
-                        """INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)""",
-                        ((root, term, selected["path"], digest)
-                         for term in _business_logic_draft_terms(str(selected["path"]), draft)),
+                        "DELETE FROM project_business_logic_terms WHERE root=? AND path=? AND term=? AND input_digest=?",
+                        ((root, selected["path"], term, input_digest) for term, input_digest in sorted(removed)),
+                    )
+                if added:
+                    con.executemany(
+                        "INSERT INTO project_business_logic_terms(root,term,path,input_digest) VALUES(?,?,?,?)",
+                        ((root, term, selected["path"], input_digest) for term, input_digest in sorted(added)),
                     )
             updated = dict(card)
             progress = dict(scan)
