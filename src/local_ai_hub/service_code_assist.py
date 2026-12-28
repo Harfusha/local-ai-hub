@@ -654,27 +654,61 @@ def generate_tests(
     search_business_logic = getattr(preprocessor, "search_project_business_logic", None)
     repo_tools = getattr(services, "repo_tools", None)
     search_terms = getattr(repo_tools, "search_terms", None)
-    if callable(search_business_logic) and callable(search_terms) and str(payload.get("root", "")).strip():
-        try:
-            query_terms = list(search_terms(
-                f"{symbol} {path}\n{code_context[:3000]}"
-            ))[:8]
-            if query_terms:
-                search_result = search_business_logic(str(payload["root"]), " ".join(map(str, query_terms)), 4, match_mode="relevant")
-                from .knowledge_chat_candidates import append_business_logic_context
+    if str(payload.get("root", "")).strip():
+        from .repository_scope import authorized_repository_root
+        from .repo_knowledge import attach_knowledge_context, build_knowledge_context
+        from .knowledge_chat_candidates import append_business_logic_context
 
-                base_tokens = estimate_tokens(source_context)
-                packed = append_business_logic_context(
-                    {"success": True, "context": source_context, "estimated_tokens": base_tokens},
-                    search_result,
-                    base_tokens + 640,
-                )
-                source_context = packed.get("context", source_context)
-                business_logic_context = packed.get("business_logic_context")
+        try:
+            scope = authorized_repository_root(services.config, root)
+            raw_query = f"{symbol} {path}\n{code_context[:1600]}".strip()
+            try:
+                query_terms = list(search_terms(raw_query))[:8] if callable(search_terms) else []
+            except Exception:
+                query_terms = []
+            query = " ".join(map(str, query_terms)) if query_terms else raw_query[:2000]
+            base_tokens = estimate_tokens(source_context)
+            max_context = base_tokens + 640
+            packed = {"success": True, "context": source_context, "estimated_tokens": base_tokens}
+            # Reserve at most 400 of the existing 640 additional tokens for
+            # current repository declarations before considering provisional
+            # generated evidence. No second declaration-catalog lookup.
+            # Indexed business terms split symbol/path compounds; present
+            # those same lexical anchors to the declaration reader.
+            declaration_query = " ".join(re.findall(r"[^\W_]+", query, re.UNICODE))[:2000]
+            try:
+                knowledge = build_knowledge_context(scope, declaration_query, token_budget=398, prioritize_reviewed=True)
+                packed = attach_knowledge_context(packed, knowledge, token_budget=max_context)
+            except Exception:
+                knowledge = {"status": "unavailable", "text": "", "needs_revalidation": True}
+            attached = knowledge.get("context_records", []) if packed.get("knowledge_context_digest") else []
+            if callable(search_business_logic) and query_terms:
+                try:
+                    search_result = search_business_logic(scope, query, 4, match_mode="relevant")
+                    packed = append_business_logic_context(packed, search_result, max_context, reviewed_records=attached)
+                except Exception:
+                    packed["business_logic_context"] = {"status": "unavailable", "included": [],
+                                                         "included_count": 0, "omitted_count": 0,
+                                                         "coverage_complete": False}
+            business_logic_context = packed.get("business_logic_context")
+            if knowledge.get("status") not in {"uninitialized", "skipped"}:
+                if business_logic_context is None:
+                    business_logic_context = {"status": "not_requested", "included": [], "included_count": 0,
+                                              "omitted_count": 0, "coverage_complete": False}
+                retrieval = packed.get("retrieval", {})
+                business_logic_context["declaration_context"] = {
+                    "status": retrieval.get("knowledge_context_status", knowledge.get("status")),
+                    "included_count": len(attached),
+                    "reviewed_current_count": sum(row.get("review_status") == "reviewed_current" for row in attached),
+                    "excluded_stale_count": knowledge.get("excluded_stale", 0),
+                    "declared_conflict_candidate_count": knowledge.get("declared_conflict_candidate_count", 0),
+                    "needs_revalidation": bool(retrieval.get("knowledge_needs_revalidation", knowledge.get("needs_revalidation"))),
+                }
+            source_context = packed.get("context", source_context)
         except Exception:
-            # Business drafts are optional; current source remains the test authority.
+            # Business context is optional; current source remains the test authority.
             business_logic_context = {"status": "unavailable", "included": [], "included_count": 0,
-                                     "omitted_count": 0, "coverage_complete": False}
+                                      "omitted_count": 0, "coverage_complete": False}
     framework_instruction = ("the appropriate test framework for each changed file"
                              if diff_context and framework == "auto" else framework)
     prompt = (
