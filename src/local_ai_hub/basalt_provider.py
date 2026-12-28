@@ -539,6 +539,12 @@ class BasaltProviderRouter:
         """One read-only verified inventory with a final selected-owner fence."""
         return self._inventory_snapshot(authority_model=model)
 
+    def selected_readiness_inventory(self, model: str, *, deadline: float | None = None,
+                                     should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Observe exclusive occupancy for the preparatory wait only; no artifact authority."""
+        return self._inventory_snapshot(deadline=deadline, should_stop=should_stop,
+                                        authority_model=model, verify_identity=False)
+
     @resident_relevance_stage("router_inventory")
     def _inventory_snapshot(self, *, deadline: float | None = None,
                             should_stop: Callable[[], bool] | None = None,

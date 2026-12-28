@@ -652,12 +652,17 @@ class OllamaModelsMixin:
         return evicted
 
     def _basalt_inventory_rows(self, *, deadline: float | None = None,
-                               should_stop: Any | None = None) -> list[dict[str, Any]]:
-        """Only a complete, identity-bound native inventory authorizes unload."""
+                               should_stop: Any | None = None,
+                               selected_readiness_model: str | None = None) -> list[dict[str, Any]]:
+        """Strict native inventory; an explicit readiness-only read cannot authorize mutation."""
         basalt = getattr(self, "basalt", None)
         if basalt is None:
             return []
-        snapshot = basalt.inventory() if deadline is None else basalt.inventory(deadline=deadline, should_stop=should_stop)
+        if selected_readiness_model is not None:
+            snapshot = basalt.selected_readiness_inventory(selected_readiness_model,
+                                                           deadline=deadline, should_stop=should_stop)
+        else:
+            snapshot = basalt.inventory() if deadline is None else basalt.inventory(deadline=deadline, should_stop=should_stop)
         if (isinstance(snapshot, dict) and snapshot.get("complete") is False
                 and snapshot.get("models") == []
                 and snapshot.get("error") not in {"Basalt resident identity changed",
@@ -741,7 +746,11 @@ class OllamaModelsMixin:
         while True:
             check()
             try:
-                own_rows = self._basalt_inventory_rows(deadline=inventory_limit, should_stop=should_stop)
+                # This first selected-route observation only bounds startup
+                # readiness; only the full mixed inventory below can authorize
+                # action. Preserve the full read for the non-selected unload.
+                own_rows = self._basalt_inventory_rows(deadline=inventory_limit, should_stop=should_stop,
+                                                       selected_readiness_model=model if selected else None)
                 check()
                 if time.monotonic() >= inventory_limit:
                     reject("basalt_inventory_incomplete")

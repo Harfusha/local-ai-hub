@@ -27,6 +27,9 @@ class FakeBasalt:
                  "endpoint_id": "http://127.0.0.1:9988", "endpoint_url": "http://127.0.0.1:9988",
                  "placement_observed": False, "native_plan": {"vram_bytes": 200}}] if self.resident else []
         return {"complete": self.complete, "models": rows}
+    def selected_readiness_inventory(self, model, **kwargs):
+        assert self.supports(model)
+        return self.inventory(**kwargs)
     def prepare(self, model, *, deadline, should_stop, admit):
         self.events.append("prepare")
         assert admit()["state"] == "admitted"
