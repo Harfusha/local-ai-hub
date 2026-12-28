@@ -43,7 +43,7 @@ def fake_service(route, monkeypatch):
         def wait_listener(self, **kw): calls.append("listen")
         def inspect_protocol(self, **kw): calls.append("protocol")
         def find_local_model(self, path, size, **kw):
-            assert path == route.model_path and size == 8
+            assert path == route.model_path and size == route.model_path.stat().st_size
             return "local:fixture"
         def configure_context(self, native_id, context, **kw):
             assert native_id == "local:fixture" and context == route.context
@@ -53,6 +53,11 @@ def fake_service(route, monkeypatch):
             assert plan == "plan" and kw["grant"].lease_id == "lease"
             calls.append("load")
             return {"lifecycle": {"device": {"backend": "cuda", "id": "cuda:fixture"}}}
+        def model_properties(self, native_id, **kw):
+            assert native_id == "local:fixture"
+            calls.append("properties")
+            return {"model_path": str(route.model_path), "model_size_bytes": route.model_path.stat().st_size,
+                    "chat_template": "fixture template", "build_info": "fixture runtime"}
         def stream_opener(self):
             @contextmanager
             def opener(path, body, *, on_dispatch, **kw):
@@ -67,7 +72,7 @@ def fake_service(route, monkeypatch):
     monkeypatch.setattr(provider, "MagnitudeOwnedService", Service)
     def inspect(*args, **kwargs):
         calls.append("verify")
-        return {"model_bytes": 8, "model_sha256": route.sha256,
+        return {"model_bytes": route.model_path.stat().st_size, "model_sha256": route.sha256,
                 "executable_sha256": "c" * 64, "manifest_sha256": "d" * 64}
     monkeypatch.setattr(provider, "inspect_magnitude_candidate", inspect)
     return calls, guard

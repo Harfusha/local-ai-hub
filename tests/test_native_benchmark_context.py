@@ -1,6 +1,8 @@
 """Long context benchmark uses one exact admitted native worker; no actual model."""
 from dataclasses import replace
+import hashlib
 import json
+import struct
 from types import SimpleNamespace
 import time
 from unittest.mock import patch
@@ -13,11 +15,20 @@ from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.operation_contracts import operation_tool_input_schema
 from test_magnitude_provider import route as base_route, grant
 from test_magnitude_runtime_integration import fake_service, _runtime
+from test_backend_execution_identity import gguf_bytes, string
 
 
 @pytest.fixture(params=[65536, 131072, 262144])
 def route(request, base_route):
-    return replace(base_route, context=request.param)
+    # The merged benchmark requires exact owned GGUF identity as well as native
+    # context. Use the existing tiny valid metadata fixture, not an 8-byte stub.
+    data = gguf_bytes()
+    prefix = string("test.context_length") + struct.pack("<I", 4)
+    previous = prefix + struct.pack("<I", 8192)
+    assert data.count(previous) == 1
+    data = data.replace(previous, prefix + struct.pack("<I", request.param), 1)
+    base_route.model_path.write_bytes(data)
+    return replace(base_route, context=request.param, sha256=hashlib.sha256(data).hexdigest())
 
 
 class Sample:
@@ -71,6 +82,7 @@ def test_exact_physical_context_dispatches_once(route, fake_service, monkeypatch
     assert stream.call_args.args[1]["options"]["num_ctx"] == route.context
     assert scheduled[0][1]["request_context_tokens"] == route.context
     assert calls.count("verify") == calls.count("dispatch") == calls.count("load") == 1
+    assert calls.count("properties") == 2
     assert result["context_qualified"] is True and result["backend_provider"] == "magnitude"
     assert result["inference_attempts"] == 1 and result["inference_attempts_status"] == "observed"
     assert result["requested_context_tokens"] == result["loaded_model_context_tokens"] == route.context
