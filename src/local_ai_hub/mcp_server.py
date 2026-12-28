@@ -235,6 +235,11 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
     if tool_name == "local_ai_task" and action in {"route", "compress"}:
         # Optional model calls are gated by the service after deterministic work.
         return action, False
+    if ((tool_name == "local_ai_work" and action == "get")
+            or (tool_name == "local_ai_task" and action == "prompt_eval")):
+        # Match the HTTP gateway's restricted-mode reads. A retained work
+        # receipt and pure template substitution do not admit model work.
+        return action, False
     if tool_name == "local_ai_coord" and action == "plan_board_view":
         from .operational_mode import scoped_plan_board_read
         return action, not scoped_plan_board_read(arguments)
