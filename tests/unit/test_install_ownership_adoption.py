@@ -122,6 +122,23 @@ class ExternalBlockAdoptionTests(unittest.TestCase):
         manifest = json.loads((self.root / install_ownership.MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest["external_ownership"], [])
 
+    def test_updated_adopted_block_preserves_rollback_and_audit_reason(self) -> None:
+        install_ownership.adopt_external_block(
+            self.root, self.target, owner_marker=self.marker, expected_block=self.block,
+            consent=True, audit_reason="operator requested profile installation",
+        )
+        before = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        updated = self.block.replace("Old policy", "Updated policy")
+        install_ownership.record_external_block(
+            self.root, self.target, kind="text_block", owner_marker=self.marker,
+            preimage=self.block, postimage=updated,
+        )
+        after = install_ownership.read_install_manifest(self.root)["external_ownership"][0]
+        self.assertEqual(after["adoption_reason"], before["adoption_reason"])
+        self.assertEqual(after["rollback_reference"], before["rollback_reference"])
+        self.assertEqual(after["preimage_digest"], before["preimage_digest"])
+        self.assertEqual((self.root / after["rollback_reference"]).read_bytes().decode("utf-8"), self.block)
+
     def test_state_owner_manifest_round_trip_and_refuses_legacy_claim(self) -> None:
         state_dir = self.root.parent / "state"
         state_dir.mkdir()

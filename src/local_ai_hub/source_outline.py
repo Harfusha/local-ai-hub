@@ -338,41 +338,24 @@ def ast_outline(
 
     rel_path = str(target.relative_to(p_root)).replace("\\", "/")
 
-    if file_size == 0:
-        return {
-            "success": True,
-            "path": rel_path,
-            "outline": "",
-            "original_chars": 0,
-            "outline_chars": 0,
-            "reduction_pct": 0.0,
-            "truncated": False,
-            "partial": False,
-            "completeness": "complete",
-            "outline_verified": True,
-        }
-
     try:
-        if file_size <= max_source_bytes:
-            content = target.read_text(encoding="utf-8", errors="replace")
-            if "\x00" in content[:8192]:
-                return {
-                    "success": False,
-                    "error": f"binary file not supported: {path}",
-                    "error_code": "binary_file",
-                }
-            is_truncated = False
+        # File size can change after stat. Bound the read itself and probe one
+        # extra byte so growth cannot be reported as a complete outline.
+        with target.open("rb") as source:
+            raw_bytes = source.read(max_source_bytes + 1)
+        is_truncated = len(raw_bytes) > max_source_bytes
+        if is_truncated:
+            file_size = max(file_size, len(raw_bytes))
+            raw_bytes = raw_bytes[:max_source_bytes]
         else:
-            is_truncated = True
-            with open(target, "rb") as f:
-                raw_bytes = f.read(max_source_bytes)
-            if b"\x00" in raw_bytes[:8192]:
-                return {
-                    "success": False,
-                    "error": f"binary file not supported: {path}",
-                    "error_code": "binary_file",
-                }
-            content = raw_bytes.decode("utf-8", errors="replace")
+            file_size = len(raw_bytes)
+        if b"\x00" in raw_bytes[:8192]:
+            return {
+                "success": False,
+                "error": f"binary file not supported: {path}",
+                "error_code": "binary_file",
+            }
+        content = raw_bytes.decode("utf-8", errors="replace")
     except OSError:
         return {
             "success": False,

@@ -58,6 +58,8 @@ CHECKS = {
         "tests/test_proxy_execution_admission.py",
     ),
     "project_transport_lifecycle": (
+        "tests/test_project_restart_journey.py",
+        "tests/test_project_rag_workflow_acceptance.py",
         "tests/test_preprocess_page_scope_privacy.py",
         "tests/test_mcp_project_page_summaries.py::test_http_mcp_budgeted_pages_over_loopback",
         "tests/test_desktop_mcp_projects_parity.py",
@@ -80,7 +82,8 @@ CHECKS = {
         "tests/test_cold_task_reads.py::test_scoped_task_pages_reuse_warm_projection_generation",
     ),
     "business_record_pages": ("tests/test_business_logic_record_pages.py", "tests/test_business_page_dependencies.py"),
-    "registered_lifecycle": ("tests/test_preprocess_registered_lifecycle.py",
+    "registered_lifecycle": ("tests/test_preprocess_rag_lexical_integration.py",
+                             "tests/test_preprocess_registered_lifecycle.py",
                              "tests/test_preprocess_deleted_source_lifecycle.py",
                              "tests/test_preprocess_retry_projection.py",
                              "tests/test_preprocess_slot_checkout_hint.py",
@@ -119,6 +122,8 @@ CHECKS = {
         "tests/test_async_jobs.py",
     ),
     "agent_reads": (
+        "tests/test_exact_search_performance_probe.py",
+        "tests/unit/test_exact_search_count_contract.py",
         "tests/test_cold_task_reads.py", "tests/test_review_claim_grounding.py",
         "tests/test_semantic_quality.py", "tests/unit/test_semantic_quality_and_services_edge_cases.py",
         "tests/test_auxiliary_action_policy.py",

@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -381,6 +382,21 @@ def validate_corpus(document: Any) -> dict[str, Any]:
     return document
 
 
+def _git_read(command: list[str], *, cwd: Path, capture_output: bool, check: bool) -> subprocess.CompletedProcess[bytes]:
+    # Ignore inherited Git routing variables when verifying a pinned checkout.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    try:
+        return subprocess.run(command, cwd=cwd, env=env, capture_output=capture_output, check=check, timeout=30)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Pinned historical Git source verification timed out") from exc
+
+
+def _require_git_root(root: Path) -> None:
+    result = _git_read(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, check=False)
+    if result.returncode or Path(os.fsdecode(result.stdout).rstrip("\r\n")).resolve() != root:
+        raise ValueError("Historical repository root must identify the exact Git checkout")
+
+
 def validate_corpus_sources(document: Any, repository_root: Path) -> None:
     """Verify all pinned fixture bytes and historical changed-path inventories locally."""
     corpus = validate_corpus(document)
@@ -404,15 +420,16 @@ def validate_corpus_sources(document: Any, repository_root: Path) -> None:
             if actual_revision != case["revision"]:
                 raise ValueError("Synthetic fixture revision changed")
         else:
+            _require_git_root(root)
             command = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
                        "--name-only", "-z", source["base"], source["head"], "--"]
-            result = subprocess.run(command, cwd=root, capture_output=True, check=False)
+            result = _git_read(command, cwd=root, capture_output=True, check=False)
             if result.returncode:
                 raise ValueError("Pinned historical Git range is unavailable in this repository")
             actual_paths = sorted(path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
             if actual_paths != sorted(case["changed_paths"]):
                 raise ValueError("Historical Git path inventory does not match the pinned corpus")
-            deleted_result = subprocess.run(
+            deleted_result = _git_read(
                 ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=D",
                  "--name-only", "-z", source["base"], source["head"], "--"],
                 cwd=root, capture_output=True, check=False,
@@ -423,7 +440,7 @@ def validate_corpus_sources(document: Any, repository_root: Path) -> None:
             contents = {}
             for path in case["changed_paths"]:
                 evidence_revision = source["base"] if path in deleted else source["head"]
-                show = subprocess.run(["git", "show", f"{evidence_revision}:{path}"], cwd=root,
+                show = _git_read(["git", "show", f"{evidence_revision}:{path}"], cwd=root,
                                       capture_output=True, check=False)
                 if show.returncode:
                     raise ValueError("Pinned historical evidence blob is unavailable")
@@ -504,7 +521,13 @@ def evaluate_billing(results: dict[str, Any], billing: Any) -> dict[str, Any]:
         if charge["currency"] != currency:
             raise ValueError("Billing currencies differ")
         totals[arm] += charge["amount_microunits"]
-    return {"currency": currency, "amount_microunits": totals,
+    amounts = {(charge["identity"]["case_id"], charge["arm"]): charge["amount_microunits"]
+               for charge in charges}
+    pairs = [{"case_id": case_id, "raw_microunits": amounts[case_id, "raw"],
+              "compact_microunits": amounts[case_id, "compact"],
+              "raw_minus_compact_microunits": amounts[case_id, "raw"] - amounts[case_id, "compact"]}
+             for case_id in cases]
+    return {"currency": currency, "amount_microunits": totals, "pairs": pairs,
             "raw_minus_compact_microunits": totals["raw"] - totals["compact"],
             "provenance": "caller_supplied_provider_charges_not_independently_authenticated"}
 

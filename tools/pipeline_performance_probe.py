@@ -13,15 +13,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+if __package__:
+    from .checkout_source import bind_checkout_source
+    from .release_check import ROOT, candidate_identity
+else:  # Direct script execution places tools/ on sys.path.
+    from checkout_source import bind_checkout_source
+    from release_check import ROOT, candidate_identity
+
+bind_checkout_source(ROOT)
+
 import psutil
 
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
-
-from .release_check import ROOT, candidate_identity
-
 
 def _sample(process: psutil.Process) -> dict[str, int | None]:
     try:

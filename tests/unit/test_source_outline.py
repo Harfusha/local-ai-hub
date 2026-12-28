@@ -36,14 +36,14 @@ def test_ast_outline_keeps_root_confinement(tmp_path):
 def test_ast_outline_reports_source_read_failure(tmp_path, monkeypatch):
     source = tmp_path / "example.py"
     source.write_text("value = 1\n", encoding="utf-8")
-    original_read_text = Path.read_text
+    original_open = Path.open
 
     def fail_target_read(path, *args, **kwargs):
         if path == source:
             raise OSError("access denied")
-        return original_read_text(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", fail_target_read)
+    monkeypatch.setattr(Path, "open", fail_target_read)
 
     result = ast_outline(str(tmp_path), "example.py")
 
@@ -52,6 +52,31 @@ def test_ast_outline_reports_source_read_failure(tmp_path, monkeypatch):
         "error": "unable to read source file",
         "error_code": "source_read_error",
     }
+
+
+def test_ast_outline_bounds_read_when_stat_is_stale(tmp_path, monkeypatch):
+    import os
+
+    source = tmp_path / "growing.py"
+    source.write_text("value = 1\n" * 100, encoding="utf-8")
+    original_stat = Path.stat
+
+    def stale_stat(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == source:
+            fields = list(result)
+            fields[6] = 0
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stale_stat)
+    result = ast_outline(str(tmp_path), "growing.py", max_source_bytes=32)
+
+    assert result["success"] is True
+    assert result["truncated"] is True
+    assert result["outline_verified"] is False
+    assert result["completeness"] == "partial"
+    assert result["original_chars"] >= 33
 
 
 def test_ast_outline_uses_brace_language_fallback(tmp_path):

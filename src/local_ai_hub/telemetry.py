@@ -1118,6 +1118,8 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=max(100, int(queue_size)))
         self._stop = threading.Event()
         self._stats_lock = threading.Lock()
+        # Serialize reset with producers while the writer drains and storage is cleared.
+        self._reset_lock = threading.RLock()
         self._stats = {
             "queued": 0, "processed": 0, "written": 0, "dropped": 0,
             "writer_errors": 0, "batches": 0,
@@ -1589,8 +1591,24 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
 
 
 
+    def _enqueue(self, kind: str, payload: dict[str, Any]) -> bool:
+        with self._reset_lock:
+            return super()._enqueue(kind, payload)
+
+    def record(self, **event: Any) -> bool:
+        with self._reset_lock:
+            return super().record(**event)
+
+    def record_live(self, kind: str = "live", **event: Any) -> None:
+        with self._reset_lock:
+            super().record_live(kind, **event)
+
     def reset(self) -> bool:
         """Purge all recorded events, rollups, snapshots, errors, and reset in-memory caches."""
+        with self._reset_lock:
+            return self._reset_locked()
+
+    def _reset_locked(self) -> bool:
         if not self.enabled:
             return False
         try:
