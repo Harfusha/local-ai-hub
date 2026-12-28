@@ -41,6 +41,16 @@ def _role(path: str) -> str:
     return "implementation"
 
 
+def _merge_status(previous: str | None, current: str) -> str:
+    """Combine Git's staged deletion and untracked replacement at one path."""
+    if previous is None:
+        return current
+    if {previous, current} == {"D ", "??"}:
+        # Internal status: staged deletion plus a separate untracked scope.
+        return "D?"
+    raise ValueError("Unsupported or duplicate Git path")
+
+
 def _parse_status(raw: bytes) -> dict[str, str]:
     if raw and not raw.endswith(b"\0"):
         raise ValueError("Incomplete Git status")
@@ -50,9 +60,9 @@ def _parse_status(raw: bytes) -> dict[str, str]:
             raise ValueError("Malformed Git status")
         status = record[:2].decode("ascii")
         path = os.fsdecode(record[3:])
-        if path in result or not path or "\0" in path or any(0xD800 <= ord(c) <= 0xDFFF for c in path):
+        if not path or "\0" in path or any(0xD800 <= ord(c) <= 0xDFFF for c in path):
             raise ValueError("Unsupported or duplicate Git path")
-        result[path] = status
+        result[path] = _merge_status(result.get(path), status)
     return result
 
 
@@ -315,9 +325,21 @@ def _snapshot_inventory_fingerprint(
     unstaged: MutableMapping[str, Any],
 ) -> str:
     def parts() -> Iterator[str]:
-        yield "git-snapshot-inventory-v2"
+        yield "git-snapshot-inventory-v3"
         yield root
         yield json.dumps(metadata, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        # Numstat and status alone cannot detect another edit of the same size.
+        # Bind the session to worktree metadata as well as Git's inventory.
+        yield "worktree_stat"
+        for path, _ in _sorted_items(statuses):
+            try:
+                info = os.lstat(os.path.join(root, path))
+                fields = (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                          info.st_mtime_ns, info.st_ctime_ns)
+            except (FileNotFoundError, NotADirectoryError):
+                fields = None
+            yield path
+            yield json.dumps(fields, separators=(",", ":"))
         for name, values in (("status", statuses), ("staged", staged), ("unstaged", unstaged)):
             yield name
             for path, value in _sorted_items(values):
@@ -342,9 +364,9 @@ class _StatusInventoryStream:
             raise ValueError("Malformed Git status")
         status = record[:2].decode("ascii")
         path = os.fsdecode(record[3:])
-        if path in self.values or not path or "\0" in path or any(0xD800 <= ord(c) <= 0xDFFF for c in path):
+        if not path or "\0" in path or any(0xD800 <= ord(c) <= 0xDFFF for c in path):
             raise ValueError("Unsupported or duplicate Git path")
-        self.values[path] = status
+        self.values[path] = _merge_status(self.values.get(path), status)
 
     def __call__(self, chunk: bytes) -> None:
         self._stream(chunk)
@@ -415,7 +437,9 @@ def _group(
                 risks.add("untracked_requires_review")
             if xy in _UNMERGED_STATUSES:
                 risks.add("unmerged")
-            if xy not in {"??", "!!"} and xy[0] != " " and xy[1] != " ":
+            if xy == "D?":
+                risks.add("staged_deletion_with_untracked_replacement")
+            if xy not in {"??", "!!", "D?"} and xy[0] != " " and xy[1] != " ":
                 risks.add("mixed_staged_unstaged")
             if "D" in xy:
                 risks.add("deletion_or_rename_requires_review")

@@ -1,4 +1,6 @@
 import asyncio
+
+from tests.test_http_route_operation_acceptance import running_http_hub as running_http_hub
 from unittest.mock import patch
 
 from local_ai_hub.features import FeatureSet
@@ -59,3 +61,43 @@ def test_mcp_submit_uses_admission_budget(mcp_diagnostics_enabled):
     assert response[1]['success'], response[1].get('error')
     calls = [call for call in post.call_args_list if call.args[0] == '/api/async-jobs']
     assert len(calls) == 1 and calls[0].kwargs['timeout'] == 9
+
+
+def test_mcp_async_lifecycle_over_real_http(running_http_hub, monkeypatch, mcp_diagnostics_enabled):
+    from urllib.parse import urlsplit
+
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+
+    base_url, app = running_http_hub
+    manager = app.async_jobs
+    monkeypatch.setattr(manager, "enabled", True)
+    dispatched = []
+    monkeypatch.setattr(manager, "_dispatch_background", dispatched.append)
+    features = FeatureSet({"features": {"tasks": True}, "async_jobs": {"enabled": True},
+                           "models": {"fast_code": "fixture-model"}})
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    client = HubClient(auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+
+    def call(arguments):
+        return asyncio.run(mcp_server.mcp.call_tool("local_ai_task", arguments))[1]
+
+    submitted = call({"action": "submit", "job_action": "reason", "task": "Fixture problem"})
+    assert submitted["success"], submitted
+    job_id = submitted["job_id"]
+    assert dispatched == [job_id]
+    assert manager._row(job_id)["state"] == "queued"
+    monkeypatch.setattr(manager, "enabled", False)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({
+        "features": {"tasks": True}, "async_jobs": {"enabled": False},
+    }))
+    for action in ("status", "wait", "cancel", "result"):
+        arguments = {"action": action, "job_id": job_id}
+        if action == "wait":
+            arguments["timeout_seconds"] = 0
+        result = call(arguments)
+        assert result.get("job_id") == job_id, (action, result)
+    assert manager._row(job_id)["state"] == "cancelled"

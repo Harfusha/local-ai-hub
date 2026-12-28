@@ -567,6 +567,37 @@ def project_agent_response(
                 ),
             )
         )
+    if (
+        _top_level and not enabled and not _aggregate
+        and type(value.get("success")) is bool
+        and value.get("search_mode") in ("lexical", "rag", "hybrid")
+        and isinstance(value.get("results"), list)
+    ):
+        # Search source and count certainty qualify the results. Preserve these
+        # bounded protocol fields through repeated HTTP response projection.
+        sources = {"lexical", "rag", "hybrid", "lexical_fallback", "rag_fallback"}
+        projected["search_mode"] = value["search_mode"]
+        if isinstance(value.get("result_source"), str) and value["result_source"] in sources:
+            projected["result_source"] = value["result_source"]
+        if "count_exact" in value and type(value["count_exact"]) is bool:
+            projected["count_exact"] = value["count_exact"]
+        if "total_matches" in value and (
+            value["total_matches"] is None or type(value["total_matches"]) is int and value["total_matches"] >= 0
+        ):
+            projected["total_matches"] = value["total_matches"]
+        shown = projected.get("results")
+        if isinstance(shown, list) and len(shown) == len(value["results"]):
+            for original, result in zip(value["results"], shown):
+                if not isinstance(original, dict) or not isinstance(result, dict):
+                    continue
+                source = original.get("result_source")
+                if isinstance(source, str) and source in sources:
+                    result["result_source"] = source
+                source_list = original.get("sources")
+                if isinstance(source_list, list) and len(source_list) <= 2 and all(
+                    isinstance(source, str) and source in {"lexical", "rag"} for source in source_list
+                ):
+                    result["sources"] = list(source_list)
     return projected
 
 
@@ -638,6 +669,11 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
                              and (name != "active_requests" or raw.get("request_id_exact") is True)
                              and not any(marker in request_id.casefold() for marker in ("<token>", "<path>", "<redacted>", "[redacted]"))
                              and not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in request_id))
+                    if name == "recent_http":
+                        from .trace_references import valid_debug_trace_id
+
+                        trace_ref = raw.get("debug_trace_id") if isinstance(raw, dict) else None
+                        safe["debug_trace_id"] = trace_ref if valid_debug_trace_id(trace_ref) else None
                     if valid and not enabled and name == "active_requests":
                         safe["request_id"] = request_id
                     elif not valid:
@@ -645,12 +681,16 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
     if enabled:
         return projected
     for field in _STATUS_DETAIL_FIELDS:
-        if field in {"status_age_ms", "snapshot_cached", "snapshot_stale"} and (
-            projected.get("degraded") or projected.get("success") is False
-        ):
-            continue
         projected.pop(field, None)
     if isinstance(value, dict):
+        # Snapshot provenance is operational evidence even on healthy responses.
+        for field in ("snapshot_cached", "snapshot_stale"):
+            if field in value and (type(value[field]) is bool or value[field] is None):
+                projected[field] = value[field]
+        if "status_age_ms" in value:
+            age = value["status_age_ms"]
+            if age is None or (type(age) is int and age >= 0):
+                projected["status_age_ms"] = age
         # These compact values are already sanitized by local_ai_status and are
         # operational health, even though their names are also used by internal
         # diagnostic payloads elsewhere.

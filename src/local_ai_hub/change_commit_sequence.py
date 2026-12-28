@@ -114,6 +114,9 @@ def _atom_accounting(groups: list[dict[str, Any]], unavailable: list[dict[str, A
                 raise ValueError("Invalid change inventory for atom accounting")
             if status in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
                 expected_scopes.add((path, "worktree"))
+            elif status == "D?":
+                expected_scopes.add((path, "staged"))
+                expected_scopes.add((path, "untracked"))
             elif status == "??":
                 expected_scopes.add((path, "untracked"))
             elif len(status) == 2:
@@ -372,7 +375,7 @@ def suggest_sequence(plan: dict[str, Any], expected_revision: str | None = None)
                    if change["status"] != "??" and change["status"][0] != " ")
     if not paths:
         return {"success": False, "error": "No staged changes to propose"}
-    preflight = commit_preflight(plan, paths, revision)
+    preflight = commit_preflight(plan, paths, revision, allow_mixed="commit")
     if preflight.get("index_scope_matches_selection") is not True or not preflight.get("prospective_index_tree_oid"):
         return {"success": False, "error": "Staged selection requires review before sequence suggestion",
                 "blockers": preflight.get("blockers", []), "commit_ready": False}
@@ -407,5 +410,10 @@ def suggest_sequence(plan: dict[str, Any], expected_revision: str | None = None)
     return {"success": True, "sequence": sequence, "selected_paths": paths,
             "atom_accounting": atom_accounting,
             "observed_change_set_id": revision, "tree_oid": preflight["prospective_index_tree_oid"],
+            "requires_allow_mixed_staged": any(
+                change["path"] in selected and len(change["status"]) == 2
+                and change["status"][0] != " " and change["status"][1] != " "
+                for group in groups for change in group["changes"]
+            ),
             "requires_explicit_review": True, "requires_sequence_preview": True,
             "verification_status": "unknown", "commit_ready": False}

@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 from local_ai_hub.agent_identity import ScopeContext
 from tests.agent_fixture_support import bootstrap_project, task_contract
 from tests.test_http_route_operation_acceptance import running_http_hub
+from tests.test_mcp_explicit_task_fencing import active_mcp as active_mcp, live_task_api as live_task_api
 
 
 def _request(url, payload=None):
@@ -17,6 +18,40 @@ def _request(url, payload=None):
         response = exc
     with response:
         return response.status, json.load(response)
+
+
+def test_live_event_stream_replays_and_resumes(live_task_api):
+    from local_ai_hub.agent_events import AgentEvent
+
+    app, client, root = live_task_api
+    task_id = "fixture-stream"
+    project_id = bootstrap_project(root)
+    app.agent_tasks.create(
+        task_contract("Live stream fixture"),
+        ScopeContext(repository_id=project_id, task_id=task_id, session_id="fixture-stream-session"),
+        task_id=task_id, repo_root=str(root),
+    )
+    stream_id = "task:" + task_id
+
+    def append(step):
+        result = app.agent_state.append(AgentEvent.create(stream_id, "fixture.progress", {"step": step}))
+        return result.event
+
+    first = append(1)
+    url = client.base_url + "/api/agent-state/events/stream?" + urlencode({
+        "root": str(root), "stream_id": stream_id, "timeout": 1,
+    })
+    with urlopen(url, timeout=5) as response:
+        assert response.headers.get_content_type() == "text/event-stream"
+        second = append(2)
+        content = response.read().decode()
+    assert first.event_id in content
+    assert second.event_id in content
+    resume = Request(url, headers={"Last-Event-ID": str(first.seq)})
+    with urlopen(resume, timeout=5) as response:
+        resumed = response.read().decode()
+    assert first.event_id not in resumed
+    assert second.event_id in resumed
 
 
 def test_incident_and_daemon_http_project_scope(running_http_hub, tmp_path):
@@ -53,6 +88,13 @@ def test_incident_and_daemon_http_project_scope(running_http_hub, tmp_path):
     status, found = _request(incidents, {"action": "find", "root": str(roots[0]), "query": "Fixture timeout"})
     assert status == 200 and any(row["incident_id"] == incident_id and row["resolved"]
                                  for row in found["incidents"]), found
+
+    for root, resolved, expected in ((roots[0], "true", True), (roots[0], "false", False), (roots[1], "true", False)):
+        status, listing = _request(incidents + "?" + urlencode({"root": str(root), "resolved": resolved}))
+        assert status == 200 and listing["success"], listing
+        assert any(row["incident_id"] == incident_id for row in listing["incidents"]) is expected
+    status, invalid_filter = _request(incidents + "?" + urlencode({"root": str(roots[0]), "resolved": "invalid"}))
+    assert status == 400 and invalid_filter["success"] is False, invalid_filter
 
     daemons = f"{base_url}/api/agent-state/daemons?"
     status, listed = _request(daemons + urlencode({"root": str(roots[0]), "task_id": "task-coord-0"}))

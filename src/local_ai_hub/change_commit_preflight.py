@@ -68,7 +68,12 @@ def commit_preflight(result: dict[str, Any], paths: list[str] | None, expected: 
             elif "untracked_requires_explicit_review" not in blockers:
                 blockers.append("untracked_requires_explicit_review")
         elif status[0] != " " and status[1] != " ":
-            if allow_mixed == "commit" and status == "MM":
+            if allow_mixed == "commit" and status == "D?":
+                staged.append(path)
+            elif status == "D?":
+                if "mixed_staged_untracked_selection" not in blockers:
+                    blockers.append("mixed_staged_untracked_selection")
+            elif allow_mixed == "commit" and status[0] in "AMDT" and status[1] in "MDT":
                 staged.append(path)
             elif allow_mixed == "stage" and status == "MM":
                 staged.append(path)

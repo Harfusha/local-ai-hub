@@ -726,6 +726,9 @@ class SwarmCoordinator:
                 "state": current_state if "current_state" in locals() else "",
                 "version": current_version if "current_version" in locals() else None,
                 "retryable": bool(getattr(exc, "retryable", False)),
+                **({"status_code": 409, "error_code": "trusted_swarm_evidence_required", "terminal": True}
+                   if isinstance(exc, ValueError) and str(exc) == "passed verification receipt requires matching trusted evidence"
+                   else {}),
             }
         finally:
             con.close()

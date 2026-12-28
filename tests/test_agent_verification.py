@@ -259,7 +259,9 @@ def test_stale_receipt_cannot_satisfy_completion(stores: tuple[TaskStore, Verifi
         ScopeContext(task_id="task-1"),
         task_id="task-1",
     )
-    verif_store.record(receipt_for("task-1", "tests", expires_at=10.0, artifact_store=verif_store.artifact_store))
+    from dataclasses import replace
+    receipt = receipt_for("task-1", "tests", expires_at=10.0, artifact_store=verif_store.artifact_store)
+    verif_store.record(replace(receipt, observed_at=8.0))
     # Check at now=11: expired!
     res = verif_store.completion("task-1", now=11.0)
     assert res.complete is False

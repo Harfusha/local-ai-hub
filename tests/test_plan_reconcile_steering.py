@@ -99,7 +99,7 @@ def _reconcile_with_typed_criteria(task_store, **arguments):
     return agent_bridge.reconcile_task_steering(task_store, **arguments)
 
 
-def setup_bound_task(test_environment):
+def setup_bound_task(test_environment, *, bind=True):
     root, storage, _, task_store, _, _, manager = test_environment
     project_manifest = root / ".local-ai-hub" / "project.json"
     project_manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -124,8 +124,9 @@ def setup_bound_task(test_environment):
     plan, revision = storage.read_plan_file(plan_path)
     plan["tasks"]["task_core"]["verified_execution"] = contract.slo_profile["verified_execution"]
     storage.save_plan_file(plan_path, plan, expected_revision=revision)
-    manager.bind_task("task_001", "plan_workflow", "task_core", plan_path,
-                      session_id="session_test", task_store=task_store)
+    if bind:
+        manager.bind_task("task_001", "plan_workflow", "task_core", plan_path,
+                          session_id="session_test", task_store=task_store)
     _, plan_revision = storage.read_plan_file(plan_path)
     spec = root / "docs" / "feature.md"
     spec.parent.mkdir(parents=True)
@@ -568,7 +569,7 @@ def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, 
     from local_ai_hub.client import HubClient
     from local_ai_hub.app import LocalAIApp
 
-    root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
+    root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment, bind=False)
     state = tmp_path / "http-state"
     state.mkdir()
     config = tmp_path / "http-test.toml"
@@ -610,6 +611,19 @@ allowed_roots = ["{root.as_posix()}"]
         monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
         monkeypatch.setattr(mcp_server, "CLIENT", HubClient(config_path=str(config), auto_start=False))
         monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
+        bind_args = {"root": str(root), "task_id": "task_001", "plan_id": "plan_workflow",
+                     "plan_task_id": "task_core", "expected_revision": plan_rev}
+        _, denied = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "plan_bind_task", **bind_args, "session_id": "wrong-session",
+        }))
+        assert denied["success"] is False, denied
+        _, bound = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "plan_bind_task", **bind_args, "session_id": "session_test",
+        }))
+        assert bound["success"] and bound["session_id"] == "session_test", bound
+        assert bound["plan_task_id"] == "task_core", bound
+        _, plan_rev = storage.read_plan_file(plan_path)
+        arguments["expected_revision"] = plan_rev
         _, mcp_result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "plan_reconcile_steering", **arguments,
         }))
@@ -627,7 +641,7 @@ allowed_roots = ["{root.as_posix()}"]
                               expected_revision=current_plan_revision,
                               expected_spec_revision=current_spec_revision)
         request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/api/coord/plan_reconcile_steering",
+            f"http://127.0.0.1:{server.server_address[1]}" + "/api/coord/plan_reconcile_steering",
             data=json.dumps(http_arguments).encode(), method="POST",
             headers={"Content-Type": "application/json"},
         )

@@ -260,7 +260,7 @@ class VerificationReceipt:
         )
 
     def is_fresh(self, now: float) -> bool:
-        if not self.passed:
+        if not self.passed or not float(self.observed_at) <= float(now):
             return False
         if self.expires_at is None:
             return True
@@ -997,10 +997,15 @@ def evaluate_completion_receipts(
 
     current_time = float(time.time() if now is None else now)
     latest_by_criterion: dict[str, VerificationReceipt] = {}
+    ambiguous_latest: set[str] = set()
     for candidate_receipt in receipts:
-        previous = latest_by_criterion.get(candidate_receipt.criterion)
+        criterion = candidate_receipt.criterion
+        previous = latest_by_criterion.get(criterion)
         if previous is None or candidate_receipt.observed_at > previous.observed_at:
-            latest_by_criterion[candidate_receipt.criterion] = candidate_receipt
+            latest_by_criterion[criterion] = candidate_receipt
+            ambiguous_latest.discard(criterion)
+        elif candidate_receipt.observed_at == previous.observed_at and candidate_receipt != previous:
+            ambiguous_latest.add(criterion)
 
     satisfied: list[str] = []
     unsatisfied: list[str] = []
@@ -1039,6 +1044,10 @@ def evaluate_completion_receipts(
         if configured_command is not None and _configured_command_evidence_type(configured_command) != kind:
             unsatisfied.append(criterion)
             hard_blockers.append(f"{criterion}:configured_command_type_mismatch")
+            continue
+        if criterion in ambiguous_latest:
+            unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_timestamp_ambiguous")
             continue
         receipt = latest_by_criterion.get(criterion)
         if receipt is None:

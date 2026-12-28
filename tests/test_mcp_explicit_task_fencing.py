@@ -146,7 +146,7 @@ def test_task_create_does_not_accept_task_attempt_credentials(field, value, tmp_
 
 
 @pytest.fixture
-def live_task_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active_mcp):
+def live_task_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active_mcp, request):
     from local_ai_hub import http_server
     from local_ai_hub.client import HubClient
     from local_ai_hub.http_server import LocalAIApp
@@ -167,7 +167,8 @@ def live_task_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active_mcp):
         '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\n'
         f'port = {server.server_port}\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '\n[agent_state]\nenabled = true\n\n[code_intelligence]\nenabled = false\n'
-        f'\n[security]\nallowed_roots = ["{root.as_posix()}"]\n', encoding="utf-8",
+        f'\n[security]\nallowed_roots = ["{root.as_posix()}"]\n'
+        + ('\n[telemetry]\nmode = "full"\n' if getattr(request, "param", False) else ""), encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -184,6 +185,35 @@ def live_task_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active_mcp):
         server.server_close()
         thread.join(timeout=3)
         app.close()
+
+
+def test_generic_mcp_create_and_verify_without_receipt(live_task_api, monkeypatch):
+    app, _client, root = live_task_api
+    posts = []
+    original_post = mcp_server.CLIENT.post
+
+    def record_post(path, *args, **kwargs):
+        posts.append(path)
+        return original_post(path, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", record_post)
+    contract = task_contract("Create and verify an isolated task")
+    created = _call({
+        "action": "task_create", "root": str(root), "task_id": "created-through-mcp",
+        "contract": contract.to_dict(), "max_response_tokens": 4096,
+    })
+    assert created["success"] is True, created
+    task = app.agent_tasks.get("created-through-mcp")
+    assert task.contract.goal == contract.goal
+    result = _call({
+        "action": "verify_completion", "root": str(root), "task_id": task.task_id,
+        "max_response_tokens": 4096,
+    })
+    assert result["success"] is True, result
+    assert result["completion"]["complete"] is False, result
+    assert result["completion"]["unsatisfied_criteria"], result
+    assert "/api/agent-state/verification" in posts, posts
+    assert app.agent_tasks.get(task.task_id).status == task.status
 
 
 def test_generic_mcp_claim_checkpoint_and_stale_fence_rejection(live_task_api):

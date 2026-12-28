@@ -704,11 +704,11 @@ def local_ai_coord(
             sync_after_seq = 0 if after_seq is None else after_seq
             sync_limit = 1000 if limit is None else limit
             return services_module._compact(services_module.CLIENT.post("/api/agent-state/events/delta", {
-                "action": "export", "stream_id": sync_stream,
+                "action": "export", "root": root, "stream_id": sync_stream,
                 "after_seq": sync_after_seq, "limit": sync_limit,
             }, timeout=services_module._timeout("quick")), "status")
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/events/delta", {
-            "action": "import", "events": events,
+            "action": "import", "root": root, "events": events,
         }, timeout=services_module._timeout("quick")), "status")
     sync_only_inputs = {
         name: value for name, value in {

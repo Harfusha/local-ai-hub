@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+import math
 import sqlite3
 import tempfile
 import time
@@ -135,6 +136,8 @@ class TaskLifecycleMixin(TaskStoreContract):
         updated_receipts = dict(current.verification_receipts)
         updated_receipts[criterion] = receipt_id
         updated_at = time.time()
+        if updated_at <= current.updated_at:
+            updated_at = math.nextafter(current.updated_at, math.inf)
         cur = con.execute(
             """
             UPDATE agent_tasks_projection

@@ -1065,26 +1065,26 @@ def test_local_ai_coord_task_resume_forwards_task_identity_and_reason(monkeypatc
     }]
 
 
-def test_local_ai_coord_task_sync_forwards_export_and_import_payloads(monkeypatch):
+def test_local_ai_coord_task_sync_forwards_export_and_import_payloads(monkeypatch, tmp_path):
     backend = ApiBackend({"success": True, "summary": "forwarded"})
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", backend)
     exported = mcp_server.local_ai_coord(
-        action="task_sync", sync_action="export", stream_id="stream-59",
+        action="task_sync", root=str(tmp_path), sync_action="export", stream_id="stream-59",
         after_seq=3, limit=12,
     )
     events = [{"seq": 4, "kind": "task.updated"}]
     imported = mcp_server.local_ai_coord(
-        action="task_sync", sync_action="import", events=events
+        action="task_sync", root=str(tmp_path), sync_action="import", events=events
     )
     assert exported["success"] is True
     assert imported["success"] is True
     assert backend.calls == [
         ("/api/agent-state/events/delta",
-         {"action": "export", "stream_id": "stream-59", "after_seq": 3,
+         {"action": "export", "root": str(tmp_path), "stream_id": "stream-59", "after_seq": 3,
           "limit": 12}, {"timeout": mcp_server._timeout("quick")}),
         ("/api/agent-state/events/delta",
-         {"action": "import", "events": events},
+         {"action": "import", "root": str(tmp_path), "events": events},
          {"timeout": mcp_server._timeout("quick")}),
     ]
 

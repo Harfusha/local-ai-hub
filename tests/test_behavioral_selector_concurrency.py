@@ -30,3 +30,19 @@ def test_selectors_are_bounded_and_results_remain_ordered(tmp_path, monkeypatch)
     assert state["peak"] == 2
     assert list(result) == sorted(selectors)
     assert set(result.values()) == {"passed"}
+
+
+def test_large_file_is_split_into_bounded_selector_batches(tmp_path, monkeypatch):
+    (tmp_path / "test_large.py").write_text("", encoding="utf-8")
+    selectors = [f"test_large.py::test_case_{number:02}" for number in range(17)]
+    batches = []
+
+    def run_file(_root, group, _parts):
+        batches.append(group)
+        return dict.fromkeys(group, "passed")
+
+    monkeypatch.setattr(runner, "_run_file", run_file)
+    result = runner.run_behavioral_selectors(tmp_path, selectors)
+    assert sorted(map(len, batches)) == [5, 6, 6]
+    assert set(result) == set(selectors)
+    assert set(result.values()) == {"passed"}

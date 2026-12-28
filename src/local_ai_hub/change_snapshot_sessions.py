@@ -558,8 +558,9 @@ def read_finalized_observation(database: Path | str, *, observation_id: str, can
     records = read_path_page(database, session_id=session_id, offset=offset, limit=limit)
     result["clusters"] = [record["cluster"] for record in records if isinstance(record.get("cluster"), dict)]
     result["unavailable_patch_scopes"] = [scope for record in records for scope in record.get("unavailable_patch_scopes", [])]
-    result["total_files"] = int(result.get("inventory_file_count", count_path_records(database, session_id=session_id)))
-    result["cluster_count"] = count_path_records(database, session_id=session_id)
+    path_count = count_path_records(database, session_id=session_id)
+    result["total_files"] = int(result.get("inventory_file_count", path_count))
+    result["cluster_count"] = path_count
     return result
 
 

@@ -7,6 +7,28 @@ from tests.agent_fixture_support import bootstrap_project
 from tests.test_http_route_operation_acceptance import running_http_hub
 
 
+def test_plan_lifecycle_direct_http(running_http_hub, tmp_path):
+    from tests.test_agent_os_surface_behavior import _request
+
+    base, _app = running_http_hub
+    root = tmp_path / "direct-plan-project"
+    bootstrap_project(root)
+
+    def post(path, **payload):
+        return _request(base, path, data={"root": str(root), **payload})
+
+    initialized = post("/api/coord/plan_init")
+    assert initialized["success"], initialized
+    created = post("/api/coord/plan_create", plan_id="plan_direct", title="Direct HTTP")
+    assert created["success"], created
+    valid = post("/api/coord/plan_validate", plan_id="plan_direct")
+    assert valid["valid"], valid
+    archived = post("/api/coord/plan_archive", plan_id="plan_direct", expected_revision=created["file_revision"])
+    assert archived["success"], archived
+    detail = post("/api/coord/plan_get", plan_id="plan_direct")
+    assert detail["plan"]["lifecycle"] == "archived", detail
+
+
 def test_plan_lifecycle_through_mcp_http(running_http_hub, tmp_path, monkeypatch):
     base_url, app = running_http_hub
     root = tmp_path / "plan-project"

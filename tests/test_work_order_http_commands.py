@@ -60,6 +60,69 @@ def test_http_work_order_runs_only_explicit_commands(running_http_hub, tmp_path,
         work.close()
 
 
+def test_mcp_work_order_management_roundtrip(running_http_hub, tmp_path, monkeypatch):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.features import FeatureSet
+    import asyncio
+    from urllib.parse import urlsplit
+
+    base_url, app = running_http_hub
+    root = init_repo(tmp_path)
+    cfg = {**config(tmp_path), "models": {"fast_code": "fixture-model"}}
+    work = WorkOrchestrator(cfg, tmp_path / "work-state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    monkeypatch.setattr(work, "_ensure_workers", lambda: None)
+    monkeypatch.setattr(app, "work_orchestrator", work)
+    monkeypatch.setitem(app.config, "features", {**app.config.get("features", {}),
+                                                "tasks": True, "local_models": True,
+                                                "work_orchestrator": True, "bounded_local_work": True})
+    monkeypatch.setitem(app.config, "models", {"fast_code": "fixture-model"})
+    monkeypatch.delitem(app.config, "_execution_manifest", raising=False)
+    client_config = tmp_path / "client.toml"
+    client_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n[server]\n'
+        + f'port={urlsplit(base_url).port}\nstate_dir={json.dumps((tmp_path / "client-state").as_posix())}\n',
+        encoding="utf-8",
+    )
+    client = HubClient(config_path=str(client_config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    client_cfg = {**cfg, "features": {"bounded_local_work": True},
+                  "work_orchestrator": {"enabled": True}}
+    monkeypatch.setattr(mcp_server, "CFG", client_cfg)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(client_cfg))
+
+    async def call(action, work_id=""):
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            arguments = {"action": action, "root": str(root)}
+            if action == "submit":
+                arguments.update(task="Inspect the fixture", mode="bounded",
+                                 budget={"max_steps": 8, "max_seconds": 60})
+            else:
+                arguments.update(work_id=work_id, timeout_seconds=1)
+            response = await session.call_tool("local_ai_work", arguments)
+            assert not response.isError
+            return response.structuredContent
+
+    try:
+        submitted = asyncio.run(call("submit"))
+        assert submitted["success"], json.dumps(submitted, ensure_ascii=False)
+        work_id = submitted["work_id"]
+        status = asyncio.run(call("status", work_id))
+        assert status["success"] and status["status"] == "queued", status
+        detail = asyncio.run(call("get", work_id))
+        assert detail["success"] and detail["work_id"] == work_id, detail
+        cancelled = asyncio.run(call("cancel", work_id))
+        assert cancelled["success"] and cancelled["status"] == "cancelled", cancelled
+        waited = asyncio.run(call("wait", work_id))
+        assert waited["success"] is False and waited["status"] == "cancelled", waited
+        assert waited["work_id"] == work_id
+    finally:
+        client.close()
+        work.close()
+
+
 def test_work_tool_advertises_only_supported_submit_mode():
     from local_ai_hub.generator import generate_mcp_tool_schemas
 

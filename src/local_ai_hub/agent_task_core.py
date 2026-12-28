@@ -838,8 +838,11 @@ class TaskCoreMixin(TaskStoreContract):
                     cur = con.execute(sql + " LIMIT ? OFFSET ?", (*params, page_size, page_offset))
                     return cur.fetchall(), False, counts
 
+                # Only the threshold comparison is needed. Stop counting once
+                # truncation is certain, even for a very large scoped project.
                 scan_count = con.execute(
-                    f"SELECT COUNT(1) FROM agent_tasks_projection {scan_where_sql}", scan_params
+                    f"SELECT COUNT(1) FROM (SELECT 1 FROM agent_tasks_projection {scan_where_sql} LIMIT ?)",
+                    (*scan_params, MAX_TASK_QUERY_SCAN_ROWS + 1),
                 ).fetchone()
                 cur = con.execute(sql + " LIMIT ?", (*params, MAX_TASK_QUERY_SCAN_ROWS + 1))
                 candidates = cur.fetchmany(MAX_TASK_QUERY_SCAN_ROWS + 1)

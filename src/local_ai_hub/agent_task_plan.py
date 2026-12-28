@@ -417,13 +417,14 @@ class TaskPlanSyncMixin(TaskStoreContract):
             if project_update is not None:
                 self._apply_project_task_update(root, project_update)
 
-        if before != after:
-            sync_checkpoint_to_plan(
-                storage=storage, binding=binding, agent_status=latest.status.value,
-                phase=latest.checkpoint.phase, next_action=latest.checkpoint.next_action,
-                blocker=latest.checkpoint.blockers[0] if latest.checkpoint.blockers else "",
-                owner=latest.owner or "agent", expected_plan_revision=revision,
-            )
+        # Even an unchanged projection needs the plan CAS. A concurrent edit
+        # may arrive while the canonical task update is being recovered.
+        sync_checkpoint_to_plan(
+            storage=storage, binding=binding, agent_status=latest.status.value,
+            phase=latest.checkpoint.phase, next_action=latest.checkpoint.next_action,
+            blocker=latest.checkpoint.blockers[0] if latest.checkpoint.blockers else "",
+            owner=latest.owner or "agent", expected_plan_revision=revision,
+        )
         with exclusive_file_update(commit_lock):
             record = self._read_plan_sync_intent(pending)
             entries = record.get("entries")

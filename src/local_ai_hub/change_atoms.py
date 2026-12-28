@@ -217,43 +217,47 @@ def inspect_change_atoms(
                      and xy[position] != " " and path in counts_by_path
                      and sum(n for n in counts_by_path[path] if n is not None) <= _MAX_LINES]
             readers[scope] = PatchBatchReader(git, paths[:max_patches], staged=scope == staged_scope)
+    def inspect_untracked(path: str) -> None:
+        if len(pending) + len(pending_untracked) >= max_patches or time.monotonic() >= deadline:
+            unavailable.append({"path": path, "scope": "untracked", "reason": "analysis_budget"})
+            return
+        try:
+            metadata, content = observe_untracked(root, path)
+        except (OSError, ValueError):
+            unavailable.append({"path": path, "scope": "untracked", "reason": "untracked_unavailable"})
+            return
+        atom_id = identity("untracked-v1", root, path, json.dumps(metadata, sort_keys=True, separators=(",", ":")))
+        semantic = {"status": "unavailable", "reason": "unsupported_language_or_type"}
+        if content is not None and (path.lower().endswith(".py") or (fact_extractor is not None and supports_facts(path))):
+            if time.monotonic() < deadline:
+                semantic = summarize_source_bytes(
+                    b"", content, path=path, cache=persistent_cache,
+                    key=identity("source-summary-v4", atom_id), fact_extractor=fact_extractor,
+                )
+            else:
+                semantic = {"status": "unavailable", "reason": "analysis_budget"}
+        atom = {
+            "atom_id": atom_id, "scope": "untracked", "hunk_count": 0, "hunks": [],
+            "hunks_truncated": False, "semantic": semantic,
+            "content_kind": metadata["content_kind"], "content_size": metadata["content_size"],
+            "content_digest": metadata["content_digest"], "observed_mode": metadata["observed_mode"],
+        }
+        documentation_references = _documentation_reference_changes(content, path, untracked=True) if content is not None else None
+        if documentation_references is not None:
+            atom["documentation_references"] = documentation_references
+        observations.setdefault(path, []).append(atom)
+        pending_untracked.append((path, metadata))
+
     for path, xy in sorted(statuses.items()):
-        if xy == "??":
-            if len(pending) + len(pending_untracked) >= max_patches or time.monotonic() >= deadline:
-                unavailable.append({"path": path, "scope": "untracked", "reason": "analysis_budget"})
+        if xy in {"??", "D?"}:
+            inspect_untracked(path)
+            if xy == "??":
                 continue
-            try:
-                metadata, content = observe_untracked(root, path)
-            except (OSError, ValueError):
-                unavailable.append({"path": path, "scope": "untracked", "reason": "untracked_unavailable"})
-                continue
-            atom_id = identity("untracked-v1", root, path, json.dumps(metadata, sort_keys=True, separators=(",", ":")))
-            semantic = {"status": "unavailable", "reason": "unsupported_language_or_type"}
-            if content is not None and (path.lower().endswith(".py") or (fact_extractor is not None and supports_facts(path))):
-                if time.monotonic() < deadline:
-                    semantic = summarize_source_bytes(
-                        b"", content, path=path, cache=persistent_cache,
-                        key=identity("source-summary-v4", atom_id), fact_extractor=fact_extractor,
-                    )
-                else:
-                    semantic = {"status": "unavailable", "reason": "analysis_budget"}
-            atom = {
-                "atom_id": atom_id, "scope": "untracked", "hunk_count": 0, "hunks": [],
-                "hunks_truncated": False, "semantic": semantic,
-                "content_kind": metadata["content_kind"], "content_size": metadata["content_size"],
-                "content_digest": metadata["content_digest"], "observed_mode": metadata["observed_mode"],
-            }
-            documentation_references = _documentation_reference_changes(content, path, untracked=True) if content is not None else None
-            if documentation_references is not None:
-                atom["documentation_references"] = documentation_references
-            observations.setdefault(path, []).append(atom)
-            pending_untracked.append((path, metadata))
-            continue
         if xy in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
             unavailable.append({"path": path, "scope": "worktree", "reason": "unmerged"})
             continue
         for scope, changes, flag in ((staged_scope, staged, xy[0]), ("unstaged", unstaged, xy[1])):
-            if flag == " ":
+            if flag in {" ", "?"}:
                 continue
             counts = changes.get(path)
             if counts is None:
@@ -346,7 +350,7 @@ def inspect_change_atoms(
 
     for path, expected in pending_untracked:
         if time.monotonic() >= deadline:
-            observations.pop(path, None)
+            observations[path] = [item for item in observations.get(path, []) if item["scope"] != "untracked"]
             unavailable.append({"path": path, "scope": "untracked", "reason": "recheck_budget"})
             continue
         try:

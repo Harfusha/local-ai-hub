@@ -1137,6 +1137,107 @@ def test_historical_context_benchmark_pages_large_patch_payload_without_mutation
     assert (tmp_path / ".git" / "index").read_bytes() == index
 
 
+def test_staged_deletion_with_untracked_replacement_keeps_both_scopes(tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+    from local_ai_hub.change_commit_preflight import commit_preflight
+    from local_ai_hub.change_commit_sequence import suggest_sequence
+    from local_ai_hub.split_changes import _parse_status, run_split_changes
+
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.email", "test@example.invalid")
+    _git(tmp_path, "config", "user.name", "Test")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    source = tmp_path / "file.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "file.py")
+    _git(tmp_path, "commit", "-m", "base")
+    _git(tmp_path, "rm", "--cached", "file.py")
+    source.write_text("value = 2\n", encoding="utf-8")
+    raw = subprocess.check_output(
+        ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], cwd=tmp_path,
+    )
+    assert _parse_status(raw) == {"file.py": "D?"}
+
+    engine = SimpleNamespace(_root=lambda value: value, git_status_timeout=10,
+                             _change_summary_cache=None, _extract_source_facts=None)
+
+    def observe():
+        return run_split_changes(engine, str(tmp_path), None, path_type=Path,
+                                 subprocess_module=subprocess, hidden_run_kwargs_fn=lambda: {})
+
+    plan = observe()
+    assert plan["success"] and plan["git_visible_observation_complete"], plan
+    change = plan["clusters"][0]["changes"][0]
+    assert change["status"] == "D?"
+    assert {atom["scope"] for atom in change["atoms"]} == {"staged", "untracked"}
+    revision = plan["observed_change_set_id"]
+    assert "mixed_staged_untracked_selection" in commit_preflight(plan, ["file.py"], revision)["blockers"]
+    proposal = suggest_sequence(plan, revision)
+    assert proposal["success"] and proposal["requires_allow_mixed_staged"], proposal
+    assert proposal["tree_oid"] == _git(tmp_path, "write-tree")
+    assert {row["scope"]: row["disposition"] for row in proposal["atom_accounting"]} == {
+        "staged": "included", "untracked": "excluded",
+    }
+    source.write_text("value = 3\n", encoding="utf-8")
+    assert observe()["observed_change_set_id"] != revision
+    assert source.read_text(encoding="utf-8") == "value = 3\n"
+    source.write_bytes(b"x" * (512 * 1024 + 1))
+    oversized = observe()
+    change = oversized["clusters"][0]["changes"][0]
+    assert [atom["scope"] for atom in change["atoms"]] == ["staged"]
+    assert oversized["git_visible_observation_complete"] is False
+    assert oversized["unavailable_patch_scopes"] == [
+        {"path": "file.py", "scope": "untracked", "reason": "untracked_unavailable"},
+    ]
+
+
+def test_sequence_suggestion_preserves_unstaged_edits_to_staged_paths(tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+    from local_ai_hub.change_commit_preflight import commit_preflight
+    from local_ai_hub.change_commit_sequence import suggest_sequence
+    from local_ai_hub.split_changes import run_split_changes
+
+    for scenario in ("MM", "AM", "MD"):
+        root = tmp_path / scenario
+        root.mkdir()
+        _git(root, "init")
+        _git(root, "config", "user.email", "test@example.invalid")
+        _git(root, "config", "user.name", "Test")
+        _git(root, "config", "commit.gpgsign", "false")
+        (root / "base.py").write_text("value = 1\n", encoding="utf-8")
+        _git(root, "add", "base.py")
+        _git(root, "commit", "-m", "base")
+        path = root / ("new.py" if scenario == "AM" else "base.py")
+        path.write_text("value = 2\n", encoding="utf-8")
+        _git(root, "add", path.name)
+        if scenario == "MD":
+            path.unlink()
+        else:
+            path.write_text("value = 3\n", encoding="utf-8")
+        tree = _git(root, "write-tree")
+        engine = SimpleNamespace(_root=lambda value: value, git_status_timeout=10,
+                                 _change_summary_cache=None, _extract_source_facts=None)
+        plan = run_split_changes(engine, str(root), None, path_type=Path,
+                                 subprocess_module=subprocess, hidden_run_kwargs_fn=lambda: {})
+        assert plan["success"], plan
+        assert plan["clusters"][0]["changes"][0]["status"] == scenario
+        revision = plan["observed_change_set_id"]
+        blocked = commit_preflight(plan, [path.name], revision)
+        assert "mixed_staged_unstaged_selection" in blocked["blockers"]
+        proposal = suggest_sequence(plan, revision)
+        assert proposal["success"], proposal
+        assert proposal["requires_allow_mixed_staged"] is True
+        assert proposal["tree_oid"] == tree
+        assert proposal["selected_paths"] == [path.name]
+        assert _git(root, "write-tree") == tree
+        if scenario == "MD":
+            assert not path.exists()
+        else:
+            assert path.read_text(encoding="utf-8") == "value = 3\n"
+
+
 def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
     from local_ai_hub.change_commit_preflight import commit_preflight
     from local_ai_hub.change_commit_sequence import suggest_sequence

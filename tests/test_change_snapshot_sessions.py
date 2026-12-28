@@ -33,6 +33,75 @@ def _store(tmp_path):
     return database
 
 
+@pytest.mark.parametrize("inventory_count", [None, 9])
+def test_finalized_page_counts_paths_once(monkeypatch, inventory_count):
+    import json
+    from unittest.mock import MagicMock
+    from local_ai_hub import change_snapshot_sessions as sessions
+
+    observation_id = "a" * 64
+    result = {"observed_change_set_id": observation_id}
+    if inventory_count is not None:
+        result["inventory_file_count"] = inventory_count
+    connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = ("session", json.dumps({"result": result}))
+    count = MagicMock(return_value=7)
+    monkeypatch.setattr(sessions, "_connect", lambda _: connection)
+    monkeypatch.setattr(sessions, "read_path_page", lambda *args, **kwargs: [])
+    monkeypatch.setattr(sessions, "count_path_records", count)
+    page = sessions.read_finalized_observation("unused", observation_id=observation_id, canonical_root="root")
+    assert page["total_files"] == (7 if inventory_count is None else inventory_count)
+    assert page["cluster_count"] == 7
+    count.assert_called_once_with("unused", session_id="session")
+
+
+def test_snapshot_rejects_edit_after_its_patch_was_revalidated(tmp_path, monkeypatch):
+    import subprocess
+    import local_ai_hub.change_snapshot_sessions as sessions
+    from local_ai_hub.change_snapshot_sessions import read_finalization_state
+
+    monkeypatch.setattr(sessions, "MAX_PAGE_PATHS", 1)
+
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / DATABASE_NAME
+    create_schema(database)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL)
+
+    git("init")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    for name in ("a.py", "b.py"):
+        (root / name).write_text("value = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "base")
+    for name in ("a.py", "b.py"):
+        (root / name).write_text("value = 2\n", encoding="utf-8")
+
+    service = _service(state, _GitEngine())
+    root_name = str(root.resolve())
+    result = service.split_changes(root_name)
+    changed = False
+    for _ in range(500):
+        cursor = result.get("continuation_token")
+        if not cursor or result.get("success") is False:
+            break
+        session = read_session(database, cursor=cursor, canonical_root=root_name)
+        phase = read_finalization_state(database, session_id=session["session_id"])
+        if phase and phase["phase"] == "post_graph_revalidation" and phase["cursor"] and not changed:
+            (root / "a.py").write_text("value = 3\n", encoding="utf-8")
+            changed = True
+        result = service._continue_change_snapshot(root_name, cursor)
+    assert changed
+    assert result["success"] is False
+    assert result["stale_reason"] == "post_revalidation_snapshot_changed"
+
+
 def test_snapshot_session_reads_128_record_continuation_pages(tmp_path):
     database = _store(tmp_path)
     records = [
@@ -2373,7 +2442,7 @@ def test_post_graph_revalidation_persists_smaller_budget_page(tmp_path):
         response = service._continue_change_snapshot(root, response["continuation_token"])
     assert response["success"] is True
     assert response["continuation_state"] == "finalized"
-    assert engine.page_sizes == [3, 1, 1, 1]
+    assert engine.page_sizes == [3, 1, 1, 1, 0]
 
 
 def test_snapshot_continuation_marks_changed_patch_stale(tmp_path):

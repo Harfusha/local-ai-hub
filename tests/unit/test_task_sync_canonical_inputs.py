@@ -56,29 +56,31 @@ def test_task_sync_rejects_subminimum_budget_before_client_call(monkeypatch):
         {"action": "export", "stream_id": "", "after_seq": 0, "limit": 1000},
     ),
 ])
-def test_registered_task_sync_export_uses_canonical_payload(monkeypatch, arguments, expected):
+def test_registered_task_sync_export_uses_canonical_payload(monkeypatch, tmp_path, arguments, expected):
     _activate_coord(monkeypatch)
     client = _FakeClient()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
 
     asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-        "action": "task_sync", **arguments,
+        "action": "task_sync", "root": str(tmp_path), **arguments,
     }))
 
-    assert client.calls == [("/api/agent-state/events/delta", expected)]
+    assert client.calls == [("/api/agent-state/events/delta", {**expected, "root": str(tmp_path)})]
 
 
-def test_registered_task_sync_import_forwards_events(monkeypatch):
+def test_registered_task_sync_import_forwards_events(monkeypatch, tmp_path):
     _activate_coord(monkeypatch)
     client = _FakeClient()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     events = [{"event_id": "event-1", "kind": "task.created"}]
 
     asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-        "action": "task_sync", "sync_action": "import", "events": events,
+        "action": "task_sync", "root": str(tmp_path), "sync_action": "import", "events": events,
     }))
 
-    assert client.calls == [("/api/agent-state/events/delta", {"action": "import", "events": events})]
+    assert client.calls == [("/api/agent-state/events/delta", {
+        "action": "import", "root": str(tmp_path), "events": events,
+    })]
 
 
 @pytest.mark.parametrize("sync_action", [" EXPORT", "Export", "import ", "merge"])

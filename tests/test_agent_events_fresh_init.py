@@ -9,6 +9,22 @@ from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.sqlite_support import DurableSchemaMismatchError
 
 
+def test_laya_runtime_schema_reopens_and_rejects_modified_index(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.laya_candidates import LayaCandidateStore
+
+    path = tmp_path / "agent_state.sqlite"
+    state = AgentStateStore(path)
+    state._ensure_schema()
+    with closing(LayaCandidateStore(tmp_path)._connect(SimpleNamespace(state_store=state))) as con:
+        AgentStateStore(path)._preflight_schema_read_only()
+        con.execute("DROP INDEX idx_laya_candidate_runtime_event")
+        con.execute("CREATE INDEX idx_laya_candidate_runtime_event ON laya_candidate_events(task_id)")
+        con.commit()
+    with pytest.raises(DurableSchemaMismatchError):
+        AgentStateStore(path)._preflight_schema_read_only()
+
+
 def test_fresh_shared_database_reopens_canonical_event_and_incident_schema(tmp_path):
     state_dir = tmp_path / "state"
     ScopeLeaseStore(state_dir)
