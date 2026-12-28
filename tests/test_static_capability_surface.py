@@ -159,8 +159,20 @@ def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path,
     assert "reason" in restored.supported_task_actions()
     assert "complete_code" in restored.supported_task_actions()
     assert "review_diff" in restored.supported_repo_actions()
-    assert "submit" in restored.supported_work_actions()
+    # Bounded work is the one observed profile gate here: text advisory and
+    # source review remain configured, but new work needs at least balanced.
+    from local_ai_hub.operation_contracts import capability_minimum_profile
+    observed = FeatureSet(server)
+    assert restored.bounded_work_minimum_profile == capability_minimum_profile("local_ai_work", "submit") == "balanced"
+    assert restored.bounded_work_profile_available is observed.bounded_work_profile_available is False
+    assert restored.bounded_work_enabled is observed.bounded_work_enabled is False
+    assert restored.supported_work_actions() == observed.supported_work_actions() == ["status", "wait", "get", "cancel"]
+    assert restored.bounded_work_admission_error("submit")["reason"] == "hardware_profile_below_minimum"
+    assert restored.bounded_work_admission_error("submit")["effective_profile"] == "low"
     assert restored.async_job_action_enabled("review_diff")
+    tampered = deepcopy(projection)
+    tampered["feature_flags"]["bounded_work_enabled"] = True
+    assert apply_static_capability_surface(local, FeatureSet(local), tampered) is None
 
 
 @pytest.mark.parametrize("change", [

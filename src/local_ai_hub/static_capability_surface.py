@@ -18,7 +18,7 @@ from . import __version__
 from .features import FeatureSet
 from .operation_contracts import (
     ASYNC_JOB_ACTIONS, CAPABILITY_REGISTRY, HARDWARE_PROFILE_ORDER, OPERATION_CONTRACTS,
-    capability_profile_available, operation_actions, operation_enabled,
+    capability_minimum_profile, capability_profile_available, operation_actions, operation_enabled,
 )
 
 STATIC_SURFACE_PATH = "/api/capabilities?surface=static"
@@ -214,6 +214,8 @@ def apply_static_capability_surface(
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
     complex_text = tasks
+    bounded_minimum = capability_minimum_profile("local_ai_work", "submit")
+    bounded_profile_available = capability_profile_available(ceiling, bounded_minimum)
     if ((flags["task_tools_enabled"] and not flags["task_tool_available"])
             or flags["transcription_task_enabled"] is not flags["task_tools_enabled"]
             or flags["laya"] is not flags["laya_enabled"]
@@ -224,6 +226,7 @@ def apply_static_capability_surface(
             or flags["search_summaries"] is not (flags["repo"] and tasks)
             or flags["bounded_work_enabled"] is not (
                 flags["work_orchestrator"] and flags["bounded_work_allowed"] and tasks
+                and bounded_profile_available
             )):
         return None
     listed = surface["tool_actions"]
@@ -240,6 +243,8 @@ def apply_static_capability_surface(
         setattr(projected, _FLAGS[name], value)
     projected.hardware_profile = profile
     projected.text_capability_profile = ceiling
+    projected.bounded_work_minimum_profile = bounded_minimum
+    projected.bounded_work_profile_available = bounded_profile_available
     projected.assist_kinds = ("classify", "extract", "summarize") if tasks else ()
     projected.code_generation_actions = ("complete_code", "scaffold", "speculative_draft") if complex_text else ()
     # The receipt intentionally carries no model names. Do not invent a
