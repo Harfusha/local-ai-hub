@@ -182,12 +182,32 @@ def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
 def _mini_renderer_names(root: Path) -> list[str]:
     # The pinned fork has Python and template/static resources in serve/. Exact
     # membership matters: a new importable file must not bypass renderer identity.
-    paths = [root / "serve"] + [p for p in (root / "serve").rglob("*") if "__pycache__" not in p.parts]
-    if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)() for p in paths):
-        raise ValueError("MiniCPM fork renderer cannot contain symlinks or junctions")
-    files = [p for p in paths if p.is_file()]
-    files += [root / "pyproject.toml", root / "uv.lock"]
-    if len(files) != MINICPM_RENDERER_COUNT or any(p.is_symlink() or p.stat().st_size > 8 << 20 for p in files):
+    files: list[Path] = []
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def observe(path: Path, *, directory: bool = False, regular: bool = False) -> None:
+        # lstat observes type and size together. On Windows it does not
+        # follow name-surrogate reparse points (including junctions); reject
+        # reported reparse attributes/tags as well as ordinary symlinks.
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse
+                or getattr(info, "st_reparse_tag", 0)):
+            raise ValueError("MiniCPM fork renderer cannot contain symlinks or junctions")
+        if not directory and stat.S_ISREG(info.st_mode):
+            if info.st_size > 8 << 20:
+                raise ValueError("MiniCPM fork renderer tree mismatch")
+            files.append(path)
+        elif regular or not stat.S_ISDIR(info.st_mode):
+            raise ValueError("MiniCPM fork renderer tree mismatch")
+
+    serve = root / "serve"
+    observe(serve, directory=True)
+    for path in serve.rglob("*"):
+        if "__pycache__" not in path.parts:
+            observe(path)
+    observe(root / "pyproject.toml", regular=True)
+    observe(root / "uv.lock", regular=True)
+    if len(files) != MINICPM_RENDERER_COUNT:
         raise ValueError("MiniCPM fork renderer tree mismatch")
     return sorted(p.relative_to(root).as_posix() for p in files)
 
