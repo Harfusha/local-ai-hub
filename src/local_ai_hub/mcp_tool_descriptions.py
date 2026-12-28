@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from .agent_instruction_contracts import business_logic_discovery_hint
+
 
 def describe_status(specialized_note: Callable[[str], str]) -> str:
     return (
@@ -429,7 +431,7 @@ def describe_repo(
         " do not pass `focus` or `changed_paths` unless that action allows them."
         " Optional Laya advice uses the current request scope, remaining auxiliary allowance, current repository evidence and a deterministic typed baseline. Request decisions need no Agent OS task_id; explicit models, actual provider availability, context/resource limits, and deterministic/permission/mutation paths remain authoritative. Prior quality evaluation does not gate advisory dispatch. Request-only decisions are telemetry-only and never become supervised task candidates."
         " Each `path_hints` item requires non-empty `path`, `purpose`, and `scope`; provide only verified values, otherwise omit hints."
-        f"{find_files_note}{replacement_note}"
+        f"{find_files_note}{replacement_note}{business_logic_discovery_hint(supported)}"
     )
     if not local_enabled:
         return tier_repo_description(
