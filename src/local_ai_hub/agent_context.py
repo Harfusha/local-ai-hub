@@ -1261,6 +1261,8 @@ class ContextCompiler:
         candidates: list[tuple[int, ContextElement]] = []
         warnings: list[dict[str, Any]] = []
         pinned_goal: ContextElement | None = None
+        allowed_kinds = ({str(kind).strip().lower() for kind in request.include_kinds if str(kind).strip()}
+                         if request.include_kinds else None)
         effective_revision = request.repo_revision or request.repository_revision
         changed_paths, changed_paths_truncated = self._normalise_changed_paths(
             request.changed_paths,
@@ -1372,15 +1374,18 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
         candidates.extend(self._load_preloads(request, warnings, canonical_project_memory))
-        try:
-            business_interpretations = _canonical_project_business_interpretations(request, 10)
-        except Exception as exc:
-            business_interpretations = []
-            warnings.append(self._warning(
-                "business_interpretation_unavailable", "canonical business interpretations unavailable",
-                error=type(exc).__name__,
-            ))
-        candidates.extend((40, item) for item in business_interpretations)
+        if allowed_kinds is None or allowed_kinds.intersection(
+            {"business_observation", "business_process", "business_rule"}
+        ):
+            try:
+                business_interpretations = _canonical_project_business_interpretations(request, 10)
+            except Exception as exc:
+                business_interpretations = []
+                warnings.append(self._warning(
+                    "business_interpretation_unavailable", "canonical business interpretations unavailable",
+                    error=type(exc).__name__,
+                ))
+            candidates.extend((40, item) for item in business_interpretations)
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
@@ -1924,8 +1929,7 @@ class ContextCompiler:
                         type(exc).__name__,
                     )
 
-        if request.include_kinds:
-            allowed_kinds = {str(kind).strip().lower() for kind in request.include_kinds if str(kind).strip()}
+        if allowed_kinds is not None:
             candidates = [(prio, el) for prio, el in candidates if el.source_kind.lower() in allowed_kinds]
             if pinned_goal is not None and pinned_goal.source_kind.lower() not in allowed_kinds:
                 pinned_goal = None
