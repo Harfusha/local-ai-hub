@@ -1084,6 +1084,12 @@ class PreprocessStorageMixin:
                 if not fresh:
                     stale += 1
                     continue
+                # A source may change or become unavailable after inventory
+                # admission. The refresh already removes unsupported claims;
+                # count its typed partial/stale observation without discarding
+                # any surviving current citations or issuing another read.
+                if fresh.get("freshness") == "stale_or_unavailable":
+                    stale += 1
                 path_terms = _business_logic_terms(str(row["path"]))
                 def claim_score(text: str) -> int:
                     return len(terms & _business_logic_terms(text))

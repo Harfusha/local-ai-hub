@@ -123,6 +123,9 @@ def append_business_logic_context(
     if search_result.get("match_mode") == "relevant":
         metadata.update(match_mode="relevant", query_term_count=search_result.get("query_term_count"),
                         minimum_claim_overlap=search_result.get("minimum_claim_overlap"))
+    stale_candidates = search_result.get("stale_candidates")
+    if type(stale_candidates) is int and stale_candidates > 0:
+        metadata["stale_candidates"] = stale_candidates
     if reviewed_keys:
         metadata["reviewed_duplicate_count"] = len(duplicate_keys)
     if not drafts:
