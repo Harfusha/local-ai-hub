@@ -20,6 +20,78 @@ def _record_operations(store: TelemetryStore) -> None:
     assert store.flush(10)
 
 
+def test_timeline_and_audit_tail_preserve_signed_artifact_accounting(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, flush_interval_seconds=0.01)
+    try:
+        # Use the actual producer: its legacy avoided_cloud_tokens field is
+        # deliberately zero, independently of the signed net accounting.
+        for gross, protocol in ((360, 200), (0, 120), (100, 100)):
+            event = {
+                "tool": "local_ai_artifact",
+                "operation": "get",
+                "gross_cloud_tokens_avoided_est": gross,
+                "gross_output_tokens_avoided_est": gross,
+                "agent_protocol_tokens_est": protocol,
+                "agent_tool_request_tokens_est": protocol,
+                "agent_tool_response_tokens_est": 0,
+                "net_cloud_token_delta_est": gross - protocol,
+            }
+            assert store.record_tool_accounting(event)
+        store.record(event_type="inference", action="complete", avoided_cloud_tokens=90)
+        store.record_http(action="/health", success=True)
+        # Old tool rows that only have the legacy avoidance counter cannot
+        # establish a signed net. A populated signed value still wins even if
+        # a legacy counter also exists.
+        store.record(event_type="tool_accounting", action="local_ai_artifact", avoided_cloud_tokens=900)
+        store.record(event_type="tool_accounting", action="local_ai_artifact", avoided_cloud_tokens=777,
+                     net_cloud_token_delta=-11, agent_protocol_tokens=11, tool_request_tokens=11)
+        assert store.record_tool_accounting({"tool": "local_ai_artifact", "operation": "get"})
+        assert store.flush(10)
+
+        expected = [160, -120, 0, 90, 0, None, -11, 0]
+        audit = store.tail_page(limit=8)
+        timeline = store.get_timeline_page(limit=8)
+        assert audit["success"] is True and audit["has_more"] is False
+        assert timeline["snapshot_complete"] is True and timeline["has_more"] is False
+        assert [row["net_cloud_token_delta_est"] for row in reversed(audit["events"])] == expected
+        assert [row["net_tokens_saved"] for row in timeline["timeline"]] == expected
+
+        # Cursor and type filters must preserve the same signed/unknown values.
+        latest = store.get_timeline_page(limit=3, event_type="tool_accounting")
+        older = store.get_timeline_page(limit=3, event_type="tool_accounting",
+                                       before_id=latest["next_cursor"])
+        assert [row["net_tokens_saved"] for row in latest["timeline"]] == [None, -11, 0]
+        assert [row["net_tokens_saved"] for row in older["timeline"]] == [160, -120, 0]
+        assert older["has_more"] is False
+
+        # The current desktop transport admits the complete page as JSON. It
+        # validates ownership/cursors, not a coerced numeric estimate.
+        from tools.desktop_dispatch_activity import dispatch_activity
+
+        class FixtureClient:
+            closed = False
+
+            def _online(self, *, timeout):
+                return True
+
+            def get(self, route, **kwargs):
+                assert route == "/api/telemetry/timeline?limit=50"
+                assert kwargs["requires_heavy_work"] is False
+                return {"success": True, **timeline}
+
+            def close(self):
+                self.closed = True
+
+        client = FixtureClient()
+        delivered = dispatch_activity(None, SimpleNamespace(_client=lambda: client),
+                                      "timeline_page", {"limit": 50})
+        assert client.closed
+        assert delivered["timeline"] == timeline["timeline"]
+        assert delivered["timeline"][5]["net_tokens_saved"] is None
+    finally:
+        store.close()
+
+
 def test_admin_action_context_survives_telemetry_projection(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
     try:
