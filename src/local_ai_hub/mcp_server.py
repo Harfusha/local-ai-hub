@@ -1147,7 +1147,7 @@ _CURRENT_ROOT_FAMILY_RESERVATION: contextvars.ContextVar[dict[str, Any] | None] 
 _STATUS_PROTECTED_KEYS = (
     "guide_cards", "guide_scope", "guide_tips", "schema_token_reduction_verified",
     "success", "status_code", "error", "warning", "version", "hub_online", "ollama_online",
-    "hardware_profile", "capabilities",
+    "hardware_profile", "capabilities", "mcp_catalog_reconnect_required", "mcp_capability_observation",
     "active_model", "queued", "inflight", "cache_hits", "coalesced_waiters",
     "net_cloud_token_delta_est", "vram_pressure", "context_budget_factor",
     "gpu_admission_state", "vram_telemetry", "endpoint_stats", "mcp_accounting",

@@ -26,9 +26,13 @@ def local_ai_status(
     scheduler = scheduler if isinstance(scheduler, dict) else {}
     success = status.get("success", status.get("hub_online") is True)
     raw_capabilities = status.get("capabilities")
+    catalog_reconnect = services_module._STATIC_RECONNECT_REVISION is not None
+    observation_unavailable = catalog_reconnect and not isinstance(raw_capabilities, dict)
     if not isinstance(raw_capabilities, dict):
         # A failed read is no evidence that configured actions are available.
-        raw_capabilities = services_module.FEATURES.capability_status() if success is True else {}
+        # A warming response after a known catalog revision change is likewise
+        # not evidence for the old process's configured capabilities.
+        raw_capabilities = services_module.FEATURES.capability_status() if success is True and not catalog_reconnect else {}
     else:
         raw_capabilities = services_module._effective_mcp_capabilities(raw_capabilities, services_module.FEATURES.capability_status())
     valid_capabilities = {
@@ -82,10 +86,14 @@ def local_ai_status(
         "active_model_source": "scheduler",
         "active_model_is_residency_proof": False,
         "gpu_admission_state": gpu_admission_state,
-        "degraded": status.get("degraded") is True or len(valid_capabilities) != len(raw_capabilities),
+        "degraded": status.get("degraded") is True or observation_unavailable or len(valid_capabilities) != len(raw_capabilities),
         "hardware_profile": hardware_profile,
         "capabilities": capabilities,
     }
+    if catalog_reconnect:
+        result["mcp_catalog_reconnect_required"] = True
+        if observation_unavailable:
+            result["mcp_capability_observation"] = "unavailable"
     if "hub_online" in status:
         result["hub_online"] = status["hub_online"]
     op_mode = status.get("operational_mode") if isinstance(status.get("operational_mode"), str) else status.get("mode")

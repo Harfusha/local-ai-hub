@@ -2012,7 +2012,8 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         if all(field in value for field in status_fields) and isinstance(value.get("capabilities"), dict):
             candidate = {field: value[field] for field in status_fields}
             candidate["capabilities"] = {}
-            for field in ("hub_online", "gpu_admission_state", "vram_pressure"):
+            for field in ("hub_online", "gpu_admission_state", "vram_pressure",
+                          "mcp_catalog_reconnect_required", "mcp_capability_observation"):
                 if field in value:
                     candidate[field] = value[field]
             candidate.update(
