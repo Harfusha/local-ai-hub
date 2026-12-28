@@ -1309,9 +1309,14 @@ class OllamaModelsMixin:
         llama_settings = self.config.get("llama_cpp", {})
         llama_models = llama_settings.get("models", {}) if isinstance(llama_settings, dict) else {}
         llama_mode = str(llama_settings.get("mode", "auto")).strip().lower() if isinstance(llama_settings, dict) else "off"
-        if include_llama and llama_mode in {"auto", "on"} and isinstance(llama_models, dict) and llama_models:
+        include_llama_inventory = bool(include_llama and llama_mode in {"auto", "on"}
+                                       and isinstance(llama_models, dict) and llama_models)
+        lazy_llama_inventory = include_llama_inventory and llama_settings.get("lazy_load_models") is True
+
+        def collect_llama_inventory() -> None:
             endpoint_status: dict[str, str] = {}
             endpoint_rows: list[dict[str, Any]] = []
+            dormant_endpoints: dict[str, float] = {}
             try:
                 snapshot = self.llama_cpp.loaded_model_inventory(
                     should_stop=should_stop, deadline=deadline, force_refresh=force_refresh,
@@ -1322,6 +1327,14 @@ class OllamaModelsMixin:
                 if not isinstance(raw_endpoints, dict) or any(value != "complete" for value in raw_endpoints.values()):
                     raise RuntimeError("llama.cpp endpoint inventory incomplete")
                 endpoint_status = {str(key): str(value) for key, value in raw_endpoints.items()}
+                raw_dormant = snapshot.get("dormant_endpoints", {})
+                if (not isinstance(raw_dormant, dict)
+                        or any(endpoint_status.get(url) != "complete"
+                               or type(observed) not in (int, float) or not math.isfinite(observed)
+                               or observed < 0 or observed > time.monotonic()
+                               for url, observed in raw_dormant.items())):
+                    raise RuntimeError("llama.cpp dormant inventory receipt is malformed")
+                dormant_endpoints = dict(raw_dormant)
                 for index, row in enumerate(snapshot["models"]):
                     if not isinstance(row, dict):
                         raise ValueError(f"llama.cpp model row {index} is not an object")
@@ -1330,7 +1343,8 @@ class OllamaModelsMixin:
                         "",
                     )
                     endpoint_id = str(row.get("endpoint_url", "")).strip()
-                    if not name or not endpoint_id or endpoint_status.get(endpoint_id) != "complete":
+                    if (not name or not endpoint_id or endpoint_status.get(endpoint_id) != "complete"
+                            or endpoint_id in dormant_endpoints):
                         raise ValueError(f"llama.cpp model row {index} has incomplete identity")
                     endpoint_rows.append({**row, "name": name, "model": str(row.get("model") or name), "backend": str(row.get("backend") or "llama.cpp-sycl"), "endpoint_id": endpoint_id})
                 rows.extend(endpoint_rows)
@@ -1342,7 +1356,11 @@ class OllamaModelsMixin:
                 "complete": not any(value != "complete" for value in endpoint_status.values()) and "llama.cpp" not in errors,
                 "endpoints": endpoint_status,
                 "models": endpoint_rows,
+                **({"dormant_endpoints": dormant_endpoints} if dormant_endpoints and "llama.cpp" not in errors else {}),
             }
+
+        if include_llama_inventory and not lazy_llama_inventory:
+            collect_llama_inventory()
 
         if include_basalt and getattr(self, "basalt", None) is not None:
             try:
@@ -1370,6 +1388,12 @@ class OllamaModelsMixin:
             except Exception:
                 errors["magnitude"] = "Magnitude resident inventory incomplete or identity unverified"
                 backends["magnitude"] = {"complete": False, "models": [], "endpoints": {"magnitude": "unknown"}}
+
+        # A dormant local socket witness is request-local, not a standing
+        # empty inventory. Observe lazy native last, after ordinary/other
+        # native provider reads, so no unrelated wait ages the receipt.
+        if lazy_llama_inventory:
+            collect_llama_inventory()
 
         return {
             "complete": all(item["complete"] for item in backends.values()),

@@ -1435,7 +1435,12 @@ class LlamaCppRouter:
         if inventory["complete"] is not True:
             raise RuntimeError("llama.cpp loaded-model inventory is incomplete")
         rows = inventory["models"]
-        self._models["__loaded_details__"] = (time.monotonic(), rows)
+        if inventory.get("dormant_endpoints"):
+            # Never carry a not-started witness over to the next inventory
+            # request; the listener may start immediately after observation.
+            self._models.pop("__loaded_details__", None)
+        else:
+            self._models["__loaded_details__"] = (time.monotonic(), rows)
         return list(rows)
 
     def _owned_exclusive_inventory_route(self, url: str) -> tuple[tuple[int, int], tuple[tuple[str, str], ...]] | None:
@@ -1504,14 +1509,16 @@ class LlamaCppRouter:
             endpoint_status_by_url[selected[1]] = "unknown"
 
         rows: list[dict[str, Any]] = []
+        dormant_endpoints: dict[str, float] = {}
+        lazy_managed = self.settings.get("lazy_load_models") is True
         backend = "llama.cpp-sycl"
-        if self.managed_runtime is not None:
+        if self.managed_runtime is not None and not lazy_managed:
             try:
                 device = str(self.managed_runtime.status().get("mode", ""))
             except Exception:
                 device = ""
             backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-vulkan" if device.startswith("Vulkan") or self.settings.get("backend") == "vulkan" else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
-        runner_resize_capabilities = self._managed_runner_resize_capabilities()
+        runner_resize_capabilities = None if lazy_managed else self._managed_runner_resize_capabilities()
         managed_cuda = managed_cuda_admission(self.settings)
         ollama = self.config.get("ollama", {})
         exclusive_managed = (not managed_cuda and mode == "on" and self.managed_runtime is not None
@@ -1524,13 +1531,53 @@ class LlamaCppRouter:
                     endpoint_status[name] = "unknown"
                 continue
             try:
-                owner_before = self._owned_exclusive_inventory_route(url) if exclusive_managed else None
+                if lazy_managed:
+                    managed = self.managed_runtime
+                    check_route = getattr(managed, "lazy_inventory_endpoint", None)
+                    observe_dormant = getattr(managed, "dormant_inventory_observed_at", None)
+                    names = tuple(configured_names)
+                    if (not callable(check_route) or not check_route(url, names)
+                            or not callable(observe_dormant)):
+                        raise ValueError("lazy managed inventory route is not exact")
+                    # A pending router transition must not be reported as
+                    # dormant. Use a nonblocking, request-local observation.
+                    if not self._generation_lock.acquire(blocking=False):
+                        raise RuntimeError("lazy managed inventory transition in progress")
+                    try:
+                        dormant_at = observe_dormant(url, names, deadline=deadline, should_stop=should_stop)
+                        if dormant_at is not None:
+                            if (type(dormant_at) not in (int, float) or not math.isfinite(dormant_at)
+                                    or dormant_at < 0 or dormant_at > time.monotonic()):
+                                raise ValueError("lazy managed inventory observation is malformed")
+                            if (_stop_requested(should_stop)
+                                    or (deadline is not None and time.monotonic() >= deadline)):
+                                raise TimeoutError("lazy managed inventory observation deadline exceeded")
+                            dormant_endpoints[url] = dormant_at
+                            endpoint_status_by_url[url] = "complete"
+                            for name in configured_names:
+                                endpoint_status[name] = "complete"
+                            continue
+                    finally:
+                        self._generation_lock.release()
+                    # A busy/unverifiable socket or any ownership marker is
+                    # not a dormant receipt. Only the exact existing live
+                    # owner can now supply a native inventory.
+                    owner_before = self._owned_exclusive_inventory_route(url)
+                    if owner_before is None:
+                        raise ValueError("lazy managed inventory owner is unverified")
+                    status = managed.status()
+                    if not isinstance(status, dict) or status.get("mode") != "CUDA0":
+                        raise ValueError("lazy managed CUDA device is unverified")
+                    backend = "llama.cpp-cuda"
+                    runner_resize_capabilities = self._managed_runner_resize_capabilities()
+                else:
+                    owner_before = self._owned_exclusive_inventory_route(url) if exclusive_managed else None
                 served = self._model_info(
                     url, should_stop=should_stop, deadline=deadline,
-                    force_refresh=force_refresh or exclusive_managed, strict=True,
+                    force_refresh=force_refresh or exclusive_managed or lazy_managed, strict=True,
                 )
                 owned_pairs = (owner_before[1] if owner_before is not None
-                               and self._owned_exclusive_inventory_route(url) == owner_before else ())
+                               and (lazy_managed or self._owned_exclusive_inventory_route(url) == owner_before) else ())
                 if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
                     raise TimeoutError("llama.cpp model inventory ownership check deadline exceeded")
                 active_rows: list[dict[str, Any]] = []
@@ -1547,6 +1594,8 @@ class LlamaCppRouter:
                                 entry = models.get(logical, {})
                                 if isinstance(entry, dict) and str(entry.get("served_model") or logical).strip() == served_id:
                                     logical_name = logical
+                                    if lazy_managed:
+                                        owned_alias = (served_id, logical) in owned_pairs
                                     break
                         elif exclusive_managed:
                             matches = [logical for logical in configured_names
@@ -1560,7 +1609,7 @@ class LlamaCppRouter:
                                 logical_name = str(recovery.get("recovery_original_alias") or logical)
                                 owned_alias = True
                                 break
-                        if exclusive_managed and not owned_alias:
+                        if (exclusive_managed or lazy_managed) and not owned_alias:
                             # Raw IDs can collide with configured logical names; do not
                             # let an unverified/ambiguous resident reach an unload lease.
                             raise ValueError("unverified managed model inventory alias")
@@ -1586,6 +1635,10 @@ class LlamaCppRouter:
                                        if memory_fields.get("placement_observed") is True else None),
                             **memory_fields,
                         })
+                if lazy_managed and (self._owned_exclusive_inventory_route(url) != owner_before
+                                     or _stop_requested(should_stop)
+                                     or (deadline is not None and time.monotonic() >= deadline)):
+                    raise ValueError("lazy managed inventory owner or deadline changed")
                 rows.extend(active_rows)
                 endpoint_status_by_url[url] = "complete"
                 for name in configured_names:
@@ -1604,6 +1657,7 @@ class LlamaCppRouter:
             "errors": errors,
             "endpoint_status": endpoint_status,
             "endpoints": endpoint_status_by_url,
+            **({"dormant_endpoints": dormant_endpoints} if dormant_endpoints else {}),
         }
 
     def model_capabilities(self, model: str) -> dict[str, Any] | None:

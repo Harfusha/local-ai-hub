@@ -1216,6 +1216,108 @@ class LlamaCppManagedRuntime:
         port, _ = self._configured_routes()
         return port, f"http://127.0.0.1:{port}"
 
+    def lazy_inventory_endpoint(self, url: str, configured_names: tuple[str, ...]) -> bool:
+        """Only the fully selected local lazy CUDA endpoint can attest dormancy."""
+        try:
+            llama = self.llama_config
+            names = managed_model_names(llama)
+            if (llama.get("lazy_load_models") is not True or llama.get("mode") != "on"
+                    or llama.get("backend") != "cuda" or llama.get("managed_with_ollama") is True
+                    or llama.get("fallback_to_ollama") is not False
+                    or llama.get("allow_cpu_fallback") is not False
+                    or not llama_cpp_managed_selected(self.config)
+                    or not names or len(configured_names) != len(names)
+                    or set(configured_names) != set(names)
+                    or any(value is not None for value in (self._preprocessing_igpu,
+                                                            self._preprocessing_cuda,
+                                                            self._preprocessing_cpu))):
+                return False
+            port, pairs = self._configured_routes()
+            if (type(port) is not int or not 1 <= port <= 65535
+                    or url != f"http://127.0.0.1:{port}" or set(name for _, name in pairs) != set(names)):
+                return False
+            return all(isinstance(entry := llama["models"].get(name), dict)
+                       and isinstance(entry.get("url"), str) and entry["url"].rstrip("/") == url
+                       and isinstance(filename := entry.get("model_filename"), str)
+                       and bool(filename) and Path(filename).name == filename
+                       and filename.lower().endswith(".gguf")
+                       and isinstance(digest := entry.get("model_sha256"), str)
+                       and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                       for name in names)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
+            return False
+
+    def dormant_inventory_observed_at(
+        self, url: str, configured_names: tuple[str, ...], *,
+        deadline: float | None = None, should_stop: Any | None = None,
+    ) -> float | None:
+        """Positively observe this local route not running, without connecting or launching.
+
+        A negative PID/listener lookup is ambiguous on every platform. Instead
+        require no current ownership state and a successful exclusive bind of
+        the exact configured IPv4 listener while holding the lifecycle lock.
+        The socket is never listened on, and closes before returning the
+        request-scoped observation.
+        """
+        def active() -> bool:
+            return not _runtime_stop_requested(should_stop) and (
+                deadline is None or time.monotonic() < deadline)
+
+        if not active() or not self.lazy_inventory_endpoint(url, configured_names):
+            return None
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+            def state_identity() -> tuple[int, int] | None:
+                if (self._managed_process is not None or self._managed_process_identity is not None
+                        or self._managed_device is not None or self._recovery_process is not None
+                        or self._owned_startup_generation is not None
+                        or (self._startup_attempted and not self._startup_cleanup_confirmed)):
+                    return None
+                info = self.state_dir.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse
+                        or self.state_dir.resolve(strict=True) != self.state_dir):
+                    return None
+                # managed-mode is informational and survives confirmed shutdown;
+                # PID and ownership receipts are not. Even malformed/linked
+                # markers prohibit a dormant attestation.
+                for path in (self.pid_path, self.state_dir / "llama.cpp.inventory-owner.json",
+                             self.state_dir / "llama.cpp.residency.json",
+                             self.state_dir / "llama.cpp.vision-owner.json"):
+                    try:
+                        path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    return None
+                return info.st_dev, info.st_ino
+
+            identity = state_identity()
+            if identity is None or not active():
+                return None
+            port, _ = self._port_and_url()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if sys.platform == "win32":
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                # No SO_REUSEADDR/SO_REUSEPORT: a busy or unverified port
+                # fails closed, even when listener PID enumeration failed.
+                probe.bind(("127.0.0.1", port))
+                if (not active() or not self.lazy_inventory_endpoint(url, configured_names)
+                        or state_identity() != identity):
+                    return None
+                observed = time.monotonic()
+            # Closing the witness does not promise future port exclusivity.
+            # Recheck local generation/marker state before releasing the
+            # lifecycle lock; the timestamp is the bound-socket observation.
+            if not active() or not self.lazy_inventory_endpoint(url, configured_names) or state_identity() != identity:
+                return None
+            return observed
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+            return None
+        finally:
+            self._lock.release()
+
     def _default_alias_for_routes(self, aliases: list[tuple[str, str]]) -> str:
         if not aliases:
             raise RuntimeError("No managed llama.cpp model route is configured")
