@@ -743,6 +743,9 @@ class RAGRetrievalMixin:
             score = float(score)
             if not math.isfinite(score):
                 score = 0.0
+            # Only a strictly lower score cannot win, regardless of ties.
+            if len(best) >= candidate_limit and score < best[0][0]:
+                return
             item = {
                 "path": row[0], "chunk_no": row[1], "content_hash": row[3],
                 "embedding_score": score,
@@ -859,6 +862,11 @@ class RAGRetrievalMixin:
                     if alternate_vec is not None:
                         # Two scores per row in the same bounded keyset scan.
                         scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q))
+                    # The complete batch has already been scored and validated.
+                    # Equal (or unordered) maxima must still use the existing
+                    # deterministic path/chunk/hash tie selection.
+                    if len(best) >= candidate_limit and float(np.max(scores)) < best[0][0]:
+                        continue
                     local_count = min(candidate_limit, len(batch))
                     if local_count < len(batch):
                         kth = len(batch) - local_count
