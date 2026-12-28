@@ -2205,7 +2205,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "source": "source: explicit absolute root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
         "git_status": "git_status: optional path, no limit.",
         "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
-        "find_files": "find_files: pattern, limit/offset, not query.",
+        "find_files": "find_files: pattern, limit/offset, not query. Continue with returned next_offset for the same current root/pattern; narrow the pattern if continuation_reason=page_window_limit.",
         "batch_replace": "batch_replace: edits=[{path,old,new}], dry_run=true to preview; owner and lease_id together if applicable.",
         "review_diff": "review_diff: root or supplied diff; mode=ast for deterministic review, adaptive model-backed review only when this profile permits.",
         "generate_tests": "generate_tests: query and optional path; template_only=true for deterministic templates, model generation only when this profile permits.",
@@ -2628,6 +2628,14 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     elif tool == "local_ai_repo" and action == "source":
         source, _, failure = _artifact_output_variants("source")
         schema["anyOf"] = [source, failure]
+    elif tool == "local_ai_repo" and action == "find_files":
+        properties.update({
+            "root": {"type": "string"}, "pattern": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}},
+            **{name: {"type": "integer"} for name in ("count", "total_matches", "limit", "offset")},
+            "has_more": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]},
+            "truncated": {"type": "boolean"}, "continuation_reason": {"enum": ["page_window_limit"]},
+        })
     elif tool == "local_ai_task" and action == "automation":
         properties.update({
             "error_code": {"type": "string"}, "outcome_unknown": {"type": "boolean"},

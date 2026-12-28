@@ -1160,10 +1160,25 @@ def _local_ai_repo_impl(
             "root": root, "path": path, "old_code": target_code, "new_code": replacement_code,
         }, timeout=services_module._timeout("quick")), "repository result")
     if action == "find_files":
+        from .mcp_response_budget import FILE_PAGE_FIELDS, invalid_file_page, valid_file_page
+        from .process_utils import canonical_path
+
         file_pat = pattern or "*"
-        return services_module._compact(_post("/api/repo/find_files", {
+        result = _post("/api/repo/find_files", {
             "root": root, "pattern": file_pat, "limit": limit or 100, "offset": offset or 0,
-        }, timeout=services_module._timeout("quick")), "repository result")
+        }, timeout=services_module._timeout("quick"))
+        if isinstance(result, dict) and result.get("success") is True:
+            if (not valid_file_page(result) or canonical_path(result["root"]) != canonical_path(root)
+                    or result["pattern"] != (file_pat.strip() or "*")
+                    or result["limit"] != (limit or 100) or result["offset"] != (offset or 0)):
+                return invalid_file_page()
+            page = {key: result[key] for key in FILE_PAGE_FIELDS}
+            if isinstance(result.get("request_id"), str):
+                page["request_id"] = result["request_id"]
+            # Preserve the actual backend page. The outer MCP wire fitter
+            # owns the response quota and can advance only a whole-path prefix.
+            return services_module._normalize_deterministic(services_module.account_projection(result, page))
+        return services_module._compact(result, "repository result")
     if action == "call_graph":
         target_sym = query or ""
         if not target_sym:

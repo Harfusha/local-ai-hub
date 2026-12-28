@@ -653,6 +653,61 @@ def _structural_page_wire(value: dict[str, Any], requested: int, *, enabled: boo
     return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(rejection))], rejection
 
 
+def _file_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
+                    include_budget: bool) -> Any:
+    """Fit exact whole file paths without a fabricated exhausted cursor."""
+    services_module = _get_services_module()
+    from .mcp_response_budget import file_page_prefix, invalid_file_page, valid_file_page
+
+    def emit(page: dict[str, Any]) -> Any:
+        if enabled and include_budget:
+            page["response_budget"] = {"requested_tokens": requested, "returned_tokens": 0,
+                                       "truncated": page["truncated"], "unit": "estimated_tokens"}
+            for _ in range(16):
+                measured = services_module.json_tokens(services_module._mcp_wire_view(page, structured=True))
+                if page["response_budget"]["returned_tokens"] == measured:
+                    break
+                page["response_budget"]["returned_tokens"] = measured
+        wire = services_module._mcp_wire_view(page, structured=True)
+        if enabled and services_module.json_tokens(wire) > requested:
+            return None
+        return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], page
+
+    if valid_file_page(value):
+        count = len(value["files"])
+        full = emit(file_page_prefix(value, count))
+        if full is not None:
+            return full
+        # Search only whole-path prefixes. Each emitted candidate has its
+        # actual count/cursor and is tested against the complete dual wire.
+        low, high, best = 1, count - 1, None
+        while low <= high:
+            middle = (low + high) // 2
+            fitted = emit(file_page_prefix(value, middle))
+            if fitted is None:
+                high = middle - 1
+            else:
+                best = fitted
+                low = middle + 1
+        if best is not None:
+            return best
+        failure = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                   "error": "A complete file inventory result exceeds the response budget",
+                   "next_action": "request_larger_response_budget"}
+    else:
+        failure = invalid_file_page()
+    # Both channels must retain the typed rejection, including at the
+    # minimum supported budget. Optional detail may be omitted, not status.
+    short = {"success": False, "status_code": failure["status_code"], "terminal": True,
+             "retryable": False, "error": ("File page exceeds budget" if failure["status_code"] == 413
+                                           else "Invalid file inventory page")}
+    for candidate in (failure, short):
+        wire = services_module._mcp_wire_view(candidate, structured=True)
+        if not enabled or services_module.json_tokens(wire) <= requested:
+            return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], candidate
+    return [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(short))], short
+
+
 def _api_spec_page_wire(value: dict[str, Any], requested: int, *, enabled: bool,
                         include_budget: bool) -> Any:
     """Fit whole endpoint rows from the exact retained snapshot and cursor."""
@@ -805,9 +860,11 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = bool(detail_checker and detail_checker(services_module.CFG, arguments))
     budget_enabled = services_module.agent_response_budget_enabled(arguments, detail_enabled)
-    from .mcp_response_budget import is_evidence_page
+    from .mcp_response_budget import is_evidence_page, is_file_page
     from .structural_page_contract import is_structural_page
     from .api_spec_page import is_api_spec_page
+    if is_file_page(value, name, arguments.get("action")):
+        return _file_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
     if is_api_spec_page(value, name, arguments.get("action")):
         return _api_spec_page_wire(value, requested, enabled=enabled, include_budget=budget_enabled)
     if is_evidence_page(value, name, arguments.get("action")):
@@ -2042,12 +2099,13 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                     payload.setdefault("required_tokens", required)
         return payload
 
-    from .mcp_response_budget import is_evidence_page
+    from .mcp_response_budget import is_evidence_page, is_file_page
     from .structural_page_contract import is_structural_page
     from .api_spec_page import is_api_spec_page
     if (is_evidence_page(value, name, arguments.get("action"))
             or is_structural_page(value, name, arguments.get("action"))
-            or is_api_spec_page(value, name, arguments.get("action"))):
+            or is_api_spec_page(value, name, arguments.get("action"))
+            or is_file_page(value, name, arguments.get("action"))):
         # The receipt-specific fitter already produces the exact mirrored
         # wire; generic artifact finalization must not project it again.
         return services_module._build_mcp_budget_payload(name, arguments, value)

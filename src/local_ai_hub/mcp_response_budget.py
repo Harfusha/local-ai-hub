@@ -29,6 +29,58 @@ def is_evidence_page(value: Any, tool: str, action: Any) -> bool:
     )
 
 
+# File inventory rows are complete relative paths from a single backend page.
+# Generic text/list clipping must never advance its offset over omitted rows.
+FILE_PAGE_FIELDS = ("success", "root", "pattern", "files", "count", "total_matches",
+                    "limit", "offset", "has_more")
+
+
+def is_file_page(value: Any, tool: str, action: Any) -> bool:
+    return (tool == "local_ai_repo" and action == "find_files"
+            and isinstance(value, dict) and value.get("success") is True)
+
+
+def valid_file_page(value: dict[str, Any]) -> bool:
+    from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW
+
+    if any(key not in value for key in FILE_PAGE_FIELDS):
+        return False
+    files = value["files"]
+    if (value["success"] is not True or not isinstance(files, list)
+            or any(not isinstance(path, str) or not path or "\x00" in path for path in files)
+            or any(not isinstance(value[key], str) or not value[key] for key in ("root", "pattern"))
+            or any(type(value[key]) is not int for key in ("count", "total_matches", "limit", "offset"))
+            or not 1 <= value["limit"] <= MAX_PAGE_SIZE or not 0 <= value["offset"] < MAX_PAGE_WINDOW
+            or value["total_matches"] < 0 or type(value["has_more"]) is not bool):
+        return False
+    expected = min(value["limit"], max(0, value["total_matches"] - value["offset"]))
+    return (len(files) == value["count"] == expected
+            and value["has_more"] is (value["offset"] + expected < value["total_matches"]))
+
+
+def file_page_prefix(value: dict[str, Any], count: int) -> dict[str, Any]:
+    from .search_pagination import MAX_PAGE_WINDOW
+
+    page = {key: value[key] for key in FILE_PAGE_FIELDS}
+    end = page["offset"] + count
+    more = end < page["total_matches"]
+    page.update(files=value["files"][:count], count=count, has_more=more,
+                truncated=count < len(value["files"]),
+                next_offset=end if more and count and end < MAX_PAGE_WINDOW else None)
+    if more and page["next_offset"] is None:
+        page["continuation_reason"] = "page_window_limit"
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        page["request_id"] = request_id
+    return page
+
+
+def invalid_file_page() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "File inventory server returned an invalid page receipt. Update or repair Hub runtime."}
+
+
 def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
     raw_requested = options.get("max_response_tokens")
     if isinstance(raw_requested, bool):
