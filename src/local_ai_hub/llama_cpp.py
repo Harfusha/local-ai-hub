@@ -2213,6 +2213,9 @@ class LlamaCppRouter:
         tool_state: dict[int, dict[str, Any]] = {}
         prompt_tokens = output_tokens = 0
         finish_reason: str | None = None
+        request_id: str | None = None
+        terminal_usage_seen = False
+        served_model = str(entry.get("served_model") or payload.get("model") or "")
         stream_complete = False
         thinking_seen = False
 
@@ -2220,6 +2223,11 @@ class LlamaCppRouter:
             return {"success": False, "error": message, "_lah_provider": "llama.cpp-sycl",
                     "_lah_partial_response": bool(text_parts or tool_state or thinking_seen),
                     "retryable": False, **metadata}
+
+        def invalid_stream_receipt(message: str) -> dict[str, Any]:
+            # We have received a physical response, but cannot attribute its
+            # contents to this request. Never replay or report a completion.
+            return stream_failure(message, outcome_unknown=True, terminal=True)
 
         try:
             with _open_managed_route_response(
@@ -2259,16 +2267,51 @@ class LlamaCppRouter:
                         return stream_failure("llama.cpp returned malformed stream JSON")
                     if not isinstance(chunk, dict):
                         return stream_failure("llama.cpp returned a non-object stream event")
+                    # The pinned native adapter emits its served alias and a
+                    # single completion ID, including any terminal usage chunk.
+                    # Older compatible endpoints can omit identity, but an
+                    # observed identity cannot change or contradict this route.
+                    if "model" in chunk and chunk["model"] != served_model:
+                        return invalid_stream_receipt("llama.cpp stream model identity changed")
+                    if "id" in chunk:
+                        incoming_id = chunk["id"]
+                        if (not isinstance(incoming_id, str) or not incoming_id
+                                or (request_id is not None and incoming_id != request_id)):
+                            return invalid_stream_receipt("llama.cpp stream request identity changed")
+                        request_id = incoming_id
+                    elif request_id is not None:
+                        return invalid_stream_receipt("llama.cpp stream request identity missing")
                     if chunk.get("error"):
+                        if finish_reason is not None:
+                            return invalid_stream_receipt("llama.cpp stream data after terminal finish")
                         return stream_failure(f"llama.cpp: {chunk['error']}")
-                    usage = chunk.get("usage", {}) if isinstance(chunk, dict) else {}
+                    choices = chunk.get("choices", [])
+                    if not isinstance(choices, list) or len(choices) > 1:
+                        return invalid_stream_receipt("Unexpected llama.cpp stream choice")
+                    choice = choices[0] if choices else None
+                    if choices and (not isinstance(choice, dict) or type(choice.get("index", 0)) is not int
+                                    or choice.get("index", 0) != 0):
+                        return invalid_stream_receipt("Unexpected llama.cpp stream choice")
+                    incoming_finish = choice.get("finish_reason") if choice is not None else None
+                    if incoming_finish is not None and incoming_finish not in ("stop", "length", "tool_calls"):
+                        return invalid_stream_receipt("Unknown llama.cpp stream finish reason")
+                    usage = chunk.get("usage")
+                    if usage is not None and not isinstance(usage, dict):
+                        return invalid_stream_receipt("Malformed llama.cpp token usage")
+                    if finish_reason is not None:
+                        if choices or usage is None or terminal_usage_seen:
+                            return invalid_stream_receipt("llama.cpp stream data after terminal finish")
+                        terminal_usage_seen = True
+                    elif incoming_finish is not None and usage is not None:
+                        terminal_usage_seen = True
                     if isinstance(usage, dict):
+                        for key in ("prompt_tokens", "completion_tokens"):
+                            if key in usage and (type(usage[key]) is not int or usage[key] < 0):
+                                return invalid_stream_receipt("Malformed llama.cpp token usage")
                         prompt_tokens = int(usage.get("prompt_tokens", prompt_tokens) or prompt_tokens)
                         output_tokens = int(usage.get("completion_tokens", output_tokens) or output_tokens)
-                    choices = chunk.get("choices", []) if isinstance(chunk, dict) else []
-                    if not isinstance(choices, list) or not choices:
+                    if choice is None:
                         continue
-                    choice = choices[0] if isinstance(choices[0], dict) else {}
                     delta = choice.get("delta", {}) if isinstance(choice.get("delta"), dict) else {}
                     thinking = delta.get("reasoning_content") or delta.get("reasoning")
                     if thinking:
@@ -2301,8 +2344,8 @@ class LlamaCppRouter:
                                 accumulated["function"]["name"] += str(fn["name"])
                             if fn.get("arguments"):
                                 accumulated["function"]["arguments"] += str(fn["arguments"])
-                    if choice.get("finish_reason"):
-                        finish_reason = str(choice["finish_reason"])
+                    if incoming_finish is not None:
+                        finish_reason = incoming_finish
                         stream_complete = True
         except _ManagedInferenceRouteViolation as exc:
             return {
