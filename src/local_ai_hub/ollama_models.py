@@ -702,6 +702,8 @@ class OllamaModelsMixin:
 
         check()
         selected = basalt.supports(model)
+        native_route = None
+        requires_resident_identity = False
         if selected:
             blocker = basalt.preparation_blocker(model)
             if blocker:
@@ -715,6 +717,11 @@ class OllamaModelsMixin:
                     reject("basalt_experimental_identity_missing")
             elif model != STQ3_REFERENCE["logical_model"] and not basalt.native_admission_valid(model):
                 reject("basalt_native_identity_unverified")
+            from .basalt_provider import BasaltProvider
+            native_route = basalt.route_for_model(model)
+            if native_route is None or native_route.logical_model != model:
+                reject("basalt_native_identity_unverified")
+            requires_resident_identity = experimental_mini(model) or BasaltProvider._native_proof_required(native_route)
         if selected and not callable(post_unload_admission):
             reject("basalt_post_unload_admission_required")
         # Before any mutation, wait briefly for a fresh authoritative inventory.
@@ -779,10 +786,40 @@ class OllamaModelsMixin:
             wait_for_inventory()
         def is_selected(row: Any) -> bool:
             return isinstance(row, dict) and row.get("backend") == "basalt-cuda" and row.get("name") == model
+
+        def route_current() -> bool:
+            return (native_route is not None and getattr(self, "basalt", None) is basalt
+                    and basalt.route_for_model(model) is native_route)
+
+        def required_identity_verified(rows: list[Any]) -> bool:
+            if not requires_resident_identity:
+                return True
+            if len(rows) != 1 or not route_current():
+                return False
+            row = rows[0]
+            digest = row.get("digest")
+            return (row.get("identity_verified") is True
+                    and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                    and (model != STQ3_REFERENCE["logical_model"] or digest == STQ3_REFERENCE["sha256"])
+                    and row.get("served_model") == native_route.native.alias
+                    and type(row.get("context_length")) is int
+                    and row["context_length"] == native_route.native.context)
+
+        def reject_residency() -> None:
+            # No generation was dispatched. Only a wholly non-mutating warm
+            # refusal can also prove that preparation did not start.
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_residency_unverified",
+                "operation_not_started": not evicted}, evicted)
+
+        selected_rows = [row for row in snapshot["models"] if is_selected(row)]
+        if not route_current() or (selected_rows and not required_identity_verified(selected_rows)):
+            reject_residency()
         for row in snapshot["models"]:
             check()
             if is_selected(row):
                 continue
+            if not route_current():
+                reject_residency()
             if not unload_others:
                 reject("basalt_other_model_loaded")
             if not self.unload_inventory_model(row, should_stop=should_stop, deadline=limit):
@@ -793,12 +830,18 @@ class OllamaModelsMixin:
         if (not isinstance(verified, dict) or verified.get("complete") is not True or not isinstance(verified.get("models"), list)
                 or any(not is_selected(row) for row in verified["models"])):
             reject("basalt_unload_unconfirmed")
+        if not route_current():
+            reject_residency()
         if verified["models"]:
-            return evicted  # Already resident and identity confirmed; no second load or eviction.
+            if not required_identity_verified(verified["models"]):
+                reject_residency()
+            return evicted  # Already resident; mandatory bound identity confirmed.
         admitted = False
         def admit() -> dict[str, Any]:
             nonlocal admitted
             check()
+            if not route_current():
+                reject_residency()
             if admitted:
                 reject("basalt_duplicate_admission")
             try:
@@ -810,13 +853,16 @@ class OllamaModelsMixin:
                 rejected = dict(decision) if isinstance(decision, dict) else {}
                 rejected.update(state="rejected", reason=rejected.get("reason", "post_unload_admission_rejected"))
                 raise ModelPreparationAdmissionRejected(rejected, evicted)
+            if not route_current():
+                reject_residency()
             admitted = True
             return decision
         basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
         self._invalidate_loaded_cache()
         loaded = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
         if (not admitted or not isinstance(loaded, dict) or loaded.get("complete") is not True or not isinstance(loaded.get("models"), list)
-                or len(loaded["models"]) != 1 or not is_selected(loaded["models"][0])):
+                or len(loaded["models"]) != 1 or not is_selected(loaded["models"][0])
+                or not route_current() or not required_identity_verified(loaded["models"])):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_residency_unverified"}, evicted)
         return evicted
 

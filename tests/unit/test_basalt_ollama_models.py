@@ -12,6 +12,10 @@ class FakeBasalt:
         self.resident = False
         self.complete = True
         self.stuck = False
+        self.route = SimpleNamespace(logical_model="basalt-model", identity_proof=None,
+                                     native=SimpleNamespace(native_profile="stable"))
+    def route_for_model(self, model):
+        return self.route if self.supports(model) else None
     def supports(self, model):
         return model == "basalt-model"
     def preparation_blocker(self, model):
