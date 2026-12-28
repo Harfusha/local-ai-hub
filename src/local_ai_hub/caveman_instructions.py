@@ -71,8 +71,13 @@ def compact_local_prompt(
     structured: bool,
 ) -> tuple[str, str]:
     """Compact safe plain-text input and request concise natural-language output."""
+    # A possible quoted literal (including multiline or unmatched quotes)
+    # may intentionally contain whitespace. Keep the whole input unchanged;
+    # this is a conservative safety guard, not a language-specific parser.
+    # Word-internal apostrophes in ordinary prose such as don't remain safe.
     if not structured and input_enabled is True and not re.search(
-        r"```|`|\t|(?m:^ {4})|(?m:^\s*[-*#>|+*-])|(?m:\S[ \t]{2,}\r?\n\S)|[{}\[\]]|^\s*\|", prompt
+        r"```|`|\t|(?m:^ {4})|(?m:^\s*[-*#>|+*-])|(?m:\S[ \t]{2,}\r?\n\S)|[{}\[\]]|^\s*\|"
+        r"|[\"“”„‟«»‹›「」『』《》〈〉]|(?<!\w)['‘’‚‛]|['‘’‚‛](?!\w)", prompt
     ):
         prompt = re.sub(r"[ \t]+$", "", prompt, flags=re.MULTILINE)
         prompt = re.sub(r"\n{3,}", "\n\n", prompt)
