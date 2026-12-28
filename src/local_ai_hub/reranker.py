@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
-from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
+from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_inventory, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
@@ -31,7 +31,8 @@ from .execution_admission import request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call, auxiliary_identity,
-    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, check_auxiliary_budget, run_auxiliary_shared,
+    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, check_auxiliary_budget,
+    reject_auxiliary_model_input_too_long, run_auxiliary_shared,
 )
 from .telemetry_attempts import run_auxiliary_inference_attempt
 
@@ -1211,12 +1212,14 @@ class Reranker:
                     predict_kwargs: dict[str, Any] = {"batch_size": batch}
                     shape = model_static_shape(model) if is_openvino_npu else None
                     width = None
+                    inventory = None
                     if is_openvino_npu:
                         remainder = len(pairs) % batch
                         if pairs and remainder:
                             predict_pairs = pairs + [pairs[-1]] * (batch - remainder)
                         if shape is not None:
-                            exact = exact_token_max(model, pairs)
+                            inventory = exact_token_inventory(model, pairs)
+                            exact = inventory.maximum if inventory is not None else None
                             width = static_sequence_length if static_sequence_length is not None else shape.plan(exact)
                             if (exact is None and width != self.max_length) or (exact is not None and exact > width):
                                 raise RuntimeError("NPU reranking input exceeds its frozen shape without exact token evidence")
@@ -1225,7 +1228,15 @@ class Reranker:
                         }
                     shape_options = {"static_sequence_length": width} if width is not None else {}
                     payload = self._prediction_payload(pairs, **shape_options)
-                    input_tokens = self._reranking_input_tokens(payload)
+                    if inventory is not None and payload["input"] == predict_pairs:
+                        if inventory.maximum > self.max_length:
+                            reject_auxiliary_model_input_too_long()
+                        # Static padding repeats the exact last pair under this
+                        # tokenizer/lock. Charge every physical padded item as
+                        # before, without tokenizing identical text a second time.
+                        input_tokens = inventory.total + (len(predict_pairs) - len(pairs)) * inventory.last
+                    else:
+                        input_tokens = self._reranking_input_tokens(payload)
                     self._admit_pairs(pairs, **shape_options, payload=payload, input_tokens=input_tokens)
                     if shape is not None and width is not None:
                         check_auxiliary_budget("NPU reranker shape compilation")

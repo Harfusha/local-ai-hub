@@ -27,7 +27,7 @@ from .embedding_contracts import (
     local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot,
 )
 from .priority_gate import CooperativePriorityGate
-from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
+from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_inventory, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
@@ -39,7 +39,7 @@ from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_identity,
     auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget,
-    run_auxiliary_shared,
+    reject_auxiliary_model_input_too_long, run_auxiliary_shared,
 )
 from .telemetry_attempts import run_auxiliary_inference_attempt
 
@@ -1445,9 +1445,22 @@ class EmbeddingModel:
                 with self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)):
                     # The gate may wait while a model is replaced or its receipt
                     # expires. Re-read the exact payload at the physical handoff.
-                    input_tokens = self._embedding_input_tokens(batch_texts, query)
                     shape = model_static_shape(model)
-                    width = shape.plan(exact_token_max(model, [self._embedding_prompt(query) + text for text in batch_texts])) if shape is not None else None
+                    inventory = (
+                        exact_token_inventory(model, [self._embedding_prompt(query) + text for text in batch_texts])
+                        if shape is not None else None
+                    )
+                    if inventory is not None:
+                        actual_max = getattr(model, "max_seq_length", self.max_seq_length)
+                        limit = actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length
+                        if inventory.maximum > limit:
+                            reject_auxiliary_model_input_too_long()
+                        input_tokens = inventory.total
+                    else:
+                        # Keep the existing conservative admission count when exact
+                        # shape evidence is incomplete; unknown never implies a short shape.
+                        input_tokens = self._embedding_input_tokens(batch_texts, query)
+                    width = shape.plan(inventory.maximum if inventory is not None else None) if shape is not None else None
                     self._admit_embedding_batch(batch_texts, query=query, input_tokens=input_tokens,
                                                 **({"static_sequence_length": width} if width is not None else {}))
                     with auxiliary_call(model=model_name, kind="embedding", input_tokens=input_tokens):
