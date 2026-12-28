@@ -37,8 +37,17 @@ def local_ai_rag(
         action_label = action if isinstance(action, str) else f"<{type(action).__name__}>"
         return services_module._invalid_action("local_ai_rag", action_label, valid_actions, "Use RAG only when cheaper Local AI Hub evidence is insufficient.")
     if action == "list":
+        from .mcp_response_budget import invalid_workspace_page, workspace_page_prefix, workspace_page_receipt
+
         page = urlencode({"limit": limit, "offset": offset})
-        return services_module._compact(services_module.CLIENT.get(f"/api/rag/workspaces?{page}"))
+        result = services_module.CLIENT.get(f"/api/rag/workspaces?{page}")
+        if isinstance(result, dict) and result.get("success") is True:
+            receipt = workspace_page_receipt(result, limit=limit, offset=offset)
+            if receipt is None:
+                return invalid_workspace_page()
+            # Keep full verified rows until the exact mirrored wire is fitted.
+            return services_module.account_projection(result, workspace_page_prefix(receipt, len(receipt["workspaces"])))
+        return services_module._compact(result)
     if action == "docset_index" and (not isinstance(workspace, str) or not workspace.strip()):
         return {"success": False, "error": "workspace is required for action='docset_index'", "terminal": True, "retryable": False}
     if action == "docset_search" and (

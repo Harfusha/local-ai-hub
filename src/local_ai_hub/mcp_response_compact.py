@@ -293,21 +293,6 @@ def _compact(
         extra_fields=compact_extra_fields,
     )
     compacted = services_module._preserve_contract_state(raw_value, compacted)
-    if (
-        tool == "local_ai_rag"
-        and action == "list"
-        and isinstance(raw_value, dict)
-        and isinstance(raw_value.get("workspaces"), list)
-        and not raw_value["workspaces"]
-        and isinstance(compacted, dict)
-    ):
-        # An empty workspace page is still a page. Keep the list and cursor
-        # fields so callers can distinguish an empty page from a missing
-        # projection while retaining the authoritative total.
-        compacted["workspaces"] = []
-        for key in ("limit", "offset", "total"):
-            if key in raw_value:
-                compacted[key] = raw_value[key]
     # Business claims and their citations form one evidence graph. Generic list
     # compaction can otherwise drop a cited source while retaining its claim.
     business_payloads = (

@@ -81,6 +81,107 @@ def invalid_file_page() -> dict[str, Any]:
             "error": "File inventory server returned an invalid page receipt. Update or repair Hub runtime."}
 
 
+# Workspace inventory is a list of identities, not arbitrary retrieval text.
+WORKSPACE_PAGE_FIELDS = ("success", "workspaces", "total", "limit", "offset", "count",
+                         "has_more", "next_offset", "truncated", "continuation_reason")
+_WORKSPACE_COUNTS = ("chunks", "files", "chunked_files", "index_generation", "read_uncertain_files", "route_epoch")
+_WORKSPACE_FLAGS = ("coverage_observed", "coverage_unknown", "fully_indexed")
+_WORKSPACE_ROUTE_FIELDS = ("active_profile", "route_status", "route_observation_scope")
+
+
+def is_workspace_page(value: Any, tool: str, action: Any) -> bool:
+    return (tool == "local_ai_rag" and action == "list" and isinstance(value, dict)
+            and value.get("success") is True)
+
+
+def _workspace_row(value: Any) -> dict[str, Any] | None:
+    """Only the published workspace identity, coverage and registration observation."""
+    if not isinstance(value, dict):
+        return None
+    workspace = value.get("workspace_id")
+    registration = value.get("registration_status")
+    if (not isinstance(workspace, str) or not workspace or "\x00" in workspace
+            or registration not in ("registered", "unregistered", "unknown")
+            or any(field not in value for field in ("chunks", "files"))):
+        return None
+    row = {"workspace_id": workspace, "registration_status": registration}
+    for key in _WORKSPACE_COUNTS:
+        if key in value:
+            item = value[key]
+            if item is not None and (type(item) is not int or item < 0):
+                return None
+            row[key] = item
+    for key in _WORKSPACE_FLAGS:
+        if key in value:
+            if type(value[key]) is not bool:
+                return None
+            row[key] = value[key]
+    for key in _WORKSPACE_ROUTE_FIELDS:
+        if key in value:
+            if not isinstance(value[key], str):
+                return None
+            row[key] = value[key]
+    if registration == "registered":
+        preprocessing = value.get("preprocessing")
+        updated_at = preprocessing.get("updated_at") if isinstance(preprocessing, dict) else None
+        if (not isinstance(value.get("root"), str) or not value["root"] or "\x00" in value["root"]
+                or not isinstance(value.get("project"), str) or "root_available" not in value
+                or (value["root_available"] is not None and type(value["root_available"]) is not bool)
+                or not isinstance(preprocessing, dict)
+                or not all(isinstance(preprocessing.get(key), str) for key in ("status", "phase"))
+                or type(updated_at) not in (int, float)
+                or (type(updated_at) is float and not math.isfinite(updated_at))):
+            return None
+        row.update(root=value["root"], project=value["project"], root_available=value["root_available"],
+                   preprocessing={key: preprocessing[key] for key in ("status", "phase", "updated_at")})
+    elif any(key in value for key in ("root", "project", "root_available", "preprocessing")):
+        # An unregistered or ambiguous workspace is not an authoritative root.
+        return None
+    return row
+
+
+def workspace_page_receipt(value: dict[str, Any], *, limit: int, offset: int) -> dict[str, Any] | None:
+    from .rag_constants import RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
+
+    if (value.get("success") is not True or not isinstance(value.get("workspaces"), list)
+            or any(type(value.get(k)) is not int for k in ("total", "limit", "offset"))
+            or value["limit"] != limit or value["offset"] != offset
+            or not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT or not 0 <= offset <= RAG_WORKSPACE_MAX_OFFSET
+            or value["total"] < 0
+            or len(value["workspaces"]) != min(limit, max(0, value["total"] - offset))):
+        return None
+    rows = [_workspace_row(row) for row in value["workspaces"]]
+    if any(row is None for row in rows) or len({row["workspace_id"] for row in rows}) != len(rows):
+        return None
+    page = {"success": True, "workspaces": rows, "total": value["total"], "limit": limit, "offset": offset}
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and request_id and len(request_id) <= 160 and not any(
+            ord(char) < 32 or ord(char) == 127 for char in request_id):
+        page["request_id"] = request_id
+    return page
+
+
+def workspace_page_prefix(value: dict[str, Any], count: int) -> dict[str, Any]:
+    from .rag_constants import RAG_WORKSPACE_MAX_OFFSET
+
+    page = {key: value[key] for key in ("success", "total", "limit", "offset")}
+    end = page["offset"] + count
+    more = end < page["total"]
+    page.update(workspaces=value["workspaces"][:count], count=count, has_more=more,
+                truncated=count < len(value["workspaces"]),
+                next_offset=end if more and count and end <= RAG_WORKSPACE_MAX_OFFSET else None)
+    if more and page["next_offset"] is None:
+        page["continuation_reason"] = "page_window_limit"
+    if "request_id" in value:
+        page["request_id"] = value["request_id"]
+    return page
+
+
+def invalid_workspace_page() -> dict[str, Any]:
+    return {"success": False, "status_code": 502, "terminal": True, "retryable": False,
+            "error": "RAG workspace inventory returned an invalid page receipt. Update or repair Hub runtime."}
+
+
 def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
     raw_requested = options.get("max_response_tokens")
     if isinstance(raw_requested, bool):

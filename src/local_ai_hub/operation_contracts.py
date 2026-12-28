@@ -2700,12 +2700,17 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     elif tool == "local_ai_rag" and action == "list":
         properties.update({
             "limit": {"type": "integer"}, "offset": {"type": "integer"}, "total": {"type": "integer"},
+            "count": {"type": "integer"}, "has_more": {"type": "boolean"},
+            "next_offset": {"type": ["integer", "null"]},
+            "continuation_reason": {"type": "string", "enum": ["page_window_limit"]},
+            "truncated": {"type": "boolean"},
             "workspaces": {
                 "type": "array", "items": {"type": "object", "properties": {
-                    "workspace": {"type": "string"}, "root": {"type": "string"},
-                    "chunks": {"type": "integer"}, "files": {"type": "integer"},
+                    "workspace_id": {"type": "string"}, "root": {"type": "string"},
+                    "chunks": {"type": ["integer", "null"]}, "files": {"type": ["integer", "null"]},
                     "registration_status": {"type": "string", "enum": ["registered", "unregistered", "unknown"]},
-                }},
+                    "root_available": {"type": ["boolean", "null"]},
+                }, "required": ["workspace_id", "chunks", "files", "registration_status"]},
             },
         })
     elif tool == "local_ai_rag" and action == "search":
