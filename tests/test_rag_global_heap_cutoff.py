@@ -213,3 +213,48 @@ def test_managed_invalid_late_page_cannot_be_hidden_by_rank_cutoff(tmp_path, mon
     result = _search(store, workspace)
     assert result["success"] is False
     assert result["error_code"] == "structural_vector_invalid" and result["results"] == []
+
+
+@pytest.mark.parametrize("python_fallback", [False, True])
+def test_managed_two_variant_cutoff_uses_combined_max_for_late_winners(tmp_path, monkeypatch, python_fallback):
+    from local_ai_hub.rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL
+
+    # Page 1 fills the heap at 0.6 from the raw query. Page 2 is lower
+    # for BOTH queries. Page 3 has four alternate-only 1.0 winners even
+    # though its raw-query maximum is zero. A cutoff before combination
+    # would silently lose the late winners.
+    vectors = ([np.asarray([.6, 0, .8], dtype=np.float32)] * 32
+               + [np.asarray([0, 0, 1], dtype=np.float32)] * 32
+               + [np.asarray([0, 1, 0], dtype=np.float32)] * 4
+               + [np.asarray([0, 0, 1], dtype=np.float32)] * 28)
+    store, workspace, embedding, chunks = _setup(tmp_path, monkeypatch, vectors)
+    store._managed_structural_identity = {"dimension": 3}
+    question = "What does this source do?"
+    original_embed = embedding.embed
+    dispatched = []
+
+    def embed_variants(texts, **kwargs):
+        dispatched.append(list(texts))
+        result = original_embed(texts, **kwargs)
+        assert texts == [question, question[:-1]]
+        result["embeddings"] = [[1., 0., 0.], [0., 1., 0.]]
+        return result
+
+    monkeypatch.setattr(embedding, "embed", embed_variants)
+    counts = _observe(monkeypatch, store, python_fallback=python_fallback)
+    result = store._search_uncached(
+        question, workspace, top_k=16, use_reranker=False, semantic_only=True,
+        embedding_language="en", embedding_query_variants=(question, question[:-1]),
+    )
+
+    ranked = _rank(result)
+    expected = [chunks[i] for i in [*range(64, 68), *range(12)]]
+    assert [row[:3] for row in ranked] == [(row[1], row[2], row[3]) for row in expected]
+    assert [row[3] for row in ranked] == pytest.approx([1.] * 4 + [.6] * 12)
+    assert result["semantic_variant_protocol"] == SEMANTIC_VARIANT_PROTOCOL
+    assert result["semantic_query_variant_count"] == 2
+    assert result["vector_rows_scored"] == 96 and result["vector_scan_complete"] is True
+    assert counts["numpy_rows"] + counts["python_rows"] == 192
+    assert counts["partition"] == (0 if python_fallback else 2)
+    assert counts["lexsort"] == (0 if python_fallback else 2)
+    assert dispatched == [[question, question[:-1]]] and embedding.calls == 1
