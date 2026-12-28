@@ -182,3 +182,39 @@ def test_unknown_outcome_keeps_priority_over_even_known_prewrite_code(monkeypatc
     assert len(result.error_rows) == 1
     assert result.error_rows[0]["safe_message"] == "outcome_unknown: HTTP request failed"
     assert result.error_rows[0]["fingerprint"] == _fingerprint("http_request_failed", outcome="outcome_unknown")
+
+
+@pytest.mark.parametrize(("component", "operation", "error_type"), [
+    ("ollama", "delegate:fixture", "model_request_failed"),
+    ("http", "/api/repo/find_files", "http_error"),
+    ("http", _ROUTE, "outcome_unknown"),
+    ("http ", _ROUTE, "http_error"),
+    ("http", _ROUTE + "?scope=synthetic", "http_error"),
+    ("http", _ROUTE, "http_error "),
+])
+def test_direct_batch_code_override_cannot_classify_other_components_or_routes(
+        component, operation, error_type):
+    telemetry = _CapturedTelemetry()
+    code = "batch_replace_git_status_failed"
+    telemetry.record_error(
+        component, operation, _RAW_PRIVATE,
+        error_type_override=error_type, error_code_override=code,
+    )
+    row = telemetry.error_rows[0]
+    assert "batch replacement" not in row["safe_message"]
+    assert row["safe_message"] == row["error_type"] + ": unexpected failure"
+    assert row["fingerprint"] == hashlib.sha256(
+        "|".join((row["error_type"], row["component"], row["operation"], "")).casefold().encode()
+    ).hexdigest()[:16]
+    assert "synthetic-secret" not in repr(row)
+
+
+def test_other_allowlisted_code_semantics_remain_unchanged():
+    telemetry = _CapturedTelemetry()
+    telemetry.record_error(
+        "ollama", "delegate:fixture", _RAW_PRIVATE,
+        error_type_override="model_request_failed", error_code_override="local_model_error",
+    )
+    row = telemetry.error_rows[0]
+    assert row["safe_message"] == "model_request_failed: local model inference failed"
+    assert "synthetic-secret" not in repr(row)

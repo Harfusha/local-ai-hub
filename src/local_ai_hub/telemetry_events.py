@@ -462,6 +462,18 @@ class TelemetryEventMixin:
         safe_operation = _telemetry._safe_operation_metadata(operation)
         safe_error_type = _telemetry._safe_error_metadata(error_type, 120)
         safe_error_code_override = error_code_override
+        if (
+            isinstance(safe_error_code_override, str)
+            and safe_error_code_override in _telemetry._BATCH_REPLACE_PREWRITE_ERRORS
+            and not (
+                component == safe_component == "http"
+                and operation == safe_operation == "/api/code/batch_replace"
+                and error_type == safe_error_type == "http_error"
+            )
+        ):
+            # Other producers also forward their own error codes. A batch-only
+            # code cannot establish an unrelated component or route's cause.
+            safe_error_code_override = ""
         if safe_error_type == "QueueFullError" and error_code_override in {"local_backend_transport", "local_model_error"}:
             safe_error_code_override = "scheduler_admission_rejected"
         safe_error_code = safe_error_code_override if safe_error_code_override in _telemetry._SAFE_ERROR_CODE_MESSAGES else _telemetry._safe_error_code(error)
