@@ -1280,6 +1280,7 @@ class OllamaModelsMixin:
                 # Inventory from another server must never unload a local model
                 # with the same name. Internal name-only requests target base_url.
                 return False
+            exact_unload: tuple[str, str] | None = None
             if "endpoint_id" in row or "endpoint_url" in row or "digest" in row:
                 digest = row.get("digest")
                 if not isinstance(digest, str) or not digest.strip():
@@ -1289,12 +1290,15 @@ class OllamaModelsMixin:
                 matches = [item for item in fresh.get("models", []) if isinstance(item, dict)
                            and ollama_model_identity(str(item.get("name") or "")) == ollama_model_identity(name)]
                 if (fresh.get("complete") is not True or len(matches) != 1
+                        or matches[0].get("backend") != "ollama"
                         or matches[0].get("endpoint_id") != endpoint or matches[0].get("digest") != digest):
                     return False
+                exact_unload = (endpoint, digest)
             response = self._request_stream_tracked(
                 "/api/generate", {"model": name, "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}, None,
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
                 should_stop=should_stop, deadline=deadline, force_ollama=True,
+                **({"exact_unload": exact_unload} if exact_unload is not None else {}),
             )
             ok = isinstance(response, dict) and "error" not in response and response.get("done_reason") == "unload"
             if ok:

@@ -997,6 +997,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
     def _stale_loaded_alias_error(
         self, model: str, *, deadline: float, should_stop: Any | None = None,
+        exact_unload: tuple[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Reject a known stale worker before a name-based Ollama dispatch."""
         inventory_reader = getattr(self, "loaded_model_inventory", None)
@@ -1037,6 +1038,28 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 "terminal": True, "retryable": False,
             }
         target = ollama_model_identity(model)
+        if exact_unload is not None:
+            # This receipt is internal to unload_inventory_model. A stale
+            # installed alias must not prevent release of the exact old worker;
+            # nor may the name now target a replacement or another endpoint.
+            endpoint, digest = exact_unload
+            matches = [row for row in rows if isinstance(row, dict)
+                       and isinstance(row.get("name"), str)
+                       and ollama_model_identity(row["name"]) == target]
+            if (endpoint == self.base_url.rstrip("/")
+                    and isinstance(digest, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", digest.removeprefix("sha256:").lower())
+                    and len(matches) == 1 and matches[0].get("backend") == "ollama"
+                    and matches[0].get("endpoint_id") == endpoint
+                    and matches[0].get("endpoint_url", endpoint) == endpoint
+                    and matches[0].get("digest") == digest):
+                return None
+            return {
+                "success": False, "error_code": "model_identity_changed", "status_code": 409,
+                "error": "the resident model identity changed before unload",
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
         resident_digests: list[str] = []
         resident_identity_unknown = False
         for row in rows:
@@ -1163,6 +1186,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         force_ollama: bool = False,
         on_request_attempt: Any | None = None,
         task_strategy: str | None = None,
+        exact_unload: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         from .model_retirement import retired_inference_response
         if rejection := retired_inference_response(endpoint, payload):
@@ -1251,7 +1275,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                                single_attempt=single_attempt, force_ollama=force_ollama,
                                                fallback_guard=reserve_cuda_endpoint,
                                                on_request_attempt=on_request_attempt,
-                                               task_strategy=task_strategy)
+                                               task_strategy=task_strategy,
+                                               **({"exact_unload": exact_unload} if exact_unload is not None else {}))
             if (mixed_lock is not None and llama_cfg.get("managed_with_ollama") is True and not force_ollama and isinstance(payload, dict)
                     and payload.get("model") in managed_model_names(llama_cfg)
                     and isinstance(result, dict) and "error" not in result and "_lah_provider" not in result):
@@ -1281,7 +1306,16 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         fallback_guard: Any | None = None,
         on_request_attempt: Any | None = None,
         task_strategy: str | None = None,
+        exact_unload: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
+        if exact_unload is not None:
+            from .model_retirement import is_model_unload
+            if not force_ollama or not is_model_unload(endpoint, payload):
+                return {"success": False, "error": "Invalid exact resident unload request",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False}
+            # Never repeat a name-based mutation after an uncertain dispatch.
+            single_attempt = True
         started = time.monotonic()
         timeout_budget = max(0.0, float(timeout if timeout is not None else self.timeout))
         parent_deadline = current_deadline()
@@ -1529,6 +1563,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if isinstance(model, str) and model.strip():
                 identity_error = self._stale_loaded_alias_error(
                     model, deadline=request_deadline, should_stop=should_stop,
+                    **({"exact_unload": exact_unload} if exact_unload is not None else {}),
                 )
                 if identity_error is not None:
                     return {**identity_error, "_lah_provider": "ollama"}
