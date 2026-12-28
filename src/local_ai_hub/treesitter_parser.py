@@ -1586,6 +1586,41 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
         items = children(node)
         return items[0] if node.type == wrapper and len(items) == 1 else node
 
+    def simple_call(statement):
+        # A separate, deliberately narrow observation for audit/log calls
+        # preceding a direct exit. Do not infer the call's effect or success;
+        # reject nested calls, assignment/conditional expressions, closures,
+        # macros, and any unmodeled syntax inside the call.
+        if statement.type != "expression_statement":
+            return False
+        call = unwrap(statement, "expression_statement")
+        if call.type not in {
+            "call_expression", "function_call_expression", "invocation_expression",
+            "method_invocation", "member_call_expression", "scoped_call_expression",
+        }:
+            return False
+        simple_parts = {
+            "identifier", "name", "variable_name", "qualified_name", "namespace_name",
+            "qualified_identifier", "scoped_identifier", "field_identifier",
+            "this", "self", "super", "member_access_expression", "member_expression",
+            "selector_expression", "field_expression", "reference_expression",
+            "arguments", "argument_list", "argument",
+            "string", "string_literal", "string_content", "string_fragment",
+            "string_literal_content", "interpreted_string_literal", "interpreted_string_literal_content",
+            "escape_sequence", "integer", "integer_literal", "int_literal", "float", "float_literal",
+            "number", "real_literal", "boolean", "boolean_literal", "true", "false",
+            "null", "null_literal", "nil",
+        }
+        pending_parts = list(call.named_children)
+        visited_parts = 0
+        while pending_parts and visited_parts < 64:
+            part = pending_parts.pop()
+            visited_parts += 1
+            if part.type not in simple_parts:
+                return False
+            pending_parts.extend(part.named_children)
+        return not pending_parts
+
     evidence = []
     pending = [root]
     visited = 0
@@ -1620,9 +1655,15 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
                     exits = children(consequence) if consequence.type in {
                         "block", "compound_statement", "statement_block", "statement_list",
                     } else [consequence]
-                    if len(exits) != 1:
+                    # Preserve the existing single-terminal observation. A
+                    # multi-statement branch is admitted only for up to three
+                    # simple call statements before that same terminal.
+                    if not 1 <= len(exits) <= 4 or (
+                        len(exits) > 1 and (guard.end_byte - guard.start_byte > 2000
+                                            or not all(simple_call(item) for item in exits[:-1]))
+                    ):
                         continue
-                    terminal = unwrap(exits[0], "expression_statement")
+                    terminal = unwrap(exits[-1], "expression_statement")
                     outcome = _node_text(terminal, source_bytes).strip().rstrip(";").strip()
                     if language == "rust":
                         failure = bool(re.match(r"^(?:return\s+Err\s*\(|(?:panic|unreachable)!\s*\()", outcome))
@@ -1647,8 +1688,14 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
                     expression = _node_text(condition, source_bytes)
                     quote = _node_text(guard, source_bytes)
                     if 0 < len(function) <= 100 and 0 < len(expression) <= 180 and 4 <= len(quote) <= 500:
-                        evidence.append({"field": "business_rules", "value":
-                            f"In {function}, when reached, condition {expression}: {outcome[:90]}. Verify its domain meaning.",
+                        value = (
+                            f"In {function}, when reached, condition {expression}: {outcome[:90]}. Verify its domain meaning."
+                            if len(exits) == 1 else
+                            f"In {function}, condition {expression}: the branch contains "
+                            f"{len(exits) - 1} preceding call {'statement' if len(exits) == 2 else 'statements'} "
+                            f"followed by {outcome[:90]}. Verify its domain meaning."
+                        )
+                        evidence.append({"field": "business_rules", "value": value,
                             "line_start": guard.start_point[0] + 1, "quote": quote})
                         if len(evidence) >= limit:
                             break
