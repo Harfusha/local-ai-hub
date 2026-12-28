@@ -17,7 +17,7 @@ from typing import Any
 
 from .process_utils import clean_git_env, hidden_run_kwargs
 from .source_slice import MAX_SOURCE_BYTES
-from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, write_transaction
+from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, sqlite_batches, write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -463,8 +463,9 @@ class EvidenceStore:
         try:
             with self._lock, closing(self._connect()) as con:
                 rows = con.execute(
-                    "SELECT evidence_id,source_code FROM evidence_source_provenance "
-                    f"WHERE root=? AND evidence_id IN ({placeholders})",
+                    "SELECT provenance.evidence_id,provenance.source_code FROM evidence_source_provenance provenance "
+                    "JOIN evidence item ON item.id=provenance.evidence_id AND item.root=provenance.root "
+                    f"WHERE provenance.root=? AND provenance.evidence_id IN ({placeholders})",
                     [root, *evidence_ids],
                 ).fetchall()
             recorded = {(str(row["evidence_id"]), str(row["source_code"])) for row in rows}
@@ -491,6 +492,11 @@ class EvidenceStore:
         try:
             with self._lock, closing(self._connect()) as con:
                 inserted = con.execute("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", (eid, clean_root, path, file_hash, start, end, text, now, now)).rowcount
+                if inserted:
+                    # A deterministic ID newly inserted after an older clear
+                    # must not inherit the deleted row's trusted retrieval route.
+                    con.execute("DELETE FROM evidence_source_provenance WHERE root=? AND evidence_id=?",
+                                (clean_root, eid))
                 con.execute("UPDATE evidence SET accessed_at=?,hits=hits+1 WHERE id=?", (now, eid))
                 retained, pending = self._retention_checkpoint(con, inserted)
                 con.commit()
@@ -559,6 +565,18 @@ class EvidenceStore:
         if inserts:
             try:
                 with self._lock, closing(self._connect()) as con:
+                    # Scrub only requested IDs that have no current evidence row,
+                    # before reinsertion in the same writer transaction. The exact
+                    # root/ID index keeps this bounded and preserves live routes.
+                    for batch in sqlite_batches(list(dict.fromkeys(row[0] for row in inserts))):
+                        placeholders = ",".join("?" for _ in batch)
+                        con.execute(
+                            "DELETE FROM evidence_source_provenance WHERE root=? "
+                            f"AND evidence_id IN ({placeholders}) AND NOT EXISTS ("
+                            "SELECT 1 FROM evidence WHERE evidence.id=evidence_source_provenance.evidence_id "
+                            "AND evidence.root=evidence_source_provenance.root)",
+                            [clean_root, *batch],
+                        )
                     inserted = con.executemany("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", inserts).rowcount
                     if source_code is not None:
                         con.executemany(
@@ -934,6 +952,7 @@ class EvidenceStore:
         try:
             with self._lock, closing(self._connect()) as con:
                 con.execute("DELETE FROM evidence")
+                con.execute("DELETE FROM evidence_source_provenance")
                 con.commit()
                 self._retained_entries, self._retention_insertions = None, 0
                 self._touched_ids.clear()
