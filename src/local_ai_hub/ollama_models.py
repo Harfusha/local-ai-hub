@@ -866,7 +866,15 @@ class OllamaModelsMixin:
                 reject_residency()
             admitted = True
             return decision
-        basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
+        from .basalt_provider import BasaltPreStartRefusal
+        try:
+            basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
+        except BasaltPreStartRefusal as exc:
+            # The selected native worker did not start, but the mixed-route
+            # preparation may already have evicted other models. Preserve
+            # those receipts and do not claim a wholly unstarted operation.
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": exc.reason,
+                "operation_not_started": not evicted}, evicted) from exc
         self._invalidate_loaded_cache()
         loaded = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
         if (not admitted or not isinstance(loaded, dict) or loaded.get("complete") is not True or not isinstance(loaded.get("models"), list)
