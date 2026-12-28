@@ -208,7 +208,9 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                       should_stop: Callable[[], bool] | None = None,
                       request_id: str | None = None,
                       answer_now: Callable[[], str] | None = None,
-                      allowed_tool_names: frozenset[str] = frozenset()) -> dict[str, Any]:
+                      allowed_tool_names: frozenset[str] = frozenset(),
+                      provider: str = PROVIDER, provider_name: str = "Basalt",
+                      allow_tool_calls: bool = True) -> dict[str, Any]:
     """Read exact SSE completion/usage, keeping reasoning separate and refusing torn tool calls."""
     text: list[str] = []
     thinking_seen = False
@@ -220,6 +222,7 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
     finish = None
     done = False
     timing = None
+    tool_error_code = "basalt_tool_result_unqualified" if provider == PROVIDER else f"{provider}_tool_result_unqualified"
 
     def fail(reason: str, **extra: Any) -> dict[str, Any]:
         return {"success": False, "error": reason.replace("Basalt", provider_name), "_lah_provider": provider,
@@ -287,9 +290,10 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                     tool_delta = []
                 if not isinstance(tool_delta, list):
                     return fail("Malformed Basalt tool call delta")
-                if tool_delta and (endpoint != "/api/chat" or not allowed_tool_names):
-                    return fail("Basalt tool result is outside the admitted request",
-                                error_code="basalt_tool_result_unqualified")
+                if tool_delta and (not allow_tool_calls or endpoint != "/api/chat" or not allowed_tool_names):
+                    return fail("Basalt returned unqualified tool calls" if not allow_tool_calls
+                                else "Basalt tool result is outside the admitted request",
+                                error_code=tool_error_code)
                 if (content and content.strip()) or tool_delta or choice.get("finish_reason"):
                     visible_seen = True  # never steer an answer/tool call or a finished turn
                     watch = None
@@ -353,9 +357,9 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
             if (not isinstance(call_id, str) or not call_id or call_id in known_ids
                     or not fn["name"] or not isinstance(args, dict)):
                 raise ValueError("Invalid call")
-            if endpoint != "/api/chat" or fn["name"] not in allowed_tool_names:
+            if not allow_tool_calls or endpoint != "/api/chat" or fn["name"] not in allowed_tool_names:
                 return fail("Basalt tool result is outside the admitted request",
-                            error_code="basalt_tool_result_unqualified")
+                            error_code=tool_error_code)
             known_ids.add(call_id)
             ready_calls.append({"id": call_id, "type": "function", "function": {"name": fn["name"], "arguments": args}})
     except (ValueError, TypeError):
