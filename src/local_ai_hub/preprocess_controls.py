@@ -147,6 +147,12 @@ class PreprocessControlsMixin:
         warm_model = self.cfg.get("warm_basalt_model", "")
         if not isinstance(warm_model, str) or not warm_model or not self.cfg.get("compact_semantic", False):
             return ""
+        from .basalt_profiles import experimental_mini
+        # This lane always requests a structured file card. The exact
+        # experimental MiniCPM native route only accepts plain text; do not
+        # probe its residency or suppress the dedicated preprocessing model.
+        if experimental_mini(warm_model):
+            return ""
         from .model_fallback_policy import configured_model_fallback_limit
         from .basalt_routes import configured_basalt_model_ids
         graph = self._role_graph()
