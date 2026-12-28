@@ -467,6 +467,7 @@ class EmbeddingModel:
         self.active_device: str | None = None
         self._st_candidates: list[tuple[str, str]] | None = None
         self._st_candidate_index = -1
+        self._st_candidate_receipt: tuple[str, str, int] | None = None
         self.ollama_url = str(server_cfg.get("ollama_url", "http://127.0.0.1:11434")).replace("\x00", "").rstrip("/")
         self.enabled = bool(features_cfg.get("rag", True)) and bool(self.model_name)
         raw_trust_remote_code = bool(cpu_cfg.get("embedding_trust_remote_code", False))
@@ -1290,6 +1291,7 @@ class EmbeddingModel:
                 revision=(_E5_REVISION if verified_e5 is not None else self._resolved_model_revision(model)
                          or self._snapshot_revision_from_path(resolved_model_name)),
             )
+            self._st_candidate_receipt = (identity, self._embedding_load_generation(identity), index)
             self._fallback_reason = self._load_error if index > 0 else None
             self._load_error = None
             return True
@@ -1364,6 +1366,7 @@ class EmbeddingModel:
             self.active_device = None
             self._st_candidates = None
             self._st_candidate_index = -1
+            self._st_candidate_receipt = None
             self._loaded_model_name = self.model_name
             self._active_cache_identity = None
             self._active_embedding_dimension = None
@@ -1394,6 +1397,32 @@ class EmbeddingModel:
             if time.time() - self._load_error_time < 15.0 and self._st_candidates is not None and self._st_candidate_index >= len(self._st_candidates) - 1:
                 return False
         return self._ensure_st_model()
+
+    def _selected_st_candidate_index(self, backend: str, device: str,
+                                     identity: str, generation: str | None) -> int | None:
+        """Use only the exact successful local candidate from this loaded model.
+
+        Called under the encoder lock, never re-probing hardware for a result.
+        An explicit qualification may select a different candidate deliberately;
+        leave its existing reporting policy unchanged.
+        """
+        candidates = getattr(self, "_st_candidates", None)
+        index = getattr(self, "_st_candidate_index", -1)
+        if (getattr(self, "_model", None) is None
+                or getattr(self, "_failed_owned_load", False)
+                or getattr(self._execution_local, "qualified_candidate", None) is not None
+                or (backend, device) != (self.active_backend, self.active_device)
+                or not isinstance(candidates, list) or type(index) is not int
+                or not 0 <= index < len(candidates)
+                or candidates[index] != (backend, device)
+                or generation is None
+                or getattr(self, "_st_candidate_receipt", None) != (identity, generation, index)):
+            return None
+        # A first accelerator can still have loaded a different fallback
+        # checkpoint. Do not newly claim that route as the preferred model.
+        if index == 0 and self._loaded_model_name != self.model_name:
+            return None
+        return index
 
     def _encode_st_batch(self, batch_texts: list[str], *, query: bool, priority: int) -> tuple[list[list[float]] | None, str]:
         with self._encoder_lock:
@@ -1436,6 +1465,7 @@ class EmbeddingModel:
             model_name = self._loaded_model_name
             identity = f"{backend}:{device}:{model_name}"
             provenance = self._model_provenance(identity)
+            load_generation = self._embedding_load_generation(identity)
             execution_snapshot = {
                 "identity": identity,
                 "backend": backend,
@@ -1443,7 +1473,8 @@ class EmbeddingModel:
                 "model": model_name,
                 "revision": provenance.get("revision"),
                 "digest": provenance.get("digest"),
-                "load_generation": self._embedding_load_generation(identity),
+                "load_generation": load_generation,
+                "candidate_index": self._selected_st_candidate_index(backend, device, identity, load_generation),
             }
             if (
                 self.active_backend == "openvino"
@@ -2916,6 +2947,8 @@ class EmbeddingModel:
         if expected_generation is not None and self._embedding_load_generation(response_cache_identity) != expected_generation:
             return {"success": False, "error_code": "embedding_model_changed",
                     "error": "embedding model changed during cache publication", "retryable": True}
+        candidate_index: int | None = None
+        cached_route_device: str | None = None
         if response_cache_identity:
             with self._encoder_lock:
                 if expected_generation is not None and self._embedding_load_generation(response_cache_identity) != expected_generation:
@@ -2927,6 +2960,22 @@ class EmbeddingModel:
                     persist=self.cache_enabled and self._identity_cacheable(response_cache_identity),
                     persist_if_new=True,
                 )
+                if (isinstance(execution_snapshot, dict)
+                        and execution_snapshot.get("identity") == response_cache_identity):
+                    selected = execution_snapshot.get("candidate_index")
+                    if type(selected) is int and selected >= 0:
+                        candidate_index = selected
+                elif not missing_texts:
+                    # All-hit path has no physical execution receipt. Use only a
+                    # candidate still bound to the exact cache identity/generation.
+                    cached_device = str(self.active_device or self.device)
+                    if (response_cache_identity == self._active_cache_identity
+                            == f"{used_backend}:{cached_device}:{self._loaded_model_name}"):
+                        candidate_index = self._selected_st_candidate_index(
+                            used_backend, cached_device, response_cache_identity, expected_generation,
+                        )
+                        if candidate_index is not None:
+                            cached_route_device = cached_device
 
         if cached_items and self._embedding_load_generation(cache_identity) != cache_generation:
             return {"success": False, "error_code": "embedding_model_changed",
@@ -2953,12 +3002,23 @@ class EmbeddingModel:
                 str(execution_snapshot["device"])
                 if isinstance(execution_snapshot, dict)
                 and execution_snapshot.get("identity") == response_cache_identity
-                else str(self.active_device or self.device)
+                else cached_route_device or str(self.active_device or self.device)
             )
         if self.backend == "ollama":
             backend_fallback = used_backend != "ollama"
         elif self.backend == "auto":
-            backend_fallback = str(result_device).lower() == "cpu"
+            if candidate_index is None:
+                backend_fallback = str(result_device).lower() == "cpu"
+            else:
+                # A tag-style auto model falls back from Ollama even if the
+                # local candidate itself is first in its own candidate list.
+                backend_fallback = candidate_index > 0 or (ollama_digest is not None and used_backend != "ollama")
+        elif self.backend == "openvino" and candidate_index is not None:
+            requested = str(self.device).strip().upper()
+            actual = str(result_device).strip().upper()
+            device_matches = (requested in {"AUTO", "OPENVINO"} or requested == actual
+                              or ("." not in requested and actual.split(".", 1)[0] == requested))
+            backend_fallback = used_backend != "openvino" or not device_matches or candidate_index > 0
         else:
             backend_fallback = (
                 used_backend != self.backend
