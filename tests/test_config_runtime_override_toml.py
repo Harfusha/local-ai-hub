@@ -108,6 +108,20 @@ def test_runtime_override_update_rejects_stale_revision_without_overwriting(tmp_
     assert runtime_path.read_bytes() == changed
 
 
+def test_runtime_override_reset_rejects_stale_revision_without_deleting(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("", encoding="utf-8")
+    runtime_path = save_runtime_overrides(config_path, {"features": {"tasks": True}})
+    stale_revision = hashlib.sha256(runtime_path.read_bytes()).hexdigest()
+    runtime_path.write_text(runtime_path.read_text(encoding="utf-8") + "# concurrent edit\\n", encoding="utf-8")
+    changed = runtime_path.read_bytes()
+
+    with pytest.raises(config.RuntimeOverrideConflict):
+        save_runtime_overrides(config_path, {}, reset=True, expected_revision=stale_revision)
+
+    assert runtime_path.read_bytes() == changed
+
+
 @pytest.mark.parametrize("version", [False, 0, 2, "1"])
 def test_runtime_override_rejects_schema_change_without_overwriting(tmp_path, version):
     config_path = tmp_path / "config.toml"
