@@ -1202,17 +1202,22 @@ def _valid_business_synthesis_receipt(value: Any) -> bool:
         and coverage["retained_cited_evidence_count"] + coverage["uncited_evidence_count"] == coverage["inventory_evidence_count"]
         and value["newly_retained_citations"] <= coverage["retained_cited_evidence_count"])
 
+def _business_generation_completed(result: dict[str, Any]) -> bool:
+    """Only a confirmed, complete response can contribute model draft claims."""
+    return (result.get("success") is True and _completed_cache_result(result)
+            and not file_card_outcome_uncertain(result)
+            and ("_business_response_complete" not in result or result["_business_response_complete"] is True)
+            and not (isinstance(result.get("prompt_budget"), dict)
+                     and result["prompt_budget"].get("truncated") is True))
+
+
 def _record_business_synthesis_receipt(
     draft: dict[str, Any], requested_model: str, result: dict[str, Any],
     supplied_ids: set[str], validated: dict[str, Any], cited_before: set[str],
     cited_after: set[str], *, resumed: bool = False,
 ) -> None:
     """Summarize confirmed generation-time attribution without recording prompts."""
-    if (result.get("success") is not True or not _completed_cache_result(result)
-            or file_card_outcome_uncertain(result)
-            or ("_business_response_complete" in result and result["_business_response_complete"] is not True)
-            or (isinstance(result.get("prompt_budget"), dict)
-                and result["prompt_budget"].get("truncated") is True)):
+    if not _business_generation_completed(result):
         return
     receipt = draft.get("synthesis_receipt")
     if not _valid_business_synthesis_receipt(receipt):
@@ -3192,6 +3197,10 @@ class PreprocessCardsMixin:
                             result = {**result, "success": False}
                         elif result.get("preempted"):
                             return False
+                        elif result.get("success") and not _business_generation_completed(result):
+                            # Do not retry a response already reporting incomplete output.
+                            result = {**result, "success": False, "terminal": True, "retryable": False,
+                                      "error_code": result.get("error_code") or "backend_output_incomplete"}
                         elif (result.get("cancelled") or result.get("incomplete")
                               or result.get("output_truncated") is True or result.get("stop_reason") == "length"
                               or (isinstance(result.get("prompt_budget"), dict)
@@ -3213,7 +3222,7 @@ class PreprocessCardsMixin:
                             draft["generation_failure_code"] = _business_logic_failure_code(result)
                         subset = [item for item in batch if item["id"] in supplied]
                         cited_before = _business_logic_cited_ids(draft)
-                        data = self._generated_card_data(result) if result.get("success") else {}
+                        data = self._generated_card_data(result) if result.get("success") is True else {}
                         validated = _validated_project_business_logic(
                             data.get("business_logic") if isinstance(data, dict) else None,
                             {**inventory, "evidence": subset},
@@ -3693,7 +3702,10 @@ class PreprocessCardsMixin:
                     "Project generation output was truncated",
                     error_code="backend_output_truncated",
                 )
-            if not generated.get("success"):
+            if generated.get("success") and not _business_generation_completed(generated):
+                generated = {**generated, "success": False, "terminal": True, "retryable": False,
+                             "error_code": generated.get("error_code") or "backend_output_incomplete"}
+            if generated.get("success") is not True:
                 delay = self._file_card_deferral_delay(generated)
                 if delay is not None:
                     raise services_module._RetryablePreprocessingError(
