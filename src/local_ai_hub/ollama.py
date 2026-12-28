@@ -1419,6 +1419,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         from .basalt_routes import is_basalt_model_id
         model = payload.get("model") if isinstance(payload, dict) else None
         magnitude = getattr(self, "magnitude", None)
+        from .magnitude_provider import current_magnitude_job_binding
+        magnitude_job = current_magnitude_job_binding()
+        if magnitude_job is not None and endpoint in {"/api/generate", "/api/chat"} and (
+                force_ollama or magnitude is not magnitude_job[0] or model != magnitude_job[1].route.model):
+            return {"success": False, "error": "Magnitude scheduler owner changed before dispatch",
+                    "error_code": "magnitude_job_owner_changed", "request_not_sent": True,
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "_lah_provider": "magnitude"}
         # A separately verified internal inventory unload is not generation
         # fallback. It must remain able to release a same-name stale Ollama
         # worker before the explicit native route can be prepared.

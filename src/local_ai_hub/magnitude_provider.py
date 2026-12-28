@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 import os
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from .basalt_capacity import NativeCapacityGrant, current_native_capacity_grant
 from .magnitude_candidate import inspect_magnitude_candidate
@@ -81,6 +83,32 @@ class MagnitudeRoute:
         return cls(model, model_path, revision.lower(), sha.lower(), path("executable"),
                    path("installation"), model_store, path("cache_root"), port, context, cap, reserve,
                    host_reserve_bytes=host_reserve)
+
+
+@dataclass(frozen=True)
+class MagnitudeJobBinding:
+    """One physical service generation created under one scheduler grant."""
+
+    route: MagnitudeRoute
+    grant: NativeCapacityGrant
+    service: MagnitudeOwnedService
+
+
+_CURRENT_MAGNITUDE_JOB: ContextVar[tuple[Any, MagnitudeJobBinding] | None] = ContextVar(
+    "current_magnitude_job_binding", default=None)
+
+
+def current_magnitude_job_binding() -> tuple[Any, MagnitudeJobBinding] | None:
+    return _CURRENT_MAGNITUDE_JOB.get()
+
+
+@contextmanager
+def scoped_magnitude_job_binding(binding: tuple[Any, MagnitudeJobBinding] | None) -> Iterator[None]:
+    token = _CURRENT_MAGNITUDE_JOB.set(binding)
+    try:
+        yield
+    finally:
+        _CURRENT_MAGNITUDE_JOB.reset(token)
 
 
 class MagnitudeProvider:
@@ -247,6 +275,14 @@ class MagnitudeProvider:
 
     def request(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         with self._lock:
+            binding = current_magnitude_job_binding()
+            if binding is not None:
+                expected_provider, expected = binding
+                if (self is not expected_provider or self.route is not expected.route
+                        or self.service is not expected.service or self.grant is not expected.grant):
+                    return {"success": False, "error": "Magnitude scheduler owner changed before dispatch",
+                            "error_code": "magnitude_job_owner_changed", "request_not_sent": True,
+                            "operation_not_started": True, "terminal": True, "retryable": False}
             if (not self.supports(str(payload.get("model", ""))) or self.service is None
                     or self.native_id is None or self.instance is None or self.grant is None
                     or not self.grant.valid()):
@@ -331,6 +367,26 @@ class MagnitudeProvider:
             except (OSError, RuntimeError, TimeoutError):
                 return False
             return self.service is None
+
+    def capture_job_cleanup(self, route: MagnitudeRoute, grant: NativeCapacityGrant) -> tuple[bool, MagnitudeJobBinding | None]:
+        """After preparation, distinguish a proven empty provider from its exact owned service."""
+        with self._lock:
+            if self.route is not route:
+                return False, None
+            if self.service is None and self.grant is None and self.instance is None and self.native_id is None:
+                return True, None
+            if self.service is not None and self.grant is grant:
+                return True, MagnitudeJobBinding(route, grant, self.service)
+            return False, None
+
+    def close_job_cleanup(self, binding: MagnitudeJobBinding) -> bool:
+        """Never close a replacement service or grant, even for the same logical model."""
+        with self._lock:
+            if (self.route is not binding.route or self.grant is not binding.grant
+                    or self.service is not binding.service):
+                return False
+            self.close()
+            return self.service is None and self.grant is None
 
     def close(self, *, timeout: float = 10.0) -> None:
         with self._lock:

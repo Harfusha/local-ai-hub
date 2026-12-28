@@ -351,6 +351,9 @@ class Job:
     model_switch_receipt: dict[str, Any] | None = None
     preparation_failure: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
+    magnitude_job_binding: tuple[Any, Any, tuple[str, str, str]] | None = field(default=None, repr=False, compare=False)
+    magnitude_binding_unknown: bool = False
+    magnitude_cleanup_pending: bool = False
     resident_basalt_context: int | None = None
     resident_vision_context: int | None = None
     request_dependent_resident_relevance: bool = False
@@ -555,6 +558,7 @@ class AffinityScheduler:
         self._active_execution_resource: dict[str, Any] | None = None
         self._preparing_execution_resource: dict[str, Any] | None = None
         self._preparing_gpu_job: Job | None = None
+        self._magnitude_native_owner: Job | None = None
         self._moe_replan_latch: str | None = None
         self._moe_host_replan_latch: str | None = None
         self._moe_host_growth_sample: tuple[str, float] | None = None
@@ -1916,7 +1920,8 @@ class AffinityScheduler:
                 lease = candidate.gpu_capacity_lease
                 if lease is not None:
                     self._release_unstarted_gpu_capacity_locked(candidate)
-                    if candidate.gpu_capacity_lease is not None and candidate is not getattr(self, "_preparing_gpu_job", None):
+                    if (candidate.gpu_capacity_lease is not None and candidate is not getattr(self, "_preparing_gpu_job", None)
+                            and not getattr(candidate, "magnitude_cleanup_pending", False)):
                         continue
                 displaced = candidate
                 break
@@ -2212,6 +2217,11 @@ class AffinityScheduler:
                               preparation_failure=dict(job.preparation_failure), terminal=True, retryable=False)
             if job.gpu_outcome_unknown or job.cpu_outcome_unknown:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
+                if job.result.get("cleanup_unconfirmed") is True:
+                    result["cleanup_unconfirmed"] = True
+            elif (getattr(job, "magnitude_job_binding", None) is not None
+                  and job.result.get("operation_not_started") is True and job.result.get("request_not_sent") is True):
+                result.update(operation_not_started=True, request_not_sent=True, terminal=True, retryable=False)
             elif job.preparation_failure is not None and job.preparation_failure.get("operation_not_started") is True:
                 result.update(operation_not_started=True, request_not_sent=True)
                 reason = str(job.preparation_failure.get("reason") or "")
@@ -2505,10 +2515,137 @@ class AffinityScheduler:
             return True
         return bool(snapshot["reservation"] is not None or snapshot["leases"])
 
+    def _magnitude_runtime_owner(self) -> Any:
+        runtime = getattr(self, "runtime", None)
+        return getattr(runtime, "fast", runtime) if self._task_strategy_routing() else runtime
+
+    def _current_magnitude_provider(self) -> Any:
+        return getattr(self._magnitude_runtime_owner(), "magnitude", None)
+
+    def _unbound_magnitude_lease(self, job: Job) -> bool:
+        """A live child with this lease but no exact job binding is not release authority."""
+        lease = job.gpu_capacity_lease
+        if lease is None:
+            return False
+        provider = self._current_magnitude_provider()
+        if provider is None:
+            return False
+        try:
+            grant = getattr(provider, "grant", None)
+            return (getattr(provider, "service", None) is not None and provider.supports(job.model)
+                    and (getattr(grant, "lease_id", None) == lease["lease_id"]
+                         or grant is None and getattr(job, "admission", {}).get("native_plan_kv") == "magnitude-native"))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return getattr(job, "admission", {}).get("native_plan_kv") == "magnitude-native"
+
+    @staticmethod
+    def _job_capacity_identity(job: Job) -> tuple[str, str, str] | None:
+        lease = job.gpu_capacity_lease
+        if lease is None:
+            return None
+        lease_id, owner, generation = (lease.get("lease_id"), lease.get("owner"), lease.get("generation"))
+        if not (isinstance(lease_id, str) and lease_id and isinstance(owner, str) and owner
+                and isinstance(generation, str) and generation):
+            return None
+        return lease_id, owner, generation
+
+    def _magnitude_binding_current(self, job: Job, *, closed: bool = False) -> bool:
+        binding = getattr(job, "magnitude_job_binding", None)
+        if binding is None:
+            return False
+        provider, owned, lease_identity = binding
+        return (self._job_capacity_identity(job) == lease_identity
+                and self._current_magnitude_provider() is provider and provider.route is owned.route
+                and (provider.service is None and provider.grant is None and provider.instance is None
+                     and provider.native_id is None if closed
+                     else provider.service is owned.service and provider.grant is owned.grant))
+
+    def _close_magnitude_job(self, job: Job) -> tuple[bool, bool]:
+        """Close outside the scheduler condition, using only the captured generation."""
+        binding = getattr(job, "magnitude_job_binding", None)
+        if getattr(job, "magnitude_binding_unknown", False):
+            return False, True
+        if binding is None:
+            return False, self._unbound_magnitude_lease(job)
+        provider, owned, _lease_identity = binding
+        if not self._magnitude_binding_current(job):
+            return False, True
+        try:
+            closed = provider.close_job_cleanup(owned) is True and self._magnitude_binding_current(job, closed=True)
+            if closed:
+                # Normal loaded-model metadata is cached. Forget this exact
+                # closed generation before the next cold preparation; a stale
+                # alias would otherwise incorrectly select an exclusive load.
+                owner = self._magnitude_runtime_owner()
+                if getattr(owner, "magnitude", None) is not provider:
+                    return False, True
+                invalidate = getattr(owner, "_invalidate_loaded_cache", None)
+                if callable(invalidate):
+                    invalidate()
+        except Exception:
+            closed = False
+        return closed, not closed
+
+    def _forget_magnitude_owner_locked(self, job: Job, *, closed: bool) -> None:
+        owner = getattr(self, "_magnitude_native_owner", None)
+        if owner is job:
+            self._magnitude_native_owner = None
+        if closed and owner is job and getattr(self, "_active_model", None) == job.model:
+            self._active_model = None
+            if getattr(self, "_verified_resident_model", None) == job.model:
+                self._verified_resident_model = None
+            self._active_task_strategy = None
+            self._active_since = 0.0
+            self._active_dispatched = 0
+            self._idle_owned_model = None
+
+    def _magnitude_cleanup_failed_locked(self, job: Job) -> None:
+        job.gpu_outcome_unknown = True
+        job.result.update(success=False, cleanup_unconfirmed=True, outcome_unknown=True,
+                          terminal=True, retryable=False)
+        self._mark_internal_gpu_uncertain_locked()
+        self._forget_magnitude_owner_locked(job, closed=False)
+
+    def _finish_abandoned_magnitude_job(self, job: Job, lease: dict[str, Any]) -> None:
+        closed, failed = self._close_magnitude_job(job)
+        with self._cond:
+            confirmed = (not failed and closed and job.gpu_capacity_lease == lease
+                         and self._magnitude_binding_current(job, closed=True))
+            if confirmed:
+                self._forget_magnitude_owner_locked(job, closed=True)
+            if confirmed and self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
+                job.gpu_capacity_lease = None
+            else:
+                self._magnitude_cleanup_failed_locked(job)
+            job.magnitude_cleanup_pending = False
+            self._cond.notify_all()
+
     def _release_unstarted_gpu_capacity_locked(self, job: Job) -> None:
         # Preparation may still use the reservation after the caller leaves.
         lease = job.gpu_capacity_lease
         if lease is None or job is getattr(self, "_preparing_gpu_job", None):
+            return
+        if getattr(job, "magnitude_cleanup_pending", False):
+            return
+        if getattr(job, "magnitude_binding_unknown", False):
+            self._magnitude_cleanup_failed_locked(job)
+            return
+        if getattr(job, "magnitude_job_binding", None) is not None:
+            # Native worker cleanup can take seconds and its owner guard can
+            # acquire this condition. Never perform physical cleanup under it.
+            if getattr(self, "_magnitude_native_owner", None) is not job:
+                self._magnitude_cleanup_failed_locked(job)
+                return
+            job.magnitude_cleanup_pending = True
+            try:
+                threading.Thread(target=self._finish_abandoned_magnitude_job, args=(job, lease),
+                                 name="local-ai-magnitude-abandoned", daemon=True).start()
+            except Exception:
+                job.magnitude_cleanup_pending = False
+                self._magnitude_cleanup_failed_locked(job)
+            return
+        if self._unbound_magnitude_lease(job):
+            self._magnitude_cleanup_failed_locked(job)
             return
         if self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
             job.gpu_capacity_lease = None
@@ -3215,7 +3352,9 @@ class AffinityScheduler:
             return False
 
     def _preprocessing_gpu_admission_blocked_locked(self) -> bool:
+        native_owner = getattr(self, "_magnitude_native_owner", None)
         return bool(self._switching or self._gpu_prepare_in_progress or self._foreground_preempting
+                    or (native_owner is not None and native_owner.magnitude_cleanup_pending)
                     or self._background_gpu_lease or getattr(self, "_shared_preprocessing_gpu_lease", None)
                     or any(not job.background and not self._resident_foreground_admission(job.admission)
                            for job in self._pending if job.execution_resource is None))
@@ -4147,6 +4286,35 @@ class AffinityScheduler:
                             and not getattr(self, "_shared_preprocessing_gpu_lease", None)):
                         self._release_internal_gpu()
                     eligible = self._eligible_jobs(now)
+                    magnitude_owner = getattr(self, "_magnitude_native_owner", None)
+                    if magnitude_owner is not None:
+                        # A Magnitude child is job-owned, not a warm shared tier.
+                        # Only its prepared job may inherit this physical load.
+                        if magnitude_owner.magnitude_cleanup_pending:
+                            self._cond.wait(timeout=0.10)
+                            continue
+                        if any(job is magnitude_owner for job in self._pending):
+                            if (magnitude_owner.background and any(not job.background for job in eligible)
+                                    or (magnitude_owner.cancel_event is not None and magnitude_owner.cancel_event.is_set())
+                                    or (magnitude_owner.deadline is not None and now >= magnitude_owner.deadline)):
+                                self._pending.remove(magnitude_owner)
+                                self._release_unstarted_gpu_capacity_locked(magnitude_owner)
+                                if magnitude_owner.cancel_event is not None:
+                                    magnitude_owner.cancel_event.set()
+                                magnitude_owner.result.update(success=False, cancelled=True, operation_not_started=True,
+                                                              request_not_sent=True, terminal=True, retryable=False,
+                                                              error_code="scheduler_caller_cancelled")
+                                magnitude_owner.finished_at = now
+                                magnitude_owner.done.set()
+                                self._stats["cancelled_pending"] += 1
+                                self._cond.notify_all()
+                                continue
+                            eligible = [job for job in eligible if job is magnitude_owner]
+                        elif any(job is magnitude_owner for job in self._inflight_jobs.values()):
+                            eligible = []
+                        else:
+                            self._release_unstarted_gpu_capacity_locked(magnitude_owner)
+                            continue
                     if pending_moe_observation is not None and (
                         pending_moe_observation[0] != self._active_model or not eligible
                     ):
@@ -4192,7 +4360,8 @@ class AffinityScheduler:
                     if self._background_gpu_lease:
                         self._cond.wait(timeout=0.10)
                         continue
-                    eligible = [job for job in self._eligible_jobs(now) if job.execution_resource is None]
+                    eligible = [job for job in (eligible if magnitude_owner is not None else self._eligible_jobs(now))
+                                if job.execution_resource is None]
                     if eligible and any(record.get("outcome_unknown") for record in self._cpu_model_leases.values()):
                         # The default GPU switch can unload other runtime models;
                         # it must not erase an uncertain CPU owner to make room.
@@ -4368,9 +4537,7 @@ class AffinityScheduler:
                                     and self._cpu_execution_key(j.execution_resource) == self._cpu_execution_key(execution_resource)]:
                             self._pending.remove(job)
                             if job.gpu_capacity_lease is not None and bool(getattr(exc, "operation_not_started", False)):
-                                lease = job.gpu_capacity_lease
-                                if self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
-                                    job.gpu_capacity_lease = None
+                                self._release_unstarted_gpu_capacity_locked(job)
                             job.error = f"model preparation failed: {type(exc).__name__}"
                             job.finished_at = time.monotonic()
                             job.done.set()
@@ -4394,11 +4561,21 @@ class AffinityScheduler:
                     else:
                         self._execution_pool.submit("inference", self._run_job, selected)
                 except Exception as exc:
+                    magnitude_closed, magnitude_failed = self._close_magnitude_job(selected)
                     with self._cond:
                         selected_lease = selected.gpu_capacity_lease
-                        if selected_lease is not None:
-                            if self.release_gpu_capacity_lease(selected_lease["lease_id"], selected_lease["owner"], selected_lease["generation"]):
+                        if magnitude_closed and self._magnitude_binding_current(selected, closed=True):
+                            self._forget_magnitude_owner_locked(selected, closed=True)
+                        if magnitude_failed:
+                            self._magnitude_cleanup_failed_locked(selected)
+                        elif selected_lease is not None:
+                            if ((not magnitude_closed or self._magnitude_binding_current(selected, closed=True))
+                                    and self.release_gpu_capacity_lease(selected_lease["lease_id"], selected_lease["owner"], selected_lease["generation"])):
                                 selected.gpu_capacity_lease = None
+                            elif magnitude_closed:
+                                self._magnitude_cleanup_failed_locked(selected)
+                        if magnitude_closed:
+                            selected.result.update(operation_not_started=True, request_not_sent=True, terminal=True, retryable=False)
                         self._inflight = max(0, self._inflight - 1)
                         self._inflight_jobs.pop(selected.id, None)
                         if selected.background:
@@ -4736,23 +4913,53 @@ class AffinityScheduler:
                 try:
                     def prepare_model_with_route() -> Any:
                         from .basalt_capacity import scoped_native_capacity_grant
-                        grant = self._native_capacity_grant(getattr(self, "_preparing_gpu_job", None))
+                        preparing = getattr(self, "_preparing_gpu_job", None)
+                        grant = self._native_capacity_grant(preparing)
                         if grant is not None and grant.model != target:
                             raise RuntimeError("native shared capacity route changed")
-                        with scoped_required_inference_device(required_inference_device), scoped_native_capacity_grant(grant):
-                            if replan_moe:
-                                replan = getattr(self.runtime, "replan_moe_model", None)
-                                if not callable(replan):
-                                    raise RuntimeError("native MoE replan unavailable")
-                                return replan(target, should_stop=should_stop, deadline=deadline,
-                                    task_strategy=task_strategy,
-                                    post_unload_admission=lambda: self._post_unload_vram_admission(
-                                        target, background=False, should_stop=should_stop, deadline=deadline,
-                                        task_strategy=task_strategy, adaptive_refit=True))
-                            prepare_for_strategy = getattr(self.runtime, "prepare_model_for_strategy", None)
-                            if task_strategy is not None and callable(prepare_for_strategy):
-                                return prepare_for_strategy(target, task_strategy=task_strategy, **prepare_kwargs)
-                            return self.runtime.prepare_model(target, **prepare_kwargs)
+                        magnitude = None
+                        route = None
+                        if preparing is not None and grant is not None and grant.kv == "magnitude-native":
+                            from .magnitude_provider import MagnitudeProvider
+                            magnitude = self._current_magnitude_provider()
+                            if not isinstance(magnitude, MagnitudeProvider) or not magnitude.supports(target):
+                                preparing.magnitude_binding_unknown = True
+                                raise RuntimeError("native Magnitude owner changed")
+                            route = magnitude.route
+                            preparing.magnitude_binding_unknown = True
+                        try:
+                            with scoped_required_inference_device(required_inference_device), scoped_native_capacity_grant(grant):
+                                if replan_moe:
+                                    replan = getattr(self.runtime, "replan_moe_model", None)
+                                    if not callable(replan):
+                                        raise RuntimeError("native MoE replan unavailable")
+                                    return replan(target, should_stop=should_stop, deadline=deadline,
+                                        task_strategy=task_strategy,
+                                        post_unload_admission=lambda: self._post_unload_vram_admission(
+                                            target, background=False, should_stop=should_stop, deadline=deadline,
+                                            task_strategy=task_strategy, adaptive_refit=True))
+                                prepare_for_strategy = getattr(self.runtime, "prepare_model_for_strategy", None)
+                                if task_strategy is not None and callable(prepare_for_strategy):
+                                    return prepare_for_strategy(target, task_strategy=task_strategy, **prepare_kwargs)
+                                return self.runtime.prepare_model(target, **prepare_kwargs)
+                        finally:
+                            if preparing is not None and magnitude is not None and route is not None and grant is not None:
+                                known, binding = magnitude.capture_job_cleanup(route, grant)
+                                with self._cond:
+                                    if self._current_magnitude_provider() is not magnitude:
+                                        known = False
+                                    preparing.magnitude_binding_unknown = not known
+                                    if known and binding is not None:
+                                        existing = getattr(self, "_magnitude_native_owner", None)
+                                        lease_identity = self._job_capacity_identity(preparing)
+                                        if (existing is not None and existing is not preparing or lease_identity is None
+                                                or lease_identity[:2] != (grant.lease_id, f"scheduler-job:{preparing.id}")):
+                                            preparing.magnitude_binding_unknown = True
+                                        else:
+                                            preparing.magnitude_job_binding = (magnitude, binding, lease_identity)
+                                            self._magnitude_native_owner = preparing
+                                    if preparing.magnitude_binding_unknown:
+                                        self._magnitude_cleanup_failed_locked(preparing)
 
                     prepared = (
                         preparation_context.run(prepare_model_with_route)
@@ -5157,6 +5364,12 @@ class AffinityScheduler:
                     "error": "caller cancelled before execution" if cancelled else "caller timed out before execution",
                     "error_code": "scheduler_caller_cancelled" if cancelled else "scheduler_caller_timeout",
                 }
+            elif (getattr(job, "magnitude_binding_unknown", False)
+                    or getattr(job, "magnitude_job_binding", None) is not None and not self._magnitude_binding_current(job)
+                    or getattr(job, "magnitude_job_binding", None) is None and self._unbound_magnitude_lease(job)):
+                job.result = {"success": False, "error": "Magnitude scheduler owner changed before dispatch",
+                              "error_code": "magnitude_job_owner_changed", "operation_not_started": True,
+                              "request_not_sent": True, "terminal": True, "retryable": False}
             elif job.resident_vision_context is not None and not self._resident_vision_dispatch(job):
                 job.result = self._resident_vision_unstarted()
             elif job.resident_basalt_context is not None and not (
@@ -5169,12 +5382,17 @@ class AffinityScheduler:
                     from .client import CURRENT_REQUEST_CANCEL_EVENT
                     from .monotonic_deadline import MonotonicDeadline, deadline_scope
 
+                    magnitude_binding = getattr(job, "magnitude_job_binding", None)
                     token = (CURRENT_REQUEST_CANCEL_EVENT.set(job.cancel_event)
                              if job.cancel_event is not None else None)
                     try:
                         with deadline_scope(MonotonicDeadline.from_deadline(job.deadline)), \
                                 scoped_required_inference_device(job.required_inference_device):
-                            return job.execute()
+                            if magnitude_binding is None:
+                                return job.execute()
+                            from .magnitude_provider import scoped_magnitude_job_binding
+                            with scoped_magnitude_job_binding((magnitude_binding[0], magnitude_binding[1])):
+                                return job.execute()
                     finally:
                         if token is not None:
                             CURRENT_REQUEST_CANCEL_EVENT.reset(token)
@@ -5198,25 +5416,16 @@ class AffinityScheduler:
                     self._last_foreground_activity = time.monotonic()
         finally:
             job.finished_at = time.monotonic()
-            owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
-            magnitude = getattr(owner, "magnitude", None)
-            magnitude_closed = magnitude_cleanup_failed = False
-            if (magnitude is not None and magnitude.supports(job.model) and magnitude.service is not None
-                    and job.gpu_capacity_lease is not None and magnitude.grant is not None
-                    and magnitude.grant.lease_id == job.gpu_capacity_lease["lease_id"]):
-                try:
-                    magnitude.close()
-                    magnitude_closed = True
-                except Exception:
-                    # Any provider cleanup failure leaves ownership uncertain.
-                    # The job must still finish scheduler accounting below.
-                    magnitude_cleanup_failed = True
+            magnitude_closed, magnitude_cleanup_failed = self._close_magnitude_job(job)
             with self._cond:
                 result = job.result if isinstance(job.result, dict) else {}
+                if magnitude_closed and self._magnitude_binding_current(job, closed=True):
+                    self._forget_magnitude_owner_locked(job, closed=True)
                 if magnitude_cleanup_failed:
                     result.update(success=False, cleanup_unconfirmed=True, outcome_unknown=True,
                                   terminal=True, retryable=False)
                     job.result = result
+                    self._magnitude_cleanup_failed_locked(job)
                 uncertainty_flags = ("outcome_unknown", "timed_out", "cleanup_unconfirmed",
                                      "_lah_partial_response", "in_progress")
                 # An explicit cancel/preempt result is clean only after the execute
@@ -5272,23 +5481,18 @@ class AffinityScheduler:
                         job.result.update(success=False, outcome_unknown=True, terminal=True, retryable=False)
                 if job.gpu_capacity_lease is not None and not fence_required:
                     lease = job.gpu_capacity_lease
-                    released = self.release_gpu_capacity_lease(
-                        lease["lease_id"], lease["owner"], lease["generation"],
-                    )
+                    released = ((not magnitude_closed or self._magnitude_binding_current(job, closed=True))
+                                and self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]))
                     if released:
                         job.gpu_capacity_lease = None
                     else:
                         result.update(success=False, cleanup_unconfirmed=True, terminal=True, retryable=False)
+                        if magnitude_closed:
+                            self._magnitude_cleanup_failed_locked(job)
                 reprepare = (not uncertain and result.get("success") is False
                              and result.get("operation_not_started") is True
                              and result.get("error_code") == "model_preparation_required")
                 if reprepare and getattr(self, "_active_model", None) == job.model:
-                    self._active_model = None
-                    self._active_task_strategy = None
-                    self._active_since = 0.0
-                    self._active_dispatched = 0
-                    self._idle_owned_model = None
-                if magnitude_closed and getattr(self, "_active_model", None) == job.model:
                     self._active_model = None
                     self._active_task_strategy = None
                     self._active_since = 0.0
@@ -5729,6 +5933,7 @@ class AffinityScheduler:
                 or self._inflight_jobs
                 or self._switching
                 or self._gpu_prepare_in_progress
+                or getattr(self, "_magnitude_native_owner", None) is not None
                 or self._background_gpu_lease
                 or self._internal_gpu_uncertain
             )
