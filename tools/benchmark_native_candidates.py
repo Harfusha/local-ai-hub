@@ -320,6 +320,13 @@ def run_benchmark_case(
             if epoch < 100 or epoch % 100 == 0:
                 pairs.append({"epoch": epoch, "candidate_ms": round(elapsed_ms, 4)})
 
+    # Git observations are outside the timed pairs. A concurrent checkout or
+    # source/index edit must not turn a diagnostic run into qualified evidence.
+    after_commit = _get_git_commit(root)
+    after_dirty = _get_git_dirty(root) if after_commit != "unknown" else None
+    source_clean_unchanged = (bool(commit) and commit != "unknown" and commit == after_commit
+                              and dirty is False and after_dirty is False)
+
     base_stats = _compute_stats(baseline_samples)
     cand_stats = _compute_stats(candidate_samples)
 
@@ -336,12 +343,11 @@ def run_benchmark_case(
                                json_dispatch["accepted_pairs"] == len(candidate_samples))
     json_qualified = (case != "json-budget" or
                       (candidate_backend_active and json_all_pairs_accepted))
-    comparable_speedup = measured_baseline and simhash_qualified and json_qualified
+    comparable_speedup = measured_baseline and simhash_qualified and json_qualified and source_clean_unchanged
     p95_speedup = round(p95_ratio, 2) if comparable_speedup else None
     p99_speedup = round(p99_ratio, 2) if comparable_speedup else None
     tail_gate_met = (
         is_tail_run and comparable_speedup and candidate_backend_active and candidate_source_bound
-        and commit != "unknown" and dirty is False
         and p95_ratio >= 1.25 and p99_ratio >= 1.25
     )
 
@@ -353,6 +359,10 @@ def run_benchmark_case(
         "source_identity": {
             "git_commit": commit,
             "dirty": dirty,
+            "git_commit_after": after_commit,
+            "dirty_after": after_dirty,
+            "clean_unchanged_observed": source_clean_unchanged,
+            "observation_scope": "Git HEAD and status before/after; transient changes are not excluded.",
         },
         "hardware_identity": {
             "platform": sys.platform,
@@ -368,6 +378,8 @@ def run_benchmark_case(
                      if not simhash_qualified else
                      "Native JSON canonical dispatch not verified for every pair; diagnostic timings only"
                      if not json_qualified else
+                     "Git source cleanliness or HEAD not confirmed unchanged; diagnostic timings only"
+                     if not source_clean_unchanged else
                      "sample_count < 1000 represents diagnostic cohort only, not tail statistical acceptance gate"
                      if not is_tail_run else "1000+ independently measured pairs"),
             "baseline_provenance": "measured_reference" if measured_baseline else "synthetic_diagnostic",
