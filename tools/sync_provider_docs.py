@@ -83,10 +83,12 @@ def provider_capability_manifests(
     root: Path = ROOT,
     *,
     generated_files: dict[Path, bytes] | None = None,
+    runtime_overrides: dict[Path, bytes] | None = None,
 ) -> dict[Path, bytes]:
     """Render cache markers binding provider assets to the current generated capability text."""
     if generated_files is None:
         generated_files = {}
+    runtime_overrides = dict(runtime_overrides or {})
     shared = portable_provider_skills(root)
     generated: dict[str, dict[str, bytes]] = {}
     for provider in PROVIDERS:
@@ -131,6 +133,10 @@ def provider_capability_manifests(
             root / "plugins" / provider / "local-ai-hub", provider,
             required=(root / "pyproject.toml").is_file(),
         )
+        for name in file_hashes:
+            path = root / "plugins" / provider / "local-ai-hub" / name
+            if path in runtime_overrides:
+                file_hashes[name] = hashlib.sha256(runtime_overrides.pop(path)).hexdigest()
         file_hashes.update({
             name: hashlib.sha256(content).hexdigest()
             for name, content in sorted(files.items())
@@ -146,6 +152,8 @@ def provider_capability_manifests(
         ).hexdigest()
         marker = root / "plugins" / provider / "local-ai-hub" / "capability-generation.json"
         result[marker] = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if runtime_overrides:
+        raise ValueError("Portable marker override does not match a known runtime asset")
     return result
 
 

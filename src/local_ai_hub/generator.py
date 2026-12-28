@@ -1715,6 +1715,8 @@ def write_all_generated(
     recover_owned_generated_conflicts: bool = False,
     include_profiled_plugin_assets: bool = True,
     installed_codex_transport: bytes | None = None,
+    portable_source_assets: dict[str, bytes] | None = None,
+    portable_source_updates: dict[str, tuple[bytes | None, bytes]] | None = None,
 ) -> dict[str, list[str]]:
     """Render and validate a coherent generation before replacing managed files."""
     from .generated_assets import publish_generation, read_generation
@@ -1729,6 +1731,9 @@ def write_all_generated(
         raise ValueError("Selected Codex transport requires an installed profiled generation")
     if installed_codex_transport is not None and not (target_root / "plugins/codex/local-ai-hub").is_dir():
         raise ValueError("Selected Codex transport requires a Codex plugin installation")
+    if portable_source_assets is not None or portable_source_updates is not None:
+        if include_profiled_plugin_assets or installed_codex_transport is not None or portable_source_assets is None:
+            raise ValueError("Portable source publication requires an unprofiled source generation")
     portable_assets = dict(portable_assets or {})
     results: dict[str, list[str]] = {"skill": [], "instructions": [], "mcp": [], "schemas": []}
     assets: dict[str, bytes] = {}
@@ -1814,11 +1819,27 @@ def write_all_generated(
                 json_dumps(marker_basis, sort_keys=True).encode("utf-8")).hexdigest()})
             add("instructions", f"{plugin}/capability-generation.json", marker)
         add("schemas", "generated/execution-capabilities.json", json_dumps(fs.execution_manifest))
+    if portable_source_assets is not None:
+        marker_names = {f"plugins/{provider}/local-ai-hub/capability-generation.json"
+                        for provider in _PROVIDER_RUNTIME_ASSETS
+                        if (target_root / f"plugins/{provider}/local-ai-hub").is_dir()}
+        policy_names = {name for name in (
+            "plugins/antigravity/local-ai-hub/rules/AGENTS.md",
+            "plugins/codex/local-ai-hub/AGENTS.md",
+        ) if (target_root / name).is_file()}
+        if set(portable_source_assets) != marker_names | policy_names:
+            raise ValueError("Portable source publication does not match the known provider markers and policies")
+        for name, content in portable_source_assets.items():
+            assets[name] = content
+            path = str(target_root / name)
+            if path not in results["instructions"]:
+                results["instructions"].append(path)
     published = publish_generation(
         target_root, assets, capability_generation=fs.capability_generation,
         portable_root=Path(portable_root) if portable_root is not None else None,
         portable_assets=portable_assets,
         recover_owned_generated_conflicts=recover_owned_generated_conflicts,
+        **({"portable_source_updates": portable_source_updates or {}} if portable_source_assets is not None else {}),
     )
     results["generation"] = [published["generation_id"]]
     if published.get("recovery_path"):
