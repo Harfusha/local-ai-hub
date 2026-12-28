@@ -48,6 +48,8 @@ class _DirectPredictionReceipt:
     """One direct GPU lease owner's last synchronous prediction receipt."""
 
     returned = False
+    cleanup_captured = False
+    cleanup_event: threading.Event | None = None
 
 
 def _reranker_load_retry_seconds(error: Exception) -> float:
@@ -293,6 +295,7 @@ class Reranker:
         # CrossEncoder loader does not expose that proof.
         self._loaded_onnx_artifact_sha256: str | None = None
         self._load_lock = threading.Lock()
+        self._budgeted_setup_lock = threading.Lock()
         self._predict_lock = threading.Lock()
         self._npu_rank_lock = threading.Lock()
         self._cpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
@@ -1230,6 +1233,8 @@ class Reranker:
                 # A subsequent load, prediction or fallback cannot inherit an
                 # earlier completed physical call's receipt.
                 receipt.returned = False
+                receipt.cleanup_captured = False
+                receipt.cleanup_event = None
             if ((cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline)):
                 return None
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
@@ -1316,12 +1321,23 @@ class Reranker:
                         return None
                     with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=input_tokens):
                         dispatched = True
-                        scores = run_auxiliary_inference_attempt(
-                            getattr(self, "telemetry", None), action="auxiliary.reranking", model=self.model_name,
-                            operation=lambda: model.predict(
-                                predict_pairs, show_progress_bar=False, **predict_kwargs,
-                            ),
-                        )
+                        try:
+                            scores = run_auxiliary_inference_attempt(
+                                getattr(self, "telemetry", None), action="auxiliary.reranking", model=self.model_name,
+                                operation=lambda: model.predict(
+                                    predict_pairs, show_progress_bar=False, **predict_kwargs,
+                                ),
+                            )
+                        except BaseException:
+                            if receipt is not None:
+                                # Snapshot only this exact failed model while
+                                # prediction ownership is still held.
+                                receipt.cleanup_captured = True
+                                try:
+                                    receipt.cleanup_event = getattr(model, "cleanup_event", None)
+                                except Exception:
+                                    receipt.cleanup_event = None
+                            raise
                         if receipt is not None:
                             # CrossEncoder or the owned worker returned its
                             # score response. A later caller deadline does not
@@ -1596,32 +1612,95 @@ class Reranker:
 
         try:
             auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
-            if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
-                                      qualification=qualification, **({"deadline": deadline} if deadline is not None else {})):
-                return _deadline_failure() if _deadline_expired(deadline) else self._load_failure_result()
+            needs_setup = self._model is None or self._release_is_pending()
+            if needs_setup:
+                # Exact tokenizer and route evidence require a loaded model.
+                # Cold setup owns its admission only until setup completes;
+                # no subscriber may retain that lease across shared execution.
+                timeout = auxiliary_timeout(120.0)
+                if deadline is not None:
+                    timeout = min(timeout, max(0.0, deadline - time.perf_counter()))
+                with acquire_locks((self._budgeted_setup_lock,), timeout) as acquired:
+                    if not acquired or _deadline_expired(deadline):
+                        return {**_deadline_failure(), "operation_not_started": True, "request_not_sent": True}
+                    if cancel_event is not None and cancel_event.is_set():
+                        return _cancelled_result()
+                    check_auxiliary_budget("reranking cold setup wait")
+                    if self._model is None or self._release_is_pending():
+                        setup = self._rerank_owned(query, documents, top_k, priority,
+                            allow_cpu_fallback, qualification, cancel_event, deadline, _phase="setup")
+                        if setup.get("success") is not True:
+                            return setup
+            loaded_model = self._model
+            execution = self._execution_identity()
+            configured = (self.config, self.backend, self.device, self.model_name)
+            route = (self.active_backend, self.active_device,
+                     self._snapshot_digest_value, self._runtime_fingerprint_value)
+
+            def owner_current() -> bool:
+                return (
+                    loaded_model is not None and self._model is loaded_model and not self._release_is_pending()
+                    and self.config is configured[0]
+                    and (self.backend, self.device, self.model_name) == configured[1:]
+                    and (self.active_backend, self.active_device,
+                         self._snapshot_digest_value, self._runtime_fingerprint_value) == route
+                    and self._execution_identity() == execution
+                )
+
+            def route_changed() -> dict[str, Any]:
+                return {"success": False, "error_code": "reranker_route_changed",
+                        "error": "Reranker route changed before shared execution began",
+                        "operation_not_started": True, "request_not_sent": True, "retryable": True, "results": []}
+
             clean_query = str(query or "").replace("\x00", "").strip()
             clean_docs = [str(document or "").replace("\x00", "") for document in documents if document is not None]
             if top_k is not None:
                 top_k = _safe_int(top_k, len(clean_docs), 1)
             pairs = [(clean_query, document) for document in clean_docs]
             batches = [pairs[start:start + 2] for start in range(0, len(pairs), 2)]
-            cached = self._rerank_uncached(clean_query, clean_docs, top_k=top_k, priority=priority,
-                allow_cpu_fallback=allow_cpu_fallback is not False, cache_only=True,
-                qualification=qualification)
+            if self._uses_gpu_route(route[0], route[1]):
+                # The warm request already tried its exact locked cache path.
+                # A newly loaded route can try once as well; never reuse an
+                # unlocked GPU cache read after removing subscriber admission.
+                cached = (self._resident_gpu_cache_hit(clean_query, clean_docs, top_k=top_k,
+                    priority=priority, allow_cpu_fallback=allow_cpu_fallback is not False,
+                    cancel_event=cancel_event, deadline=deadline) if needs_setup else None)
+            else:
+                cached = self._rerank_uncached(clean_query, clean_docs, top_k=top_k, priority=priority,
+                    allow_cpu_fallback=allow_cpu_fallback is not False, cache_only=True,
+                    qualification=qualification)
             if isinstance(cached, dict):
+                if not owner_current():
+                    return route_changed()
                 check_auxiliary_budget("cached reranking")
                 return cached
-            key = stable_hash({"execution": self._execution_identity(), "query": clean_query,
+            batch_input_tokens = [self._reranking_input_tokens(self._prediction_payload(batch)) for batch in batches]
+            if not owner_current():
+                return route_changed()
+            key = stable_hash({"execution": execution, "loaded_owner": id(loaded_model),
+                "runtime_fingerprint": route[3], "snapshot_digest": route[2], "query": clean_query,
                 "documents": clean_docs, "top_k": top_k, "allow_cpu_fallback": allow_cpu_fallback,
                 "qualification": getattr(self._execution_local, "qualification_id", "")})
-            return run_auxiliary_shared(self.flight_group, key,
-                lambda: self._rerank_without_admission(clean_query, clean_docs, top_k=top_k,
-                    priority=priority, allow_cpu_fallback=allow_cpu_fallback is not False,
-                    qualification=qualification, cancel_event=CURRENT_REQUEST_CANCEL_EVENT.get() or cancel_event,
-                    deadline=deadline),
-                model=self.model_name, kind="rerank",
-                batch_input_tokens=[self._reranking_input_tokens(self._prediction_payload(batch)) for batch in batches],
-                drain_event=lambda: getattr(self._model, "cleanup_event", None),
+            shared_cleanup: list[Any] = []
+
+            def compute() -> dict[str, Any]:
+                if not owner_current():
+                    return route_changed()
+                # SingleFlight invokes this in an empty Context. Own the GPU
+                # lease here so its keepalive and exact route capability bind
+                # the physical thread, not whichever subscriber still waits.
+                worker_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+                return self._rerank_owned(clean_query, clean_docs, top_k, priority,
+                    allow_cpu_fallback is not False, qualification, worker_cancel, deadline,
+                    _phase="physical", _shared_cleanup=shared_cleanup, _shared_owner_current=owner_current)
+
+            wait_timeout = None if deadline is None else max(0.0, deadline - time.perf_counter())
+            if wait_timeout is not None and wait_timeout <= 0:
+                return _deadline_failure()
+            return run_auxiliary_shared(self.flight_group, key, compute,
+                model=self.model_name, kind="rerank", batch_input_tokens=batch_input_tokens,
+                wait_timeout=wait_timeout,
+                drain_event=lambda: shared_cleanup[0] if shared_cleanup else None,
                 cancel_event=cancel_event)
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             return {**error.result(), "results": []}
@@ -1721,6 +1800,8 @@ class Reranker:
         qualification: dict[str, Any] | None = None,
         cancel_event: Any | None = None,
         deadline: float | None = None,
+        *, _phase: str = "request", _shared_cleanup: list[Any] | None = None,
+        _shared_owner_current: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         qualification = None
         if cancel_event is not None and cancel_event.is_set():
@@ -1750,17 +1831,50 @@ class Reranker:
                 cancel_event=cancel_event,
                 deadline=deadline,
             )
-        try:
-            cached = self._resident_gpu_cache_hit(
-                query, documents, top_k=top_k, priority=priority,
-                allow_cpu_fallback=allow_cpu_fallback is not False, cancel_event=cancel_event, deadline=deadline,
-            )
-        except (AuxiliaryAdmissionError, BudgetExceededError) as error:
-            return {**error.result(), "results": []}
-        if cached is not None:
-            return cached
+        def shared_route_changed() -> dict[str, Any]:
+            return {"success": False, "error_code": "reranker_route_changed",
+                    "error": "Reranker route changed before shared execution began",
+                    "operation_not_started": True, "request_not_sent": True, "retryable": True, "results": []}
+
+        if _shared_owner_current is not None and not _shared_owner_current():
+            return shared_route_changed()
+        if _phase != "setup":
+            try:
+                cached = self._resident_gpu_cache_hit(
+                    query, documents, top_k=top_k, priority=priority,
+                    allow_cpu_fallback=allow_cpu_fallback is not False, cancel_event=cancel_event, deadline=deadline,
+                )
+            except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+                return {**error.result(), "results": []}
+            if cached is not None:
+                if _shared_owner_current is not None and not _shared_owner_current():
+                    return shared_route_changed()
+                return cached
+        if _phase == "request" and current_execution_budget() is not None:
+            return self._rerank_budgeted(query, documents, top_k, priority, allow_cpu_fallback,
+                                         qualification, cancel_event, deadline)
+
+        def admitted() -> dict[str, Any]:
+            if _shared_owner_current is not None and not _shared_owner_current():
+                return shared_route_changed()
+            if _phase == "setup":
+                ready = self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
+                    qualification=qualification, **({"deadline": deadline} if deadline is not None else {}))
+                if not ready:
+                    return _deadline_failure() if _deadline_expired(deadline) else self._load_failure_result()
+                return {"success": True}
+            if _phase == "physical":
+                return self._rerank_without_admission(query, documents, top_k=top_k, priority=priority,
+                    allow_cpu_fallback=allow_cpu_fallback is not False, qualification=qualification,
+                    cancel_event=cancel_event, deadline=deadline)
+            return self._rerank_admitted(query, documents, top_k=top_k, priority=priority,
+                allow_cpu_fallback=allow_cpu_fallback, qualification=qualification,
+                cancel_event=cancel_event, deadline=deadline)
+
         reservation = self._claim_gpu_reservation() if self._needs_gpu_admission() else None
         if reservation is False:
+            if _shared_owner_current is not None and not _shared_owner_current():
+                return shared_route_changed()
             if allow_cpu_fallback:
                 candidates = self._candidate_specs()
                 cpu_candidates = [
@@ -1795,6 +1909,8 @@ class Reranker:
                                 "results": [],
                             }
                         self._fallback_reason = "GPU admission unavailable; used CPU fallback"
+                        if _phase == "setup":
+                            return {"success": True}
                         return self._rerank_without_admission(
                             query,
                             documents,
@@ -1825,8 +1941,8 @@ class Reranker:
         self._execution_local.load_drained = False
         previous_receipt = getattr(self._execution_local, "direct_prediction_receipt", None)
         direct_receipt = (_DirectPredictionReceipt() if isinstance(reservation, tuple)
-                          and current_execution_budget() is None
-                          and (deadline is not None or cancel_event is not None) else None)
+                          and (_phase == "physical" or (current_execution_budget() is None
+                               and (deadline is not None or cancel_event is not None))) else None)
         self._execution_local.direct_prediction_receipt = direct_receipt
         try:
             if isinstance(reservation, tuple):
@@ -1852,16 +1968,7 @@ class Reranker:
                             "retryable": True,
                             "results": [],
                         }
-                    result = self._rerank_admitted(
-                        query,
-                        documents,
-                        top_k=top_k,
-                        priority=priority,
-                        allow_cpu_fallback=allow_cpu_fallback,
-                        qualification=qualification,
-                        cancel_event=cancel_event,
-                        deadline=deadline,
-                    )
+                    result = admitted()
                     if lease_lost.is_set():
                         result = {
                             "success": False,
@@ -1872,16 +1979,7 @@ class Reranker:
                             "results": [],
                         }
                 return result
-            result = self._rerank_admitted(
-                query,
-                documents,
-                top_k=top_k,
-                priority=priority,
-                allow_cpu_fallback=allow_cpu_fallback,
-                qualification=qualification,
-                cancel_event=cancel_event,
-                deadline=deadline,
-            )
+            result = admitted()
             return result
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             result = {**error.result(), "results": []}
@@ -1898,7 +1996,8 @@ class Reranker:
             # This direct request ran synchronously on the lease-owning thread.
             # A caller-visible timeout/cancel still discards the result; only
             # release capacity when the exact physical prediction returned.
-            # Shared/budgeted workers and unknown cleanup retain their fence.
+            # Shared physical workers have their own distinct receipt; subscriber
+            # cancellation and unconfirmed cleanup never authorize release.
             drained_prediction = (
                 direct_receipt is not None and direct_receipt.returned
                 and getattr(self._execution_local, "direct_prediction_receipt", None) is direct_receipt
@@ -1915,7 +2014,11 @@ class Reranker:
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:
-                self._retain_gpu_until_drained(reservation, getattr(self._model, "cleanup_event", None))
+                event = (direct_receipt.cleanup_event if direct_receipt is not None and direct_receipt.cleanup_captured
+                         else getattr(self._model, "cleanup_event", None))
+                if _shared_cleanup is not None:
+                    _shared_cleanup.append(event)
+                self._retain_gpu_until_drained(reservation, event)
 
     def _rerank_without_admission(
         self,

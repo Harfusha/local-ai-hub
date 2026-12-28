@@ -115,19 +115,37 @@ def test_budgeted_cuda_reranker_admits_before_loading(tmp_path, monkeypatch):
     assert not loads
 
 
-def test_budgeted_cuda_reranker_holds_reservation_during_execution(tmp_path, monkeypatch):
+def test_budgeted_cuda_reranker_holds_reservation_during_execution(
+    tmp_path, monkeypatch, synthetic_torch_distribution,
+):
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+
     reranker = _cuda_reranker(tmp_path, monkeypatch)
-    monkeypatch.setattr(reranker_module, "current_execution_budget", lambda: SimpleNamespace(
-        deadline=SimpleNamespace(deadline=time.monotonic() + 60)))
+    reranker.cache_enabled = False
     observed = []
+    subscriber_leases = []
 
-    def execute(*args, **kwargs):
-        observed.append(reranker._gpu_reservation_store.read())
-        return {"success": True, "results": []}
+    class Model:
+        def predict(self, pairs, **_kwargs):
+            observed.append(reranker._gpu_reservation_store.read())
+            return [.5] * len(pairs)
 
-    monkeypatch.setattr(reranker, "_rerank_budgeted", execute)
-    assert reranker.rerank("query", ["document"])["success"]
-    assert observed[0]["state"] == "active"
+    reranker._model = Model()
+    reranker._runtime_fingerprint_value = "e" * 64
+    monkeypatch.setattr(reranker, "_rerank_uncached",
+                        reranker_module.Reranker._rerank_uncached.__get__(reranker))
+    original = reranker._rerank_budgeted
+
+    def subscribe(*args, **kwargs):
+        subscriber_leases.append(reranker._gpu_reservation_store.read())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reranker, "_rerank_budgeted", subscribe)
+    with execution_budget_scope(ExecutionBudget.from_request(reranker.config, {})):
+        result = reranker.rerank("query", ["document"], allow_cpu_fallback=False)
+    assert result["success"] and result["results"][0]["score"] == .5
+    assert subscriber_leases == [None]
+    assert len(observed) == 1 and observed[0]["state"] == "active"
     assert reranker._gpu_reservation_store.read() is None
 
 
