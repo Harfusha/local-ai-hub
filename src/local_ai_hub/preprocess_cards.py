@@ -1128,6 +1128,14 @@ def _record_business_logic_validation_diagnostics(progress: dict[str, Any], draf
         progress["validation_rejected_claims"] = min(999999, previous + rejected)
 
 
+def _business_logic_cited_ids(draft: dict[str, Any]) -> set[str]:
+    cited = set(draft.get("summary_evidence_ids", []))
+    for group in ("rules", "processes", "entities", "relationships"):
+        for claim in draft.get(group, []):
+            cited.update(claim.get("evidence_ids", []))
+    return cited
+
+
 def _finalize_project_business_logic_page(
     draft: dict[str, Any], evidence: list[dict[str, Any]], *, failed: int,
     stop_reason: str | None, max_citation_retries: int = 2,
@@ -1135,11 +1143,9 @@ def _finalize_project_business_logic_page(
     """Keep exhausted citation coverage visible as partial, never generated-complete."""
     draft.pop("_processed_ids", None)
     draft["failed_evidence_count"] = failed
-    cited = set(draft.get("summary_evidence_ids", []))
     for group in ("rules", "processes", "entities", "relationships"):
         draft.setdefault(group, [])
-        for item in draft[group]:
-            cited.update(item["evidence_ids"])
+    cited = _business_logic_cited_ids(draft)
     draft["uncited_evidence_count"] = sum(item["id"] not in cited for item in evidence)
 
     if failed:
@@ -1158,7 +1164,8 @@ def _finalize_project_business_logic_page(
             draft["_processed_ids"] = sorted(cited)
         else:
             draft["synthesis_error"] = "citation_coverage_incomplete"
-            draft["synthesis_stop_reason"] = "citation_retry_limit"
+            draft["synthesis_stop_reason"] = ("citation_no_progress" if stop_reason == "citation_no_progress"
+                                              else "citation_retry_limit")
             has_claims = bool(draft.get("summary") or any(
                 draft.get(group) for group in ("rules", "processes", "entities", "relationships")
             ))
@@ -2962,6 +2969,7 @@ class PreprocessCardsMixin:
         selected = None
         inventory = None
         stop_reason = None
+        citation_no_progress = False
         skipped = 0
         for item in rows:
             candidate = _project_business_logic_evidence(
@@ -2991,13 +2999,10 @@ class PreprocessCardsMixin:
                         draft = prior
                         # Revisit only uncited evidence on a later scan. Bound retries
                         # even when the model consistently omits the same sources.
-                        if (prior.get("synthesis_stop_reason") != "backend_outcome_unknown"
+                        if (not prior.get("synthesis_stop_reason")
                                 and prior.get("uncited_evidence_count")
                                 and int(prior.get("citation_retry_round") or 0) < 2):
-                            cited = set(prior.get("summary_evidence_ids", []))
-                            for group in ("rules", "processes", "entities", "relationships"):
-                                for claim in prior.get(group, []):
-                                    cited.update(claim.get("evidence_ids", []))
+                            cited = _business_logic_cited_ids(prior)
                             draft["status"] = "in_progress"
                             draft["citation_retry_round"] = int(prior.get("citation_retry_round") or 0) + 1
                             draft["_processed_ids"] = sorted(cited)
@@ -3016,12 +3021,19 @@ class PreprocessCardsMixin:
                 if remaining:
                     if self._gpu_yield():
                         return False
-                    batch = remaining[:16]
+                    citation_retry_round = int(draft.get("citation_retry_round") or 0)
+                    # Confirmed semantic misses retry only uncited excerpts.
+                    # Divide the existing bounded rounds into smaller prompts;
+                    # do not change the configured model or call budget.
+                    batch = remaining[:(16 if citation_retry_round <= 0 else 8 if citation_retry_round == 1 else 4)]
                     model = self._configured_preprocessing_model()
                     system = ("Return business_logic only. Write concise rules, processes, entities, relationships, and a short summary. "
                               "Use the exact titles of listed entities for relationships. Cite evidence for each claim. "
                               "Use the supplied evidence IDs (E1, E2) for every claim. "
                               "Describe source observations as unverified drafts. Do not invent runtime behavior.")
+                    if citation_retry_round > 0:
+                        system += (" For each remaining supported excerpt prefer an individually cited rule, process or entity over a summary-only claim. "
+                                   "Combine citations only when they support the same claim; leave unsupported excerpts uncited.")
                     output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400))
                     fitted = _fit_project_business_prompt(
                         {}, {}, [], {**inventory, "evidence": batch},
@@ -3043,7 +3055,10 @@ class PreprocessCardsMixin:
                             result = {**result, "success": False}
                         elif result.get("preempted"):
                             return False
-                        elif result.get("output_truncated") is True or result.get("stop_reason") == "length":
+                        elif (result.get("cancelled") or result.get("incomplete")
+                              or result.get("output_truncated") is True or result.get("stop_reason") == "length"
+                              or (isinstance(result.get("prompt_budget"), dict)
+                                  and result["prompt_budget"].get("truncated") is True)):
                             result = {**result, "success": False}
                         if result.get("success") is not True:
                             delay = self._file_card_deferral_delay(result)
@@ -3060,6 +3075,7 @@ class PreprocessCardsMixin:
                                            else "backend_generation_failed")
                             draft["generation_failure_code"] = _business_logic_failure_code(result)
                         subset = [item for item in batch if item["id"] in supplied]
+                        cited_before = _business_logic_cited_ids(draft)
                         data = self._generated_card_data(result) if result.get("success") else {}
                         validated = _validated_project_business_logic(
                             data.get("business_logic") if isinstance(data, dict) else None,
@@ -3078,7 +3094,11 @@ class PreprocessCardsMixin:
                             if any(type(count) is int and count > 0 for count in rejection_counts.values()):
                                 draft["validation_failure_code"] = "claim_validation_rejected"
                         if validated.get("status") != "generated_draft":
-                            failed += len(subset)
+                            # A completed response with no supported claims is a
+                            # citation miss, not transport failure. It can use the
+                            # two existing uncited-evidence retry rounds.
+                            if result.get("success") is not True:
+                                failed += len(subset)
                             if isinstance(rejection_counts, dict):
                                 draft["validation_failure_code"] = (
                                     "no_supported_claims" if any(
@@ -3101,12 +3121,27 @@ class PreprocessCardsMixin:
                         if stop_reason:
                             failed += len(remaining)
                             remaining = []
+                        elif not failed and result.get("success") is True:
+                            cited = _business_logic_cited_ids(draft)
+                            if not (cited - cited_before).intersection(supplied):
+                                # No new retained citation: try the next size,
+                                # never repeat an unproductive minimum batch.
+                                if citation_retry_round < 2:
+                                    draft["citation_retry_round"] = citation_retry_round + 1
+                                    processed = cited
+                                    remaining = [item for item in inventory["evidence"] if item["id"] not in cited]
+                                else:
+                                    # Finish just this page, not the project
+                                    # scan. Its uncited source evidence survives.
+                                    citation_no_progress = True
+                                    remaining = []
                 draft["failed_evidence_count"] = failed
                 if remaining:
                     draft["_processed_ids"] = sorted(processed)
                 else:
                     draft = _finalize_project_business_logic_page(
-                        draft, inventory["evidence"], failed=failed, stop_reason=stop_reason,
+                        draft, inventory["evidence"], failed=failed,
+                        stop_reason="citation_no_progress" if citation_no_progress else stop_reason,
                     )
 
         selected_identity = tuple(selected) if selected is not None else None
