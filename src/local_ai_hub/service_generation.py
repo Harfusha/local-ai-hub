@@ -549,6 +549,7 @@ class ServiceGenerationMixin:
                 total_limit = min(total_limit, int(saving.get("max_local_input_tokens", 56000)))
             return total_limit - fixed_tokens
 
+        minimum_request_prompt_tokens = 64
         fixed_input_tokens = estimate_tokens(system)
         if format is not None:
             fixed_input_tokens += estimate_tokens(json_dumps(format, ensure_ascii=False))
@@ -563,7 +564,12 @@ class ServiceGenerationMixin:
                 **ordinary_context_options(model),
             )
             available = max(0, hint.prompt_budget_tokens + 256 - fixed_input_tokens)
-            prompt_share = min(estimate_tokens(prompt), max(0, available - 256))
+            # Leave the same minimum prompt allowance enforced by candidate
+            # preparation and admission, even for a shorter actual prompt.
+            # Otherwise a generous implicit output consumes that allowance and
+            # a fitting short task is rejected before dispatch.
+            prompt_share = min(max(minimum_request_prompt_tokens, estimate_tokens(prompt)),
+                               max(0, available - 256))
             max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
             candidate_prompt, candidate_system = candidate_text(candidate)
@@ -578,7 +584,7 @@ class ServiceGenerationMixin:
                 **ordinary_context_options(candidate),
             )
             candidate_limit = candidate_prompt_limit(candidate, hint, candidate_fixed_tokens)
-            if candidate_limit < 64:
+            if candidate_limit < minimum_request_prompt_tokens:
                 raise ValueError("context cannot fit the system prompt, output schema and request prompt")
             candidate_prepared = fit_text(candidate_prompt, candidate_limit)
             candidate_payload, candidate_profile = self.model_policy.apply_payload(
@@ -906,7 +912,7 @@ class ServiceGenerationMixin:
                     **ordinary_context_options(candidate),
                 )
                 candidate_prompt_budget = candidate_prompt_limit(candidate, candidate_hint, attempt_fixed_tokens)
-                if candidate_prompt_budget < 64 or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
+                if candidate_prompt_budget < minimum_request_prompt_tokens or estimate_tokens(attempt_prompt) > candidate_prompt_budget:
                     # A different configured fallback may fit. No backend attempt,
                     # circuit probe or model-call slot has been consumed here.
                     context_rejected = True
@@ -946,7 +952,7 @@ class ServiceGenerationMixin:
                     # than the originally requested model. Re-fit locally instead of
                     # relying on implicit server truncation or turning an outage into OOM.
                     candidate_prompt_budget = candidate_prompt_limit(candidate_model, candidate_hint, attempt_fixed_tokens)
-                    if candidate_prompt_budget < 64:
+                    if candidate_prompt_budget < minimum_request_prompt_tokens:
                         return {
                             "success": False, "model": candidate_model,
                             "error": "context cannot fit the system prompt, output schema and request prompt",
