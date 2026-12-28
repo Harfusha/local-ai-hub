@@ -17,7 +17,7 @@ from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -520,7 +520,7 @@ def parse_treesitter(
 
 def _parse_treesitter_internal(text: str, language: str, *, source_key: str | None = None,
                                include_business_guards: bool = False, full_business: bool = False,
-                               module_links_only: bool = False) -> dict[str, Any]:
+                               module_links_only: bool = False, include_test_code: bool = False) -> dict[str, Any]:
     """Internal synchronous parser execution."""
     if not text or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -654,16 +654,18 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 node_limit = 1000000 if full_business else 10000
                 if full_business and root.descendant_count >= node_limit:
                     raise ValueError("business traversal limit")
+                skip_scope = (None if include_test_code else
+                              _explicit_test_scope_filter(root, source_bytes, key, node_limit))
                 if key in ("javascript", "typescript", "tsx", "csharp", "java"):
-                    guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
-                extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
+                    guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit, skip_scope=skip_scope)
+                extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit, skip_scope=skip_scope)
                 # Literal text alone can repeat in different methods. Only
                 # suppress the same cited location already observed as an entry guard.
                 existing_quotes = {(item["line_start"], item["quote"]) for item in guards}
                 guards.extend(item for item in extra_guards
                               if (item["line_start"], item["quote"]) not in existing_quotes)
-                decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit)
-                transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
+                decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit, skip_scope=skip_scope)
+                transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit, skip_scope=skip_scope)
                 sequences = _extract_call_sequences(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
                 if key in ("javascript", "typescript", "tsx"):
                     from .source_business_parsed_flows import extract_conditional_return_flows
@@ -715,7 +717,7 @@ def _worker_available(language: str) -> bool:
 
 def _worker_parse(text: str, language: str, source_key: str | None = None,
                   include_business_guards: bool = False, full_business: bool = False,
-                  module_links_only: bool = False) -> dict[str, Any]:
+                  module_links_only: bool = False, include_test_code: bool = False) -> dict[str, Any]:
     """Entrypoint executed in isolated worker subprocess."""
     global _IN_WORKER, _INIT_ATTEMPTED
     if not _IN_WORKER:
@@ -726,7 +728,7 @@ def _worker_parse(text: str, language: str, source_key: str | None = None,
         if module_links_only:
             return _parse_treesitter_internal(text, language, source_key=source_key, module_links_only=True)
         if include_business_guards:
-            return _parse_treesitter_internal(text, language, source_key=source_key, include_business_guards=True, full_business=full_business)
+            return _parse_treesitter_internal(text, language, source_key=source_key, include_business_guards=True, full_business=full_business, include_test_code=include_test_code)
         return (_parse_treesitter_internal(text, language, source_key=source_key)
                 if source_key is not None else _parse_treesitter_internal(text, language))
     except Exception as exc:
@@ -892,7 +894,8 @@ def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) ->
 
 
 def parse_treesitter_with_status(text: str, language: str, *, source_key: str | None = None,
-                                 include_business_guards: bool = False, full_business: bool = False) -> dict[str, Any]:
+                                 include_business_guards: bool = False, full_business: bool = False,
+                                 include_test_code: bool = False) -> dict[str, Any]:
     """Return extracted syntax data and an explicit, bounded parser outcome."""
     if not isinstance(text, str) or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -930,8 +933,12 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
                 return disabled
             pool = _get_worker_pool()
             if include_business_guards:
-                future = (pool.submit(_worker_parse, text, language, source_key, True, True) if full_business
-                          else pool.submit(_worker_parse, text, language, source_key, True))
+                if include_test_code:
+                    future = pool.submit(_worker_parse, text, language, source_key, True, full_business,
+                                         False, True)
+                else:
+                    future = (pool.submit(_worker_parse, text, language, source_key, True, True) if full_business
+                              else pool.submit(_worker_parse, text, language, source_key, True))
             else:
                 future = (pool.submit(_worker_parse, text, language, source_key)
                           if source_key is not None else pool.submit(_worker_parse, text, language))
@@ -983,7 +990,8 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
 
     if include_business_guards:
         return _parse_treesitter_internal(text, language, source_key=source_key,
-                                         include_business_guards=True, full_business=full_business)
+                                         include_business_guards=True, full_business=full_business,
+                                         include_test_code=include_test_code)
     return (_parse_treesitter_internal(text, language, source_key=source_key)
             if source_key is not None else _parse_treesitter_internal(text, language))
 
@@ -1220,7 +1228,92 @@ def _extract_call_sequences(root: Any, source_bytes: bytes, language: str, *, li
     return results
 
 
-def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _explicit_test_scope_filter(root: Any, source_bytes: bytes, language: str,
+                                node_limit: int) -> Callable[[Any], bool] | None:
+    """Recognize explicit test-only syntax, not names or runtime type resolution."""
+    if language == "rust":
+        def rust_test_scope(node: Any) -> bool:
+            if node.type not in {"mod_item", "function_item"}:
+                return False
+            attached = node.prev_named_sibling
+            # Rust attributes are siblings of their item. Stop at any prior
+            # declaration/expression rather than borrowing another item's marker.
+            for _ in range(32):
+                if attached is None:
+                    break
+                if attached.type == "attribute_item":
+                    marker = source_bytes[attached.start_byte:attached.end_byte]
+                    if re.fullmatch(rb"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", marker):
+                        return True
+                    if node.type == "function_item" and re.fullmatch(rb"#\[\s*test\s*\]", marker):
+                        return True
+                elif attached.type not in {"line_comment", "block_comment", "comment"}:
+                    break
+                attached = attached.prev_named_sibling
+            return False
+        return rust_test_scope
+    if language != "csharp":
+        return None
+
+    markers = {b"Fact", b"FactAttribute", b"Theory", b"TheoryAttribute"}
+    # Bare [Fact]/[Theory] require an explicit unaliased file import; a
+    # project-wide using or a custom attribute is not inferred from the name.
+    imports_xunit = any(child.type == "using_directive" and re.fullmatch(
+        rb"(?:global\s+)?using\s+Xunit\s*;", source_bytes[child.start_byte:child.end_byte])
+        for child in root.named_children)
+    ambiguous = False
+    pending = [root]
+    visited = 0
+    # Same-file aliases/types can shadow Xunit and its short attribute names.
+    # Only declaration scopes are relevant, so skip executable bodies. If the
+    # bounded inventory is incomplete, do not use unqualified marker names.
+    scopes = {"compilation_unit", "namespace_declaration", "file_scoped_namespace_declaration",
+              "declaration_list", "class_declaration", "struct_declaration", "record_declaration",
+              "interface_declaration", "enum_declaration", "delegate_declaration"}
+    while pending and visited < node_limit:
+        node = pending.pop()
+        visited += 1
+        if node.type.startswith("preproc_"):
+            # Conditional declaration scopes are not resolved here.
+            ambiguous = True
+            break
+        if node.type in scopes or node.type == "using_directive":
+            name = node.child_by_field_name("name")
+            if name is not None and source_bytes[name.start_byte:name.end_byte] in markers | {b"Xunit"}:
+                ambiguous = True
+                break
+        if node.type in scopes:
+            pending.extend(reversed(node.named_children))
+    complete_unshadowed = not ambiguous and not pending
+
+    def csharp_test_scope(node: Any) -> bool:
+        if node.type != "method_declaration":
+            return False
+        for attributes in node.named_children:
+            if attributes.type != "attribute_list":
+                continue
+            if any(child.type == "attribute_target_specifier" and
+                   re.sub(rb"\s+", b"", source_bytes[child.start_byte:child.end_byte]) != b"method:"
+                   for child in attributes.named_children):
+                continue
+            for attribute in attributes.named_children:
+                if attribute.type != "attribute":
+                    continue
+                name = attribute.child_by_field_name("name")
+                if name is None:
+                    continue
+                marker = re.sub(rb"\s+", b"", source_bytes[name.start_byte:name.end_byte])
+                if marker.startswith(b"global::Xunit.") and marker[len(b"global::Xunit."):] in markers:
+                    return True
+                if complete_unshadowed and ((marker.startswith(b"Xunit.") and marker[len(b"Xunit."):] in markers)
+                            or (imports_xunit and marker in markers)):
+                    return True
+        return False
+    return csharp_test_scope
+
+
+def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000,
+                              skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct comparison, logical and arithmetic return expressions."""
     results: list[dict[str, Any]] = []
     pending = [root]
@@ -1232,6 +1325,8 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
     while pending and visited < node_limit and len(results) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         pending.extend(reversed(node.named_children))
         if node.type not in functions:
             continue
@@ -1402,7 +1497,8 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
     return results
 
 
-def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct conditional state assignments without inferring execution."""
     results: list[dict[str, Any]] = []
     pending = [root]
@@ -1525,6 +1621,8 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
     while pending and visited < node_limit and len(results) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         pending.extend(reversed(node.named_children))
         if node.type not in {"if_statement", "if_expression"}:
             continue
@@ -1590,7 +1688,8 @@ def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4
     return results
 
 
-def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Observe direct function guards with explicit failure exits when reached."""
     def children(node: Any) -> list[Any]:
         return [child for child in node.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
@@ -1640,6 +1739,8 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
     while pending and visited < node_limit and len(evidence) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         if node.type in {"function_declaration", "method_declaration", "function_item", "function_definition",
                          "method_definition", "arrow_function", "function_expression", "constructor_declaration"}:
             name = node.child_by_field_name("name")
@@ -1716,7 +1817,8 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
     return evidence
 
 
-def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000,
+                          skip_scope: Callable[[Any], bool] | None = None) -> list[dict[str, Any]]:
     """Collect explicit entry guards inside the supervised parser worker."""
     evidence: list[dict[str, Any]] = []
     pending = [root]
@@ -1724,6 +1826,8 @@ def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, nod
     while pending and visited < node_limit and len(evidence) < limit:
         node = pending.pop()
         visited += 1
+        if skip_scope is not None and skip_scope(node):
+            continue
         if node.type in {"function_declaration", "method_definition", "arrow_function", "function_expression",
                          "method_declaration", "constructor_declaration"}:
             name = node.child_by_field_name("name")
