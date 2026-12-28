@@ -1,6 +1,7 @@
 # MCP routing card
 
 - `local_ai_repo`: deterministic, code index/search, semantic, context, preprocess, impact, review_diff, security_audit, patch validation and repository checks.
+- Business logic: `local_ai_repo` action `knowledge_query`, authorized absolute root: query="business logic" (overview, limit=8), query="business logic search <term>" (drafts; 2–120 characters), query="business logic source page 0" (sources), query="business logic records page 0" (declarations/reviewed records), or query="business logic php calls" (explicit static source references). Follow returned next_query/restart_query only as needed. Check coverage, source freshness and review provenance; drafts and matching source citations are not runtime verification. For recorded business-source publication and synthesis progress of one project, use `preprocess_status` with its authorized absolute root (ordinary scoped status). business_logic_progress is cached card metadata, not a fresh source check; all-project status does not measure it. Use `preprocess_business_logic_refresh` with the project root only for an explicitly requested, authorized refresh. Queued is not complete; do not auto-refresh or poll.
 - `local_ai_work`: inspect, wait on, retrieve or cancel existing work only.
 - `local_ai_rag`: semantic fallback only after deterministic/indexed retrieval.
 - `local_ai_artifact`: exact `E...` evidence or artifact slices.
