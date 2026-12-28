@@ -99,8 +99,9 @@ def test_vision_request_select_model_edge_cases() -> None:
     # None args or None config
     model, err = select_vision_model(None, None)  # type: ignore[arg-type]
     assert isinstance(model, str)
-    assert model == "qwen3-vl:4b"
-    assert err is None
+    assert model == ""
+    assert err["success"] is False and err["unsupported"] is True
+    assert err["terminal"] is True and err["retryable"] is False
 
     # Null bytes in model name
     model2, err2 = select_vision_model({"model": "qwen3-vl:4b\x00"}, {})
