@@ -94,6 +94,9 @@ class TieredOllamaRuntime:
         # Only the fast runtime owns the native Basalt router. A second
         # sidecar must never start another copy of the same pack.
         cfg["basalt"] = {**cfg.get("basalt", {}), "enabled": False}
+        # Magnitude also has a single scheduler-owned service and grant.
+        if "magnitude" in cfg:
+            cfg["magnitude"] = {**cfg.get("magnitude", {}), "enabled": False}
         cfg.setdefault("server", {})["ollama_url"] = str(smart_cfg.get("url", "http://127.0.0.1:11437")).rstrip("/")
         cfg.setdefault("headless", {})["autostart_ollama"] = True
         cfg.setdefault("scheduler", {})["max_parallel"] = 1
@@ -125,6 +128,9 @@ class TieredOllamaRuntime:
         basalt = getattr(self.fast, "basalt", None)
         if basalt is not None and basalt.supports(model):
             return "fast", self.fast, self.smart
+        magnitude = getattr(self.fast, "magnitude", None)
+        if magnitude is not None and magnitude.supports(model):
+            return "fast", self.fast, self.smart
         # A task strategy changes request options, never the physical provider
         # owning a model identity. The sidecar may not have arbitrary models.
         config = self.config
@@ -134,6 +140,11 @@ class TieredOllamaRuntime:
         if model and model == smart_model and model != primary:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
+
+    @property
+    def magnitude(self) -> Any:
+        """The facade exposes the existing fast owner, never a second service."""
+        return getattr(self.fast, "magnitude", None)
 
     def residency_route_key(self, model: str, task_strategy: str | None) -> str | None:
         """Coalesce only proven same-runner, equal-context foreground strategies."""
@@ -1041,6 +1052,14 @@ class TieredOllamaRuntime:
     def stop_managed_server(self) -> bool:
         with self._lock:
             self._cpu_dispatch = {key: value for key, value in self._cpu_dispatch.items() if key[0] != "smart"}
+            magnitude = self.magnitude
+            if magnitude is not None:
+                # The fast Ollama server remains user-managed. Only the exact
+                # retained native service is ours to close on Hub shutdown.
+                try:
+                    magnitude.close()
+                except (OSError, RuntimeError, TimeoutError):
+                    return False
             return bool(self.smart.stop_managed_server())
 
     def unload_managed_models(self, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
