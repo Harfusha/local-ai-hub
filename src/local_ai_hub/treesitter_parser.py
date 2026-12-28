@@ -667,10 +667,12 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit, skip_scope=skip_scope)
                 transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit, skip_scope=skip_scope)
                 sequences = _extract_call_sequences(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
-                if key in ("javascript", "typescript", "tsx"):
+                if key in ("javascript", "typescript", "tsx", "php", "csharp"):
                     from .source_business_parsed_flows import extract_conditional_return_flows
 
-                    conditional_flows = extract_conditional_return_flows(root, source_bytes, limit=observation_limit, node_limit=node_limit)
+                    conditional_flows = extract_conditional_return_flows(
+                        root, source_bytes, limit=observation_limit, node_limit=node_limit,
+                        language=key, skip_scope=skip_scope)
                 business_status = ("limited" if full_business and any(
                     len(items) >= observation_limit for items in (guards, extra_guards, decisions, transitions, sequences, conditional_flows)
                 ) else "ok")
