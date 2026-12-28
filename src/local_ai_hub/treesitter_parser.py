@@ -648,8 +648,11 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 if key in ("javascript", "typescript", "tsx", "csharp", "java"):
                     guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
                 extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
-                existing_quotes = {item["quote"] for item in guards}
-                guards.extend(item for item in extra_guards if item["quote"] not in existing_quotes)
+                # Literal text alone can repeat in different methods. Only
+                # suppress the same cited location already observed as an entry guard.
+                existing_quotes = {(item["line_start"], item["quote"]) for item in guards}
+                guards.extend(item for item in extra_guards
+                              if (item["line_start"], item["quote"]) not in existing_quotes)
                 decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit)
                 transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
                 sequences = _extract_call_sequences(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)

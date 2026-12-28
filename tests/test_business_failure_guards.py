@@ -181,3 +181,71 @@ def test_logged_guard_does_not_infer_else_branch_rule(tmp_path):
     path.write_bytes(source.encode())
     observations = source_business_rule_evidence(path, hashlib.sha256(source.encode()).hexdigest(), strict=True)
     assert not any("the branch contains" in item["value"] for item in observations)
+
+
+@pytest.mark.parametrize(("suffix", "source", "quote", "functions", "lines"), [
+    (".cs", """class Orders {
+    void Approve(bool paid) {
+        if (!paid) { throw new InvalidOperationException(); }
+    }
+    void Release(bool paid) {
+        Audit();
+        if (!paid) { throw new InvalidOperationException(); }
+    }
+}""", "if (!paid) { throw new InvalidOperationException(); }", ("Approve", "Release"), (3, 7)),
+    (".js", """function approve(paid) {
+    if (!paid) { throw new Error("denied"); }
+}
+function release(paid) {
+    audit();
+    if (!paid) { throw new Error("denied"); }
+}""", 'if (!paid) { throw new Error("denied"); }', ("approve", "release"), (2, 6)),
+    (".cs", """class Orders {
+    bool Approve(bool paid) {
+        if (!paid) { return false; }
+        return true;
+    }
+    bool Release(bool paid) {
+        Audit();
+        if (!paid) { return false; }
+        return true;
+    }
+}""", "if (!paid) { return false; }", ("Approve", "Release"), (3, 8)),
+])
+def test_identical_guards_in_distinct_locations_keep_both_citations(tmp_path, suffix, source, quote, functions, lines):
+    from local_ai_hub.source_slice import locate_source_quotes
+    path = tmp_path / ("orders" + suffix)
+    data = source.encode()
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    for limit in (16, None):
+        observations = source_business_rule_evidence(path, digest, strict=True, observation_limit=limit)
+        rows = [item for item in observations if item["quote"] == quote]
+        assert [row["line_start"] for row in rows] == list(lines)
+        assert [fn for fn, row in zip(functions, rows) if f"In {fn}," in row["value"]] == list(functions)
+        assert "when reached" not in rows[0]["value"] and "when reached" in rows[1]["value"]
+        located = locate_source_quotes(str(tmp_path), path.name, [row["quote"] for row in rows],
+                                       line_starts=[row["line_start"] for row in rows],
+                                       expected_file_sha256=digest)
+        assert located["success"] is True
+        assert located["matches"] == [{"start_line": line, "end_line": line} for line in lines]
+    path.write_bytes(data + b"\n")
+    stale = locate_source_quotes(str(tmp_path), path.name, [quote, quote], line_starts=list(lines),
+                                 expected_file_sha256=digest)
+    assert stale["success"] is False
+    with pytest.raises(_BusinessParserUnavailable):
+        source_business_rule_evidence(path, digest, strict=True)
+
+
+def test_same_line_identical_guard_remains_ambiguous_for_source_locator(tmp_path):
+    from local_ai_hub.source_slice import locate_source_quotes
+    quote = 'if (!paid) { throw new Error("denied"); }'
+    source = f"function approve(paid) {{ {quote} }} function release(paid) {{ audit(); {quote} }}"
+    path = tmp_path / "orders.js"
+    path.write_bytes(source.encode())
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    observations = source_business_rule_evidence(path, digest, strict=True)
+    rows = [item for item in observations if item["quote"] == quote]
+    assert len(rows) == 1 and rows[0]["line_start"] == 1
+    located = locate_source_quotes(str(tmp_path), path.name, [quote], line_starts=[1], expected_file_sha256=digest)
+    assert located["success"] is True and located["matches"] == [None]
