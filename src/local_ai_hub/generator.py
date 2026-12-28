@@ -7,7 +7,7 @@ Inspects the active configuration via FeatureSet and generates:
 """
 from __future__ import annotations
 
-from .agent_instruction_contracts import HUB_FIRST_ROUTING
+from .agent_instruction_contracts import HUB_FIRST_ROUTING, business_logic_discovery_hint
 from .json_utils import dumps as json_dumps
 
 import logging
@@ -361,6 +361,11 @@ def _common_mcp_call_examples(fs: FeatureSet) -> str:
         lines.append('- Find text: `local_ai_repo(action="search", root="<absolute-root>", query="parse_config", search_mode="lexical", limit=3)`. Omit search_mode for automatic routing; valid values lexical/rag/hybrid. Use path (one string), not paths; search uses limit, not max_results.')
     if "structural_search" in repo:
         lines.append('- Find code shape: `local_ai_repo(action="structural_search", root="<absolute-root>", query="fn:parse_config", max_results=10)`. Use a supported named pattern or literal; max_results, not limit.')
+    business_hint = business_logic_discovery_hint(repo)
+    if "knowledge_query" in repo:
+        lines.append('- Inspect project business logic: `local_ai_repo(action="knowledge_query", root="<absolute-root>", query="business logic", limit=8)`.' + business_hint)
+    elif "preprocess_business_logic_refresh" in repo:
+        lines.append('- Explicitly refresh project business logic: `local_ai_repo(action="preprocess_business_logic_refresh", root="<absolute-root>")`.' + business_hint)
     if "git_diff" in repo:
         lines.append('- Inspect one file diff: `local_ai_repo(action="git_diff", root="<absolute-root>", path="src/file.py")`. Use path, not paths.')
     if "batch_replace" in repo:
@@ -777,6 +782,8 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         )
         check_note = f", {enabled_checks}" if enabled_checks else ""
         tool_bullets.append(f"- `local_ai_repo`: deterministic, code index/search{semantic_note}{analysis_note}" + (", preprocess" if fs.preprocessing else "") + f"{check_note}, patch validation and repository checks.")
+        if business_hint := business_logic_discovery_hint(repo_actions):
+            tool_bullets.append("- " + business_hint.strip())
     if fs.work_orchestrator:
         if "submit" in fs.supported_work_actions():
             tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; the repository root is the default scope, paths may narrow it, commands are optional and broker-controlled, and the primary agent reviews the result.")
@@ -1452,7 +1459,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         )
         schemas["local_ai_repo"] = {
             "name": "local_ai_repo",
-            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance(preprocessing_enabled="preprocess" in repo_actions) + repo_semantic_contract + _actions_note(repo_actions),
+            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance(preprocessing_enabled="preprocess" in repo_actions) + repo_semantic_contract + business_logic_discovery_hint(repo_actions) + _actions_note(repo_actions),
             "parameters": operation_parameters_schema("local_ai_repo", fs),
         }
 
@@ -1540,6 +1547,8 @@ def generate_antigravity_instructions(cfg: dict[str, Any] | None = None) -> str:
     ]
     if repo_actions:
         lines.append(f"- **Search code & repository facts**: Call an advertised local_ai_repo action ({'|'.join(repo_actions)}) with the project root. Avoid unconstrained directory dumping.")
+    if business_hint := business_logic_discovery_hint(fs.supported_repo_actions()):
+        lines.append("- " + business_hint.strip())
     if task_actions:
         lines.append(f"- **Optional semantic review**: Use an exposed `local_ai_task` action when requested or useful for a concrete issue; available actions ({'|'.join(task_actions)}).")
     if categorized_triggers:

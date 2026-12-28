@@ -657,10 +657,10 @@ def generate_tests(
     if callable(search_business_logic) and callable(search_terms) and str(payload.get("root", "")).strip():
         try:
             query_terms = list(search_terms(
-                f"Generate tests for {symbol} in {path}\n{code_context[:3000]}"
+                f"{symbol} {path}\n{code_context[:3000]}"
             ))[:8]
             if query_terms:
-                search_result = search_business_logic(str(payload["root"]), " ".join(map(str, query_terms)), 4)
+                search_result = search_business_logic(str(payload["root"]), " ".join(map(str, query_terms)), 4, match_mode="relevant")
                 from .knowledge_chat_candidates import append_business_logic_context
 
                 base_tokens = estimate_tokens(source_context)

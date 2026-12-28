@@ -1,6 +1,8 @@
 """Privacy-safe, bounded adoption telemetry aggregates."""
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from contextlib import closing
@@ -11,9 +13,9 @@ import sqlite3
 import threading
 import time
 from numbers import Rational, Real
-from typing import Any
+from typing import Any, Callable
 
-from .operation_contracts import HARDWARE_PROFILE_ORDER
+from .operation_contracts import HARDWARE_PROFILE_ORDER, operation_contract
 from .sqlite_support import connect_sqlite, is_busy_error
 
 
@@ -87,6 +89,23 @@ def _output_bucket(value: int | None) -> str | None:
     return "4KiB+"
 
 
+@dataclass(frozen=True, slots=True)
+class _AdoptionRow:
+    day: str
+    cutoff: str
+    tool: str
+    action: str
+    intent: str
+    outcome: str
+    reason: str
+    latency: str
+    output: str
+    client: str | None
+    profile: str | None
+    attempts: int
+    retries: int
+
+
 class AdoptionMetricsStore:
     """Stores only daily low-cardinality aggregates; never raw tool payloads."""
 
@@ -140,6 +159,19 @@ class AdoptionMetricsStore:
         attempts: int = 0, retries: int = 0, client: str | None = None,
         profile: str | None = None, **unsafe: Any,
     ) -> None:
+        self._write_row(self._prepare_row(
+            tool, action, intent, outcome, fallback_reason=fallback_reason,
+            duration_ms=duration_ms, output_size=output_size, now=now,
+            attempts=attempts, retries=retries, client=client, profile=profile, **unsafe,
+        ))
+
+    def _prepare_row(
+        self, tool: str, action: str, intent: str, outcome: str, *,
+        fallback_reason: str | None = None, duration_ms: int | float | None = None,
+        output_size: int | None = None, now: datetime | None = None,
+        attempts: int = 0, retries: int = 0, client: str | None = None,
+        profile: str | None = None, **unsafe: Any,
+    ) -> _AdoptionRow:
         if client is not None:
             # Only fixed adapter/explicitly unverified protocol categories,
             # never raw request labels, headers, session IDs or versions.
@@ -151,7 +183,16 @@ class AdoptionMetricsStore:
         if unsafe:
             raise ValueError("telemetry fields must be safe normalized identifiers; prompts, source, content, secrets, and paths are rejected")
         tool = _identifier(tool, "tool")
-        action = _identifier(action, "action")
+        # A reserved payload-field word may also be an authored public action
+        # name (currently repo/artifact "source"). Only that exact registered
+        # tool/action pair is safe; arbitrary labels and raw fields stay denied.
+        action_label = action.strip().lower() if type(action) is str else ""
+        contract = operation_contract(tool) if action_label in _FORBIDDEN else None
+        if (action_label in _FORBIDDEN and contract is not None
+                and action_label in contract.get("actions", {})):
+            action = action_label
+        else:
+            action = _identifier(action, "action")
         intent = _identifier(intent, "intent")
         outcome = _identifier(outcome, "outcome")
         if outcome not in _OUTCOMES:
@@ -171,21 +212,45 @@ class AdoptionMetricsStore:
         day = current.date().isoformat()
         latency = _duration_bucket(duration_ms)
         output = _output_bucket(output_size)
-        with self._lock:
-            with closing(self._connect()) as con:
-                con.execute("INSERT INTO daily_adoption(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket, count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket) DO UPDATE SET count = count + 1", (day, tool, action, intent, outcome, reason, latency or "", output or ""))
-                con.execute("INSERT INTO adoption_actions(tool, action, last_seen_day) VALUES (?, ?, ?) ON CONFLICT(tool, action) DO UPDATE SET last_seen_day = excluded.last_seen_day", (tool, action, day))
-                if client is not None:
+        return _AdoptionRow(day, (current.date() - timedelta(days=self.retention_days - 1)).isoformat(),
+                            tool, action, intent, outcome, reason, latency or "", output or "",
+                            client, profile, attempts, retries)
+
+    def _write_row(self, row: _AdoptionRow, *, timeout_seconds: float | None = None,
+                   write_allowed: Callable[[], bool] | None = None) -> bool:
+        """Keep direct writes synchronous; a worker may bound its lock attempt."""
+        deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
+        if deadline is None:
+            self._lock.acquire()
+        elif not self._lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            raise TimeoutError("adoption metrics writer busy")
+        try:
+            connection = (self._connect() if deadline is None else
+                          self._connect(timeout_seconds=max(0.001, deadline - time.monotonic())))
+            with closing(connection) as con:
+                if write_allowed is not None:
+                    # Wait for the actual writer first, then recheck the live
+                    # opt-in/owner. Queued work cannot persist stale consent.
+                    con.execute("BEGIN IMMEDIATE")
+                    if not write_allowed():
+                        return False
+                con.execute("INSERT INTO daily_adoption(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket, count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket) DO UPDATE SET count = count + 1", (row.day, row.tool, row.action, row.intent, row.outcome, row.reason, row.latency, row.output))
+                con.execute("INSERT INTO adoption_actions(tool, action, last_seen_day) VALUES (?, ?, ?) ON CONFLICT(tool, action) DO UPDATE SET last_seen_day = MAX(adoption_actions.last_seen_day, excluded.last_seen_day)", (row.tool, row.action, row.day))
+                if row.client is not None:
                     con.execute("""INSERT INTO daily_mcp_activity VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
                         ON CONFLICT(day, tool, action, client, profile, outcome) DO UPDATE SET
                         calls = calls + 1, attempts = attempts + excluded.attempts,
                         retries = retries + excluded.retries""",
-                        (day, tool, action, client, profile, outcome, attempts, retries))
-                con.execute("DELETE FROM daily_mcp_activity WHERE day < ?",
-                            ((current.date() - timedelta(days=self.retention_days - 1)).isoformat(),))
-                con.execute("DELETE FROM daily_adoption WHERE day < ?", ((current.date() - timedelta(days=self.retention_days - 1)).isoformat(),))
+                        (row.day, row.tool, row.action, row.client, row.profile, row.outcome, row.attempts, row.retries))
+                con.execute("DELETE FROM daily_mcp_activity WHERE day < ?", (row.cutoff,))
+                con.execute("DELETE FROM daily_adoption WHERE day < ?", (row.cutoff,))
                 con.execute("DELETE FROM adoption_actions WHERE rowid NOT IN (SELECT rowid FROM adoption_actions ORDER BY last_seen_day DESC LIMIT ?)", (self.max_actions,))
+                if write_allowed is not None and not write_allowed():
+                    return False  # Closing rolls back the entire uncommitted row.
                 con.commit()
+            return True
+        finally:
+            self._lock.release()
 
     def record_explicit_bypass(self, tool: str, action: str, intent: str, *, reason: str = "explicit_client_signal", now: datetime | None = None) -> None:
         self.record(tool, action, intent, "bypassed", fallback_reason=reason, now=now)
@@ -292,3 +357,126 @@ class AdoptionMetricsStore:
             "latency_buckets": [{"bucket": key, "count": value} for key, value in sorted(latency.items())],
             "output_size_buckets": [{"bucket": key, "count": value} for key, value in sorted(output.items())],
         }
+
+
+class AdoptionMetricsReporter:
+    """Bounded process-local queue of normalized adoption aggregates only."""
+
+    def __init__(self, allowed: Callable[[AdoptionMetricsStore], bool], *, capacity: int = 1024,
+                 idle_seconds: float = 15.0, retry_seconds: float = 5.0, shutdown_seconds: float = 0.5):
+        self._allowed = allowed
+        self._capacity = capacity
+        self._idle_seconds = idle_seconds
+        self._retry_seconds = retry_seconds
+        self._shutdown_seconds = shutdown_seconds
+        self._condition = threading.Condition()
+        self._queue: deque[tuple[AdoptionMetricsStore, _AdoptionRow, float]] = deque()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._close_deadline = float("inf")
+        self._inflight = 0
+        self._written = 0
+        self._dropped = 0
+        self._policy_discarded = 0
+
+    def submit(self, store: AdoptionMetricsStore, *args: Any, **kwargs: Any) -> None:
+        # Capture observation day and validate/bucket every field before queueing.
+        # The worker never retains arbitrary source, prompts or request metadata.
+        row = store._prepare_row(*args, **kwargs)
+        with self._condition:
+            if self._closed or len(self._queue) >= self._capacity:
+                self._dropped += 1
+                return
+            self._queue.append((store, row, time.monotonic() + self._retry_seconds))
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="local-ai-adoption-metrics", daemon=True)
+                try:
+                    self._thread.start()
+                except RuntimeError:
+                    self._thread = None
+                    self._dropped += len(self._queue)
+                    self._queue.clear()
+                    return
+            self._condition.notify()
+
+    def _current_allowed(self, store: AdoptionMetricsStore) -> bool:
+        try:
+            return time.monotonic() < self._close_deadline and self._allowed(store)
+        except Exception:
+            return False
+
+    def _write(self, store: AdoptionMetricsStore, row: _AdoptionRow, deadline: float) -> str:
+        while True:
+            remaining = min(deadline, self._close_deadline) - time.monotonic()
+            if remaining <= 0:
+                return "dropped"
+            if not self._current_allowed(store):
+                return "policy_discarded"
+            try:
+                written = store._write_row(row, timeout_seconds=min(0.05, remaining),
+                                           write_allowed=lambda: time.monotonic() < deadline and self._current_allowed(store))
+                if written:
+                    return "written"
+                return "dropped" if time.monotonic() >= min(deadline, self._close_deadline) else "policy_discarded"
+            except (TimeoutError, sqlite3.OperationalError) as exc:
+                if not isinstance(exc, TimeoutError) and not is_busy_error(exc):
+                    return "dropped"
+                # Busy attempts roll back before retry, never replay a committed row.
+                time.sleep(min(0.025, max(0.0, remaining)))
+            except Exception:
+                return "dropped"
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                if not self._queue:
+                    self._condition.wait_for(lambda: self._queue or self._closed, self._idle_seconds)
+                if not self._queue or time.monotonic() >= self._close_deadline:
+                    self._dropped += len(self._queue)
+                    self._queue.clear()
+                    self._thread = None
+                    self._condition.notify_all()
+                    return
+                store, row, deadline = self._queue.popleft()
+                self._inflight = 1
+            result = self._write(store, row, deadline)
+            with self._condition:
+                if result == "written":
+                    self._written += 1
+                elif result == "policy_discarded":
+                    self._policy_discarded += 1
+                else:
+                    self._dropped += 1
+                self._inflight = 0
+                self._condition.notify_all()
+
+    def diagnostic_snapshot(self, *, enabled: bool, available: bool = True) -> dict[str, Any]:
+        with self._condition:
+            visible = enabled and available
+            return {"state": "enabled" if visible else "unavailable" if enabled else "disabled", "scope": "process",
+                    "queue_capacity": self._capacity if visible else None,
+                    "queue_depth": len(self._queue) if visible else None,
+                    "inflight": self._inflight if visible else None,
+                    "written_events": self._written if visible else None,
+                    "dropped_events": self._dropped if visible else None,
+                    "policy_discarded_events": self._policy_discarded if visible else None}
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Bounded explicit drain observation; not used by foreground MCP calls."""
+        with self._condition:
+            return self._condition.wait_for(lambda: not self._queue and not self._inflight, timeout)
+
+    def close(self) -> None:
+        with self._condition:
+            if self._closed:
+                return
+            self._closed = True
+            self._close_deadline = time.monotonic() + self._shutdown_seconds
+            thread = self._thread
+            self._condition.notify_all()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=self._shutdown_seconds + 0.075)
+        with self._condition:
+            self._dropped += len(self._queue)
+            self._queue.clear()
+            self._condition.notify_all()

@@ -376,3 +376,78 @@ def test_explicit_prefill_requires_exact_owned_engine_child(observed):
         else:
             with pytest.raises((RuntimeError, ValueError), match='prefill|argument'):
                 runtime._verify_native_prefill()
+
+@pytest.mark.parametrize("transition", ["before_open", "inside_open_owner", "inside_open_authority"])
+def test_stream_preserves_captured_preproof_owner_until_transport_send(transition):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    runtime = BasaltRuntime(config())
+    runtime._ready = SimpleNamespace(alias="native-model")
+    runtime._process = Mock()
+    runtime._process.poll.return_value = None
+    runtime._process_created_at = 100.0
+    runtime._port = 32001
+    runtime._key = "fixture"
+    original_owner = runtime._stream_owner()
+    authority = True
+    entered = []
+    sent = []
+    if transition == "before_open":
+        runtime._process_created_at = 101.0
+
+    @contextmanager
+    def fake_open(request, deadline, should_stop, before_send, on_dispatch):
+        nonlocal authority
+        entered.append(True)
+        if transition == "inside_open_owner":
+            runtime._process_created_at = 101.0
+        if transition == "inside_open_authority":
+            authority = False
+        before_send(request.full_url, ("127.0.0.1", 32001))
+        sent.append(True)
+        if on_dispatch:
+            on_dispatch(time.monotonic())
+        yield Mock()
+
+    with patch.object(runtime, "_owns_listener", return_value=True), patch(
+        "local_ai_hub.basalt_runtime._open_interruptible_response", fake_open
+    ):
+        with pytest.raises(RuntimeError, match="route identity changed"):
+            with runtime.open_stream("/v1/chat/completions", {"model": "native-model"},
+                                     deadline=time.monotonic()+1, expected_owner=original_owner,
+                                     authority_guard=lambda: authority,
+                                     on_dispatch=lambda _: pytest.fail("stale dispatch")):
+                pytest.fail("stale stream opened")
+    assert not sent
+    assert len(entered) == (0 if transition == "before_open" else 1)
+
+def test_provider_reports_transport_owner_replacement_as_known_unsent():
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_provider import BasaltProvider, BasaltRoute
+
+    runtime = BasaltRuntime(config())
+    runtime._ready = SimpleNamespace(alias="native-model")
+    runtime._process = Mock()
+    runtime._process.poll.return_value = None
+    runtime._process_created_at = 100.0
+    runtime._port = 32001
+    runtime._key = "fixture"
+    provider = BasaltProvider(BasaltRoute("ordinary", runtime.config), runtime=runtime)
+
+    @contextmanager
+    def fake_open(request, deadline, should_stop, before_send, on_dispatch):
+        runtime._process_created_at = 101.0
+        before_send(request.full_url, ("127.0.0.1", 32001))
+        pytest.fail("stale worker request reached send")
+        yield Mock()
+
+    with patch.object(runtime, "_owns_listener", return_value=True), patch(
+        "local_ai_hub.basalt_runtime._open_interruptible_response", fake_open
+    ):
+        result = provider.request_stream("/api/generate", {"model":"ordinary", "prompt":"fixture"},
+                                         deadline=time.monotonic()+1,
+                                         on_dispatch=lambda _: pytest.fail("stale dispatch"))
+    assert result["error_code"] == "model_identity_changed"
+    assert result["operation_not_started"] and result["request_not_sent"]
+    assert result["outcome_unknown"] is False and result["retryable"] is False

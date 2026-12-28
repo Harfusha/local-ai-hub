@@ -152,6 +152,14 @@ class AppStatusMixin:
         probe_scope = f"{scope}:{scope_identity}"
         cache_ttl = 5.0 if light else 1.5
 
+        def dependency_key(key: str) -> str:
+            if key == "preprocessing.stats":
+                # These readers are process-local but light/full and restricted
+                # projections have different shapes and disclosure authority.
+                projection = "light" if light else "full"
+                return f"live:{projection}:{scope_identity}:{key}"
+            return _status_probe_key("live", probe_scope if key == "preprocessing.status" else scope, key)
+
         def cached_snapshot(cached: tuple[float, dict[str, Any]], now: float, *, stale: bool = False) -> dict[str, Any]:
             result = dict(cached[1])
             result["snapshot_cached"] = True
@@ -209,7 +217,7 @@ class AppStatusMixin:
                 handle = _schedule_status_dependency(
                     callback,
                     fallback,
-                    key=_status_probe_key("live", probe_scope if key == "preprocessing.status" else scope, key),
+                    key=dependency_key(key),
                     completed_cache=getattr(self, "_status_metadata_cache", None),
                     lock=self._status_dependency_lock,
                     inflight=self._status_dependency_inflight,
@@ -229,7 +237,7 @@ class AppStatusMixin:
                     value, healthy = _status_dependency(
                         callback,
                         fallback,
-                        key=_status_probe_key("live", probe_scope if key == "preprocessing.status" else scope, key),
+                        key=dependency_key(key),
                         completed_cache=getattr(self, "_status_metadata_cache", None),
                         lock=self._status_dependency_lock,
                         inflight=self._status_dependency_inflight,
@@ -548,7 +556,22 @@ class AppStatusMixin:
         scope = str(scope).strip().lower()
         if scope not in {"process", "window"}:
             scope = "process"
+        import hashlib
         import os
+
+        # Match the authorization snapshot used for the preprocessing projection
+        # and its in-flight read. Keep at most one cached entry per status scope.
+        scope_config = {"security": deepcopy(self.config.get("security", {}))}
+        scope_identity = hashlib.sha256(repr(scope_config["security"]).encode("utf-8")).hexdigest()
+
+        def cache_for_scope():
+            cached = self._status_full_cache.get(scope)
+            return cached if cached and cached.get("security_identity") == scope_identity else None
+
+        def dependency_key(key: str) -> str:
+            if key == "preprocessing":
+                return f"full:{scope_identity}:{key}"
+            return _status_probe_key("full", scope, key)
 
         def dependency(key, callback, fallback, diagnostic=None):
             dependency_deadline = deadline
@@ -557,7 +580,7 @@ class AppStatusMixin:
             return _status_dependency(
                 callback,
                 fallback,
-                key=_status_probe_key("full", scope, key),
+                key=dependency_key(key),
                 completed_cache=getattr(self, "_status_metadata_cache", None),
                 lock=self._status_dependency_lock,
                 inflight=self._status_dependency_inflight,
@@ -590,7 +613,7 @@ class AppStatusMixin:
             return result
 
         now = time.monotonic()
-        cached = self._status_full_cache.get(scope)
+        cached = cache_for_scope()
         if cached and now - cached["time"] < 2.0:
             return cached_snapshot(cached, now)
         cache_lock = ExitStack()
@@ -605,7 +628,7 @@ class AppStatusMixin:
 
         with cache_lock:
             now = time.monotonic()
-            cached = self._status_full_cache.get(scope)
+            cached = cache_for_scope()
             if cached and now - cached["time"] < 2.0:
                 return cached_snapshot(cached, now)
             degraded = False
@@ -688,14 +711,8 @@ class AppStatusMixin:
             # not consume the shared deadline before local stats even start.
             from .preprocess_project_page import has_repository_scope
             preprocessing_stats = ((lambda: {"scope": "authorized_registered", "available": False})
-                                   if has_repository_scope(self.config) else self.preprocessor.stats)
-            runtime_probe_started = time.monotonic()
-            status_probes = {"runtime.online": (self.runtime.is_online, False)}
-            if native_inventory:
-                status_probes["runtime.model_listing_inventory"] = (
-                    self.runtime.model_listing_inventory, {"complete": False, "models": []}
-                )
-            status_probes.update({
+                                   if has_repository_scope(scope_config) else self.preprocessor.stats)
+            status_probes = {
                 "accelerators": (lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config)),
                 "telemetry.summary": (lambda: self.telemetry.summary(scope=scope, _flush=False, session_limit=5), {}),
                 "model_execution": (self.services.model_policy.summary, {}),
@@ -722,7 +739,7 @@ class AppStatusMixin:
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
                 "agent_state": (self._agent_state_summary, {"enabled": None, "status": "unavailable"}),
-            })
+            }
             for key, (callback, fallback) in status_probes.items():
                 diagnostic: dict[str, Any] = {}
                 dependency_deadline = deadline
@@ -731,7 +748,7 @@ class AppStatusMixin:
                 handle = _schedule_status_dependency(
                     callback,
                     fallback,
-                    key=_status_probe_key("full", scope, key),
+                    key=dependency_key(key),
                     completed_cache=getattr(self, "_status_metadata_cache", None),
                     lock=self._status_dependency_lock,
                     inflight=self._status_dependency_inflight,
@@ -837,7 +854,8 @@ class AppStatusMixin:
                 "observability": telemetry_summary, "token_saving": ({k: v for k, v in telemetry_summary.items() if k != "sessions"} if isinstance(telemetry_summary, dict) else telemetry_summary), "debug_traces": debug_traces,
             }
             res["agent_state"] = agent_state
-            self._status_full_cache[scope] = {"time": time.monotonic(), "data": deepcopy(res)}
+            self._status_full_cache[scope] = {"time": time.monotonic(), "data": deepcopy(res),
+                                              "security_identity": scope_identity}
             return deepcopy(res)
 
     def _snapshot_warming(self, scope: str) -> dict[str, Any]:

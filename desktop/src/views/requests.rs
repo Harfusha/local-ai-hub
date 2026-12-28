@@ -15,43 +15,59 @@ const REQUEST_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 struct PendingRequestSearch {
     scope_id: u64,
+    view_id: u64,
     query: String,
     changed_at: Instant,
-    dispatched: bool,
+    dispatched_request: Option<u64>,
 }
 
 fn schedule_request_search(
     pending: &mut Option<PendingRequestSearch>,
     scope_id: u64,
+    view_id: u64,
     query: &str,
     now: Instant,
 ) {
     *pending = Some(PendingRequestSearch {
         scope_id,
+        view_id,
         query: query.to_owned(),
         changed_at: now,
-        dispatched: false,
+        dispatched_request: None,
     });
 }
 
 fn request_search_dispatch_due(
     pending: &mut Option<PendingRequestSearch>,
     scope_id: u64,
+    view_id: u64,
     query: &str,
     now: Instant,
 ) -> bool {
-    let Some(search) = pending.as_mut() else {
+    let Some(search) = pending.as_ref() else {
         return false;
     };
-    if search.scope_id != scope_id || search.query != query {
+    if search.scope_id != scope_id || search.view_id != view_id || search.query != query {
         *pending = None;
         return false;
     }
-    if search.dispatched || now.duration_since(search.changed_at) < REQUEST_SEARCH_DEBOUNCE {
-        return false;
-    }
-    search.dispatched = true;
-    true
+    search.dispatched_request.is_none()
+        && now.duration_since(search.changed_at) >= REQUEST_SEARCH_DEBOUNCE
+}
+
+#[derive(Clone)]
+struct RecoveryJournalActionDraft {
+    view_id: u64,
+    applied: String,
+    value: String,
+}
+
+fn canonical_recovery_journal_action(value: &str) -> Option<&str> {
+    // Match Python str.strip(), including the four additional C0 separators.
+    let action = value.trim_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}')
+    });
+    (action.chars().count() <= 128 && !action.contains('\0')).then_some(action)
 }
 
 pub(crate) fn request_history_filter_count(
@@ -668,9 +684,56 @@ fn retained_result_summary_locale(
 
 impl Desktop {
     fn fence_request_search_read(&mut self) {
+        // Retained rows are useful while typing, but their cursor is not
+        // authority for the latest search (including A → B → A).
+        self.request_history_page_authority = None;
         // Reserve a newer read identity so an older query cannot win during debounce.
         self.next_request_id = self.next_request_id.wrapping_add(1);
         self.latest_view_read = Some((self.scope_id, self.view_id, self.next_request_id));
+    }
+
+    pub(crate) fn submit_request_history_refresh(&mut self, ctx: &egui::Context, payload: Value) {
+        let pending_id = egui::Id::unique(("request_history_search_debounce", self.scope_id));
+        let pending = ctx.data_mut(|data| {
+            let pending = data.get_temp::<PendingRequestSearch>(pending_id).filter(|search| {
+                search.scope_id == self.scope_id
+                    && search.view_id == self.view_id
+                    && search.query == self.filter.trim()
+            });
+            if pending.is_none() {
+                data.remove::<PendingRequestSearch>(pending_id);
+            }
+            pending
+        });
+        if pending.as_ref().is_some_and(|search| search.dispatched_request.is_none()) {
+            let (key, mutating) = request_operation_key(&payload);
+            // An earlier A read can still be in flight after A → B → A. It
+            // has lost result ownership; wait for its exact key to retire
+            // rather than dropping the latest, independently requested A.
+            if !self.can_edit_context()
+                || self.operation_conflicts_in_scope(&key, mutating, &self.repo)
+            {
+                return;
+            }
+        }
+        let previous_request_id = self.next_request_id;
+        self.submit(ctx, "Requests".into(), payload);
+        if self.next_request_id != previous_request_id {
+            self.request_history_page_authority = None;
+            if let Some(mut pending) = pending {
+                pending.dispatched_request = Some(self.next_request_id);
+                ctx.data_mut(|data| data.insert_temp(pending_id, pending));
+            }
+        }
+    }
+
+    fn request_history_page_is_current(&self) -> bool {
+        self.snapshot_view == "Requests"
+            && self.response_error.is_none()
+            && !self.current_read_is_pending()
+            && self.request_history_page_authority.as_ref().is_some_and(|authority| {
+                authority.matches(self.telemetry_before, self.telemetry_limit, &self.filter)
+            })
     }
 
     pub(crate) fn reset_request_history_controls(&mut self, ctx: &egui::Context) {
@@ -686,14 +749,16 @@ impl Desktop {
         ctx.data_mut(|data| data.remove::<PendingRequestSearch>(pending_id));
         self.reset_request_filters();
         if page_changed || filters_changed {
+            self.fence_request_search_read();
             ctx.data_mut(|data| {
                 data.insert_temp(
                     pending_id,
                     PendingRequestSearch {
                         scope_id: self.scope_id,
+                        view_id: self.view_id,
                         query: String::new(),
                         changed_at: Instant::now(),
-                        dispatched: true,
+                        dispatched_request: None,
                     },
                 );
             });
@@ -892,82 +957,140 @@ impl Desktop {
             let previous_state = self.recovery_journal_state.clone();
             let previous_action = self.recovery_journal_action.clone();
             let previous_period = self.recovery_journal_since_seconds;
+            let draft_id = egui::Id::unique(("recovery_journal_action_draft", self.scope_id));
+            let mut draft = ctx.data(|data| data.get_temp::<RecoveryJournalActionDraft>(draft_id))
+                .filter(|draft| draft.view_id == self.view_id && draft.applied == self.recovery_journal_action)
+                .unwrap_or_else(|| RecoveryJournalActionDraft {
+                    view_id: self.view_id,
+                    applied: self.recovery_journal_action.clone(),
+                    value: self.recovery_journal_action.clone(),
+                });
+            let can_read = self.can_edit_context()
+                && !self.operations.iter().any(|operation| {
+                    operation.scope_id == self.scope_id
+                        && operation.key.starts_with("recovery_journal_inventory:")
+                });
+            let mut apply_action = false;
             ui.horizontal_wrapped(|ui| {
-                let state_label = ui.label(translations::text(self.locale, "Recovery journal state"));
-                egui::ComboBox::from_id_salt("recovery_journal_state")
-                .selected_text(if self.recovery_journal_state.is_empty() {
-                    translations::text(self.locale, "All states")
-                } else {
-                    &self.recovery_journal_state
-                })
-                .show_ui(ui, |ui| {
-                    for state in ["", "running", "done", "failed", "abandoned"] {
-                        ui.selectable_value(
-                            &mut self.recovery_journal_state,
-                            state.into(),
-                            if state.is_empty() {
-                                translations::text(self.locale, "All states")
-                            } else {
-                                state
-                            },
-                        );
-                    }
-                })
-                .response
-                .labelled_by(state_label.id);
-            });
-            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(can_read, |ui| {
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Recovery journal state",
+                    ))
+                    .selected_text(if self.recovery_journal_state.is_empty() {
+                        translations::text(self.locale, "All states")
+                    } else {
+                        &self.recovery_journal_state
+                    })
+                    .show_ui(ui, |ui| {
+                        for state in ["", "running", "done", "failed", "abandoned"] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_state,
+                                state.into(),
+                                if state.is_empty() {
+                                    translations::text(self.locale, "All states")
+                                } else {
+                                    state
+                                },
+                            );
+                        }
+                    });
+                });
                 let label = ui.label(translations::text(self.locale, "Exact action"));
+                let input_id = egui::Id::unique(("recovery_journal_action_input", self.scope_id));
+                let enter_pressed = ctx.memory(|memory| memory.has_focus(input_id))
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.recovery_journal_action)
+                    egui::TextEdit::singleline(&mut draft.value)
+                        .id(input_id)
                         .char_limit(128)
                         .hint_text(translations::text(self.locale, "Exact action")),
                 )
                 .labelled_by(label.id);
+                let changed = draft.value != self.recovery_journal_action;
+                let can_apply = can_read && changed
+                    && canonical_recovery_journal_action(&draft.value).is_some();
+                apply_action = ui.add_enabled(
+                    can_apply,
+                    egui::Button::new(translations::text(self.locale, "Apply action filter")),
+                ).clicked()
+                    || (can_apply && enter_pressed);
+                if ui.add_enabled(
+                    can_read && (!draft.value.is_empty() || !self.recovery_journal_action.is_empty()),
+                    egui::Button::new(translations::text(self.locale, "Clear action filter")),
+                ).clicked() {
+                    draft.value.clear();
+                    apply_action = true;
+                }
+                ui.add_enabled_ui(can_read, |ui| {
+                    egui::ComboBox::from_label(translations::text(
+                        self.locale,
+                        "Recovery journal period",
+                    ))
+                    .selected_text(match self.recovery_journal_since_seconds {
+                        3600 => translations::text(self.locale, "Last hour"),
+                        86400 => translations::text(self.locale, "Last 24 hours"),
+                        604800 => translations::text(self.locale, "Last 7 days"),
+                        2592000 => translations::text(self.locale, "Last 30 days"),
+                        _ => translations::text(self.locale, "All time"),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (seconds, label) in [
+                            (0, translations::text(self.locale, "All time")),
+                            (3600, translations::text(self.locale, "Last hour")),
+                            (86400, translations::text(self.locale, "Last 24 hours")),
+                            (604800, translations::text(self.locale, "Last 7 days")),
+                            (2592000, translations::text(self.locale, "Last 30 days")),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_since_seconds,
+                                seconds,
+                                label,
+                            );
+                        }
+                    });
+                });
             });
-            ui.horizontal_wrapped(|ui| {
-                let period_label = ui.label(translations::text(self.locale, "Recovery journal period"));
-                egui::ComboBox::from_id_salt("recovery_journal_period")
-                .selected_text(match self.recovery_journal_since_seconds {
-                    3600 => translations::text(self.locale, "Last hour"),
-                    86400 => translations::text(self.locale, "Last 24 hours"),
-                    604800 => translations::text(self.locale, "Last 7 days"),
-                    2592000 => translations::text(self.locale, "Last 30 days"),
-                    _ => translations::text(self.locale, "All time"),
-                })
-                .show_ui(ui, |ui| {
-                    for (seconds, label) in [
-                        (0, translations::text(self.locale, "All time")),
-                        (3600, translations::text(self.locale, "Last hour")),
-                        (86400, translations::text(self.locale, "Last 24 hours")),
-                        (604800, translations::text(self.locale, "Last 7 days")),
-                        (2592000, translations::text(self.locale, "Last 30 days")),
-                    ] {
-                        ui.selectable_value(
-                            &mut self.recovery_journal_since_seconds,
-                            seconds,
-                            label,
-                        );
-                    }
-                })
-                .response
-                .labelled_by(period_label.id);
-            });
+            if apply_action {
+                if let Some(action) = canonical_recovery_journal_action(&draft.value) {
+                    self.recovery_journal_action = action.to_owned();
+                    draft.applied.clone_from(&self.recovery_journal_action);
+                    draft.value.clone_from(&self.recovery_journal_action);
+                }
+            }
+            if draft.value != self.recovery_journal_action {
+                ui.small(format!("{} {}",
+                    translations::text(self.locale, "Action filter not applied. Current query:"),
+                    if self.recovery_journal_action.is_empty() {
+                        translations::text(self.locale, "All actions")
+                    } else {
+                        &self.recovery_journal_action
+                    },
+                ));
+                if canonical_recovery_journal_action(&draft.value).is_none() {
+                    ui.small(translations::text(self.locale, "Enter a valid exact action (up to 128 characters)."));
+                }
+            }
+            ctx.data_mut(|data| data.insert_temp(draft_id, draft));
             ui.horizontal_wrapped(|ui| {
                 let next = self
                     .snapshot
                     .as_ref()
-                    .filter(|_| self.snapshot_view == "Recovery journal")
-                    .and_then(|snapshot| snapshot["next_offset"].as_i64());
+                    .filter(|snapshot| self.snapshot_view == "Recovery journal"
+                        && snapshot["success"] == true
+                        && snapshot["offset"].as_i64() == Some(self.recovery_journal_offset)
+                        && snapshot["has_more"] == true)
+                    .and_then(|snapshot| snapshot["next_offset"].as_i64())
+                    .filter(|offset| *offset > self.recovery_journal_offset && *offset <= i32::MAX as i64);
                 let newer = ui
                     .add_enabled(
-                        self.recovery_journal_offset > 0,
+                        can_read && self.recovery_journal_offset > 0,
                         egui::Button::new(translations::text(self.locale, "Newer requests")),
                     )
                     .clicked();
                 let older = ui
                     .add_enabled(
-                        next.is_some(),
+                        can_read && next.is_some(),
                         egui::Button::new(translations::text(self.locale, "Older requests")),
                     )
                     .clicked();
@@ -1253,6 +1376,7 @@ impl Desktop {
                             schedule_request_search(
                                 &mut pending,
                                 self.scope_id,
+                                self.view_id,
                                 self.filter.trim(),
                                 Instant::now(),
                             );
@@ -1268,34 +1392,26 @@ impl Desktop {
                         self.scope_id,
                     ));
                     let now = Instant::now();
-                    let latest_read_pending = self.latest_view_read.is_some_and(
-                        |(scope, view, request)| {
-                            scope == self.scope_id
-                                && view == self.view_id
-                                && self
-                                    .operations
-                                    .iter()
-                                    .any(|operation| operation.request_id == request)
-                        },
-                    );
                     let dispatch_search = ctx.data_mut(|data| {
                         let mut pending = data.get_temp::<PendingRequestSearch>(pending_id);
-                        if pending.as_ref().is_some_and(|search| search.dispatched)
-                            && !latest_read_pending
-                        {
-                            data.remove::<PendingRequestSearch>(pending_id);
-                            return false;
+                        if pending.as_ref().is_some_and(|search| {
+                            search.dispatched_request.is_some_and(|request| {
+                                !self.operations.iter().any(|operation| operation.request_id == request)
+                            })
+                        }) {
+                            pending = None;
                         }
                         let dispatch = request_search_dispatch_due(
                             &mut pending,
                             self.scope_id,
+                            self.view_id,
                             self.filter.trim(),
                             now,
                         );
-                        if dispatch {
-                            data.insert_temp(pending_id, pending.expect("pending search exists"));
-                        } else if let Some(pending) = pending {
+                        if let Some(pending) = pending {
                             data.insert_temp(pending_id, pending);
+                        } else {
+                            data.remove::<PendingRequestSearch>(pending_id);
                         }
                         dispatch
                     });
@@ -1446,7 +1562,7 @@ impl Desktop {
                 self.refresh(ctx);
                 return;
             }
-            let next = self
+            let reported_next = self
                 .snapshot
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Requests")
@@ -1455,7 +1571,11 @@ impl Desktop {
                 .filter(|next| {
                     *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                 });
-            if next.is_some() || self.telemetry_before != 0 || !self.telemetry_page_back.is_empty() {
+            let next = reported_next.filter(|_| self.request_history_page_is_current());
+            if reported_next.is_some() && next.is_none() {
+                ui.small(translations::text(self.locale, "Older pages require results for the current search."));
+            }
+            if reported_next.is_some() || self.telemetry_before != 0 || !self.telemetry_page_back.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     let newest = self.telemetry_before != 0
                         && ui.button(translations::text(self.locale, "Newest requests")).clicked();

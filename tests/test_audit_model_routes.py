@@ -1,5 +1,8 @@
 import os
 import json
+from pathlib import Path
+
+import pytest
 
 from tools import audit_model_routes
 from tools.audit_model_routes import audit_routes
@@ -74,9 +77,11 @@ def test_preprocessing_inventory_requires_one_complete_root(tmp_path, monkeypatc
     config = {"preprocessing": {"model": "target"}}
     report = audit_model_routes.audit_preprocessing_assets(config)
     assert report["status"] == "no_common_complete_root"
+    assert report["first_size_matching_root"] is None
     (first / "draft.gguf").write_bytes(b"ab")
     report = audit_model_routes.audit_preprocessing_assets(config)
     assert report["complete_roots"] == [str(first)]
+    assert report["first_size_matching_root"] == str(first)
     assert report["identity_verified"] is False
 
 
@@ -94,6 +99,79 @@ def test_preprocessing_inventory_groups_hardlinks(tmp_path, monkeypatch):
     report = audit_model_routes.audit_preprocessing_assets({"preprocessing": {"model": "target"}})
     groups = report["roles"]["target"]["file_identity_groups"]
     assert groups == [[str(roots[0]), str(roots[1])], [str(roots[2])]]
+
+
+def test_preprocessing_inventory_preserves_worker_precedence_and_checks_one_stat(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu
+
+    preferred, alternate = tmp_path / "z-explicit", tmp_path / "a-default"
+    preferred.mkdir()
+    alternate.mkdir()
+    (preferred / "model.gguf").write_bytes(b"abc")
+    os.link(preferred / "model.gguf", alternate / "model.gguf")
+    roots = [preferred, alternate, preferred]
+    entries = {"target": ("model.gguf", 3, "unused")}
+    for owner in (audit_model_routes, background_gpu):
+        monkeypatch.setattr(owner, "preprocessing_asset_specs", lambda *_: entries)
+        monkeypatch.setattr(owner, "preprocessing_model_roots", lambda *_: roots)
+
+    observed = []
+    original_stat = Path.stat
+    original_lstat = Path.lstat
+
+    def counted_stat(path, *args, **kwargs):
+        if path.name == "model.gguf" and kwargs.get("follow_symlinks", True):
+            observed.append((path, True))
+        return original_stat(path, *args, **kwargs)
+
+    def counted_lstat(path):
+        if path.name == "model.gguf":
+            observed.append((path, False))
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "stat", counted_stat)
+    monkeypatch.setattr(Path, "lstat", counted_lstat)
+    config = {"preprocessing": {"model": "target"}}
+    report = audit_model_routes.audit_preprocessing_assets(config)
+    assert observed == [(preferred / "model.gguf", False), (alternate / "model.gguf", False)]
+    assert report["complete_roots"] == [str(alternate), str(preferred)]  # old list contract
+    assert report["first_size_matching_root"] == str(preferred)
+    assert report["roles"]["target"]["file_identity_groups"] == [[str(preferred), str(alternate)]]
+    assert report["identity_verified"] is False
+    # Compare against the actual worker's read-only size gate, not a second
+    # interpretation of the diagnostic's ordering.
+    selected = background_gpu._local_preprocessing_artifacts(config, "target")
+    assert selected == (preferred, entries)
+
+
+def test_preprocessing_inventory_rejects_nonordinary_paths_and_wrong_size(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu
+
+    root_names = ("link", "directory", "wrong-size", "missing", "valid")
+    roots = [tmp_path / name for name in root_names]
+    for root in roots:
+        root.mkdir()
+    outside = tmp_path / "outside.gguf"
+    outside.write_bytes(b"abc")
+    try:
+        (roots[0] / "model.gguf").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("fixture symlink creation unavailable")
+    (roots[1] / "model.gguf").mkdir()
+    (roots[2] / "model.gguf").write_bytes(b"ab")
+    (roots[4] / "model.gguf").write_bytes(b"abc")
+
+    entries = {"target": ("model.gguf", 3, "unused")}
+    for owner in (audit_model_routes, background_gpu):
+        monkeypatch.setattr(owner, "preprocessing_asset_specs", lambda *_: entries)
+        monkeypatch.setattr(owner, "preprocessing_model_roots", lambda *_: roots)
+    config = {"preprocessing": {"model": "target"}}
+    report = audit_model_routes.audit_preprocessing_assets(config)
+    assert report["first_size_matching_root"] == str(roots[4])
+    assert report["complete_roots"] == [str(roots[4])]
+    assert report["roles"]["target"]["size_matching_roots"] == [str(roots[4])]
+    assert report["identity_verified"] is False
+    assert background_gpu._local_preprocessing_artifacts(config, "target") == (roots[4], entries)
 
 
 def test_benchmark_default_skips_retired_primary(monkeypatch):

@@ -1711,3 +1711,358 @@ def test_full_status_reports_native_installation_and_residency_without_falsifyin
     assert runtime.model_listing_inventory.call_count==int(state!='unavailable')
     assert runtime.loaded_model_inventory.call_count==1
     runtime.ensure_running.assert_not_called()
+
+
+@pytest.fixture
+def real_counter_preprocessor(tmp_path):
+    from local_ai_hub.preprocess import ProjectPreprocessor
+
+    worker = ProjectPreprocessor(
+        {"server": {"state_dir": str(tmp_path / "preprocess")},
+         "preprocessing": {"enabled": False}},
+        None, None, SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False),
+        None, None,
+    )
+    try:
+        yield worker
+    finally:
+        assert worker.close()
+
+
+def test_real_preprocessing_live_counters_are_detached_and_db_free(
+    real_counter_preprocessor, monkeypatch
+):
+    worker = real_counter_preprocessor
+    with worker._stats_lock:
+        worker._stats.update({"steps": 7, "file_card_hits": 4,
+                              "gpu_card_steps": 1})
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("live counters must not read the registry or full stats")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_connect", forbidden)
+        patch.setattr(worker, "stats", forbidden)
+        first = worker.live_counters()
+        assert first["scope"] == "process_local_since_hub_start"
+        assert 0 < first["sampled_at"] <= time.time()
+        assert first["counters"]["steps"] == 7
+        first["counters"]["steps"] = 999
+        with worker._stats_lock:
+            worker._stats["steps"] += 1
+        second = worker.live_counters()
+        assert second["counters"]["steps"] == 8
+        assert second["counters"]["file_card_hits"] == 4
+        assert second["sampled_at"] >= first["sampled_at"]
+
+
+def test_live_counter_snapshot_uses_the_stats_lock(real_counter_preprocessor, monkeypatch):
+    worker = real_counter_preprocessor
+    lock = worker._stats_lock
+    attempted = threading.Event()
+    finished = threading.Event()
+    receipts = []
+
+    class ObservedLock:
+        def __enter__(self):
+            attempted.set()
+            lock.acquire()
+
+        def __exit__(self, *_args):
+            lock.release()
+
+    monkeypatch.setattr(worker, "_stats_lock", ObservedLock())
+
+    def read():
+        try:
+            receipts.append(worker.live_counters())
+        except AttributeError as exc:
+            receipts.append(exc)
+        finally:
+            finished.set()
+
+    with lock:
+        worker._stats.update({"steps": 1, "file_card_hits": 1})
+        thread = threading.Thread(target=read)
+        thread.start()
+        assert attempted.wait(1.0), "counter sampler did not acquire the stats lock"
+        assert not finished.is_set()
+        worker._stats.update({"steps": 2, "file_card_hits": 2})
+    thread.join(1.0)
+    assert finished.is_set()
+    assert receipts[0]["counters"]["steps"] == receipts[0]["counters"]["file_card_hits"] == 2
+
+
+@pytest.mark.parametrize("scope", ["process", "window"])
+@pytest.mark.parametrize("restricted", [False, True])
+def test_light_status_projects_real_preprocessing_work_without_full_stats(
+    real_counter_preprocessor, monkeypatch, scope, restricted
+):
+    worker = real_counter_preprocessor
+    with worker._stats_lock:
+        worker._stats.update({
+            "steps": 7, "gpu_card_steps": 1, "file_card_hits": 4,
+            "module_failures": 0, "errors": -1, "yields": True,
+            "rag_steps": 1.5, "unpublished_counter": 11,
+            "diagnostic": "synthetic internal marker",
+        })
+    app = make_live_app(monkeypatch)
+    app.preprocessor = worker
+    if restricted:
+        app.config["security"] = {"allowed_roots": []}
+    calls = []
+    reader = getattr(worker, "live_counters", None)
+    if callable(reader):
+        def observe():
+            calls.append("live")
+            return reader()
+        monkeypatch.setattr(worker, "live_counters", observe)
+    def full_stats():
+        calls.append("full")
+        raise AssertionError("light status must not read full stats")
+    monkeypatch.setattr(worker, "stats", full_stats)
+
+    result = app.realtime_status(light=True, scope=scope)
+    assert result["preprocessing"]["success"] is True
+    assert result["dependency_status"]["preprocessing.stats"]["degraded"] is False
+    if restricted:
+        assert "live_counters" not in result["preprocessing"]
+        assert calls == []
+        return
+    receipt = result["preprocessing"]["live_counters"]
+    assert calls == ["live"]
+    assert receipt["scope"] == "process_local_since_hub_start"
+    assert 0 < receipt["sampled_at"] <= time.time()
+    counts = receipt["counters"]
+    assert {key: counts[key] for key in ("steps", "gpu_card_steps", "file_card_hits", "module_failures")} == {
+        "steps": 7, "gpu_card_steps": 1, "file_card_hits": 4, "module_failures": 0}
+    assert set(counts).isdisjoint({"errors", "yields", "rag_steps", "unpublished_counter", "diagnostic"})
+    assert "file_card_generations" in counts and counts["file_card_generations"] == 0
+    assert "db_maintenance_runs" not in counts
+
+
+
+def _overlap_preprocessing_status_reads(app, worker, monkeypatch, *,
+                                        first_light, second_light, restrict_second=False,
+                                        first_scope="process", second_scope="process"):
+    # Observe the real dependency executor scheduling boundary, not a mock
+    # result or a fixed sleep. Keep the first actual reader in flight until
+    # the second app snapshot has attempted its own reader admission.
+    import local_ai_hub.app_status as status_module
+
+    entered, release, second_scheduled = (threading.Event() for _ in range(3))
+    original_readers = {True: worker.live_counters, False: worker.stats}
+    call_types = []
+    read_lock = threading.Lock()
+    for light, reader in original_readers.items():
+        def observe(light=light, reader=reader):
+            with read_lock:
+                call_types.append(light)
+                first = len(call_types) == 1
+            if first:
+                entered.set()
+                assert release.wait(5.0)
+            return reader()
+        monkeypatch.setattr(worker, "live_counters" if light else "stats", observe)
+
+    original_schedule = status_module._schedule_status_dependency
+    results = {}
+    errors = []
+
+    def read(label, light, scope):
+        try:
+            results[label] = app.realtime_status(light=light, scope=scope)
+        except Exception as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=read, args=("first", first_light, first_scope))
+    second = threading.Thread(target=read, args=("second", second_light, second_scope))
+
+    def schedule(*args, **kwargs):
+        handle = original_schedule(*args, **kwargs)
+        key = kwargs["key"]
+        if (threading.current_thread() is second
+                and (key == "preprocessing.stats" or key.endswith(":preprocessing.stats"))):
+            second_scheduled.set()
+        return handle
+
+    monkeypatch.setattr(status_module, "_schedule_status_dependency", schedule)
+    first.start()
+    try:
+        assert entered.wait(2.0)
+        if restrict_second:
+            app.config["security"] = {"allowed_roots": []}
+        second.start()
+        assert second_scheduled.wait(3.0)
+    finally:
+        release.set()
+        first.join(5.0)
+        if second.ident is not None:
+            second.join(5.0)
+    assert not first.is_alive() and not second.is_alive()
+    assert not errors
+    assert set(results) == {"first", "second"}
+    for result in results.values():
+        assert result["preprocessing"]["success"] is True
+        assert result["dependency_status"]["preprocessing.stats"]["degraded"] is False
+    return results, call_types
+
+
+@pytest.mark.parametrize("first_light", [False, True])
+def test_preprocessing_live_and_full_status_do_not_coalesce_incompatible_reads(
+    real_counter_preprocessor, monkeypatch, first_light
+):
+    worker = real_counter_preprocessor
+    with worker._stats_lock:
+        worker._stats["steps"] = 7
+    app = make_live_app(monkeypatch)
+    app.preprocessor = worker
+    results, calls = _overlap_preprocessing_status_reads(
+        app, worker, monkeypatch, first_light=first_light, second_light=not first_light)
+    light = results["first" if first_light else "second"]["preprocessing"]
+    full = results["second" if first_light else "first"]["preprocessing"]
+    assert light["live_counters"]["counters"]["steps"] == 7
+    assert "file_refs" not in light
+    assert full["file_refs"] == 0 and full["steps"] == 7
+    assert "live_counters" not in full and "counters" not in full
+    assert calls == [first_light, not first_light]
+
+
+def test_restricted_full_live_snapshot_does_not_join_unscoped_global_stats(
+    real_counter_preprocessor, monkeypatch
+):
+    worker = real_counter_preprocessor
+    with worker._stats_lock:
+        worker._stats["steps"] = 7
+    app = make_live_app(monkeypatch)
+    app.preprocessor = worker
+    results, calls = _overlap_preprocessing_status_reads(
+        app, worker, monkeypatch, first_light=False, second_light=False, restrict_second=True)
+    assert results["first"]["preprocessing"]["file_refs"] == 0
+    assert results["first"]["preprocessing"]["steps"] == 7
+    restricted = results["second"]["preprocessing"]
+    assert restricted["scope_complete"] is True
+    assert "file_refs" not in restricted and "steps" not in restricted
+    assert "live_counters" not in restricted and "counters" not in restricted
+    assert calls == [False]
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_identical_process_local_preprocessing_reads_still_coalesce_across_status_scopes(
+    real_counter_preprocessor, monkeypatch, light
+):
+    worker = real_counter_preprocessor
+    app = make_live_app(monkeypatch)
+    app.preprocessor = worker
+    results, calls = _overlap_preprocessing_status_reads(
+        app, worker, monkeypatch, first_light=light, second_light=light,
+        first_scope="process", second_scope="window")
+    assert calls == [light]
+    if light:
+        assert results["first"]["preprocessing"]["live_counters"] == results["second"]["preprocessing"]["live_counters"]
+    else:
+        assert results["first"]["preprocessing"]["file_refs"] == results["second"]["preprocessing"]["file_refs"] == 0
+
+
+def test_full_status_cache_does_not_reuse_different_security_scope(
+    real_counter_preprocessor, monkeypatch
+):
+    worker = real_counter_preprocessor
+    app = make_app()
+    app.preprocessor = worker
+    first = app.status()
+    assert first["preprocessing"]["file_refs"] == 0
+    app.config["security"] = {"allowed_roots": []}
+    restricted = app.status()
+    assert restricted["preprocessing"] == {"scope": "authorized_registered", "available": False}
+    assert restricted["snapshot_cached"] is False
+    assert app.status()["snapshot_cached"] is True
+    app.config["security"] = {}
+    restored = app.status()
+    assert restored["preprocessing"]["file_refs"] == 0
+    assert restored["snapshot_cached"] is False
+
+
+def test_full_status_scope_change_does_not_return_stale_unscoped_snapshot(
+    real_counter_preprocessor, monkeypatch
+):
+    app = make_app()
+    app.preprocessor = real_counter_preprocessor
+    assert app.status()["preprocessing"]["file_refs"] == 0
+    app.config["security"] = {"allowed_roots": []}
+    with app._status_full_cache_lock:
+        restricted = app.status()
+    assert restricted["snapshot_warming"] is True
+    assert "file_refs" not in restricted.get("preprocessing", {})
+    assert app.status()["preprocessing"] == {"scope": "authorized_registered", "available": False}
+
+
+
+def test_full_status_uses_immutable_entry_preprocessing_authorization(
+    real_counter_preprocessor, monkeypatch
+):
+    worker = real_counter_preprocessor
+    app = make_app()
+    app.preprocessor = worker
+    app.config["security"] = {"allowed_roots": []}
+    entered, release = threading.Event(), threading.Event()
+
+    def online():
+        entered.set()
+        assert release.wait(3.0)
+        return True
+
+    app.runtime.is_online = online
+    results = []
+    thread = threading.Thread(target=lambda: results.append(app.status()))
+    thread.start()
+    try:
+        assert entered.wait(1.0)
+        # This request was admitted under the restrictive configuration.
+        app.config["security"] = {}
+    finally:
+        release.set()
+        thread.join(5.0)
+    assert not thread.is_alive() and len(results) == 1
+    assert results[0]["preprocessing"] == {"scope": "authorized_registered", "available": False}
+    assert app.status()["preprocessing"]["file_refs"] == 0
+
+
+def test_restricted_full_status_does_not_join_timed_out_unscoped_preprocessing_reader(
+    real_counter_preprocessor, monkeypatch
+):
+    import local_ai_hub.app_status as status_module
+
+    worker = real_counter_preprocessor
+    app = make_app()
+    app.preprocessor = worker
+    entered, release, completed = (threading.Event() for _ in range(3))
+    reader = worker.stats
+
+    def slow_stats():
+        entered.set()
+        try:
+            assert release.wait(5.0)
+            return reader()
+        finally:
+            completed.set()
+
+    original_timeout = status_module._status_dependency_timeout_seconds
+    monkeypatch.setattr(status_module, "_status_dependency_timeout_seconds",
+                        lambda key: 0.1 if key == "preprocessing" else original_timeout(key))
+    monkeypatch.setattr(worker, "stats", slow_stats)
+    try:
+        ordinary = app.status()
+        assert entered.is_set() and not completed.is_set()
+        assert ordinary["dependency_status"]["preprocessing"]["degraded"] is True
+        # Explicitly expire the outer snapshot to exercise the dependency fence
+        # independently of the separate full-status cache correction.
+        app._status_full_cache.clear()
+        app.config["security"] = {"allowed_roots": []}
+        restricted = app.status()
+        assert restricted["preprocessing"] == {"scope": "authorized_registered", "available": False}
+        assert restricted["dependency_status"]["preprocessing"]["degraded"] is False
+        assert not completed.is_set()
+    finally:
+        release.set()
+        assert completed.wait(3.0)
+

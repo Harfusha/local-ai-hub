@@ -22,7 +22,7 @@ def digest(value):
 
 
 @pytest.fixture
-def pinned_mini(tmp_path, monkeypatch):
+def pinned_mini(tmp_path, monkeypatch, request):
     # Deliberately tiny synthetic pack and renderer. Production pins remain
     # exact; only this fixture substitutes their verified identities.
     root = tmp_path / 'fork'
@@ -37,6 +37,8 @@ def pinned_mini(tmp_path, monkeypatch):
         (cuda / 'x64' / dll).write_bytes(b'dll')
     source = {'serve/models/minicpm5.py': b'encoder', 'serve/server.py': b'server',
               'pyproject.toml': b'project', 'uv.lock': b'lock'}
+    for index in range(4, getattr(request, 'param', 4)):
+        source[f'serve/fixture/f_{index:03d}.py'] = f'fixture_{index}'.encode()
     for path, data in source.items():
         p = root / path
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -256,13 +258,13 @@ def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeyp
     provider.prepare(MINICPM_MODEL, deadline=__import__('time').monotonic()+10,
                      should_stop=None, admit=lambda: {'state': 'admitted'})
     scans.clear()
-    provider.inventory = lambda: {'complete': True, 'models': [{'name': MINICPM_MODEL}]}
+    runtime.request_json = lambda *_args, **_kwargs: ready.health
     assert provider.execution_identity(MINICPM_MODEL)['identity_verified'] is True
-    assert len(scans) == 1  # one fresh renderer observation, not two identical scans
-    def inventory_after_tamper():
+    assert len(scans) == 1  # actual inventory's fresh renderer observation
+    def inventory_after_tamper(*_args, **_kwargs):
         (cfg.executable.parent.parent / 'serve' / 'models' / 'minicpm5.py').write_bytes(b'tampered')
-        return {'complete': True, 'models': [{'name': MINICPM_MODEL}]}
-    provider.inventory = inventory_after_tamper
+        return ready.health
+    runtime.request_json = inventory_after_tamper
     assert provider.execution_identity(MINICPM_MODEL) is None
     assert len(scans) == 2  # still checks actual files after native inventory
 
@@ -395,3 +397,214 @@ def test_model_execution_provenance_records_only_operator_caps(tmp_path):
     limits=loaded['_explicit_model_execution_limits']
     assert limits['generic']==['max_context_tokens'] and limits['fast']==['max_prompt_tokens']
     assert limits['smart']==[]
+
+@pytest.mark.parametrize("pinned_mini", [346], indirect=True)
+def test_real_inventory_identity_observation_once_and_fences_transition(pinned_mini, monkeypatch):
+    cfg, proof, receipt = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
+               'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
+               'reasoning':{'supported_efforts':['none'],'default_effort':None}},
+        plan={'arch':'minicpm5','model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
+              'cards':[{'smi':cfg.gpu_index,'name':'fixture GPU'}]})
+    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234")
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider._loaded_proof_binding = (ready, provider._proof_identity(proof))
+    binding = provider._loaded_proof_binding
+    counts = {"health":0, "proof_read":0, "renderer_scan":0, "file_receipts":0}
+    original_names, original_receipt, original_read = ident._mini_renderer_names, ident.valid_basalt_file_receipt, provider._read_identity_proof
+    def names(root):
+        counts["renderer_scan"] += 1
+        return original_names(root)
+    def verified(*args, **kwargs):
+        counts["file_receipts"] += 1
+        return original_receipt(*args, **kwargs)
+    def read():
+        counts["proof_read"] += 1
+        return original_read()
+    def health(*args, **kwargs):
+        counts["health"] += 1
+        return ready.health
+    monkeypatch.setattr(ident, "_mini_renderer_names", names)
+    monkeypatch.setattr(ident, "valid_basalt_file_receipt", verified)
+    monkeypatch.setattr(provider, "_read_identity_proof", read)
+    runtime.request_json = health
+    result = provider.execution_identity(MINICPM_MODEL)
+    assert result and result["identity_verified"] and result["endpoint_url"] == runtime.base_url
+    print("actual identity verification counts:", counts)
+    assert counts == {"health":1, "proof_read":1, "renderer_scan":1, "file_receipts":348}
+    public = provider.inventory()
+    assert public["complete"] is True and public["models"][0]["digest"] == proof["pack"]["sha256"]
+    assert "provider_settings" not in public["models"][0] and "renderer" not in public["models"][0]
+    before = counts.copy()
+    assert provider.execution_identity(MINICPM_MODEL, {"options":{"num_ctx":cfg.context+1}}) is None
+    assert counts == before
+
+
+@pytest.mark.parametrize("transition", ["ready", "binding", "endpoint", "after_verification", "runtime", "process", "router_provider"])
+def test_real_inventory_rejects_mid_observation_worker_transition(pinned_mini, monkeypatch, transition):
+    cfg, proof, receipt = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
+               'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
+               'reasoning':{'supported_efforts':['none'],'default_effort':None}},
+        plan={'arch':'minicpm5','model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
+              'cards':[{'smi':cfg.gpu_index,'name':'fixture GPU'}]})
+    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234")
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider._loaded_proof_binding = (ready, provider._proof_identity(proof))
+    binding = provider._loaded_proof_binding
+    runtime._process = object()
+    router = BasaltProviderRouter([provider])
+    def health(*args, **kwargs):
+        if transition == "ready":
+            runtime.ready = SimpleNamespace(**vars(ready))
+        elif transition == "binding":
+            provider._loaded_proof_binding = tuple([ready, binding[1]])
+        elif transition == "endpoint":
+            runtime.base_url = "http://127.0.0.1:4321"
+        elif transition == "runtime":
+            provider.runtime = SimpleNamespace(**vars(runtime))
+        elif transition == "process":
+            runtime._process = object()
+        elif transition == "router_provider":
+            router._providers[MINICPM_MODEL] = BasaltProvider(provider.route, runtime=runtime)
+        return ready.health
+    runtime.request_json = health
+    if transition == "after_verification":
+        def changed(*args, **kwargs):
+            actual = ident.observe_basalt_identity(*args, **kwargs)
+            runtime.ready = SimpleNamespace(**vars(ready))
+            return actual
+        monkeypatch.setattr("local_ai_hub.basalt_provider.observe_basalt_identity", changed)
+    assert router.execution_identity(MINICPM_MODEL) is None
+
+
+@pytest.mark.parametrize("pinned_mini", [346], indirect=True)
+def test_router_dispatch_uses_one_final_native_proof_after_occupancy(pinned_mini, monkeypatch):
+    cfg, proof, receipt = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
+               'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
+               'reasoning':{'supported_efforts':['none'],'default_effort':None}},
+        plan={'arch':'minicpm5','model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
+              'cards':[{'smi':cfg.gpu_index,'name':'fixture GPU'}]})
+    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234")
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider._loaded_proof_binding = (ready, provider._proof_identity(proof))
+    router = BasaltProviderRouter([provider])
+    counts = {"health":0, "proof_read":0, "renderer_scan":0, "file_receipts":0, "dispatch":0}
+    original_names, original_receipt, original_read = ident._mini_renderer_names, ident.valid_basalt_file_receipt, provider._read_identity_proof
+    def names(root):
+        counts["renderer_scan"] += 1
+        return original_names(root)
+    def verified(*args, **kwargs):
+        counts["file_receipts"] += 1
+        return original_receipt(*args, **kwargs)
+    def read():
+        counts["proof_read"] += 1
+        return original_read()
+    def health(*args, **kwargs):
+        counts["health"] += 1
+        return ready.health
+    @contextmanager
+    def stream(path, body, **kwargs):
+        counts["dispatch"] += 1
+        kwargs["on_dispatch"](time.monotonic())
+        yield ['data: '+json.dumps({'model':cfg.alias,'choices':[{'delta':{'content':'ok'},'finish_reason':'stop'}]}),
+               'data: '+json.dumps({'model':cfg.alias,'choices':[],'usage':{'prompt_tokens':3,'completion_tokens':1}}),
+               'data: [DONE]']
+    monkeypatch.setattr(ident, "_mini_renderer_names", names)
+    monkeypatch.setattr(ident, "valid_basalt_file_receipt", verified)
+    monkeypatch.setattr(provider, "_read_identity_proof", read)
+    runtime.request_json = health
+    runtime.open_stream = stream
+    result = router.request_stream("/api/generate", {"model":MINICPM_MODEL,"prompt":"fixture"},
+                                   deadline=time.monotonic()+2)
+    assert result["done"] and result["response"] == "ok"
+    print("actual dispatch verification counts:", counts)
+    assert counts == {"health":1, "proof_read":1, "renderer_scan":1, "file_receipts":348, "dispatch":1}
+
+
+@pytest.mark.parametrize("transition", ["ready", "binding", "owner", "runtime", "route", "process", "config", "endpoint"])
+def test_stream_native_proof_binds_original_owner_before_dispatch(pinned_mini, monkeypatch, transition):
+    cfg, proof, receipt = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, context=cfg.context)
+    original_owner = object()
+    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234", owner=original_owner)
+    runtime._process = object()
+    runtime.config = cfg
+    runtime._stream_owner = lambda: runtime.owner
+    runtime._same_stream_owner = lambda current: current is runtime.owner
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider._loaded_proof_binding = (ready, provider._proof_identity(proof))
+    old_binding = provider._loaded_proof_binding
+    original = ident.valid_basalt_artifact_proof
+    def changed(*args, **kwargs):
+        valid = original(*args, **kwargs)
+        if transition == "ready":
+            runtime.ready = SimpleNamespace(**vars(ready))
+        elif transition == "binding":
+            provider._loaded_proof_binding = tuple([ready, old_binding[1]])
+        elif transition == "owner":
+            runtime.owner = object()
+        elif transition == "runtime":
+            provider.runtime = SimpleNamespace(**vars(runtime))
+        elif transition == "route":
+            provider.route = replace(provider.route)
+        elif transition == "process":
+            runtime._process = object()
+        elif transition == "config":
+            runtime.config = replace(cfg)
+        else:
+            runtime.base_url = "http://127.0.0.1:4321"
+        return valid
+    monkeypatch.setattr("local_ai_hub.basalt_provider.valid_basalt_artifact_proof", changed)
+    @contextmanager
+    def stream(*args, **kwargs):
+        pytest.fail("unverified replacement must never dispatch")
+        yield
+    runtime.open_stream = stream
+    result = provider.request_stream("/api/generate", {"model":MINICPM_MODEL,"prompt":"fixture"},
+                                     deadline=time.monotonic()+2)
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert result["error_code"] == "model_identity_changed" and result["outcome_unknown"] is False
+
+
+
+
+@pytest.mark.parametrize("stage", ["health", "proof"])
+def test_router_dispatch_fences_selected_provider_before_and_after_proof(pinned_mini, monkeypatch, stage):
+    cfg, proof, receipt = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, context=cfg.context, plan={})
+    runtime = SimpleNamespace(ready=ready,base_url="http://127.0.0.1:1234")
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL,cfg,identity_proof=receipt),runtime=runtime)
+    provider._loaded_proof_binding=(ready,provider._proof_identity(proof))
+    router = BasaltProviderRouter([provider])
+    def swap():
+        other=BasaltProvider(provider.route,runtime=runtime)
+        other._loaded_proof_binding=provider._loaded_proof_binding
+        router._providers[MINICPM_MODEL]=other
+    def health(*args,**kwargs):
+        if stage=="health":swap()
+        return {"loaded":True,"model":cfg.alias}
+    runtime.request_json=health
+    valid=ident.valid_basalt_artifact_proof
+    def verify(*args,**kwargs):
+        result=valid(*args,**kwargs)
+        if stage=="proof":swap()
+        return result
+    monkeypatch.setattr("local_ai_hub.basalt_provider.valid_basalt_artifact_proof",verify)
+    @contextmanager
+    def forbidden(*args,**kwargs):
+        pytest.fail("unselected provider must not dispatch")
+        yield
+    runtime.open_stream=forbidden
+    result=router.request_stream("/api/generate",{"model":MINICPM_MODEL,"prompt":"fixture"},
+                                 deadline=time.monotonic()+2)
+    assert result["error_code"]=="model_identity_changed"
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert result["outcome_unknown"] is False

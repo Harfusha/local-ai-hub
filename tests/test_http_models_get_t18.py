@@ -406,19 +406,18 @@ def test_native_basalt_plan_projection_exposes_only_safe_estimates():
 
 def _resident_general_fixture(*, model="basalt:fixture", tasks=True, digest="a" * 64, inventory=None):
     rows = [{"name": "basalt:fixture", "model": "basalt:fixture", "backend": "basalt-cuda",
-             "status": "loaded", "context_length": 32768, "served_model": "native-fixture"}]
+             "status": "loaded", "context_length": 32768, "served_model": "native-fixture",
+             "identity_verified": digest is not None, "digest": digest}]
     router = SimpleNamespace(supports=Mock(return_value=True), model_digest=Mock(return_value=digest),
-                             execution_identity=Mock(return_value={"model": model, "model_digest": digest,
-                                 "provider": "basalt-cuda", "identity_verified": digest is not None}),
-                             inventory=Mock(return_value=inventory if inventory is not None else {"complete": True, "models": rows}),
+                             execution_identity=Mock(side_effect=AssertionError("do not re-probe identity")),
+                             inventory=Mock(side_effect=AssertionError("use selected role snapshot")),
+                             resident_role_inventory=Mock(return_value=inventory if inventory is not None else {"complete": True, "models": rows}),
                              prepare=Mock(side_effect=AssertionError("read-only projection must not load")))
     cfg = {"models": {"general": model}, "features": {"tasks": tasks, "local_models": True},
            "ollama": {"enabled": False}, "llama_cpp": {"mode": "off"},
            "_hardware": {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}},
-           "basalt": {"enabled": True, "models": {model: {
-               "pack": "fixture.basalt", "alias": "native-fixture",
-               "executable": "fixture.exe", "python": "fixture-python",
-           }}}}
+           "basalt": {"enabled": True, "models": {model: {"pack": "fixture.basalt", "alias": "fixture-native",
+                                                           "executable": "fixture.exe", "python": "fixture-python.exe"}}}}
     runtime = SimpleNamespace(basalt=router, loaded_model_inventory=Mock(side_effect=AssertionError("do not query broad inventory")))
     return SimpleNamespace(config=cfg, runtime=runtime, scheduler=SimpleNamespace(
         submit_resident_basalt=Mock(side_effect=AssertionError("read-only projection must not dispatch")))), router
@@ -436,7 +435,10 @@ def test_general_resident_projection_requires_exact_owned_warm_identity() -> Non
     assert route["model"] == {"id": "basalt:fixture", "backend": "basalt-cuda",
                               "context_length": 32768, "installed": True, "owned_by": "basalt",
                               "status": "loaded", "identity_verified": True, "digest": "a" * 64}
-    router.inventory.assert_called_once()
+    router.resident_role_inventory.assert_called_once_with("basalt:fixture")
+    router.inventory.assert_not_called()
+    router.model_digest.assert_not_called()
+    router.execution_identity.assert_not_called()
     router.prepare.assert_not_called()
     app.runtime.loaded_model_inventory.assert_not_called()
 
@@ -483,3 +485,35 @@ def test_general_projection_does_not_advertise_missing_resident_dispatcher():
     assert route["resident_only_dispatch"] is False
     assert route["eligible"] is False and route["reason"] == "resident_dispatch_unavailable"
     router.inventory.assert_not_called()
+    router.resident_role_inventory.assert_not_called()
+
+
+def test_native_resident_status_separates_artifact_identity_from_observed_occupancy():
+    row = {"name": "basalt:fixture", "backend": "basalt-cuda", "status": "loaded",
+           "context_length": 32768, "placement_observed": False}
+    for incoming, expected in (
+        ({"identity_verified": True, "digest": "a" * 64}, True),
+        ({"identity_verified": False, "digest": None}, False),
+        ({}, None),
+        ({"identity_verified": "true", "digest": "a" * 64}, None),
+        ({"identity_verified": True, "digest": "not-a-verified-digest"}, None),
+        ({"identity_verified": True, "digest": None}, None),
+    ):
+        runtime = SimpleNamespace(loaded_model_inventory=Mock(return_value={
+            "backend_available": True, "complete": True, "models": [{**row, **incoming}],
+        }))
+        snapshot = HTTPAdminMixin._resident_model_snapshot(runtime)
+        runtime.loaded_model_inventory.assert_called_once()
+        assert snapshot["loaded_models_available"] is True
+        assert snapshot["loaded_model_inventory_partial"] is False
+        item = snapshot["loaded_model_details"][0]
+        assert item["status"] == "loaded" and item["identity_verified"] is expected
+        assert item["placement_observed"] is False and item["vram_bytes"] is None
+        assert "digest" not in item and "not-a-verified-digest" not in str(item)
+    runtime = SimpleNamespace(loaded_model_inventory=Mock(return_value={
+        "backend_available": True, "complete": True,
+        "models": [{**row, "backend": "llama.cpp-cuda", "identity_verified": True, "digest": "a" * 64}],
+    }))
+    ordinary = HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
+    assert "identity_verified" not in ordinary
+    runtime.loaded_model_inventory.assert_called_once()

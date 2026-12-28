@@ -28,7 +28,7 @@ def event(delta=None, *, finish=None, usage=None, rid=RID):
 
 def run(lines, control, **kwargs):
     return parse_chat_stream(lines, model="logical", endpoint="/api/chat", alias="native",
-                             request_id=RID, answer_now=control, **kwargs)
+                             request_id=RID, answer_now=control, allowed_tool_names=frozenset({"inspect"}), **kwargs)
 
 
 def terminal():

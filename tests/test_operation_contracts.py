@@ -65,17 +65,17 @@ def test_delta_contract_requires_prior_and_completed_current_summaries():
     ]
     assert split_schema["properties"]["mode"]["default"] == "summary"
     assert "expected_revision" in validate_operation_arguments(
-        "local_ai_repo", "split_changes", {"mode": "delta"},
+        "local_ai_repo", "split_changes", {"root": "C:/fixture", "mode": "delta"},
     )
     assert "current_observed_change_set_id" in validate_operation_arguments(
-        "local_ai_repo", "split_changes", {"mode": "delta", "expected_revision": "a" * 64},
+        "local_ai_repo", "split_changes", {"root": "C:/fixture", "mode": "delta", "expected_revision": "a" * 64},
     )
     assert validate_operation_arguments(
         "local_ai_repo", "split_changes",
-        {"mode": "delta", "expected_revision": "a" * 64, "current_observed_change_set_id": "b" * 64},
+        {"root": "C:/fixture", "mode": "delta", "expected_revision": "a" * 64, "current_observed_change_set_id": "b" * 64},
     ) is None
     assert validate_operation_arguments(
-        "local_ai_repo", "split_changes", {"mode": "adaptive"},
+        "local_ai_repo", "split_changes", {"root": "C:/fixture", "mode": "adaptive"},
     ) is not None
     assert validate_operation_arguments(
         "local_ai_repo", "split_changes",
@@ -355,7 +355,13 @@ def test_internal_guide_documents_preserve_empty_required_fields(profile, monkey
 
 def test_guide_examples_use_current_action_inputs():
     for card in operation_guide_cards()["guide_cards"]:
-        example = card["example"]
+        example = dict(card["example"])
+        if example.get("root") == "ABS_ROOT":
+            # Guide cards explicitly describe placeholders and execute none of
+            # them. Validate the real input after synthetic scope substitution.
+            if card["tool"] == "local_ai_repo":
+                assert validate_operation_arguments(card["tool"], example[card["selector"]], example) is not None
+            example["root"] = "C:/fixture"
         assert validate_operation_arguments(card["tool"], example[card["selector"]], example) is None
 
 
@@ -699,7 +705,8 @@ def test_runtime_validation_uses_gate_selector_and_action_fields():
         bounded_work_enabled=True,
     )
 
-    assert validate_operation_call("local_ai_repo", {"action": "search"}, features=features) is None
+    assert validate_operation_call("local_ai_repo", {"action": "search", "root": "C:/fixture"}, features=features) is None
+    assert validate_operation_call("local_ai_repo", {"action": "search"}, features=features) == (400, "root is required for action='search'")
 
     invalid_action = validate_operation_call(
         "local_ai_repo", {"action": "graph"}, features=features
@@ -1130,11 +1137,11 @@ def test_repo_path_hints_schema_is_bounded_and_context_scoped():
             for rule in schema.get("then", {}).get("allOf", [])
         )
 
-    valid = {"path_hints": [{"path": "src/auth.py", "purpose": "repository_search", "scope": "repo_search"}]}
+    valid = {"root": "C:/fixture", "path_hints": [{"path": "src/auth.py", "purpose": "repository_search", "scope": "repo_search"}]}
     assert validate_operation_arguments("local_ai_repo", "search", valid) is None
-    assert validate_operation_arguments("local_ai_repo", "search", {"search_mode": "hybrid"}) is None
-    assert validate_operation_arguments("local_ai_repo", "search", {"search_mode": "semantic"}) is not None
-    assert validate_operation_arguments("local_ai_repo", "context", {"search_mode": "hybrid"}) is not None
+    assert validate_operation_arguments("local_ai_repo", "search", {"root": "C:/fixture", "search_mode": "hybrid"}) is None
+    assert validate_operation_arguments("local_ai_repo", "search", {"root": "C:/fixture", "search_mode": "semantic"}) is not None
+    assert validate_operation_arguments("local_ai_repo", "context", {"root": "C:/fixture", "search_mode": "hybrid"}) is not None
     context_hints = {
         "query": "Find authentication code",
         **valid,
@@ -1148,18 +1155,18 @@ def test_repo_path_hints_schema_is_bounded_and_context_scoped():
     ) is None
     for mode in ("fast", "full", "custom", None):
         assert validate_operation_arguments(
-            "local_ai_repo", "context", {"mode": mode, "path_hints": None}
+            "local_ai_repo", "context", {"root": "C:/fixture", "query": "Find authentication code", "mode": mode, "path_hints": None}
         ) is not None
     assert validate_operation_arguments(
-        "local_ai_repo", "search", {"path_hints": [{"path": "src/auth.py", "purpose": "repository_search"}]}
+        "local_ai_repo", "search", {"root": "C:/fixture", "path_hints": [{"path": "src/auth.py", "purpose": "repository_search"}]}
     ) is not None
     assert validate_operation_arguments(
-        "local_ai_repo", "search", {"path_hints": [{"path": "x" * 1025, "purpose": "repository_search", "scope": "repo_search"}]}
+        "local_ai_repo", "search", {"root": "C:/fixture", "path_hints": [{"path": "x" * 1025, "purpose": "repository_search", "scope": "repo_search"}]}
     ) is not None
     assert validate_operation_arguments(
-        "local_ai_repo", "search", {"path_hints": [{"path": "src/auth.py", "purpose": "repository_search", "scope": "repo_search", "extra": "x"}]}
+        "local_ai_repo", "search", {"root": "C:/fixture", "path_hints": [{"path": "src/auth.py", "purpose": "repository_search", "scope": "repo_search", "extra": "x"}]}
     ) is not None
-    assert validate_operation_arguments("local_ai_repo", "search", {"path_hints": [{}] * 65}) is not None
+    assert validate_operation_arguments("local_ai_repo", "search", {"root": "C:/fixture", "path_hints": [{}] * 65}) is not None
 
 
 def test_verification_has_one_canonical_coordination_owner():
@@ -1666,16 +1673,16 @@ def test_repo_schema_rejects_file_and_symbol_aliases():
         },
     ) is not None
     assert validate_operation_arguments(
-        "local_ai_repo", "find_files", {"action": "find_files", "pattern": "*.py"},
+        "local_ai_repo", "find_files", {"action": "find_files", "root": "C:/fixture", "pattern": "*.py"},
     ) is None
     assert validate_operation_arguments(
-        "local_ai_repo", "find_files", {"action": "find_files", "query": "*.py"},
+        "local_ai_repo", "find_files", {"action": "find_files", "root": "C:/fixture", "query": "*.py"},
     ) is not None
     assert validate_operation_arguments(
-        "local_ai_repo", "patch", {"action": "patch", "path": "a.py", "old_code": "a", "new_code": "b"},
+        "local_ai_repo", "patch", {"action": "patch", "root": "C:/fixture", "path": "a.py", "old_code": "a", "new_code": "b"},
     ) is None
     assert validate_operation_arguments(
-        "local_ai_repo", "patch", {"action": "patch", "path": "a.py", "target": "a", "replacement": "b"},
+        "local_ai_repo", "patch", {"action": "patch", "root": "C:/fixture", "path": "a.py", "target": "a", "replacement": "b"},
     ) is not None
 
 
@@ -1978,23 +1985,25 @@ def test_registered_mcp_dispatch_accepts_feature_enabled_batch_replace(monkeypat
 
     def batch_tool(
         action: Literal["batch_replace"],
+        root: str,
         edits: list[dict[str, Any]],
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        calls.append({"action": action, "edits": edits, "dry_run": dry_run})
+        calls.append({"action": action, "root": root, "edits": edits, "dry_run": dry_run})
         return {"success": True}
 
     fresh_mcp.tool(name="local_ai_repo")(batch_tool)
     registered_tool = fresh_mcp._tool_manager._tools["local_ai_repo"]
     registry_schema = operation_tool_input_schema("local_ai_repo", features)
-    assert {"edits", "dry_run"} <= set(registry_schema["properties"])
-    assert {"edits", "dry_run"} <= set(registered_tool.parameters["properties"])
+    assert {"root", "edits", "dry_run"} <= set(registry_schema["properties"])
+    assert {"root", "edits", "dry_run"} <= set(registered_tool.parameters["properties"])
 
     monkeypatch.setattr(mcp_server, "mcp", fresh_mcp)
     fresh_mcp.call_tool = mcp_server._compact_mcp_call_tool
     fresh_mcp._mcp_server.call_tool(validate_input=False)(mcp_server._compact_mcp_call_tool)
     arguments = {
         "action": "batch_replace",
+        "root": "C:/fixture",
         "edits": [{"path": "a.py", "old": "x", "new": "y"}],
         "dry_run": True,
     }
@@ -2002,7 +2011,7 @@ def test_registered_mcp_dispatch_accepts_feature_enabled_batch_replace(monkeypat
     response = asyncio.run(fresh_mcp.call_tool("local_ai_repo", arguments))
 
     assert response[1]["success"] is True
-    assert calls == [{"action": "batch_replace", "edits": arguments["edits"], "dry_run": True}]
+    assert calls == [{"action": "batch_replace", "root": arguments["root"], "edits": arguments["edits"], "dry_run": True}]
 
 
 def test_registered_mcp_dispatch_validates_unknown_field_when_selector_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2026,7 +2035,7 @@ def test_registered_mcp_dispatch_rejects_non_object_output_without_replaying_han
     import local_ai_hub.mcp_server as mcp_server
 
     calls = _stub_registered_mcp_tool(monkeypatch, "local_ai_repo", "plain text")
-    response = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "search"}))
+    response = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": "search", "root": "C:/fixture"}))
 
     assert response[1]["status_code"] == 500
     assert "output contract" in response[1]["error"]

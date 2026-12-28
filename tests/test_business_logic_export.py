@@ -28,6 +28,7 @@ def _index(tmp_path):
             CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,card_key TEXT);
             CREATE TABLE content_cards(card_key TEXT,card_json TEXT,model TEXT);
             CREATE TABLE project_business_logic_pages(root TEXT,path TEXT,input_digest TEXT,draft_json TEXT);
+            CREATE TABLE project_cards(root TEXT PRIMARY KEY,revision_hash TEXT NOT NULL,card_json TEXT NOT NULL,updated_at REAL NOT NULL);
         """)
         con.execute("INSERT INTO projects VALUES(?)", (str(root),))
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (str(root), row["path"], digest, row["card_key"]))
@@ -208,3 +209,145 @@ def test_export_indexes_only_rendered_cited_sections(tmp_path, capsys):
     (root / "orders.py").write_text("# changed\n", encoding="utf-8")
     assert main(["--root", str(root), "--index-db", str(db)]) == 0
     assert f"[orders.py](#{anchor})" not in capsys.readouterr().out
+
+
+def _with_project_overview(tmp_path):
+    root, db = _index(tmp_path)
+    source = b"def approve(invoice):\n    if not invoice.paid:\n        raise ValueError()\n"
+    (root / "invoices.py").write_bytes(source)
+    model = "deterministic"
+    digest = hashlib.sha256(source).hexdigest()
+    key = path_file_card_key(digest, model, str(root), "invoices.py")
+    with closing(sqlite3.connect(db)) as con, con:
+        con.row_factory = sqlite3.Row
+        con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (str(root), "invoices.py", digest, key))
+        con.execute("INSERT INTO content_cards VALUES(?,?,?)", (key, "{}", model))
+        rows = con.execute(
+            """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model
+               FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key
+               WHERE f.root=? ORDER BY f.path""", (str(root),),
+        ).fetchall()
+        inventory = _project_business_logic_evidence(
+            str(root), rows, total_files=2, max_evidence=64, per_file_limit=64,
+        )
+        evidence = {item["source"]["path"]: item["id"] for item in inventory["evidence"]}
+        assert set(evidence) == {"orders.py", "invoices.py"}
+        draft = _validated_project_business_logic({
+            "summary": "Order and invoice require payment before shipping.",
+            "summary_evidence_ids": [evidence["orders.py"], evidence["invoices.py"]],
+            "rules": [
+                {"statement": "Both order and invoice must be paid before shipping.",
+                 "evidence_ids": [evidence["orders.py"], evidence["invoices.py"]]},
+                {"statement": "Invoice approval requires the invoice to be paid.",
+                 "evidence_ids": [evidence["invoices.py"]]},
+            ],
+            "processes": [], "entities": [], "relationships": [],
+        }, inventory)
+        assert draft["status"] == "generated_draft"
+        assert len(draft["rules"]) == 2 and draft["summary"]
+        con.execute(
+            "INSERT INTO project_cards VALUES(?,?,?,?)",
+            (str(root), "synthetic-project-revision", json.dumps({"business_logic": draft}), 0.0),
+        )
+    return root, db, draft
+
+
+def _overview_section(report):
+    return report.split("## Project-wide cited draft\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_export_includes_current_project_wide_cross_file_draft_without_inflating_file_coverage(tmp_path, capsys):
+    root, db, draft = _with_project_overview(tmp_path)
+    original = hashlib.sha256(db.read_bytes()).digest()
+    assert main(["--root", str(root), "--index-db", str(db)]) == 0
+    report = capsys.readouterr().out
+    overview = _overview_section(report)
+    assert "Generated draft — review required." in overview
+    assert "Both order and invoice must be paid before shipping." in overview
+    assert "Order and invoice require payment before shipping." in overview
+    assert "orders.py:L" in overview and "invoices.py:L" in overview
+    assert f"Current matching excerpts in the bounded project draft: {len(draft['evidence'])}" in overview
+    assert "Source files with matching excerpts in that draft: 2" in overview
+    assert "Recorded generation window (historical, not a current inventory): 2 source files" in overview
+    assert "[Project-wide draft and evidence](#business-project-draft)" in report
+    assert "Files with current cached synthesis: 1" in report
+    assert "Indexed files inspected: 2" in report
+    assert hashlib.sha256(db.read_bytes()).digest() == original
+
+
+def test_export_project_wide_draft_only_keeps_claims_with_all_current_citations(tmp_path, capsys):
+    root, db, draft = _with_project_overview(tmp_path)
+    (root / "orders.py").write_text("def ship(order):\n    return order\n", encoding="utf-8")
+    assert main(["--root", str(root), "--index-db", str(db)]) == 0
+    report = capsys.readouterr().out
+    overview = _overview_section(report)
+    assert "Partial cited draft — review required." in overview
+    assert "Some stored draft evidence is stale or unavailable" in overview
+    assert "Stale or unavailable stored excerpts:" in overview
+    assert "Both order and invoice must be paid before shipping." not in report
+    assert "Order and invoice require payment before shipping." not in report
+    assert "Invoice approval requires the invoice to be paid." in overview
+    assert "invoices.py:L" in overview and "orders.py:L" not in overview
+    assert "Source files with matching excerpts in that draft: 1" in overview
+    assert "Recorded generation window (historical, not a current inventory): 2 source files" in overview
+    assert "Files with current cached synthesis: 0" in report
+    with closing(sqlite3.connect(db)) as con:
+        stored = json.loads(con.execute("SELECT card_json FROM project_cards WHERE root=?", (str(root),)).fetchone()[0])
+        assert stored["business_logic"] == draft
+
+
+@pytest.mark.parametrize("value,message", [
+    ("{invalid", "Project card is invalid."),
+    ("x" * (1048576 + 1), "Project card exceeds the bounded export read limit."),
+    (json.dumps({"business_logic": {"epistemic_class": "unsupported"}}), "No admitted project-wide generated draft is stored."),
+    (json.dumps({"business_logic": {"epistemic_class": "llm_draft", "evidence": []}}), "No current project-wide cited evidence is available."),
+])
+def test_export_project_overview_unavailable_does_not_replace_per_file_draft(tmp_path, capsys, value, message):
+    root, db = _index(tmp_path)
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("INSERT INTO project_cards VALUES(?,?,?,?)", (str(root), "synthetic", value, 0.0))
+    assert main(["--root", str(root), "--index-db", str(db)]) == 0
+    report = capsys.readouterr().out
+    assert message in _overview_section(report)
+    assert "Order must be paid." in report
+    assert "Files with current cached synthesis: 1" in report
+
+
+def test_export_project_overview_read_is_exact_registered_root(tmp_path, capsys):
+    root, db = _index(tmp_path)
+    with closing(sqlite3.connect(db)) as con, con:
+        foreign = str(tmp_path / "other-project")
+        con.execute("INSERT INTO projects VALUES(?)", (foreign,))
+        con.execute("INSERT INTO project_cards VALUES(?,?,?,?)", (
+            foreign, "synthetic", json.dumps({"business_logic": {"summary": "Foreign draft must not appear."}}), 0.0,
+        ))
+    assert main(["--root", str(root), "--index-db", str(db)]) == 0
+    report = capsys.readouterr().out
+    assert "No project-wide synthesis is stored yet." in _overview_section(report)
+    assert "Foreign draft must not appear." not in report
+    assert "Order must be paid." in report
+
+
+def test_export_project_overview_reads_one_bounded_snapshot_and_refreshes_once(tmp_path, monkeypatch):
+    from local_ai_hub import business_logic_export as exporter
+
+    root, db, draft = _with_project_overview(tmp_path)
+    original = exporter._refresh_project_business_logic_freshness
+    overview_calls = []
+
+    def recording_refresh(path, value):
+        if value.get("summary") == draft["summary"]:
+            overview_calls.append(path)
+        return original(path, value)
+
+    monkeypatch.setattr(exporter, "_refresh_project_business_logic_freshness", recording_refresh)
+    statements = []
+    with closing(sqlite3.connect(db)) as con:
+        con.row_factory = sqlite3.Row
+        con.set_trace_callback(statements.append)
+        report = "".join(iter_business_logic_report(con, str(root)))
+    assert "Both order and invoice must be paid before shipping." in _overview_section(report)
+    reads = [statement for statement in statements if "FROM project_cards WHERE root=" in statement]
+    assert len(reads) == 1
+    assert "1048576" in reads[0]
+    assert overview_calls == [str(root)]

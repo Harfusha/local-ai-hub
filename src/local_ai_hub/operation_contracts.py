@@ -408,6 +408,9 @@ def capability_profile_available(profile: Any, minimum_profile: str) -> bool:
         profile = "cpu"
     minimum = minimum_profile if minimum_profile in _HARDWARE_PROFILE_RANK else "max"
     return _HARDWARE_PROFILE_RANK[profile] >= _HARDWARE_PROFILE_RANK[minimum]
+_REPO_CONDITIONAL_ROOT_ACTIONS = frozenset({"review_diff", "skeletonize", "preprocess_status"})
+
+
 _REPO_ACTIONS = (
     "profile", "search", "map", "code_index", "deterministic", "context", "route", "delegate",
     "solve", "review_diff", "impact", "refactor_impact", "resolve_imports", "generate_tests",
@@ -463,6 +466,8 @@ _COORD_ACTIONS = (
 )
 _WORK_ACTIONS = ("submit", "status", "wait", "get", "cancel", "continue")
 _ARTIFACT_ACTIONS = ("get", "slice", "list", "source")
+_ARTIFACT_SCALAR_RANGE_HINT = ("Scalar get/slice accept up to 50000 chars; if MCP text cap is lower, "
+                               "follow next_offset and the returned effective_max_chars limit.")
 _ADOPTION_TOOL_NAMES = (
     "local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_rag",
     "local_ai_coord", "local_ai_artifact", "local_ai_work",
@@ -499,6 +504,12 @@ def _tool_contract(
     conditional_properties: dict[str, dict[str, Any]] | None = None,
     selector_required: bool = True,
 ) -> dict[str, Any]:
+    if schema_key == "local_ai_repo":
+        required, non_empty = dict(required or {}), dict(non_empty or {})
+        for action in actions:
+            if action not in _REPO_CONDITIONAL_ROOT_ACTIONS:
+                required[action] = tuple(dict.fromkeys((*required.get(action, ()), "root")))
+                non_empty[action] = tuple(dict.fromkeys((*non_empty.get(action, ()), "root")))
     return {
         "schema_key": schema_key,
         "feature_gate": feature_gate,
@@ -740,6 +751,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
+            "source": ("root", "path"),
             "pipeline": ("root", "steps"),
             "batch_replace": ("edits",),
             **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
@@ -773,6 +785,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
+            "source": ("root", "path"),
             "batch_replace": ("edits",),
             "pipeline": ("root", "steps"),
             **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
@@ -868,7 +881,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         properties={
             "action": {"type": "string"},
             "workspace": {"type": "string", "default": ""},
-            "root": {"type": "string", "default": "."},
+            "root": {"type": "string"},
             "query": {"type": "string", "default": ""},
             "max_commits": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
             "author": {"type": "string", "maxLength": 256, "default": "", "pattern": r"^[^\x00-\x1F\x7F]*$"},
@@ -1848,6 +1861,23 @@ def operation_contract(tool: str) -> dict[str, Any] | None:
     return OPERATION_CONTRACTS.get(tool)
 
 
+def mcp_accounting_labels(tool: Any, action: Any, *, recorded_labels: bool = False) -> tuple[str, str]:
+    """Only authored MCP names and fixed accounting sentinels may be retained.
+
+    This is metadata normalization, never dispatch or capability authorization.
+    Raw request names can still be counted for token cost before this boundary.
+    """
+    contract = OPERATION_CONTRACTS.get(tool) if type(tool) is str else None
+    default = action is None or (type(action) is str and (action == "" or recorded_labels and action == "default"))
+    if contract is None:
+        return "unknown", "default" if default else "invalid"
+    if default:
+        return tool, "default"
+    if type(action) is str and action in contract.get("actions", {}):
+        return tool, action
+    return tool, "invalid"
+
+
 def operation_guide_cards(features: Any = None) -> dict[str, Any]:
     """Small, feature-aware examples derived from the same public action contracts."""
     examples: dict[str, dict[str, Any]] = {
@@ -1992,7 +2022,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
             schema.setdefault("allOf", []).append(rule)
             continue
         matches = (action == selected["const"] if "const" in selected
-                   else action in selected["enum"] if "enum" in selected else None)
+                   else action in selected["enum"] if "enum" in selected
+                   else action not in selected["not"]["enum"]
+                   if set(selected) == {"not"} and isinstance(selected["not"], dict)
+                   and set(selected["not"]) == {"enum"} else None)
         if matches is None:
             schema.setdefault("allOf", []).append(rule)
             continue
@@ -2098,6 +2131,8 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["offset"]["maximum"] = MAX_REGISTRY_OFFSET
     if tool == "local_ai_task" and action == "review":
         schema["properties"].setdefault("code", {})["minLength"] = 1
+    if tool == "local_ai_artifact" and action in {"get", "slice"}:
+        schema["properties"]["max_chars"]["description"] = _ARTIFACT_SCALAR_RANGE_HINT
     return schema
 
 
@@ -2150,6 +2185,9 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     for name in ("root", "cwd"):
         if name in schema["properties"]:
             example[name] = str(Path.cwd().resolve())
+    if tool == "local_ai_repo" and action == "skeletonize":
+        example.pop("root", None)
+        example["query"] = "def example():\n    return None\n"
     if tool == "local_ai_coord":
         if action == "task_list":
             example["limit"] = 50
@@ -2181,10 +2219,10 @@ _ACTION_ARGUMENT_RECIPES = {
         "api_spec": "api_spec: query optionally selects framework; limit 1..200 (default 50). Continue with next_offset as offset and inventory_revision as expected_revision; no source rescan.",
         "structural_search": "structural_search: query, optional path and max_results (not limit).",
         "code_index": "code_index: query, limit/offset/include_code, no path.",
-        "source": "source: root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
+        "source": "source: explicit absolute root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
         "git_status": "git_status: optional path, no limit.",
         "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
-        "find_files": "find_files: pattern, limit/offset, not query.",
+        "find_files": "find_files: pattern, limit/offset, not query. Continue with returned next_offset for the same current root/pattern; narrow the pattern if continuation_reason=page_window_limit.",
         "batch_replace": "batch_replace: edits=[{path,old,new}], dry_run=true to preview; owner and lease_id together if applicable.",
         "review_diff": "review_diff: root or supplied diff; mode=ast for deterministic review, adaptive model-backed review only when this profile permits.",
         "generate_tests": "generate_tests: query and optional path; template_only=true for deterministic templates, model generation only when this profile permits.",
@@ -2196,7 +2234,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
     },
     "local_ai_artifact": {
-        "source": "source: root, path, optional line_start/line_end and offset; max_chars=512..12000.",
+        "source": "source: explicit absolute root and path, optional line_start/line_end; max_chars=512..12000. Continue with the same requested line range, offset=next_offset and expected_file_sha256=file_sha256.",
         "slice": "slice: artifact_id, offset, max_chars; no line_start/line_end. Use source for file lines.",
     },
 }
@@ -2210,7 +2248,7 @@ def _apply_action_field_hints(
     required_by_field: dict[str, list[str]] = {}
     for action in actions:
         for field in contract["actions"][action].get("required", ()):
-            if field in properties and field != selector:
+            if field in properties and field != selector and not (tool == "local_ai_repo" and field == "root"):
                 required_by_field.setdefault(field, []).append(action)
     for field, required_actions in required_by_field.items():
         current = properties[field].get("description", "")
@@ -2229,8 +2267,16 @@ def _apply_action_field_hints(
     if notes and selector in properties:
         current = properties[selector].get("description", "")
         properties[selector]["description"] = " ".join((current, *notes)).strip()
+    if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in actions:
+        properties["expected_file_sha256"]["description"] = (
+            "Required with nonzero source continuation offset; pass the returned file_sha256 unchanged."
+        )
+        if tool == "local_ai_artifact":
+            properties["root"]["description"] = (
+                "For source, provide an explicit absolute authorized repository root; never the adapter cwd."
+            )
     if tool == "local_ai_artifact" and "source" in actions and "max_chars" in properties:
-        properties["max_chars"]["description"] = "For source use 512..12000; get/slice have their separate limits."
+        properties["max_chars"]["description"] = "For source use 512..12000. " + _ARTIFACT_SCALAR_RANGE_HINT
 
 
 def review_diff_mode_argument_error(mode: Any, instruction: Any) -> str | None:
@@ -2252,12 +2298,34 @@ def _model_test_generation_available(features: Any) -> bool:
     return bool(callable(checker) and checker("local_ai_repo", "generate_tests"))
 
 
+def _absolute_repo_root_schema() -> dict[str, Any]:
+    return {"type": "string", "minLength": 1, "maxLength": 4096,
+            "pattern": r"^\s*(?:/|[A-Za-z]:[\\/]|\\\\)"}
+
+
+def _repo_root_scope_constraint(selector: str, actions: Iterable[str]) -> dict[str, Any]:
+    exceptions = sorted(set(actions) & _REPO_CONDITIONAL_ROOT_ACTIONS)
+    condition: dict[str, Any] = {"required": [selector]}
+    if exceptions:
+        condition["properties"] = {selector: {"not": {"enum": exceptions}}}
+    return {"if": condition, "then": {"required": ["root"],
+                                       "properties": {"root": _absolute_repo_root_schema()}}}
+
+
+def _skeletonize_scope_constraint() -> dict[str, Any]:
+    return {"anyOf": [
+        {"required": ["query"], "properties": {"query": {"type": "string", "pattern": r"\S"}}},
+        {"required": ["path", "root"], "properties": {"path": {"type": "string", "pattern": r"\S"},
+                                                      "root": _absolute_repo_root_schema()}},
+    ]}
+
+
 def _review_diff_constraint(complex_enabled: bool) -> dict[str, Any]:
     constraint = {
         "properties": {"mode": {"enum": list(REVIEW_DIFF_MODES) if complex_enabled else ["ast"]}},
         "anyOf": [
-            {"required": ["root"], "properties": {"root": {"minLength": 1}}},
-            {"required": ["diff"], "properties": {"diff": {"minLength": 1}}},
+            {"required": ["root"], "properties": {"root": _absolute_repo_root_schema()}},
+            {"required": ["diff"], "properties": {"diff": {"pattern": r"\S"}, "root": {"enum": ["", "."]}}},
         ],
     }
     if not complex_enabled:
@@ -2276,6 +2344,17 @@ def _api_spec_page_constraint() -> dict[str, Any]:
                                 "properties": {"expected_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}}]}
 
 
+def _source_continuation_constraint(selector: str, offset: str) -> dict[str, Any]:
+    return {
+        "if": {"properties": {selector: {"const": "source"}}, "required": [selector]},
+        "then": {"allOf": [{
+            "if": {"properties": {offset: {"minimum": 1}}, "required": [offset]},
+            "then": {"required": ["expected_file_sha256"],
+                     "properties": {"expected_file_sha256": {"pattern": "^[0-9a-f]{64}$"}}},
+        }]},
+    }
+
+
 def _preprocess_status_constraint() -> dict[str, Any]:
     return {
         "properties": {"mode": {"enum": list(PREPROCESS_STATUS_MODES)},
@@ -2288,7 +2367,7 @@ def _preprocess_status_constraint() -> dict[str, Any]:
                      "properties": {"expected_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
         },
         "else": {"required": ["root"], "properties": {
-            "root": {"minLength": 1}, "limit": False, "offset": {"const": 0}, "expected_revision": False,
+            "root": _absolute_repo_root_schema(), "limit": False, "offset": {"const": 0}, "expected_revision": False,
         }},
     }
 
@@ -2335,6 +2414,10 @@ def operation_tool_input_schema(
                 constraints.append({"if": {"properties": {"action": {"const": "compress"}}, "required": ["action"]},
                                     "then": _compression_output_constraint()})
         if tool == "local_ai_repo":
+            constraints.append(_repo_root_scope_constraint(selector, actions))
+            if "skeletonize" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "skeletonize"}}, "required": [selector]},
+                                    "then": _skeletonize_scope_constraint()})
             if "review_diff" in actions:
                 constraints.append({"if": {"properties": {selector: {"const": "review_diff"}}, "required": [selector]},
                                     "then": _review_diff_constraint(_complex_review_available(features))})
@@ -2348,11 +2431,6 @@ def operation_tool_input_schema(
                 constraints.append({"if": {"properties": {selector: {"const": "preprocess_status"}}, "required": [selector]},
                                     "then": _preprocess_status_constraint()})
                 constraints.append(_preprocess_mode_scope_constraint(selector))
-            rooted = [action for action in (*PREPROCESS_LIFECYCLE_ACTIONS, *REPO_COHORT_ROOT_ACTIONS)
-                      if action in actions]
-            if rooted:
-                constraints.append({"if": {"properties": {selector: {"enum": rooted}}, "required": [selector]},
-                                    "then": {"required": ["root"], "properties": {"root": {"minLength": 1}}}})
             relation_actions = [action for action in REPO_RELATION_ACTIONS if action in actions]
             if relation_actions:
                 constraints.append({"if": {"properties": {selector: {"enum": relation_actions}}, "required": [selector]},
@@ -2385,8 +2463,12 @@ def operation_tool_input_schema(
                 })
         # Only the common primitive shapes need portable conditional checks;
         # the complete action registry remains authoritative at dispatch.
+        if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in actions:
+            constraints.append(_source_continuation_constraint(
+                selector, "source_offset" if tool == "local_ai_repo" else "offset",
+            ))
         focused = {
-            "local_ai_repo": ("structural_search", "batch_replace", "pipeline"),
+            "local_ai_repo": ("structural_search", "batch_replace", "pipeline", "source"),
             "local_ai_artifact": ("source", "slice"),
             "local_ai_coord": ("plan_task_edit", "task_checkpoint"),
         }
@@ -2394,10 +2476,14 @@ def operation_tool_input_schema(
             if action not in actions:
                 continue
             action_contract = contract["actions"][action]
-            required = [field for field in action_contract["required"] if field in properties]
-            focused_then: dict[str, Any] = {"required": required}
-            if tool == "local_ai_artifact" and action == "source":
-                focused_then["properties"] = {"max_chars": {"minimum": 512, "maximum": 12000}}
+            required = [field for field in action_contract["required"] if field in properties
+                        and not (tool == "local_ai_repo" and field == "root")]
+            then = {"required": required}
+            if tool in {"local_ai_repo", "local_ai_artifact"} and action == "source":
+                then["properties"] = {"path": {"minLength": 1}}
+                if tool == "local_ai_artifact":
+                    then["properties"]["root"] = {"minLength": 1}
+                    then["properties"]["max_chars"] = {"minimum": 512, "maximum": 12000}
             if tool == "local_ai_repo" and action == "batch_replace":
                 focused_then["properties"] = {"staged": False}
                 focused_then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
@@ -2580,9 +2666,22 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     }
     if tool == "local_ai_artifact":
         schema["anyOf"] = _artifact_output_variants(action)
+        if action in {"get", "slice"}:
+            properties.update({
+                "requested_max_chars": {"type": "integer", "description": "Caller maximum when reduced by the MCP text cap."},
+                "effective_max_chars": {"type": "integer", "description": "Actual backend range limit; wire may return a smaller prefix."},
+            })
     elif tool == "local_ai_repo" and action == "source":
         source, _, failure = _artifact_output_variants("source")
         schema["anyOf"] = [source, failure]
+    elif tool == "local_ai_repo" and action == "find_files":
+        properties.update({
+            "root": {"type": "string"}, "pattern": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}},
+            **{name: {"type": "integer"} for name in ("count", "total_matches", "limit", "offset")},
+            "has_more": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]},
+            "truncated": {"type": "boolean"}, "continuation_reason": {"enum": ["page_window_limit"]},
+        })
     elif tool == "local_ai_task" and action == "automation":
         properties.update({
             "error_code": {"type": "string"}, "outcome_unknown": {"type": "boolean"},
@@ -2608,12 +2707,17 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     elif tool == "local_ai_rag" and action == "list":
         properties.update({
             "limit": {"type": "integer"}, "offset": {"type": "integer"}, "total": {"type": "integer"},
+            "count": {"type": "integer"}, "has_more": {"type": "boolean"},
+            "next_offset": {"type": ["integer", "null"]},
+            "continuation_reason": {"type": "string", "enum": ["page_window_limit"]},
+            "truncated": {"type": "boolean"},
             "workspaces": {
                 "type": "array", "items": {"type": "object", "properties": {
-                    "workspace": {"type": "string"}, "root": {"type": "string"},
-                    "chunks": {"type": "integer"}, "files": {"type": "integer"},
+                    "workspace_id": {"type": "string"}, "root": {"type": "string"},
+                    "chunks": {"type": ["integer", "null"]}, "files": {"type": ["integer", "null"]},
                     "registration_status": {"type": "string", "enum": ["registered", "unregistered", "unknown"]},
-                }},
+                    "root_available": {"type": ["boolean", "null"]},
+                }, "required": ["workspace_id", "chunks", "files", "registration_status"]},
             },
         })
     elif tool == "local_ai_rag" and action == "search":
@@ -2799,9 +2903,13 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         "properties": {
             "success": {"const": True}, "artifact_id": {"type": "string"},
             "kind": {"type": "string"}, "mime_type": {"type": "string"},
-            "encoding": {"type": "string"}, "size_bytes": {"type": "integer"},
-            "sha256": {"type": "string"},
-            "identity": {"type": "object"}, "binary_payload": {"type": "string"},
+            "encoding": {"type": "string", "const": "base64"}, "size_bytes": {"type": "integer", "minimum": 0},
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Stored checksum; metadata retrieval does not rehash binary bytes."},
+            "identity": {"type": "object", "required": ["artifact_id", "kind", "mime_type", "encoding", "size_bytes", "checksum"],
+                "properties": {"artifact_id": {"type": "string"}, "kind": {"type": "string"}, "mime_type": {"type": "string"},
+                    "encoding": {"type": "string", "const": "base64"}, "size_bytes": {"type": "integer", "minimum": 0},
+                    "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}, "additionalProperties": False},
+            "binary_payload": {"type": "string"},
         },
         "additionalProperties": True,
     }
@@ -2980,6 +3088,29 @@ def validate_operation_output(tool: str, action: str, result: Any) -> str | None
     return None
 
 
+def operation_output_contract_failure(tool: str, action: str, error: str) -> dict[str, Any]:
+    """Fail closed when an already-invoked operation returns malformed output."""
+    result = {
+        "success": False,
+        "status_code": 502 if tool == "local_ai_repo" and action == "code_index" else 500,
+        "terminal": True,
+        "retryable": False,
+        "error": f"MCP output contract failed: {error}",
+        "failure_kind": "output_contract_violation",
+    }
+    contract = operation_contract(tool) or {}
+    action_contract = contract.get("actions", {}).get(action, {})
+    if action_contract.get("side_effects") != "read_only":
+        # A non-read-only operation may have committed before its response
+        # became invalid. A malformed receipt cannot authorize a native replay.
+        result.update(
+            outcome_unknown=True,
+            do_not_retry=True,
+            next_action="inspect_operation_state_before_retry",
+        )
+    return result
+
+
 def operation_enabled(features: Any, tool: str) -> bool:
     """Resolve a contract's named feature gate against a FeatureSet-like object."""
     contract = operation_contract(tool)
@@ -3080,6 +3211,14 @@ def _cached_operation_parameters_schema(
             properties.pop("job_action", None)
 
     if tool == "local_ai_repo":
+        exceptions = [note for name, note in (
+            ("review_diff", "supplied-diff review_diff"), ("skeletonize", "inline query skeletonize"),
+            ("preprocess_status", "all_projects preprocess_status"),
+        ) if name in available_actions]
+        properties["root"]["description"] = (
+            "Explicit absolute authorized repository root; never the adapter cwd."
+            + (" Root is optional only for " + ", ".join(exceptions) + "." if exceptions else "")
+        )
         if "preprocess_status" not in available_actions:
             properties["mode"]["enum"] = [mode for mode in properties["mode"]["enum"]
                                            if mode not in {"all_projects", "vector_coverage"}]
@@ -3144,6 +3283,13 @@ def _cached_operation_parameters_schema(
         for action in available_actions
         if action in contract["actions"]
     ]
+    if tool == "local_ai_repo":
+        # Ordinary root scope is one compact inverse-selector condition, not
+        # 83 duplicated action names in required/nonempty field groups.
+        action_contracts = [(action, {**row,
+            "required": tuple(field for field in row["required"] if field != "root"),
+            "non_empty": tuple(field for field in row["non_empty"] if field != "root")})
+            for action, row in action_contracts]
     required_actions = [(action, row) for action, row in action_contracts if row["required"]]
     optional_actions = [action for action, row in action_contracts if not row["required"]]
     required_sets = {tuple(row["required"]) for _, row in required_actions}
@@ -3315,6 +3461,13 @@ def _cached_operation_parameters_schema(
                 },
                 "then": {"properties": {"target_scope_id": {"const": ""}}},
             })
+    if tool == "local_ai_repo":
+        parameters.setdefault("allOf", []).append(_repo_root_scope_constraint(selector_field, available_actions))
+        if "skeletonize" in available_actions:
+            parameters["allOf"].append({
+                "if": {"properties": {selector_field: {"const": "skeletonize"}}, "required": [selector_field]},
+                "then": _skeletonize_scope_constraint(),
+            })
     if tool == "local_ai_repo" and "review_diff" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {"properties": {selector_field: {"const": "review_diff"}}, "required": [selector_field]},
@@ -3372,6 +3525,10 @@ def _cached_operation_parameters_schema(
                 "if": {"properties": {selector_field: {"const": "split_changes"}}, "required": [selector_field]},
                 "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
             },
+        ))
+    if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in available_actions:
+        parameters.setdefault("allOf", []).append(_source_continuation_constraint(
+            selector_field, "source_offset" if tool == "local_ai_repo" else "offset",
         ))
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
@@ -4129,6 +4286,12 @@ def validate_operation_arguments(
             nested_error = _validate_nested_schema(arguments[field], nested_schema, field, action)
             if nested_error:
                 return nested_error
+    if tool in {"local_ai_repo", "local_ai_artifact"} and action == "source":
+        offset = arguments.get("source_offset" if tool == "local_ai_repo" else "offset", 0)
+        if type(offset) is int and offset > 0:
+            digest = arguments.get("expected_file_sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                return "expected_file_sha256 must be the returned file_sha256 for a source continuation"
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
@@ -4158,6 +4321,19 @@ def validate_operation_arguments(
             )
         ):
             return f"{field} is required for action='{action}'"
+
+    if tool == "local_ai_repo" and action not in _REPO_CONDITIONAL_ROOT_ACTIONS:
+        raw_root = arguments.get("root")
+        if not isinstance(raw_root, str) or not _explicit_repository_root(raw_root.strip()) or len(raw_root.strip()) > 4096:
+            return f"{action} requires an explicit absolute repository root"
+    if tool == "local_ai_repo" and action == "skeletonize":
+        query, path = arguments.get("query"), arguments.get("path")
+        if not isinstance(query, str) or not query.strip():
+            if not isinstance(path, str) or not path.strip():
+                return "skeletonize requires query code or a path"
+            raw_root = arguments.get("root")
+            if not isinstance(raw_root, str) or not _explicit_repository_root(raw_root.strip()) or len(raw_root.strip()) > 4096:
+                return "indexed skeleton requires an explicit absolute project root"
 
     for field, value in arguments.items():
         non_finite_path = _non_finite_number_path(value, field)

@@ -99,7 +99,23 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
             raise RuntimeError('Basalt model identity missing')
         advertised_kv = plan.get('kv')
-        if isinstance(advertised_kv, dict) and 'supported' in advertised_kv:
+        if cfg.kv == 'nvfp4':
+            # v0.11 native plans publish the adapter's supported/default/
+            # experimental formats. A matching selected memory.kv string alone
+            # is not positive nonexperimental four-bit capability evidence.
+            if not isinstance(advertised_kv, dict):
+                raise RuntimeError('Basalt native KV mode unsupported')
+            supported = advertised_kv.get('supported')
+            experimental = advertised_kv.get('experimental')
+            default = advertised_kv.get('default')
+            if (not isinstance(supported, list) or not isinstance(experimental, list)
+                    or not all(isinstance(mode, str) and mode for mode in supported + experimental)
+                    or len(set(supported)) != len(supported) or len(set(experimental)) != len(experimental)
+                    or not isinstance(default, str) or default not in supported
+                    or not set(experimental).issubset(supported)
+                    or cfg.kv not in supported or cfg.kv in experimental):
+                raise RuntimeError('Basalt native KV mode unsupported')
+        elif isinstance(advertised_kv, dict) and 'supported' in advertised_kv:
             supported = advertised_kv['supported']
             if not isinstance(supported, list) or cfg.kv not in supported:
                 raise RuntimeError('Basalt native KV mode unsupported')
@@ -702,13 +718,19 @@ class BasaltRuntime:
                 yield response
 
     @contextmanager
-    def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None, on_dispatch: Any = None) -> Iterator[Any]:
+    def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None,
+                    on_dispatch: Any = None, expected_owner: tuple | None = None,
+                    authority_guard: Callable[[], bool] | None = None):
         if self.ready is None:
             raise RuntimeError('Basalt is not ready')
         if path not in ('/v1/chat/completions', '/v1/completions') or body.get('model') != self.config.alias:
             raise ValueError('Basalt stream requires exact configured model alias')
-        owner = self._stream_owner()
-        with self._open(path, body, deadline, should_stop, on_dispatch, owner_guard=lambda: self._same_stream_owner(owner)) as response:
+        owner = expected_owner if expected_owner is not None else self._stream_owner()
+        def current() -> bool:
+            return self._same_stream_owner(owner) and (authority_guard is None or authority_guard())
+        if not current():
+            raise RuntimeError("Basalt route identity changed")
+        with self._open(path, body, deadline, should_stop, on_dispatch, owner_guard=current) as response:
             if path == '/v1/chat/completions':
                 response._lah_basalt_stream_owner = owner
             try:

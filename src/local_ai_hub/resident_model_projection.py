@@ -28,8 +28,21 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 # models are resident, even if the provider marked it complete.
                 available = False
                 continue
-            placement_observed = entry.get("placement_observed") is True
-            placement_source = entry.get("placement_source")
+            if backend == "ollama":
+                # Strict inventory preserves the provider's raw /api/ps
+                # size and size_vram rather than the normalized details
+                # view. The same complete pair establishes placement here
+                # without another inventory read (including real zero VRAM).
+                ollama_size = entry.get("size")
+                ollama_vram = entry.get("size_vram")
+                placement_observed = (
+                    type(ollama_size) is int and ollama_size > 0
+                    and type(ollama_vram) is int and 0 <= ollama_vram <= ollama_size
+                )
+                placement_source = "ollama_loaded_inventory" if placement_observed else "unknown"
+            else:
+                placement_observed = entry.get("placement_observed") is True
+                placement_source = entry.get("placement_source")
             row: dict[str, Any] = {
                 "name": entry["name"],
                 "placement_observed": placement_observed,
@@ -135,7 +148,17 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                         settings["host_expert_planned_bytes"] = host["expert_bytes"]
                     if settings:
                         row["native_plan_settings"] = settings
-            if placement_observed:
+            if backend == "ollama":
+                # Do not publish inconsistent or undeclared placement from
+                # arbitrary normalized fields supplied in an external row.
+                row["size_bytes"] = ollama_size if type(ollama_size) is int and ollama_size > 0 else None
+                row["vram_bytes"] = None
+                if placement_observed:
+                    cpu = ollama_size - ollama_vram
+                    row.update(vram_bytes=ollama_vram, cpu_bytes=cpu,
+                               gpu_fraction=round(ollama_vram / ollama_size, 4),
+                               cpu_offload_fraction=round(cpu / ollama_size, 4))
+            elif placement_observed:
                 vram = entry.get("vram_bytes", entry.get("size_vram"))
                 cpu = entry.get("cpu_bytes")
                 size = entry.get("size_bytes", entry.get("size"))
@@ -209,13 +232,17 @@ def native_backend_summary(config: dict[str, Any], runtime: Any, installed: Any,
 def resident_general_route(app: Any) -> dict[str, Any]:
     """One bounded, read-only general-role observation, never load permission."""
     import re
+    from copy import deepcopy
+    from .basalt_profiles import experimental_mini
+    from .basalt_routes import configured_basalt_routes
     from .features import FeatureSet
     from .monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
 
     config = app.config
     model = config.get("models", {}).get("general")
     enabled = FeatureSet(config).tasks
-    dispatch_supported = callable(getattr(getattr(app, "scheduler", None), "submit_resident_basalt", None))
+    scheduler = getattr(app, "scheduler", None)
+    dispatch_supported = callable(getattr(scheduler, "submit_resident_basalt", None))
     route: dict[str, Any] = {
         "version": 1, "role": "general",
         "configured_model": None,
@@ -229,17 +256,37 @@ def resident_general_route(app: Any) -> dict[str, Any]:
         route["reason"] = "general_not_basalt"
         return result
     route["configured_model"] = model
+    # The resident-only general POST explicitly requires a structured JSON
+    # response. Other ordinary configured roles can enable global tasks, but
+    # cannot qualify this exact experimental plain-text-only native alias.
+    if experimental_mini(model):
+        route["reason"] = "general_model_plain_text_only"
+        return result
     if not enabled:
         route["reason"] = "text_model_tasks_disabled"
         return result
     if not dispatch_supported:
         route["reason"] = "resident_dispatch_unavailable"
         return result
-    owner = getattr(app.runtime, "fast", app.runtime)
+    runtime = app.runtime
+    owner = getattr(runtime, "fast", runtime)
     router = getattr(owner, "basalt", None)
-    if router is None:
+    selected_config = deepcopy(configured_basalt_routes(config).get(model))
+    if router is None or selected_config is None:
         route["reason"] = "provider_unavailable"
         return result
+
+    def config_current() -> bool:
+        return (app.config is config and app.runtime is runtime
+                and getattr(runtime, "fast", runtime) is owner and getattr(owner, "basalt", None) is router
+                and getattr(app, "scheduler", None) is scheduler
+                and callable(getattr(scheduler, "submit_resident_basalt", None))
+                and config.get("models", {}).get("general") == model
+                and configured_basalt_routes(config).get(model) == selected_config
+                and FeatureSet(config).tasks)
+
+    def valid_digest(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
     with resident_relevance_deadline_scope(MonotonicDeadline(.8)) as deadline:
         try:
             if not router.supports(model):
@@ -251,34 +298,40 @@ def resident_general_route(app: Any) -> dict[str, Any]:
             if isinstance(blocker, str) and (blocker in UNAVAILABLE_BASALT_FILES or blocker == "basalt_route_missing"):
                 route["reason"] = blocker
                 return result
-            digest = router.model_digest(model)
-            if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
-                route["reason"] = "identity_unverified"
-                return result
-            snapshot = router.inventory()
+            # One exact owned inventory observation already binds the loaded
+            # artifact receipt to the current native generation. Repeating
+            # installed digest and execution identity on another observation
+            # cannot strengthen that same snapshot.
+            snapshot = router.resident_role_inventory(model)
             if deadline.is_expired:
                 route["reason"] = "deadline_exceeded"
                 return result
             rows = snapshot.get("models")
+            failure = None
             if snapshot.get("complete") is not True or not isinstance(rows, list):
-                route["reason"] = "resident_inventory_incomplete"
+                failure = "resident_inventory_incomplete"
+            elif not rows:
+                failure = "resident_not_loaded"
+            else:
+                row = rows[0]
+                if (len(rows) != 1 or not isinstance(row, dict)
+                        or row.get("name") != model or row.get("model") != model
+                        or row.get("backend") != "basalt-cuda" or row.get("status") != "loaded"
+                        or type(row.get("context_length")) is not int or row["context_length"] < 4096):
+                    failure = "resident_mismatch"
+            if failure is not None:
+                # Preserve the existing installed proof diagnostic on cold or
+                # ambiguous occupancy; never let it certify a resident row.
+                route["reason"] = failure if valid_digest(router.model_digest(model)) else "identity_unverified"
+                if deadline.is_expired:
+                    route["reason"] = "deadline_exceeded"
                 return result
-            if not rows:
-                route["reason"] = "resident_not_loaded"
-                return result
-            row = rows[0]
-            if (len(rows) != 1 or not isinstance(row, dict)
-                    or row.get("name") != model or row.get("model") != model
-                    or row.get("backend") != "basalt-cuda" or row.get("status") != "loaded"
-                    or type(row.get("context_length")) is not int or row["context_length"] < 4096):
-                route["reason"] = "resident_mismatch"
-                return result
-            # Installed pack identity alone does not identify the running worker.
-            identity = router.execution_identity(model)
-            if (not isinstance(identity, dict) or identity.get("identity_verified") is not True
-                    or identity.get("model") != model or identity.get("model_digest") != digest
-                    or identity.get("provider") != "basalt-cuda"):
+            digest = row.get("digest")
+            if row.get("identity_verified") is not True or not valid_digest(digest):
                 route["reason"] = "identity_unverified"
+                return result
+            if not config_current():
+                route["reason"] = "resident_mismatch"
                 return result
             if deadline.is_expired:
                 route["reason"] = "deadline_exceeded"

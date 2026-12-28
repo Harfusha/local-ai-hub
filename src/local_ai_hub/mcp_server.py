@@ -80,7 +80,7 @@ from local_ai_hub.token_accounting import account_projection, attach_accounting,
 from local_ai_hub.trace_context import efficiency_metadata, reset_metadata, set_metadata  # noqa: F401
 from local_ai_hub.search_pagination import MAX_PAGE_SIZE, pagination_bounds_error as pagination_bounds_error  # noqa: F401
 from local_ai_hub.search_modes import default_agent_search_mode as default_agent_search_mode
-from local_ai_hub.adoption_metrics import AdoptionMetricsStore
+from local_ai_hub.adoption_metrics import AdoptionMetricsStore, AdoptionMetricsReporter
 from local_ai_hub.endpoint_stats import BUCKET_INTERVALS, EndpointStatsStore
 from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
@@ -116,6 +116,7 @@ from local_ai_hub.mcp_normalization import _normalize_deterministic  # noqa: F40
 from local_ai_hub.operation_contracts import (
     operation_contract,
     operation_actions,
+    mcp_accounting_labels,
     operation_enabled as operation_enabled,
     operation_parameters_schema,
     operation_tool_output_schema,
@@ -176,6 +177,9 @@ _STATIC_SURFACE_ATTEMPTED = False
 _STATIC_SURFACE_RECEIPT: dict[str, Any] | None = None
 _STATIC_SURFACE_FEATURES: FeatureSet | None = None
 _STATIC_SURFACE_LOCK = threading.Lock()
+_STATIC_SURFACE_TASK: asyncio.Task[bool] | None = None
+_CATALOG_SCHEMA_RECEIPT: dict[str, Any] | None = None
+_CATALOG_ACCOUNTING_ESTIMATE = 0
 AGENT_NAME = "agent" if _SHARED_HTTP_TRANSPORT else os.environ.get("LOCAL_AI_AGENT", "agent")
 _workspace = canonical_root(Path.cwd())
 if "LOCAL_AI_TENANT" in os.environ:
@@ -232,6 +236,11 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         return f"async_job_{action}", False
     if tool_name == "local_ai_task" and action in {"route", "compress"}:
         # Optional model calls are gated by the service after deterministic work.
+        return action, False
+    if ((tool_name == "local_ai_work" and action == "get")
+            or (tool_name == "local_ai_task" and action == "prompt_eval")):
+        # Match the HTTP gateway's restricted-mode reads. A retained work
+        # receipt and pure template substitution do not admit model work.
         return action, False
     if tool_name == "local_ai_coord" and action == "plan_board_view":
         from .operational_mode import scoped_plan_board_read
@@ -358,6 +367,11 @@ def _close_endpoint_stats() -> None:
 
 
 atexit.register(_close_endpoint_stats)
+
+_ADOPTION_REPORTER = AdoptionMetricsReporter(
+    lambda store: ADOPTION_METRICS is store and detailed_diagnostics_enabled(CFG),
+)
+atexit.register(_ADOPTION_REPORTER.close)
 
 
 def _timeout(kind: str) -> float:
@@ -486,9 +500,42 @@ def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     return schema
 
 
+def _remember_catalog_schemas(fresh: FeatureSet, registered_tools: dict[str, Any],
+                              actions: dict[str, tuple[str, ...]], schemas: dict[str, Any]) -> None:
+    """One detached comparison receipt; never alias FastMCP's mutable parameters."""
+    global _CATALOG_SCHEMA_RECEIPT
+    try:
+        _CATALOG_SCHEMA_RECEIPT = {
+            "features": copy.deepcopy(vars(fresh)),
+            "adapter": _client_adapter,
+            "compact": _client_adapter.capabilities.compact_mcp_schemas,
+            "lean": LEAN_SCHEMAS,
+            "registered": dict(registered_tools),
+            "actions": dict(actions),
+            "schemas": copy.deepcopy(schemas),
+        }
+    except Exception:
+        # Comparison reuse is optional, not part of feature authority.
+        _CATALOG_SCHEMA_RECEIPT = None
+
+
+def _publish_catalog_accounting_estimate(descriptions: dict[str, str]) -> None:
+    """Publish a whole-generation estimate only after its catalog is installed."""
+    global _CATALOG_ACCOUNTING_ESTIMATE
+    from .mcp_accounting import tool_catalog_schema_tokens
+    # Reuse the raw descriptions already rendered for this catalog generation.
+    # Maintain the descriptor estimator and canonical tool order, not a claim
+    # about the host's actual prompt cache or repeated schema injection.
+    builders = {
+        name: (lambda description=descriptions[name]: description)
+        for name in _all_desc_map if name in descriptions
+    }
+    _CATALOG_ACCOUNTING_ESTIMATE = tool_catalog_schema_tokens(builders, fn_lookup=globals())
+
+
 def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     """Replace the published feature-aware schemas, including work and aux tools."""
-    global FEATURES
+    global FEATURES, _CATALOG_SCHEMA_RECEIPT
     previous = FEATURES
     old_manifest = getattr(previous, "assist_manifest", None)
     new_manifest = getattr(fresh, "assist_manifest", None)
@@ -497,32 +544,54 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
 
     registered_tools = _ALL_REGISTERED_TOOLS
     enabled = {name for name in registered_tools if operation_enabled(fresh, name)}
-    schemas = {
-        name: _live_input_schema(name, fresh)
-        for name in enabled if hasattr(registered_tools[name], "parameters")
-    }
+    actions = {name: operation_actions(name, fresh) for name in registered_tools}
+    schema_names = {name for name in enabled if hasattr(registered_tools[name], "parameters")}
     manager = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
     membership_changed = isinstance(manager, dict) and any(
-        (name in manager) != (name in enabled) for name in registered_tools
+        manager.get(name) is not registered_tools[name] if name in enabled else name in manager
+        for name in registered_tools
     )
+    receipt = _CATALOG_SCHEMA_RECEIPT
+    if (receipt is not None and isinstance(manager, dict) and not membership_changed
+            and receipt["adapter"] is _client_adapter
+            and receipt["compact"] == _client_adapter.capabilities.compact_mcp_schemas
+            and receipt["lean"] == LEAN_SCHEMAS
+            and receipt["registered"].keys() == registered_tools.keys()
+            and all(receipt["registered"][name] is registered for name, registered in registered_tools.items())
+            and receipt["features"] == vars(fresh)
+            and receipt["actions"] == actions and receipt["schemas"].keys() == schema_names
+            and all(getattr(registered_tools[name], "parameters", None) == schema
+                    for name, schema in receipt["schemas"].items())):
+        # A fresh FeatureSet and any verified static receipt still determine
+        # discovery; reuse only the identical, untouched published schemas.
+        FEATURES = fresh
+        return False
+
+    _CATALOG_SCHEMA_RECEIPT = None
+    schemas = {
+        name: _live_input_schema(name, fresh)
+        for name in schema_names
+    }
     actions_changed = any(
         operation_enabled(previous, name) != operation_enabled(fresh, name)
-        or operation_actions(name, previous) != operation_actions(name, fresh)
+        or operation_actions(name, previous) != actions[name]
         for name in registered_tools
     )
     schemas_changed = any(registered_tools[name].parameters != schema for name, schema in schemas.items())
     generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
     FEATURES = fresh
     if not (membership_changed or actions_changed or schemas_changed or generation_changed):
+        _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
         return False
 
     # Build every outgoing contract before mutating FastMCP's registry.
     # This runs on the MCP event loop, not the passive-read worker.
     try:
+        raw_descriptions = {name: _all_desc_map[name]() for name in schemas}
         details = {
             name: (
                 operation_tool_output_schema(name, fresh),
-                _client_adapter.mutate_tool_description(name, _all_desc_map[name]()),
+                _client_adapter.mutate_tool_description(name, raw_descriptions[name]),
             )
             for name in schemas
         }
@@ -547,6 +616,8 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
             setattr(metadata, "output_schema", output_schema)
             getattr(registered, "__dict__", {}).pop("output_schema", None)
         registered.description = description
+    _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
+    _publish_catalog_accounting_estimate(raw_descriptions)
     return True
 
 
@@ -600,6 +671,43 @@ def _adopt_static_surface(response: Any) -> bool:
         _STATIC_SURFACE_RECEIPT = None
         _STATIC_SURFACE_FEATURES = None
         return False
+
+
+async def _bootstrap_static_surface() -> bool:
+    """Own the one passive read and its adoption on the MCP event loop."""
+    try:
+        response = await asyncio.to_thread(_read_static_surface_once)
+        return _adopt_static_surface(response)
+    except Exception:
+        return False
+
+
+async def _await_static_surface() -> bool:
+    """Join the one bounded bootstrap, independent of any individual list waiter."""
+    global _STATIC_SURFACE_TASK
+    if _SHARED_HTTP_TRANSPORT:
+        return False
+    task = _STATIC_SURFACE_TASK
+    if task is None:
+        if _STATIC_SURFACE_ATTEMPTED:
+            return False
+        task = asyncio.create_task(_bootstrap_static_surface())
+        _STATIC_SURFACE_TASK = task
+    if task.cancelled():
+        if _STATIC_SURFACE_TASK is task:
+            _STATIC_SURFACE_TASK = None
+        return False
+    # A stdio server has one event loop. Never start a second passive read
+    # or await a foreign pending loop task if embedded by an external caller.
+    if not task.done() and task.get_loop() is not asyncio.get_running_loop():
+        return False
+    changed = await asyncio.shield(task)
+    if _STATIC_SURFACE_TASK is task:
+        # Exactly one surviving caller owns the tool-list-change notification.
+        # A cancelled waiter leaves the task/result for another caller.
+        _STATIC_SURFACE_TASK = None
+        return changed
+    return False
 
 
 def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_evidence: bool = True) -> bool:
@@ -798,7 +906,7 @@ _STATUS_PROTECTED_KEYS = (
     "hardware_profile", "capabilities",
     "active_model", "queued", "inflight", "cache_hits", "coalesced_waiters",
     "net_cloud_token_delta_est", "vram_pressure", "context_budget_factor",
-    "gpu_admission_state", "vram_telemetry", "endpoint_stats",
+    "gpu_admission_state", "vram_telemetry", "endpoint_stats", "mcp_accounting",
     "summary", "window", "queue", "hotspots", "by_operation", "error_fingerprints",
     "job_id", "trace_id", "task_id", "state", "artifact_id", "cancel_requested",
     "expires_at", "wait_timeout_seconds", "outcome_unknown", "coalesced", "idempotent_replay",
@@ -1043,15 +1151,13 @@ def _adoption_client_identity() -> str:
     return adapter
 
 
-def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0) -> None:
+def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0, failure_reason: str | None = None) -> None:
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
         if not detailed_diagnostics_enabled(CFG):
             return
         # A rejected action may contain arbitrary user input. Never persist it.
-        action = str(arguments.get("action") or "default").lower()
-        if action != "default" and action not in _ADOPTION_ACTIONS.get(tool, ()):
-            action = "invalid"
+        tool, action = mcp_accounting_labels(tool, arguments.get("action"))
         called_tool, called_action = tool, action
         target = _adoption_target(arguments)
         if target is not None:
@@ -1071,6 +1177,8 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
                 else "policy" if isinstance(result, PermissionError)
                 else "other"
             )
+        elif outcome in {"failed", "blocked"} and failure_reason in {"timeout", "unsupported", "policy", "validation", "unavailable", "other"}:
+            reason = failure_reason
         else:
             reason = None if outcome in {"used", "outcome_unknown", "in_progress"} else _adoption_reason(payload.get("error"))
         # Do not serialize payloads merely to measure them: they can contain source,
@@ -1079,14 +1187,14 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         output_size = min(4096, len(payload) * 64)
         if ADOPTION_METRICS is not None:
             try:
-                ADOPTION_METRICS.record(tool, action, intent, outcome, fallback_reason=reason,
-                                        duration_ms=duration_ms, output_size=output_size,
-                                        attempts=attempts, retries=retries,
-                                        client=_adoption_client_identity(),
-                                        profile=getattr(FEATURES, "hardware_profile", "unknown"))
+                _ADOPTION_REPORTER.submit(ADOPTION_METRICS, tool, action, intent, outcome, fallback_reason=reason,
+                                          duration_ms=duration_ms, output_size=output_size,
+                                          attempts=attempts, retries=retries,
+                                          client=_adoption_client_identity(),
+                                          profile=getattr(FEATURES, "hardware_profile", "unknown"))
                 if recommended:
-                    ADOPTION_METRICS.record(tool, action, intent, "recommended",
-                                            duration_ms=duration_ms, output_size=output_size)
+                    _ADOPTION_REPORTER.submit(ADOPTION_METRICS, tool, action, intent, "recommended",
+                                              duration_ms=duration_ms, output_size=output_size)
             except Exception as metrics_exc:
                 logging.getLogger("local_ai_hub.mcp_server").debug(
                     "adoption metrics write failed: %s", metrics_exc,
@@ -1313,7 +1421,10 @@ def _project_repo_batch_schema(mcp_runtime: Any, tool: Any) -> None:
         # functools.wraps shares the source function's annotations.
         tool.__annotations__ = {**annotations, "action": action_type}
     parameters = []
-    for parameter in inspect.signature(tool).parameters.values():
+    # Rebuild from the original callable, never from the previously filtered
+    # public signature. Otherwise a disabled rollout permanently loses fields
+    # when the same catalog later enables batch replacement again.
+    for parameter in inspect.signature(inspect.unwrap(tool)).parameters.values():
         if not FEATURES.batch_replacement and parameter.name in {"edits", "dry_run"}:
             continue
         if parameter.name == "action":
@@ -1385,6 +1496,7 @@ _all_desc_map = {
     "local_ai_artifact": _desc_artifact,
     "local_ai_work": _desc_work,
 }
+_initial_catalog_descriptions: dict[str, str] = {}
 if hasattr(mcp, "_tool_manager") and hasattr(mcp._tool_manager, "_tools"):
     def _async_mcp_adapter(sync_fn: Any) -> Any:
         @functools.wraps(sync_fn)
@@ -1410,8 +1522,22 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp._tool_manager, "_tools"):
     for _tool_name, _desc_fn in _all_desc_map.items():
         if _tool_name in _ALL_REGISTERED_TOOLS:
             description = _desc_fn()
+            _initial_catalog_descriptions[_tool_name] = description
             description = _client_adapter.mutate_tool_description(_tool_name, description)
             _ALL_REGISTERED_TOOLS[_tool_name].description = description
+else:
+    # The import-safe missing-SDK path has no live catalog; preserve optional
+    # direct-Python accounting without making description failures fatal.
+    try:
+        _initial_enabled_tools = set(_client_adapter.filter_tools(FEATURES.enabled_tools))
+        _initial_catalog_descriptions = {
+            name: builder() for name, builder in _all_desc_map.items()
+            if name in _initial_enabled_tools
+        }
+    except Exception:
+        _initial_catalog_descriptions = {}
+_publish_catalog_accounting_estimate(_initial_catalog_descriptions)
+del _initial_catalog_descriptions
 
 if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types is not None:
     # FastMCP 1.x reads `parameters` and `fn_metadata.output_schema` when listing
@@ -1446,12 +1572,9 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         def _refresh_before_tools_list(handler: Any) -> Any:
             @functools.wraps(handler)
             async def _wrapped(request: Any) -> Any:
-                changed = False
-                if not _STATIC_SURFACE_ATTEMPTED and not _SHARED_HTTP_TRANSPORT:
-                    # Do not block the MCP event loop on the single bounded
-                    # passive bootstrap observation. Later lists never poll.
-                    response = await asyncio.to_thread(_read_static_surface_once)
-                    changed = _adopt_static_surface(response)
+                # Concurrent initial lists share the single passive observation;
+                # a cancelled request cannot discard it for the surviving session.
+                changed = await _await_static_surface()
                 if not changed:
                     changed = _refresh_assist_capability_projection(refresh_evidence=False)
                 if changed:
@@ -1496,7 +1619,7 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
     stdio adapter or a different loaded configuration must never be reused.
     """
     global _SHARED_HTTP_TRANSPORT, AGENT_NAME, CFG, PROFILE_CATALOG, PROJECTOR
-    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED
+    global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED, _STATIC_SURFACE_TASK
     if getattr(_client_adapter, "client_id", None) != "generic_mcp":
         raise RuntimeError("shared HTTP MCP cannot reuse a provider-specific stdio adapter")
     if owned_config is not None:
@@ -1529,6 +1652,7 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
         _reconcile_feature_catalog(FeatureSet(CFG))
     _STATIC_SURFACE_ATTEMPTED = True
     _SHARED_HTTP_TRANSPORT = True
+    _STATIC_SURFACE_TASK = None  # Any in-flight stdio result is rejected by _adopt_static_surface.
     AGENT_NAME = "agent"
     CLIENT.agent = "generic_mcp"
 

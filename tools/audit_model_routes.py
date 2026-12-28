@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import stat
 import sys
 from pathlib import Path
 
@@ -27,7 +28,9 @@ def audit_preprocessing_assets(config):
     entries = preprocessing_asset_specs(config, model)
     if not entries:
         return {"status": "unregistered_role_graph"}
-    roots = preprocessing_model_roots(config)
+    # Preserve the actual worker's root precedence while checking identical
+    # configured paths only once. This remains an advisory size observation.
+    roots = list(dict.fromkeys(preprocessing_model_roots(config)))
     rows = {}
     for name, (filename, size, _digest) in entries.items():
         matches = []
@@ -35,17 +38,19 @@ def audit_preprocessing_assets(config):
         for root in roots:
             path = root / filename
             try:
-                stat = path.stat()
-                if path.is_file() and not path.is_symlink() and stat.st_size == size:
+                observed = path.lstat()
+                if stat.S_ISREG(observed.st_mode) and observed.st_size == size:
                     matches.append(str(root))
-                    if stat.st_ino:
-                        identities.setdefault((stat.st_dev, stat.st_ino), []).append(str(root))
+                    if observed.st_ino:
+                        identities.setdefault((observed.st_dev, observed.st_ino), []).append(str(root))
             except OSError:
                 continue
         rows[name] = {"size_matching_roots": matches, "file_identity_groups": list(identities.values())}
     common = set.intersection(*(set(row["size_matching_roots"]) for row in rows.values()))
     return {"status": "size_matches_present" if common else "no_common_complete_root",
-            "roles": rows, "complete_roots": sorted(common), "identity_verified": False}
+            "roles": rows, "complete_roots": sorted(common),
+            "first_size_matching_root": next((str(root) for root in roots if str(root) in common), None),
+            "identity_verified": False}
 
 
 def audit_preprocessing_candidate(config, model):

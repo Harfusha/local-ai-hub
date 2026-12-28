@@ -101,13 +101,21 @@ class _ProtocolAccountingReporter:
         self._stop = threading.Event()
         self._closed = False
         self._dropped_events = 0
-        self._delivery_unconfirmed_events = 0
-        self._delivery_rejected_events = 0
-        self._delivery_skipped_events = 0
+        self._server_accepted_events = 0
+        self._server_rejected_events = 0
+        self._policy_discarded_events = 0
+        self._outcome_unknown_events = 0
+        self._inflight_events = 0
 
-    def _count_delivery(self, field: str, count: int) -> None:
-        with self._lock:
-            setattr(self, field, getattr(self, field) + count)
+    def _discard_pending(self) -> int:
+        count = 0
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                return count
+            if item is not None:
+                count += 1
 
     def _ensure_worker(self) -> None:
         with self._lock:
@@ -117,7 +125,11 @@ class _ProtocolAccountingReporter:
                 return
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="local-ai-token-accounting", daemon=True)
-            self._thread.start()
+            try:
+                self._thread.start()
+            except RuntimeError:
+                self._thread = None
+                self._dropped_events += self._discard_pending()
 
     def record(self, event: dict[str, Any]) -> None:
         from . import mcp_server as services_module
@@ -127,6 +139,7 @@ class _ProtocolAccountingReporter:
         # CLIENT can be replaced during controlled reconfiguration or tests.
         with self._lock:
             if self._closed:
+                self._dropped_events += 1
                 return
             try:
                 self._queue.put_nowait((dict(event), services_module.CLIENT))
@@ -144,9 +157,11 @@ class _ProtocolAccountingReporter:
                     "queue_capacity": None,
                     "queue_depth": None,
                     "dropped_events": None,
-                    "delivery_unconfirmed_events": None,
-                    "delivery_rejected_events": None,
-                    "delivery_skipped_events": None,
+                    "server_accepted_events": None,
+                    "server_rejected_events": None,
+                    "policy_discarded_events": None,
+                    "outcome_unknown_events": None,
+                    "inflight_events": None,
                 }
             return {
                 "state": "enabled",
@@ -154,55 +169,86 @@ class _ProtocolAccountingReporter:
                 "queue_capacity": self._queue.maxsize,
                 "queue_depth": self._queue.qsize(),
                 "dropped_events": self._dropped_events,
-                "delivery_unconfirmed_events": self._delivery_unconfirmed_events,
-                "delivery_rejected_events": self._delivery_rejected_events,
-                "delivery_skipped_events": self._delivery_skipped_events,
+                # Accepted means acknowledged by the server's collector, not
+                # independently verified durable storage.
+                "server_accepted_events": self._server_accepted_events,
+                "server_rejected_events": self._server_rejected_events,
+                "policy_discarded_events": self._policy_discarded_events,
+                "outcome_unknown_events": self._outcome_unknown_events,
+                "inflight_events": self._inflight_events,
             }
 
     def _send(self, events: list[dict[str, Any]], *, client: Any = None) -> None:
         from . import mcp_server as services_module
         if not events:
             return
-        if not telemetry_mode_settings(services_module.CFG)[1]:
-            self._count_delivery("_delivery_skipped_events", len(events))
-            return
-        if not services_module.detailed_diagnostics_enabled(services_module.CFG):
-            events = [
-                {key: value for key, value in event.items() if key != "request_id"}
-                for event in events
-            ]
+        size = len(events)
+        accepted = rejected = policy = unknown = local_drop = 0
+        transport_attempted = False
+        with self._lock:
+            self._inflight_events += size
         try:
-            mode_state_dir = services_module.configured_state_dir(services_module.CFG, create=False)
-            mode_snapshot = services_module.load_operational_mode(mode_state_dir)
-            if mode_snapshot.mode != "active":
-                self._count_delivery("_delivery_skipped_events", len(events))
+            if not telemetry_mode_settings(services_module.CFG)[1]:
+                policy = size
                 return
+            try:
+                mode_state_dir = services_module.configured_state_dir(services_module.CFG, create=False)
+                mode_snapshot = services_module.load_operational_mode(mode_state_dir)
+                if mode_snapshot.mode != "active":
+                    policy = size
+                    return
+            except Exception:
+                pass
+            # Recheck detail at the actual transport boundary, after mode I/O;
+            # a known disabled mode need not reread diagnostic settings.
+            if not services_module.detailed_diagnostics_enabled(services_module.CFG):
+                events = [
+                    {key: value for key, value in event.items() if key != "request_id"}
+                    for event in events
+                ]
+            operational_context = services_module._CURRENT_OPERATIONAL_CONTEXT
+            operational_token = operational_context.set(("telemetry", False))
+            try:
+                # The exact batch receipt is authoritative for server admission,
+                # not for durable writes. A missing or malformed receipt cannot
+                # distinguish acceptance from loss and is never replayed here.
+                # Keep independent concurrent batches distinct in HubClient.
+                transport_attempted = True
+                receipt = (services_module.CLIENT if client is None else client).post(
+                    "/api/telemetry/tool-accounting",
+                    {"batch_id": f"{services_module.os.getpid()}-{services_module.time.time_ns()}", "events": list(events)},
+                    timeout=0.25,
+                )
+                if isinstance(receipt, dict) and receipt.get("success") is True:
+                    a, r = receipt.get("accepted"), receipt.get("rejected")
+                    if type(a) is int and type(r) is int and a >= 0 and r >= 0 and a + r == size:
+                        accepted, rejected = a, r
+                        return
+                if (isinstance(receipt, dict) and receipt.get("success") is False
+                        and receipt.get("outcome_unknown") is not True
+                        and (receipt.get("request_not_sent") is True
+                             or receipt.get("operation_not_started") is True)):
+                    local_drop = size
+                    return
+                unknown = size
+            finally:
+                operational_context.reset(operational_token)
         except Exception:
-            pass
-        operational_context = services_module._CURRENT_OPERATIONAL_CONTEXT
-        operational_token = operational_context.set(("telemetry", False))
-        try:
-            # batch_id prevents HubClient single-flight from coalescing two
-            # numerically identical accounting batches from concurrent MCP clients.
-            result = (services_module.CLIENT if client is None else client).post(
-                "/api/telemetry/tool-accounting",
-                {"batch_id": f"{services_module.os.getpid()}-{services_module.time.time_ns()}", "events": list(events)},
-                timeout=0.25,
-            )
-            accepted = result.get("accepted") if isinstance(result, dict) else None
-            rejected = result.get("rejected") if isinstance(result, dict) else None
-            if (not isinstance(result, dict) or result.get("success") is not True
-                    or type(accepted) is not int or type(rejected) is not int
-                    or accepted < 0 or rejected < 0 or accepted + rejected != len(events)):
-                self._count_delivery("_delivery_unconfirmed_events", len(events))
-            elif rejected:
-                self._count_delivery("_delivery_rejected_events", rejected)
-        except Exception:
-            # Observability is best effort and must never become a retry/backpressure
-            # path for the MCP foreground request.
-            self._count_delivery("_delivery_unconfirmed_events", len(events))
+            # Best effort only: no foreground backpressure or retry on an
+            # unknown receipt, because the server may already have accepted it.
+            if accepted + rejected != size and policy != size and local_drop != size:
+                if transport_attempted:
+                    unknown = size
+                else:
+                    local_drop = size
         finally:
-            operational_context.reset(operational_token)
+            with self._lock:
+                self._inflight_events -= size
+                self._server_accepted_events += accepted
+                self._server_rejected_events += rejected
+                self._dropped_events += rejected + local_drop
+                self._policy_discarded_events += policy
+                self._outcome_unknown_events += unknown
 
     def _send_batch(self, batch: list[tuple[dict[str, Any], Any]]) -> None:
         client_batches: dict[int, tuple[Any, list[dict[str, Any]]]] = {}
@@ -279,6 +325,8 @@ class _ProtocolAccountingReporter:
     def close(self) -> None:
         from . import mcp_server as services_module
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
             self._stop.set()
             thread = self._thread
@@ -290,8 +338,21 @@ class _ProtocolAccountingReporter:
         if thread is not None and thread.is_alive() and thread is not services_module.threading.current_thread():
             thread.join(timeout=2.0)
             if thread.is_alive():
+                with self._lock:
+                    self._dropped_events += self._discard_pending()
                 return
-        self._finish_pending_shutdown()
+        remaining: list[tuple[dict[str, Any], Any]] = []
+        while len(remaining) < 64:
+            try:
+                item = self._queue.get_nowait()
+                if item is not None:
+                    remaining.append(item)
+            except services_module.queue.Empty:
+                break
+        if remaining:
+            self._send_batch(remaining)
+        with self._lock:
+            self._dropped_events += self._discard_pending()
         client = getattr(self, "_client", None)
         if client is not None:
             try:

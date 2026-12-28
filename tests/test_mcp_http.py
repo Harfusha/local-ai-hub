@@ -1236,6 +1236,7 @@ def test_http_session_declared_codex_attribution_is_unverified_and_scoped(tmp_pa
     assert mcp_server.local_ai_status(detail="brief")["success"] is True
     monkeypatch.setattr(mcp_server, "_client_adapter", ClientRegistry.get(agent_header="codex"))
     assert mcp_server.local_ai_status(detail="brief")["success"] is True
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
     report = store.report(days=1, include_activity=True)
     assert any(row["client"] == "http_declared_codex" for row in report["mcp_activity"])
     by_client = {row["client"]: row for row in report["mcp_clients"]}

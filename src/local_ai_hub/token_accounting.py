@@ -514,11 +514,20 @@ def finalize_tool_accounting(
     measured: Mapping[str, Any] | None = None,
     schema_tokens_est: int = 0,
     metadata: Mapping[str, Any] | None = None,
+    _wire_response_receipt: tuple[Any, int] | None = None,
 ) -> dict[str, Any]:
     measured = dict(measured or {})
     clean_args = dict(arguments) if isinstance(arguments, Mapping) else {}
     request_tokens = tool_request_tokens(tool_name, clean_args)
-    response_tokens = tool_response_tokens(response)
+    # The SDK owns the final wire and measures it after all response-budget
+    # mutations. Reuse that synchronous receipt only for the same object;
+    # direct Python callers and any different response retain normal estimation.
+    if (isinstance(_wire_response_receipt, tuple) and len(_wire_response_receipt) == 2
+            and _wire_response_receipt[0] is response
+            and type(_wire_response_receipt[1]) is int and _wire_response_receipt[1] >= 0):
+        response_tokens = _wire_response_receipt[1]
+    else:
+        response_tokens = tool_response_tokens(response)
     gross = _nonneg_int(measured.get("gross_cloud_tokens_avoided_est"))
     protocol = request_tokens + response_tokens
     schema = _nonneg_int(schema_tokens_est)

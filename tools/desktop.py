@@ -351,16 +351,20 @@ class HubControl:
                     {key: value for key, value in item.items() if key != "workspace"}
                     for item in data["workspaces"] if isinstance(item, dict)
                 ]
-            if view == "Overview" and not isinstance(data.get("loaded_model_details"), list):
+            if (view in {"Overview", "Models & search"}
+                    and not isinstance(data.get("overview_resident_models"), dict)
+                    and not isinstance(data.get("loaded_model_details"), list)
+                    and not isinstance(data.get("loaded_models"), list)):
                 try:
                     resident_options = {"timeout": 1.5, "requires_heavy_work": False}
                     if desktop_monitor is True and view == "Overview":
                         resident_options["desktop_monitor"] = True
                     resident = client.get("/api/models/resident", **resident_options)
-                    if isinstance(resident, dict) and resident.get("success") is True:
+                    if (isinstance(resident, dict) and resident.get("success") is True
+                            and not resident.get("outcome_unknown")):
                         data["overview_resident_models"] = resident
                 except (OSError, RuntimeError, ValueError):
-                    pass  # The Overview remains available when inventory cannot be read.
+                    pass  # The overview remains available when inventory cannot be read.
             if view == "Overview":
                 try:
                     endpoints = client.get(_endpoint_stats_path(root), timeout=1.5, requires_heavy_work=False)

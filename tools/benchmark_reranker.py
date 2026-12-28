@@ -8,6 +8,7 @@ import argparse
 import json
 import math
 import os
+import re
 import statistics
 import time
 from typing import Any
@@ -136,6 +137,115 @@ def cache_state(result: dict[str, Any], document_count: int) -> str:
     return "inference_or_cold"
 
 
+def _result_receipt(
+    result: dict[str, Any], ids: list[str], expected_model: str,
+) -> tuple[list[str] | None, dict[str, Any]]:
+    """Project only complete scores and the identity returned by this exact call."""
+    identity: dict[str, str | None] = {}
+    for key in ("model", "backend", "device"):
+        value = result.get(key)
+        identity[key] = (
+            value if type(value) is str and value and value == value.strip()
+            and not any(ord(char) < 32 for char in value) else None
+        )
+    ranked: list[str] | None = None
+    status = "failed"
+    complete = False
+    if result.get("success") is True:
+        status = "invalid_scores"
+        records = result.get("results")
+        if type(records) is list and len(records) == len(ids):
+            scores: list[tuple[int, float]] = []
+            seen: set[int] = set()
+            for item in records:
+                if not isinstance(item, dict):
+                    break
+                index, score = item.get("index"), item.get("score")
+                if (type(index) is not int or index < 0 or index >= len(ids) or index in seen
+                        or type(score) not in (int, float)):
+                    break
+                try:
+                    value = float(score)
+                except (ValueError, OverflowError):
+                    break
+                if not math.isfinite(value):
+                    break
+                seen.add(index)
+                scores.append((index, value))
+            if len(scores) == len(ids):
+                complete = True
+                if identity["model"] is not None and identity["model"] != expected_model:
+                    status = "model_mismatch"
+                else:
+                    # Preserve the existing stable descending order, including ties.
+                    scores.sort(key=lambda item: -item[1])
+                    ranked = [ids[index] for index, _ in scores]
+                    status = "observed" if all(identity.values()) else "identity_unknown"
+    hits, computed, cache_enabled = (
+        result.get("cache_hits"), result.get("computed"), result.get("cache_enabled")
+    )
+    cache_complete = (
+        type(hits) is int and type(computed) is int and type(cache_enabled) is bool
+        and hits >= 0 and computed >= 0 and hits + computed == len(ids)
+        and (cache_enabled or hits == 0)
+    )
+    return ranked, {
+        "runtime_identity": identity,
+        "runtime_identity_status": status,
+        "score_inventory_complete": complete,
+        "cache_accounting_complete": cache_complete,
+    }
+
+
+def _npu_evidence(rows: list[dict[str, Any]], requested_device: object) -> dict[str, Any]:
+    """A final resident device is not evidence that every earlier call used NPU."""
+    requested = requested_device.upper() if type(requested_device) is str else ""
+    npu_requested = re.fullmatch(r"NPU(?:\.[0-9]+)?", requested) is not None
+    attempts = [sample for row in rows for sample in (row["inference_sample"], *row["samples"])]
+
+    def matches(sample: dict[str, Any]) -> bool:
+        identity = sample["runtime_identity"]
+        device = identity.get("device")
+        actual = device.upper() if type(device) is str else ""
+        return (sample["success"] and sample["runtime_identity_status"] == "observed"
+                and identity.get("backend") == "openvino"
+                and re.fullmatch(r"NPU(?:\.[0-9]+)?", actual) is not None
+                and (requested == "NPU" or actual == requested))
+
+    verified = sum(
+        item["runtime_identity_status"] == "observed" and item["success"] for item in attempts
+    )
+    matches_count = sum(matches(item) for item in attempts) if npu_requested else None
+    cache_accounting = sum(item["cache_accounting_complete"] for item in attempts)
+    full_inference = sum(
+        row["inference_sample"]["success"]
+        and type(row["inference_sample"]["computed"]) is int
+        and row["inference_sample"]["computed"] == len(row["baseline_order"])
+        and type(row["inference_sample"]["cache_hits"]) is int
+        and row["inference_sample"]["cache_hits"] == 0
+        and row["inference_sample"]["cache_enabled"] is False
+        for row in rows
+    )
+    return {
+        "scope": "exact per-call reported route and score evidence; not native hardware qualification",
+        "attempt_count": len(attempts),
+        "observed_identity_count": verified,
+        "complete_cache_accounting_attempt_count": cache_accounting,
+        "requested_npu": npu_requested,
+        "matching_requested_npu_attempt_count": matches_count,
+        "full_uncached_inference_case_count": full_inference,
+        "case_count": len(rows),
+        "all_attempts_match_requested_npu": (
+            bool(attempts) and matches_count == len(attempts) if npu_requested else None
+        ),
+        "complete_requested_npu_inference_witness": (
+            bool(rows) and matches_count == len(attempts)
+            and cache_accounting == len(attempts) and full_inference == len(rows)
+            if npu_requested else None
+        ),
+    }
+
+
 def run(*, repeats: int = 3, config_path: str | None = None) -> dict[str, Any]:
     if type(repeats) is not int or not 1 <= repeats <= 50:
         raise ValueError("repeats must be between 1 and 50")
@@ -168,16 +278,9 @@ def run(*, repeats: int = 3, config_path: str | None = None) -> dict[str, Any]:
             finally:
                 reranker.cache_enabled = configured_cache
             inference_result = inference_result if isinstance(inference_result, dict) else {}
-            inference_rows = inference_result.get("results", [])
-            inference_valid = [
-                item for item in inference_rows
-                if isinstance(item, dict) and type(item.get("index")) is int
-            ]
-            inference_valid.sort(key=lambda item: -float(item.get("score", 0.0)))
-            if inference_result.get("success") is True:
-                inference_ranked = [ids[item["index"]] for item in inference_valid if 0 <= item["index"] < len(ids)]
-            else:
-                inference_ranked = None
+            inference_ranked, inference_receipt = _result_receipt(
+                inference_result, ids, reranker.model_name
+            )
             latency_by_cache_state: dict[str, dict[str, Any]] = {}
             for _ in range(repeats):
                 model_load_included = not reranker.is_loaded()
@@ -187,19 +290,20 @@ def run(*, repeats: int = 3, config_path: str | None = None) -> dict[str, Any]:
                 result = result if isinstance(result, dict) else {}
                 cache_hits = result.get("cache_hits")
                 computed = result.get("computed")
-                ranked_rows = result.get("results", []) if isinstance(result, dict) else []
-                valid = [item for item in ranked_rows if isinstance(item, dict) and type(item.get("index")) is int]
-                valid.sort(key=lambda item: -float(item.get("score", 0.0)))
-                sample_ranked = [ids[item["index"]] for item in valid if 0 <= item["index"] < len(ids)]
+                sample_ranked, sample_receipt = _result_receipt(
+                    result, ids, reranker.model_name
+                )
                 st = cache_state(result, len(documents))
                 samples.append({
                     "latency_ms": round(elapsed_ms, 3),
                     "cache_state": st,
                     "cache_hits": cache_hits,
                     "computed": computed,
+                    "cache_enabled": result.get("cache_enabled"),
                     "model_load_included": model_load_included,
-                    "success": isinstance(result, dict) and result.get("success") is True,
-                    "ranked_order": sample_ranked,
+                    "success": sample_ranked is not None,
+                    "ranked_order": sample_ranked or [],
+                    **sample_receipt,
                 })
                 group = latency_by_cache_state.setdefault(st, {"latencies_ms": [], "sample_count": 0})
                 group["latencies_ms"].append(round(elapsed_ms, 3))
@@ -220,12 +324,15 @@ def run(*, repeats: int = 3, config_path: str | None = None) -> dict[str, Any]:
                     "latency_ms": round(inference_ms, 3),
                     "cache_state": "bypassed_for_inference",
                     "model_load_included": inference_model_load_included,
-                    "success": inference_result.get("success") is True,
+                    "success": inference_ranked is not None,
                     "computed": inference_result.get("computed"),
+                    "cache_hits": inference_result.get("cache_hits"),
+                    "cache_enabled": inference_result.get("cache_enabled"),
+                    **inference_receipt,
                     **({"error": inference_result["error"]} if "error" in inference_result else {}),
                 },
                 "reranker_success": (
-                    inference_result.get("success") is True
+                    inference_ranked is not None
                     and all(item["success"] for item in samples)
                 ),
                 "samples": samples,
@@ -240,6 +347,7 @@ def run(*, repeats: int = 3, config_path: str | None = None) -> dict[str, Any]:
             "requested_device": reranker.device,
             "active_backend": reranker.active_backend,
             "active_device": reranker.active_device,
+            "npu_runtime_evidence": _npu_evidence(rows, reranker.device),
             "model_loaded_at_start": model_loaded_at_start,
             "model_downloads_allowed": False,
             "repeats": repeats,

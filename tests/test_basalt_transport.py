@@ -55,10 +55,10 @@ def test_stream_keeps_reasoning_separate_and_measured_usage():
 def test_tool_stream_accumulates_only_complete_calls():
     first = event({"tool_calls": [{"index": 0, "id": "call", "function": {"name": "read", "arguments": '{"name":'}}]})
     second = event({"tool_calls": [{"index": 0, "function": {"arguments": '"test"}'}}]})
-    r = parse_chat_stream([first, second, event(finish="tool_calls"), event(usage=USAGE), DONE], model="logical", endpoint="/api/chat", alias="native")
+    r = parse_chat_stream([first, second, event(finish="tool_calls"), event(usage=USAGE), DONE], model="logical", endpoint="/api/chat", alias="native", allowed_tool_names=frozenset({"read"}))
     assert r["message"]["tool_calls"][0]["function"]["arguments"] == {"name": "test"}
     for tail in ([event(finish="length"), event(usage=USAGE), DONE], [event(finish="tool_calls"), event(usage=USAGE), DONE]):
-        bad = parse_chat_stream([first, *tail], model="logical", endpoint="/api/chat", alias="native")
+        bad = parse_chat_stream([first, *tail], model="logical", endpoint="/api/chat", alias="native", allowed_tool_names=frozenset({"read"}))
         assert bad["success"] is False and "message" not in bad and not bad["retryable"]
 
 

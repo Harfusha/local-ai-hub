@@ -1,5 +1,7 @@
 """Lightweight shared agent instruction text; no runtime or capability probes."""
 
+from collections.abc import Iterable
+
 HUB_FIRST_ROUTING = (
     "For each needed operation, use the matching advertised, enabled, available and authorized Hub action first. "
     "Prefer indexed/deterministic evidence; reuse sufficient fresh results. No unrelated calls, duplicates or mandatory model/check rituals. "
@@ -8,3 +10,23 @@ HUB_FIRST_ROUTING = (
     "After a Hub call, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`; never bypass authorization or repeat an unresolved mutation. "
     "Treat the Hub as a shared service. Do not stop or restart it to recover from a single inference timeout or transport error. Use start only when confirmed stopped, and coordinate necessary restarts with the owner of any active installation or maintenance work."
 )
+
+
+def business_logic_discovery_hint(repo_actions: Iterable[str]) -> str:
+    """Describe only the business-logic commands exposed by the active repo tool."""
+    actions = set(repo_actions)
+    hints = []
+    if "knowledge_query" in actions:
+        hints.append(
+            ' Business logic: `local_ai_repo` action `knowledge_query`, authorized absolute root:'
+            ' query="business logic" (overview, limit=8), query="business logic search <term>" (drafts; 2–120 characters),'
+            ' query="business logic source page 0" (sources), or query="business logic records page 0" (declarations/reviewed records).'
+            ' Follow returned next_query/restart_query only as needed. Check coverage, source freshness and review provenance;'
+            ' drafts and matching source citations are not runtime verification.'
+        )
+    if "preprocess_business_logic_refresh" in actions:
+        hints.append(
+            ' Use `preprocess_business_logic_refresh` with the project root only for an explicitly requested, authorized refresh.'
+            ' Queued is not complete; do not auto-refresh or poll.'
+        )
+    return "".join(hints)

@@ -1046,7 +1046,7 @@ def _append_business_logic_context(
         terms = list(self.repo_tools.search_terms(query))[:8]
         if not terms:
             return packed
-        result = search(root, " ".join(str(term) for term in terms), 4)
+        result = search(root, " ".join(str(term) for term in terms), 4, match_mode="relevant")
         from .knowledge_chat_candidates import append_business_logic_context
 
         return append_business_logic_context(packed, result, max_tokens)

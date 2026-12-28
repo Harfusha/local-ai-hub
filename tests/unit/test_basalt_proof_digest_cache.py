@@ -13,8 +13,9 @@ def test_resident_proof_digest_is_reused_and_changed_proof_is_rejected(tmp_path,
     proof = {"schema": "basalt-execution-proof/1", "pack": {"sha256": "a" * 64}}
     path = tmp_path / "proof.json"
     path.write_text(json.dumps(proof), encoding="utf-8")
-    ready = object()
-    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234")
+    ready = SimpleNamespace(alias="native", context=32768, plan={})
+    runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234",
+                              request_json=lambda *_a, **_k: {"loaded": True, "model": ready.alias})
     route = BasaltRoute("basalt:test", SimpleNamespace(), identity_proof=path)
     provider = BasaltProvider(route, runtime=runtime)
     calls = []
@@ -24,8 +25,8 @@ def test_resident_proof_digest_is_reused_and_changed_proof_is_rejected(tmp_path,
         return hashlib.sha256(data)
 
     monkeypatch.setattr(provider_module, "hashlib", SimpleNamespace(sha256=counted))
-    monkeypatch.setattr(provider_module, "observe_basalt_identity", lambda *args: {"identity_verified": True})
-    monkeypatch.setattr(provider, "inventory", lambda: {"complete": True})
+    monkeypatch.setattr(provider_module, "observe_basalt_identity",
+                        lambda *_args: {"identity_verified": True, "model_digest": proof["pack"]["sha256"]})
     provider._loaded_proof_binding = (ready, provider._proof_identity(proof))
 
     for _ in range(6):
