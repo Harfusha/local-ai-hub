@@ -49,7 +49,10 @@ def serve(config_path: str | None = None) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.output_dir is not None and not args.generate:
+        parser.error("--output-dir requires --generate")
     caveman_mode = bool(args.stage_caveman or args.discover_caveman or args.apply_caveman or args.restore_caveman)
     if args.restore_caveman:
         if args.stage_caveman or args.discover_caveman or args.apply_caveman or args.generate:

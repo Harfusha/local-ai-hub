@@ -73,12 +73,27 @@ def _copy_git_visible(root: Path, destination: Path) -> int:
     return copied
 
 
+def _verify_copied_snapshot(snapshot: Path, content_hashes: dict[str, str]) -> None:
+    """Require the copied bytes to match the initial candidate, including its file set."""
+    actual = set()
+    for path in snapshot.rglob("*"):
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise ValueError(f"linked snapshot path: {path}")
+        if path.is_file():
+            name = path.relative_to(snapshot).as_posix()
+            actual.add(name)
+            if content_hashes.get(name) != _file_digest(path):
+                raise ValueError(f"snapshot differs from captured candidate: {name}")
+    if actual != set(content_hashes):
+        raise ValueError("snapshot file inventory differs from captured candidate")
+
+
 def verify_snapshot(root: Path, temp_parent: Path | None = None) -> dict[str, object]:
     root = root.resolve()
     parent = (temp_parent or Path(tempfile.gettempdir())).resolve()
     if parent.is_relative_to(root):
         raise ValueError("temporary directory must be outside the checkout")
-    before = candidate_identity(root)
+    before = candidate_identity(root, include_content_hashes=True)
     source_checks = run_checks(root, post_test=True, allow_installed=True)
     hygiene = next(check for check in source_checks["checks"] if check["name"] == "workspace-hygiene")
     visibility = hygiene.get("git_visibility", {})
@@ -93,8 +108,12 @@ def verify_snapshot(root: Path, temp_parent: Path | None = None) -> dict[str, ob
     with tempfile.TemporaryDirectory(prefix="local-ai-release-source-", dir=parent) as temporary:
         snapshot = Path(temporary)
         copied = _copy_git_visible(root, snapshot)
+        content_hashes = before.get("file_content_sha256")
+        if not isinstance(content_hashes, dict):
+            raise ValueError("captured candidate content hashes unavailable")
+        _verify_copied_snapshot(snapshot, content_hashes)
         staged = run_checks(snapshot, strict_tree=True)
-        after = candidate_identity(root)
+        after = candidate_identity(root, include_content_hashes=True)
     unchanged = before == after
     blockers = []
     if not unchanged:
@@ -113,8 +132,8 @@ def verify_snapshot(root: Path, temp_parent: Path | None = None) -> dict[str, ob
                          "failed_checks": [check["name"] for check in staged["checks"] if not check["ok"]]})
     return {
         "success": bool(unchanged and ignored_only and other_ok and staged["success"]),
-        "candidate": {**before, "unchanged": unchanged},
-        "candidate_after": after,
+        "candidate": {"head": before["head"], "sha256": before["sha256"], "unchanged": unchanged},
+        "candidate_after": {"head": after["head"], "sha256": after["sha256"]},
         "copied_files": copied,
         "source_workspace_hygiene": {"ok": hygiene["ok"], "git_visibility": visibility},
         "source_other_checks_ok": other_ok,

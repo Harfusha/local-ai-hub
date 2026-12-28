@@ -142,6 +142,12 @@ class RAGMaintenanceMixin:
         return policy_removed + len(deleted)
 
     def _delete_rag_path_rows(self, con: sqlite3.Connection, workspace: str, path: str) -> None:
+        # A stale project owner may predate the cross-kind ownership guard.
+        # Retiring that owner must preserve a separately ingested document.
+        if con.execute(
+            "SELECT 1 FROM rag_documents WHERE workspace=? AND path=? LIMIT 1", (workspace, path),
+        ).fetchone() is not None:
+            return
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, path))
@@ -212,16 +218,16 @@ class RAGMaintenanceMixin:
             return 0
         removed = 0
         with self._get_workspace_lock(workspace,), closing(self._connect()) as con:
+            con.execute("BEGIN IMMEDIATE")
             changes_before = con.total_changes
             for rel in unique:
                 row = con.execute(
-                    "SELECT 1 FROM files WHERE workspace=? AND path=?",
+                    """SELECT 1 FROM files f WHERE f.workspace=? AND f.path=?
+                       AND NOT EXISTS (SELECT 1 FROM rag_documents d
+                                       WHERE d.workspace=f.workspace AND d.path=f.path)""",
                     (workspace, rel),
                 ).fetchone()
-                con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, rel))
-                con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, rel))
-                con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, rel))
-                self._delete_chunk_fts_paths(con, workspace, [rel])
+                self._delete_rag_path_rows(con, workspace, rel)
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND path=?",
                     (workspace, rel),

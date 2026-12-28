@@ -1,6 +1,8 @@
 """Isolated update HTTP contracts. No service manager or installer is launched."""
 
 import sys
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,3 +108,17 @@ def test_http_post_managed_update_requires_exact_candidate(update_surface):
     status, result = request("POST", "/api/managed-updates", payload)
     assert status == 202 and result["status"] == "queued"
     assert launched[0][-4:] == ["--expect-version", VERSION, "--expect-revision", REVISION]
+
+
+@pytest.mark.parametrize("outcome", ["installed", "failed"])
+def test_managed_update_rejects_candidate_superseded_by_external_report(update_surface, outcome):
+    request, _, release, launched = update_surface
+    _checked(release)
+    (release.root / "auto-update-report.json").write_text(json.dumps({
+        "status": outcome, "checked_at": datetime.now(timezone.utc).isoformat(),
+    }), encoding="utf-8")
+    assert release.status(check=False)["check"]["status"] == "not_checked"
+    status, _ = request("POST", "/api/managed-updates", {
+        "action": "install", "version": VERSION, "revision": REVISION, "confirm_restart": True,
+    })
+    assert status == 409 and not launched

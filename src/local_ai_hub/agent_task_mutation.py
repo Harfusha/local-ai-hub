@@ -792,7 +792,7 @@ class TaskMutationMixin(TaskStoreContract):
 
         validate_task_binding_revision(current, expected_binding_revision)
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
-        resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
+        resume_key = idempotency_key or f"resume_{task_id}_{uuid.uuid4().hex}"
         if current.status == TaskStatus.ACTIVE and idempotency_key:
             return self._replay_same_status_transition(
                 task_id,

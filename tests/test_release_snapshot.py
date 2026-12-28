@@ -1,9 +1,30 @@
+import hashlib
 import shutil
 import subprocess
 
 import pytest
 
 from tools import verify_release_snapshot as snapshot
+
+
+def test_copied_snapshot_rejects_transient_content_and_inventory_changes(tmp_path):
+    snapshot_dir = tmp_path / "snapshot"
+    snapshot_dir.mkdir()
+    target = snapshot_dir / "source.py"
+    target.write_bytes(b"captured")
+    hashes = {"source.py": hashlib.sha256(b"captured").hexdigest()}
+    snapshot._verify_copied_snapshot(snapshot_dir, hashes)
+    target.write_bytes(b"transient")
+    with pytest.raises(ValueError, match="differs from captured candidate: source.py"):
+        snapshot._verify_copied_snapshot(snapshot_dir, hashes)
+    target.write_bytes(b"captured")
+    (snapshot_dir / "extra.py").write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="differs from captured candidate: extra.py"):
+        snapshot._verify_copied_snapshot(snapshot_dir, hashes)
+    with pytest.raises(ValueError, match="inventory differs"):
+        snapshot._verify_copied_snapshot(snapshot_dir, {
+            **hashes, "extra.py": hashlib.sha256(b"unexpected").hexdigest(), "missing.py": "a" * 64,
+        })
 
 
 def test_copy_git_visible_preserves_worktree_and_excludes_ignored(tmp_path):
@@ -40,9 +61,10 @@ def test_copy_git_visible_preserves_worktree_and_excludes_ignored(tmp_path):
 def test_snapshot_never_waives_other_failures(
     tmp_path, monkeypatch, source_other_ok, other_count, strict_ok, changed, expected,
 ):
-    identities = iter([{"sha256": "before"}, {"sha256": "after" if changed else "before"}])
-    monkeypatch.setattr(snapshot, "candidate_identity", lambda root: next(identities))
-    monkeypatch.setattr(snapshot, "_copy_git_visible", lambda root, destination: 3)
+    identities = iter([{"head": "head", "sha256": "before", "file_content_sha256": {}},
+                       {"head": "head", "sha256": "after" if changed else "before", "file_content_sha256": {}}])
+    monkeypatch.setattr(snapshot, "candidate_identity", lambda root, **kwargs: next(identities))
+    monkeypatch.setattr(snapshot, "_copy_git_visible", lambda root, destination: 0)
 
     def checks(root, **kwargs):
         if kwargs.get("strict_tree"):

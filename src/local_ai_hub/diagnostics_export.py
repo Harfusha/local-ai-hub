@@ -848,6 +848,7 @@ def create_diagnostics_archive(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
                     source_bytes_written=source_total, max_source_bytes=max_source_bytes,
+                    approved_root=root,
                 )
                 source_total += member_bytes
                 entries.append({"name": archive_name, "category": "state_log_or_manifest", "status": "included", "bytes": member_bytes})

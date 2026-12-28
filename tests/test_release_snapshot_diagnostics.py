@@ -26,9 +26,10 @@ def test_release_status_is_a_named_strict_check(tmp_path):
 def test_snapshot_reports_all_blocking_stages(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
-    identities = iter([{"sha256": "before"}, {"sha256": "after"}])
-    monkeypatch.setattr(verify_release_snapshot, "candidate_identity", lambda _root: next(identities))
-    monkeypatch.setattr(verify_release_snapshot, "_copy_git_visible", lambda _root, _dest: 1)
+    identities = iter([{"head": "head", "sha256": "before", "file_content_sha256": {}},
+                       {"head": "head", "sha256": "after", "file_content_sha256": {}}])
+    monkeypatch.setattr(verify_release_snapshot, "candidate_identity", lambda _root, **kwargs: next(identities))
+    monkeypatch.setattr(verify_release_snapshot, "_copy_git_visible", lambda _root, _dest: 0)
 
     def checks(_root, **kwargs):
         if kwargs.get("strict_tree"):

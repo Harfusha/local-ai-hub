@@ -2048,9 +2048,15 @@ class AffinityScheduler:
                     result.update(resident_dispatch_stage="admission", resident_dispatch_reason=reason)
                 return result
             try:
+                from .service_cancellation import resolve_request_cancel_event
+
+                # The scheduler owns a cancellation signal even when the caller
+                # supplied none (for example a benchmark). Link parent signals
+                # without setting the caller's event on scheduler timeout.
+                job_cancel_event = resolve_request_cancel_event(cancel_event) or threading.Event()
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,
-                    background=background, cancel_event=cancel_event, deadline=request_deadline,
+                    background=background, cancel_event=job_cancel_event, deadline=request_deadline,
                                     execution_resource=execution_resource,
                     cpu_memory_estimate=cpu_memory_estimate,
                     request_context_tokens=request_context_tokens,
@@ -5119,8 +5125,18 @@ class AffinityScheduler:
             else:
                 execute_started = True
                 def execute_with_route() -> dict[str, Any]:
-                    with scoped_required_inference_device(job.required_inference_device):
-                        return job.execute()
+                    from .client import CURRENT_REQUEST_CANCEL_EVENT
+                    from .monotonic_deadline import MonotonicDeadline, deadline_scope
+
+                    token = (CURRENT_REQUEST_CANCEL_EVENT.set(job.cancel_event)
+                             if job.cancel_event is not None else None)
+                    try:
+                        with deadline_scope(MonotonicDeadline.from_deadline(job.deadline)), \
+                                scoped_required_inference_device(job.required_inference_device):
+                            return job.execute()
+                    finally:
+                        if token is not None:
+                            CURRENT_REQUEST_CANCEL_EVENT.reset(token)
 
                 job.result = job.context.run(execute_with_route)
                 if not isinstance(job.result, dict):

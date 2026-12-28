@@ -1560,6 +1560,13 @@ class HardwareBenchmarkRunner:
                         result["outcome_unknown"] = True
                 return result
         else:
+            magnitude_config = self.config.get("magnitude", {})
+            if ((magnitude is not None and magnitude.supports(target_model)) or
+                    (isinstance(magnitude_config, Mapping) and magnitude_config.get("enabled") is True
+                     and magnitude_config.get("model") == target_model)):
+                return {"success": False, "model": target_model,
+                        "error": "Scheduler required for Magnitude benchmark admission",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
             llama_config = self.config.get("llama_cpp", {})
             if isinstance(llama_config, Mapping) and llama_config.get("managed_with_ollama") is True:
                 return {"success": False, "model": target_model,

@@ -1301,6 +1301,8 @@ pub(super) fn current_work(
                 (obs["active_requests_has_more"] != true).then_some(requests.len() as u64)
             });
             reported_count.or(complete_list_count) == Some(0)
+                && obs["active_requests_has_more"] != true
+                && obs["active_requests"].as_array().is_none_or(|rows| rows.is_empty())
         }
     });
     let scheduler_reports_zero = scheduler.is_some_and(|queue| {
@@ -1323,6 +1325,11 @@ pub(super) fn current_work(
                 "pending_jobs_truncated",
             ).map(|count| count == 0);
             running_zero == Some(true) && pending_zero == Some(true)
+                && queue["has_more"] != true
+                && queue["inflight_jobs_truncated"] != true
+                && queue["pending_jobs_truncated"] != true
+                && queue["inflight_jobs"].as_array().is_none_or(|rows| rows.is_empty())
+                && queue["pending_jobs"].as_array().is_none_or(|rows| rows.is_empty())
         }
     });
     let snapshot_stale = snapshot.is_some_and(|value| {
@@ -3273,16 +3280,16 @@ fn project_request_label(root: &str) -> &str {
 
 fn recent_request_key(record: &Value, safe: &Value, index: usize) -> String {
     let created_at = record["created_at"].to_string();
-    if let Some(id) = record["request_id"].as_str().filter(|id| !id.trim().is_empty()) {
-        return format!("request:{id}:{created_at}");
+    if let Some(id) = records::recovery_request_id(record) {
+        return format!("request:{}", serde_json::json!([id, created_at]));
     }
     let action = safe["action"].as_str().unwrap_or_default();
     let status = safe["status_code"].to_string();
-    let root = safe["root"].as_str().map(project_request_label).unwrap_or_default();
+    let root = safe["root"].as_str().unwrap_or_default();
     if created_at == "null" && action.is_empty() && status == "null" && root.is_empty() {
         format!("fallback:row-{index}")
     } else {
-        format!("fallback:{created_at}:{action}:{status}:{root}")
+        format!("fallback:{}", serde_json::json!([created_at, action, status, root]))
     }
 }
 
