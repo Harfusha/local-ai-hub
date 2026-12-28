@@ -32,8 +32,16 @@ def test_preprocessing_route_status_only_exposes_known_reason(tmp_path: Path) ->
     pre.background_gpu = SimpleNamespace(preprocessing_route_error=lambda: "private backend detail")
     assert pre.status()["preprocessing_route_error"] is None
     pre._status_cache.clear()
+    pre.background_gpu.preprocessing_route_error = lambda: {"private": "untyped backend detail"}
+    assert pre.status()["preprocessing_route_error"] is None
+    pre._status_cache.clear()
     pre.background_gpu.preprocessing_route_error = lambda: "registered_preprocessing_cpu_route_unavailable"
     assert pre.status()["preprocessing_route_error"] == "registered_preprocessing_cpu_route_unavailable"
+    pre._status_cache.clear()
+    pre.background_gpu.preprocessing_route_error = lambda: "basalt_mini_request_unsupported"
+    status = pre.status()
+    assert status["preprocessing_route_error"] == "basalt_mini_request_unsupported"
+    assert "structured preprocessing synthesis is disabled" in status["global_diagnostic"]
 
 
 def test_waiting_model_route_reports_recovery_guidance(tmp_path: Path, monkeypatch) -> None:

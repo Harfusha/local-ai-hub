@@ -8,6 +8,7 @@ from .cache import _completed_cache_result
 from .features import feature_allowed
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
 from .preprocess_contract import FILE_CARD_SYSTEM, COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
+from .preprocess_controls import structured_synthesis_disabled
 from .telemetry_attempts import inference_attempt_callback
 from .execution_admission import generation_boundary, measured_usage, model_input_tokens
 from .model_policy import preprocessing_generation_route, resource_device_for_model
@@ -1661,7 +1662,10 @@ class PreprocessCardsMixin:
     ) -> dict[str, Any]:
         from . import preprocess as services_module
         from .request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
+        from .basalt_profiles import experimental_mini, mini_plain_predispatch_rejection
 
+        if experimental_mini(model):
+            return mini_plain_predispatch_rejection("Experimental MiniCPM admits only plain text, not structured preprocessing")
         if current_execution_budget() is None:
             # Scheduled module/project work has no interactive request budget.
             # Reserve one bounded call using its actual output contract, as file
@@ -3003,7 +3007,7 @@ class PreprocessCardsMixin:
         pending_meta: list[tuple[str, str]] = []
         progressed = False
 
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not background_model)
+        synthesis_disabled = structured_synthesis_disabled(self) or not background_model
         bg_ready = bool(not synthesis_disabled and self.background_gpu and self.background_gpu.ready())
         for module, revision, cards in needed[:batch_size]:
             compact_cards = [{"path": x["path"], "card": x["card"]} for x in cards[:card_limit]]
@@ -3126,7 +3130,7 @@ class PreprocessCardsMixin:
         root = str(row["root"])
         scan = card["business_logic_page_scan"]
         after = str(scan.get("after_path") or "")
-        disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+        disabled = structured_synthesis_disabled(self)
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = [] if disabled else con.execute(
                 """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model
@@ -3542,7 +3546,7 @@ class PreprocessCardsMixin:
     def _step_project(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
-        synthesis_disabled = bool(self.cfg.get("disable_llm_card_synthesis", False) or not self._configured_preprocessing_model())
+        synthesis_disabled = structured_synthesis_disabled(self) or not self._configured_preprocessing_model()
         with self._db_lock, services_module.closing(self._connect()) as con:
             existing = con.execute("SELECT revision_hash,card_json FROM project_cards WHERE root=?", (root,)).fetchone()
         if existing and row.get("phase") == "project":

@@ -302,9 +302,14 @@ class IdleGPUWorker:
         prep_cfg = prep_cfg if isinstance(prep_cfg, dict) else {}
         self.model = str(prep_cfg.get("model") or config.get("models", {}).get("background_code", "") or "")
         from .basalt_profiles import experimental_mini
+        self._primary_structured_model_unsupported = experimental_mini(self.model)
         optional_models = tuple(name for name in (prep_cfg.get("draft_model"), prep_cfg.get("refiner_model"))
                                 if isinstance(name, str) and name and not experimental_mini(name))
-        self._preprocessing_models = frozenset(name for name in (self.model, *optional_models) if name)
+        self._preprocessing_models = frozenset(name for name in (self.model, *optional_models)
+                                               if name and not experimental_mini(name))
+        if self._primary_structured_model_unsupported:
+            self.enabled = False
+            self._preprocessing_models = frozenset()
         self._resident_model: str | None = None
         self._cpu_resident_model: str | None = None
         self.idle_seconds = max(0.0, float(self.cfg.get("idle_seconds", 60.0)))
@@ -316,7 +321,8 @@ class IdleGPUWorker:
             self._exclusive_parallel = min(32, max(1, int(exclusive_cfg.get("model_parallel", self.parallel))))
         except (ValueError, TypeError, OverflowError):
             self._exclusive_parallel = self.parallel
-        self.cpu_fallback_enabled = self.cfg.get("cpu_fallback_enabled", False) is True
+        self.cpu_fallback_enabled = (self.cfg.get("cpu_fallback_enabled", False) is True
+                                     and not self._primary_structured_model_unsupported)
         self.cpu_parallel = 1
         self.cpu_endpoint = str(self.cfg.get("cpu_ollama_url", "http://127.0.0.1:11439")).rstrip("/")
         self.request_timeout = max(5.0, float(self.cfg.get("request_timeout_seconds", 75.0)))
@@ -426,8 +432,9 @@ class IdleGPUWorker:
             bg_config["scheduler"]["max_parallel"] = 1
             bg_ollama["num_parallel"] = 1
             bg_config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
-        elif native_only:
-            # Do not silently substitute an Ollama tag for the registered GGUF.
+        elif native_only or self._primary_structured_model_unsupported:
+            # Do not silently substitute an Ollama tag for the registered GGUF
+            # or a text-only foreground Basalt route.
             self.enabled = False
             bg_ollama["enabled"] = False
         self.runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
@@ -460,7 +467,10 @@ class IdleGPUWorker:
         })
         self._cpu_route_unavailable = False
         self._cpu_route_recheck_at = 0.0
-        if cpu_ollama.get("enabled") is not True or native_only:
+        if self._primary_structured_model_unsupported:
+            cpu_ollama["enabled"] = False
+            self._cpu_route_unavailable = True
+        elif cpu_ollama.get("enabled") is not True or native_only:
             cpu_ollama["enabled"] = False
             native_cpu = _isolated_cpu_config(config, self.model, cpu_context, self._cpu_threads)
             if native_cpu is not None:
@@ -1237,6 +1247,8 @@ class IdleGPUWorker:
 
     def preprocessing_route_error(self) -> str | None:
         """Report a configured route blocker only when no GPU lane can serve."""
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return "basalt_mini_request_unsupported"
         self._refresh_registered_cpu_route()
         if (not self.enabled and self.cpu_fallback_enabled
                 and getattr(self, "_cpu_route_unavailable", False)):
@@ -1244,6 +1256,8 @@ class IdleGPUWorker:
         return None
 
     def ready(self, *, server_online: bool | None = None) -> bool:
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            return False
         self._refresh_registered_cpu_route()
         try:
             from .operational_mode import load_operational_mode, preprocessing_mode_ready
@@ -1996,6 +2010,10 @@ class IdleGPUWorker:
     def generate_many(self, tasks: list[dict[str, Any]], *, preprocessing: bool = False) -> list[dict[str, Any]]:
         if not tasks:
             return []
+        if getattr(self, "_primary_structured_model_unsupported", False):
+            from .basalt_profiles import mini_plain_predispatch_rejection
+            return [mini_plain_predispatch_rejection(
+                "Experimental MiniCPM admits only plain text, not structured preprocessing") for _ in tasks]
         all_results: list[dict[str, Any]] = []
         batch_start = 0
         while batch_start < len(tasks):
@@ -2192,7 +2210,9 @@ class IdleGPUWorker:
         server_online = bool(lease and self.runtime.is_online())
         cuda = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
         candidate = cuda or getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
-        qualified_device = getattr(self.runtime, "qualified_preprocessing_device", lambda: None)()
+        unsupported_primary = bool(getattr(self, "_primary_structured_model_unsupported", False))
+        qualified_device = (None if unsupported_primary else
+                            getattr(self.runtime, "qualified_preprocessing_device", lambda: None)())
         cpu_policy_only = (self.cfg.get("enabled") is False and self.cpu_fallback_enabled
                            and not self.enabled)
         preferred = "cpu" if cpu_policy_only else "cuda" if cuda else "integrated_gpu"
@@ -2204,7 +2224,8 @@ class IdleGPUWorker:
             "preprocessing_accelerator": {
                 "preferred": preferred,
                 "qualified": bool(qualified_device),
-                "reason": "cpu_preprocessing_policy" if cpu_policy_only else
+                "reason": "basalt_mini_request_unsupported" if unsupported_primary else
+                    "cpu_preprocessing_policy" if cpu_policy_only else
                     ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
                     ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
                 "device": qualified_device,
@@ -2219,7 +2240,8 @@ class IdleGPUWorker:
             "cpu_fallback": {
                 "enabled": self.cpu_fallback_enabled,
                 "route_available": not getattr(self, "_cpu_route_unavailable", False),
-                "route_error": ("registered_preprocessing_cpu_route_unavailable"
+                "route_error": ("basalt_mini_request_unsupported" if unsupported_primary else
+                                "registered_preprocessing_cpu_route_unavailable"
                                 if getattr(self, "_cpu_route_unavailable", False) else None),
                 "endpoint": self.cpu_endpoint,
                 "parallel": self.cpu_parallel,

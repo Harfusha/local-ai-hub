@@ -5,6 +5,7 @@ import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
+from .preprocess_controls import structured_synthesis_disabled
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     FILE_CARD_ENRICHMENT_BLOCKED,
@@ -191,7 +192,7 @@ class PreprocessSchedulerMixin:
             # Neither a policy change nor GPU admission produces a file event.
             # Rebuild a card with changed policy even while the GPU is busy:
             # the CPU step can publish source candidates and clear stale waits.
-            disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+            disabled = structured_synthesis_disabled(self)
             pending = con.execute(
                 """SELECT p.*,
                           COALESCE(json_extract(CASE WHEN json_valid(c.card_json) THEN c.card_json END,

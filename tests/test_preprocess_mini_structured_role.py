@@ -91,3 +91,57 @@ def test_explicit_primary_mini_is_not_silently_substituted(tmp_path, monkeypatch
     assert graph.primary_model == MINICPM_MODEL
     assert module.preprocessing_asset_specs(config, MINICPM_MODEL) is None
     assert module._isolated_cuda_config(config, MINICPM_MODEL) is None
+
+
+def test_explicit_mini_primary_has_typed_unstarted_worker_blocker(tmp_path, monkeypatch):
+    from local_ai_hub.operational_mode import set_operational_mode
+    config = _config(tmp_path, monkeypatch, OTHER, None)
+    config["preprocessing"]["model"] = MINICPM_MODEL
+    config["background_gpu"]["cpu_fallback_enabled"] = True
+    config["ollama"]["enabled"] = True
+    set_operational_mode(tmp_path, "active")
+    monkeypatch.setattr(module, "OllamaRuntime", lambda settings, managed_name: SimpleNamespace(settings=settings))
+    monkeypatch.setattr(module, "ModelExecutionPolicy", lambda settings: SimpleNamespace(settings=settings))
+    scheduler = SimpleNamespace(foreground_busy=lambda: False, foreground_idle_seconds=lambda: 1000.0,
+                                status=lambda: {"gpu_admission_state": "available"})
+    worker = module.IdleGPUWorker(config, scheduler)
+    host_probes = []
+    monkeypatch.setattr(module, "_host_memory_admission", lambda: host_probes.append(True) or "fixture_host_probe")
+    try:
+        ready = worker.ready()
+        reason = worker.preprocessing_route_error()
+        result = worker.generate_many([{"model": MINICPM_MODEL, "source": "preprocess:file-card"}], preprocessing=True)[0]
+        assert worker.model == MINICPM_MODEL and config["preprocessing"]["model"] == MINICPM_MODEL
+        assert not ready, (ready, reason, result, host_probes)
+        assert reason == "basalt_mini_request_unsupported" and not host_probes
+        assert result["error_code"] == reason and result["operation_not_started"] and result["request_not_sent"]
+        assert result["terminal"] is True and result["retryable"] is False
+        assert not worker.supports_preprocessing_model(MINICPM_MODEL)
+        assert not worker.supports_preprocessing_model(OTHER)  # no implicit alternate primary
+        assert not worker.enabled and not worker.cpu_fallback_enabled
+        assert worker._bg_config["ollama"]["enabled"] is False and worker._cpu_config["ollama"]["enabled"] is False
+        status = worker.status()
+        assert status["model"] == MINICPM_MODEL and status["ready"] is False
+        assert status["preprocessing_accelerator"]["qualified"] is False
+        assert status["preprocessing_accelerator"]["reason"] == reason
+        assert status["cpu_fallback"]["route_error"] == reason
+    finally:
+        worker._executor.shutdown(wait=True)
+
+
+def test_unsupported_primary_cannot_choose_a_different_warm_model(tmp_path, monkeypatch):
+    from local_ai_hub.basalt_routes import configured_basalt_routes
+    config = _config(tmp_path, monkeypatch, None, None)
+    alias = "basalt:fixture-warm"
+    config["preprocessing"].update(model=MINICPM_MODEL, warm_basalt_model=alias, compact_semantic=True)
+    config["basalt"] = {"enabled": True, "models": {alias: {
+        "pack": "fixture.basalt", "alias": "fixture", "executable": "fixture.exe", "python": "fixture.py"}}}
+    assert alias in configured_basalt_routes(config)
+    controls = PreprocessControlsMixin()
+    controls.config = config
+    controls.cfg = config["preprocessing"]
+    controls.scheduler = SimpleNamespace(resident_basalt_context_hint=lambda _model: pytest.fail("unexpected residency probe"))
+    assert controls._configured_preprocessing_model() == MINICPM_MODEL
+    assert controls._warm_file_card_model() == ""
+    assert controls._warm_file_card_ready() is False
+    assert controls._file_card_enrichment_enabled() is False

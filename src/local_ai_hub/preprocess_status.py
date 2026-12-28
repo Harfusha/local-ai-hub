@@ -1747,17 +1747,21 @@ def _derive_preprocess_status(
         global_diagnostic = "Preprocessing startup recovery is unconfirmed. Restore state storage and resume all projects."
     route_error_reader = getattr(getattr(preprocessor, "background_gpu", None), "preprocessing_route_error", None)
     route_error = route_error_reader() if callable(route_error_reader) else None
-    if route_error != "registered_preprocessing_cpu_route_unavailable":
+    if (not isinstance(route_error, str)
+            or route_error not in {"registered_preprocessing_cpu_route_unavailable", "basalt_mini_request_unsupported"}):
         route_error = None
     if route_error:
         for project in projects:
             if project.get("waiting_reason") == "Waiting for preprocessing model or resources" and not project.get("paused"):
                 project["preprocessing_route_error"] = route_error
-    if (route_error and enabled and not (is_paused or mode_paused) and bg_allowed
+    if (route_error == "registered_preprocessing_cpu_route_unavailable" and enabled
+            and not (is_paused or mode_paused) and bg_allowed
             and any(p.get("waiting_reason") == "Waiting for preprocessing model or resources" for p in projects)
             and (global_diagnostic == "Background preprocessing is waiting for worker or model resources."
                  or global_diagnostic == "Waiting for preprocessing model or resources")):
         global_diagnostic = "Registered preprocessing CPU route unavailable. Check configured model files and isolated port."
+    if route_error == "basalt_mini_request_unsupported" and enabled and not (is_paused or mode_paused):
+        global_diagnostic += " Configured MiniCPM supports plain text only; structured preprocessing synthesis is disabled."
     status_counts: dict[str, int] = {}
     for project in projects:
         status = project["status"]
