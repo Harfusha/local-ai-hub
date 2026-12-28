@@ -68,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--debug", action="store_true", help="Build the existing debug profile instead of release.")
     parser.add_argument("--offline", action="store_true", help="Use cached Cargo dependencies only.")
+    parser.add_argument("--timings", action="store_true",
+                        help="Ask Cargo for its timing report from this build; no additional build is run.")
     options = parser.parse_args(argv)
     args = ["build", "--manifest-path", _MANIFEST]
     if not options.debug:
@@ -75,6 +77,10 @@ def main(argv: list[str] | None = None) -> int:
     args.append("--locked")
     if options.offline:
         args.append("--offline")
+    if options.timings:
+        # Keep Cargo's own report and output path; no second invocation or
+        # inferred target location, which may be overridden by the operator.
+        args.append("--timings")
     try:
         command, env = desktop_invocation(args, os.environ, root=ROOT)
         completed = subprocess.run(command, cwd=ROOT, env=env)
@@ -83,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     if command[0] != "cargo" and completed.returncode == 75:
         print("Adaptive Cargo resource HOLD; no direct retry.", file=sys.stderr)
     if completed.returncode == 0:
-        print("Desktop build finished; no installation or launch performed.")
+        profile = "debug" if options.debug else "release"
+        print(f"Desktop {profile} build finished; no installation or launch performed.")
     return completed.returncode
 
 
