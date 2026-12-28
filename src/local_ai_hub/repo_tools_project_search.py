@@ -559,7 +559,8 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
                 "success": True, "root": str(base), "results": [], "terms": [],
                 "total_matches": 0, "returned_count": 0, "has_more": False,
                 "limit": limit, "offset": offset, "truncated": False,
-                "count_exact": True, "engine": "python_exact",
+                "count_exact": True, "count_unit": "snippet_bucket",
+                "matching_lines": 0, "retained_matches": 0, "engine": "python_exact",
             }
 
         snippet_lines = max(1, min(int(context_lines), 40)) if context_lines is not None else self.snippet_lines
@@ -1118,6 +1119,8 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
 
         global_best: list[Any] = []
         total_matches = 0
+        retained_matches = 0
+        matching_lines = 0
         scanned = 0
         previous_relative_path: str | None = None
         source_paths = candidates()
@@ -1182,8 +1185,11 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
                 bucket_best: dict[str, Any] | None = None
 
                 def finish_bucket() -> None:
-                    nonlocal bucket_best
+                    nonlocal bucket_best, total_matches
                     if bucket_best is not None:
+                        # Count every result bucket, including those omitted by
+                        # the per-file retention limit.
+                        total_matches += 1
                         retain(file_best, bucket_best, max(1, self.max_snippets_per_file))
                         bucket_best = None
 
@@ -1194,6 +1200,7 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
                     matched = [term for term in terms if term in low]
                     if not matched:
                         continue
+                    matching_lines += 1
                     file_matched_terms.update(matched)
                     score = float(
                         len(matched) * 3
@@ -1223,7 +1230,7 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
                     if bucket_best is None or _WorstFirst(hit).rank < _WorstFirst(bucket_best).rank:
                         bucket_best = hit
                 finish_bucket()
-                total_matches += len(file_best)
+                retained_matches += len(file_best)
                 coverage_bonus = max(0, len(file_matched_terms) - 1) * 2.0
                 ranked_file_best = sorted(file_best, key=lambda entry: entry.rank)
                 for path_hit_ordinal, entry in enumerate(ranked_file_best):
@@ -1297,9 +1304,11 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
         return {
             "success": True, "root": str(base), "scanned_files": scanned,
             "terms": terms, "results": page, "returned_count": len(page),
-            "total_matches": total_matches,
-            "has_more": offset + len(page) < total_matches,
-            "limit": limit, "offset": offset, "truncated": False,
+            "total_matches": total_matches, "matching_lines": matching_lines,
+            "retained_matches": retained_matches, "count_unit": "snippet_bucket",
+            "has_more": offset + len(page) < retained_matches,
+            "limit": limit, "offset": offset, "truncated": retained_matches < total_matches,
+            "truncation_reasons": ["per_file_result_limit"] if retained_matches < total_matches else [],
             "count_exact": True, "engine": "python_exact",
         }
 

@@ -7,6 +7,26 @@ comparisons also need the applicable local NLP runtime and cached weights.
 Do not run benchmarks, load models or rebuild an installation just to edit this
 guide.
 
+## Exact repository search counts
+
+For `exact_count=true`, `total_matches` counts distinct snippet buckets before
+per-file retention. `count_unit=snippet_bucket` identifies this unit.
+`matching_lines` counts source lines containing at least one query term.
+`retained_matches` counts buckets available for pagination. `has_more` refers
+to those retained buckets. When the per-file limit discards buckets,
+`truncated=true` and `truncation_reasons` contains `per_file_result_limit`.
+`count_exact=true` describes the completed bucket count even when retention
+is truncated. Multiple matching lines can share one bucket.
+
+The opt-in local probe runs with
+`python -m tools.exact_search_performance_probe --lines 100000 --files 10`.
+Run it from the repository root in the project environment. The probe loads
+`src/local_ai_hub` from that checkout and refuses a preloaded installed copy.
+The JSON report includes `repo_tools_source` to verify its source identity.
+It streams a temporary synthetic corpus, measures default exact search and
+reports counts, status, latency and sampled RSS. Choose scale on an idle host.
+This does not reproduce an unknown historical fixture or measure a live Hub.
+
 ## Benchmark surfaces
 
 | Tool | Scope | Prerequisites and limits |

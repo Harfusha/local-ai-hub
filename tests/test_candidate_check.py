@@ -102,6 +102,18 @@ def test_candidate_check_requires_each_selector_and_clears_ambient_options(tmp_p
     assert result["checks"][0]["status"] == "incomplete_selector_coverage"
 
 
+def test_focused_checks_include_search_and_project_journeys():
+    expected = {
+        "agent_reads": {"tests/test_exact_search_performance_probe.py",
+                        "tests/unit/test_exact_search_count_contract.py"},
+        "registered_lifecycle": {"tests/test_preprocess_rag_lexical_integration.py"},
+        "project_transport_lifecycle": {"tests/test_project_restart_journey.py",
+                                        "tests/test_project_rag_workflow_acceptance.py"},
+    }
+    for name, selectors in expected.items():
+        assert selectors.issubset(candidate_check.CHECKS[name])
+
+
 def test_qualification_checks_include_magnitude_contracts():
     selected = candidate_check.CHECKS["qualification"]
     assert {

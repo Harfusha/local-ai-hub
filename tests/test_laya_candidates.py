@@ -2662,6 +2662,82 @@ def test_runtime_evaluation_identity_requires_checkpoint_and_route():
     assert candidates_module._runtime_evaluation_identity({**identity, "model_digest": "mutable-tag"}) is None
 
 
+@pytest.mark.parametrize(("minimum_groups", "expected"), [(2, "THRESHOLDS_MET"), (3, "THRESHOLDS_NOT_MET")])
+def test_paired_evaluation_counts_independent_groups(candidate_env, monkeypatch, minimum_groups, expected):
+    repo, _state, original_store, store = candidate_env
+    specs = [
+        ("task-1", "session-1", "Compiler reports a missing symbol in the source module near line twelve."),
+        ("task-2", "session-2", "Compiler reports a missing symbol in the source module near line twelve."),
+        ("task-3", "session-3", "Database connection exhausted its transaction retry budget."),
+    ]
+    tasks = {
+        task_id: SimpleNamespace(task_id=task_id, is_stale=False, context=SimpleNamespace(session_id=session_id))
+        for task_id, session_id, _ in specs
+    }
+    task_store = SimpleNamespace(get=tasks.get, state_store=original_store.state_store)
+    candidates = [
+        _capture_and_verify(store, repo, task_store, task_id, session_id, state, task_id)
+        for task_id, session_id, state in specs
+    ]
+    policy = {
+        "min_test_groups": minimum_groups, "min_pair_coverage": 1.0, "min_accuracy_delta": 1.0,
+        "required_languages": ["en"], "required_categories": ["model_route"],
+    }
+    policy_id = store.handle({"action": "declare_evaluation_policy", "evaluation_policy": policy},
+                             root=str(repo), task_store=task_store)["evaluation_policy_id"]
+    scope = store._repo_scope(str(repo))
+    identity = {
+        "model_id": "fixture-model", "revision": "fixture-revision",
+        "model_digest": "a" * 64, "tokenizer_digest": "b" * 64,
+        "provider": "fixture-provider", "runtime_version": "fixture-runtime",
+        "device": "cuda:0", "device_class": "gpu", "parameter_device": "cuda:0",
+        "execution_verification": "VERIFIED",
+    }
+    with closing(store._connect(task_store)) as con:
+        for cid, (task_id, _, _) in zip(candidates, specs):
+            store._event(con, cid, scope, task_id, "runtime_output", {
+                "success": True, "suggestion": "fast",
+                "baseline": {"status": "recorded", "method": "model_router_classify",
+                             "suggestion": "smart", "evidence_id": "ev-1"},
+                "runtime": identity,
+            }, 2.0)
+        con.commit()
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "test")
+    snapshot = store.handle({"action": "prepare_splits", "evaluation_policy_id": policy_id},
+                            root=str(repo), task_store=task_store)
+    report = store.handle({"action": "evaluate_snapshot", "snapshot_id": snapshot["snapshot_id"]},
+                          root=str(repo), task_store=task_store, evidence_store=_current_laya_evidence_store())
+    assert snapshot["independent_group_counts"]["test"] == 2
+    assert report["paired_rows"] == 3
+    assert report["categories"]["model_route"]["test_groups"] == 2
+    assert report["threshold_status"] == expected
+    assert report["threshold_assessment"]["promotion_review"]["status"] == (
+        "REVIEW_REQUIRED" if minimum_groups == 2 else "NOT_READY"
+    )
+
+
+def test_snapshot_excludes_model_only_review_and_rejects_forged_verified_status(candidate_env):
+    repo, _state, task_store, store = candidate_env
+    captured = store.handle(_capture(state="Unlabeled model review fixture"),
+                            root=str(repo), task_store=task_store)
+    cid = captured["candidate_id"]
+    with closing(store._connect(task_store)) as con:
+        row = con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()
+        candidate = json.loads(row["candidate_json"])
+        candidate["label_status"] = "model_reviewed"
+        candidate["targets"] = {candidate["category"]: "fast"}
+        con.execute("UPDATE laya_candidates SET candidate_json=?,status='reviewed' WHERE candidate_id=?",
+                    (json.dumps(candidate), cid))
+        con.commit()
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    assert snapshot["snapshot_id"] is None
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_candidates SET status='verified' WHERE candidate_id=?", (cid,))
+        con.commit()
+    with pytest.raises(ValueError, match="model review is not a human-confirmed"):
+        store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+
+
 def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_env):
     repo, _state, task_store, store = candidate_env
 

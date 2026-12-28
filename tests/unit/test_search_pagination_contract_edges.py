@@ -271,8 +271,8 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
 ) -> None:
     from local_ai_hub.token_accounting import json_tokens
 
-    # The synthetic root leaves only one token free before final wire accounting.
-    root = "/" + "a" * 98 if boundary_root else str(tmp_path)
+    # Use an absolute root on both Windows and POSIX while keeping the boundary length.
+    root = str(tmp_path.anchor) + "a" * (99 - len(str(tmp_path.anchor))) if boundary_root else str(tmp_path)
     page = [
         {
             "path": f"src/{index:03}.py", "name": f"symbol_{index:03}",

@@ -21,6 +21,36 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _constraint_pin_errors(path: Path) -> list[str]:
+    """Validate the exact, unconditional pins used by release and CI."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as exc:
+        return [f"{path.name}: cannot read constraints: {exc}"]
+    errors: list[str] = []
+    seen: set[str] = set()
+    for number, line in enumerate(lines, 1):
+        line = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(
+            r"([A-Za-z0-9][A-Za-z0-9._-]*)=="
+            r"((?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?"
+            r"(?:\.post[0-9]+)?(?:\.dev[0-9]+)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?)",
+            line, flags=re.IGNORECASE,
+        )
+        if match is None:
+            errors.append(f"{path.name}:{number}: expected an exact package==version pin")
+            continue
+        name = re.sub(r"[-_.]+", "-", match.group(1)).lower()
+        if name in seen:
+            errors.append(f"{path.name}:{number}: duplicate constraint for {name}")
+        seen.add(name)
+    if not seen and not errors:
+        errors.append(f"{path.name}: no package constraints")
+    return errors
+
+
 def candidate_identity(
     root: Path, *, include_file_fingerprints: bool = False, include_content_hashes: bool = False,
 ) -> dict[str, object]:
@@ -582,10 +612,10 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
         root / "tools" / "ci-constraints-py3.13.txt",
         root / "tools" / "ci-constraints-py3.11.txt",
     ]
-    constraints_ok = all(f.is_file() and f.stat().st_size > 0 for f in constraints_files)
-    checks.append({"name": "constraints-consistency", "ok": constraints_ok})
-    if not constraints_ok:
-        errors.append("required release and CI constraints files are missing or empty")
+    constraint_errors = [error for path in constraints_files for error in _constraint_pin_errors(path)]
+    constraints_ok = not constraint_errors
+    checks.append({"name": "constraints-consistency", "ok": constraints_ok, "errors": constraint_errors})
+    errors.extend(constraint_errors)
 
     required_docs = {
         "README.md",

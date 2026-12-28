@@ -2976,12 +2976,19 @@ def run_benchmark(
             ("127.0.0.1", 0), http_server_module.Handler,
             max_handlers=max(64, max(concurrency)),
         )
+        # This isolated benchmark measures handler work. Thousands of samples
+        # would exhaust the production request quota before measurements end.
+        server.configure_rate_limit(requests=0, window_seconds=60.0)
         server_thread = threading.Thread(target=server.serve_forever, name="hub-surface-benchmark-http", daemon=True)
         server_thread.start()
 
         def require_http(response: _HTTPObservation, expected_status: int, expected_success: bool | None = True) -> _HTTPObservation:
             if response.status != expected_status:
-                raise RuntimeError("Hub returned an unexpected HTTP status")
+                code = response.payload.get("error_code") if isinstance(response.payload, dict) else None
+                safe_code = code if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_:-]{1,80}", code) else "unavailable"
+                raise RuntimeError(
+                    f"Hub returned HTTP {response.status}, expected {expected_status} (code={safe_code})"
+                )
             if expected_success is not None:
                 if not isinstance(response.payload, dict) or response.payload.get("success") is not expected_success:
                     raise RuntimeError("Hub returned an unexpected operation result")
@@ -4725,12 +4732,14 @@ def run_benchmark(
                 "hub_app_synthetic_repo_plus_hardware_inference" if include_inference else
                 "hub_app_synthetic_repo"
             ),
+            "http_rate_limit_policy": "disabled_on_isolated_benchmark_server",
             "cold_warm_policy": "Explicit cold query keys and preseeded warm keys for cached Hub routes; uncached operations use fresh calls; no OS cache flush.",
             "revision": _revision(),
             "implementation_fingerprint": _implementation_fingerprint(),
             "runtime_source_root": str(runtime_source_root),
             "workload_fingerprint": _stable_fingerprint({
                 "benchmark_scope": "hub_app_synthetic_repo_plus_hardware_inference" if include_inference else "hub_app_synthetic_repo",
+                "http_rate_limit_policy": "disabled_on_isolated_benchmark_server",
                 "synthetic_file_count": recorded_file_count,
                 "rag_chunk_count": recorded_rag_chunk_count,
                 **input_provenance,
@@ -5114,11 +5123,38 @@ def _is_cancel_return_code(return_code: int) -> bool:
     return return_code in {130, -2, 3221225786, -1073741510}
 
 
+def _run_cli_worker_with_file_streams(
+    command: list[str], *, timeout_seconds: float,
+) -> subprocess.CompletedProcess[str]:
+    # Inherited pipe handles can keep Windows communicate() waiting after the
+    # worker is killed. Files let the timeout return without waiting for EOF.
+    import locale
+
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        try:
+            completed = subprocess.run(
+                command, stdout=stdout_file, stderr=stderr_file,
+                timeout=timeout_seconds, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            exc.output = stdout_file.read()
+            exc.stderr = stderr_file.read()
+            raise
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        encoding = locale.getpreferredencoding(False)
+        return subprocess.CompletedProcess(
+            completed.args, completed.returncode,
+            completed.stdout if completed.stdout is not None else stdout_file.read().decode(encoding),
+            completed.stderr if completed.stderr is not None else stderr_file.read().decode(encoding),
+        )
+
+
 def _run_cli_worker(command: list[str], *, timeout_seconds: float) -> int:
     try:
-        completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=timeout_seconds, check=False,
-        )
+        completed = _run_cli_worker_with_file_streams(command, timeout_seconds=timeout_seconds)
     except subprocess.TimeoutExpired as exc:
         _emit_cli_status(
             "incomplete",

@@ -155,6 +155,62 @@ def paired_results():
     return result
 
 
+@pytest.mark.parametrize("field,value", [
+    ("case_id", "other-case"), ("task_digest", "d" * 64), ("revision", "d" * 40),
+    ("provider_model", "other-model"), ("provider_settings_digest", "d" * 64),
+])
+def test_evaluation_rejects_each_unpaired_run_identity(paired_results, field, value):
+    paired_results["cases"][0]["compact"]["identity"][field] = value
+    with pytest.raises(ValueError, match="identity does not match"):
+        evaluate(paired_results)
+
+
+def test_paired_cli_with_synthetic_corpus_and_billing(paired_results, tmp_path):
+    import sys
+
+    corpus = _evaluation_corpus(paired_results)
+    case = corpus["cases"][0]
+    files = []
+    for path in case["changed_paths"]:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"fixture\n")
+        files.append({"path": path, "fixture": path, "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
+    revision = hashlib.sha256(json.dumps(
+        sorted((item["path"], item["sha256"]) for item in files),
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode()).hexdigest()
+    case["source"] = {"kind": "synthetic_fixture", "files": files}
+    case["revision"] = paired_results["cases"][0]["revision"] = revision
+    for arm in ("raw", "compact"):
+        paired_results["cases"][0][arm]["identity"]["revision"] = revision
+    refs = case["adjudication"]["evidence_refs"] + [ref for f in case["findings"] for ref in f["evidence"]]
+    for ref in refs:
+        ref["revision"] = revision
+    charges = [
+        {"identity": paired_results["cases"][0][arm]["identity"], "arm": arm, "currency": "USD",
+         "amount_microunits": amount, "calls": paired_results["cases"][0][arm]["calls"],
+         "source": "provider_reported"}
+        for arm, amount in (("raw", 100), ("compact", 120))
+    ]
+    for name, value in (("corpus", corpus), ("results", paired_results), ("billing", {"schema": 1, "charges": charges})):
+        (tmp_path / (name + ".json")).write_text(json.dumps(value), encoding="utf-8")
+    script = Path(__file__).parents[1] / "tools" / "benchmark_git_change_evaluation.py"
+    command = [sys.executable, str(script), str(tmp_path / "results.json"), "--corpus", str(tmp_path / "corpus.json"),
+               "--billing", str(tmp_path / "billing.json"), "--repository-root", str(tmp_path)]
+    completed = subprocess.run(command, capture_output=True, text=True, check=True)
+    report = json.loads(completed.stdout)
+    assert report["input_token_difference"] == 400
+    assert report["billing"]["pairs"][0]["raw_minus_compact_microunits"] == -20
+    assert report["all_pairs_completed"] is True
+    assert report["corpus_sha256"]
+    charges[1]["identity"] = {**charges[1]["identity"], "provider_model": "different"}
+    (tmp_path / "billing.json").write_text(json.dumps({"schema": 1, "charges": charges}), encoding="utf-8")
+    failed = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert failed.returncode != 0
+    assert "Billing identity does not match" in failed.stderr
+
+
 def test_paired_evaluation_reports_provider_tokens_and_adjudicated_quality(paired_results):
     report = evaluate(paired_results)
 
@@ -426,7 +482,7 @@ def test_corpus_evaluation_rejects_result_drift(paired_results, tmp_path):
         evaluate_with_corpus(corpus, paired_results, repository_root=tmp_path)
 
 
-def test_historical_corpus_pins_deleted_evidence_to_base(paired_results, tmp_path):
+def test_historical_corpus_pins_deleted_evidence_to_base(paired_results, tmp_path, monkeypatch):
     from tools.benchmark_git_change_evaluation import validate_corpus_sources
 
     def git(*args):
@@ -452,6 +508,7 @@ def test_historical_corpus_pins_deleted_evidence_to_base(paired_results, tmp_pat
     git("commit", "-m", "delete and modify")
     head = git("rev-parse", "HEAD")
     case["revision"] = head
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nonexistent-git-dir"))
     case["source"] = {"kind": "historical_git", "base": base, "head": head}
     refs = case["adjudication"]["evidence_refs"] + [ref for f in case["findings"] for ref in f["evidence"]]
     for ref in refs:
