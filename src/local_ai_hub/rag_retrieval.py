@@ -1307,6 +1307,11 @@ class RAGRetrievalMixin:
                                 matched_rels.append({
                                     "source": r_row[0], "relation": r_row[1], "target": r_row[2], "weight": float(r_row[3]),
                                 })
+                            # The response exposes only this ordered prefix.
+                            # Keep the existing per-word scoped query and row
+                            # validation, but do not fetch later discarded rows.
+                            if len(matched_rels) >= 5:
+                                break
                         if matched_rels:
                             c["graph_relations"] = matched_rels[:5]
                             graphrag_enriched = True
