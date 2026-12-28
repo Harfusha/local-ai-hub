@@ -137,11 +137,15 @@ class HTTPAdminMixin:
                 failure["failure_stage"] = "persistence"
                 self._send(400, failure)
                 return
+            from .agent_asset_sync import refresh_agent_assets_after_config_change
+            refreshed = services_module.load_config(config_path, probe_hardware=False, include_capability_evidence=False)
+            asset_sync = refresh_agent_assets_after_config_change(config_path, refreshed)
             self._send(200, {
                 "success": True, "restart_required": True,
                 "runtime_override_path": services_module._safe_config_file_label(target),
                 "revision": revision,
                 "reset": True,
+                "agent_assets_refresh": asset_sync,
             })
             return
         requested = payload.get("settings", {})
@@ -183,14 +187,21 @@ class HTTPAdminMixin:
             live_trace_toggle and set(requested) == {"telemetry.mode"}
             and getattr(getattr(app, "telemetry", None), "mode", None) == requested["telemetry.mode"]
         )
-        self._send(200, {
+        asset_sync: dict[str, Any] | None = None
+        from .agent_asset_sync import refresh_agent_assets_after_config_change, settings_affect_agent_assets
+        if settings_affect_agent_assets(requested.keys()):
+            asset_sync = refresh_agent_assets_after_config_change(config_path, prospective)
+        response_payload: dict[str, Any] = {
             "success": True,
             "restart_required": not applied_live,
             "applied_live": applied_live,
             "runtime_override_path": services_module._safe_config_file_label(target),
             "revision": revision,
             "settings": requested,
-        })
+        }
+        if asset_sync is not None:
+            response_payload["agent_assets_refresh"] = asset_sync
+        self._send(200, response_payload)
 
     def _handle_telemetry_post(self, path: str, payload: dict[str, Any]) -> bool:
         from . import http_server as services_module

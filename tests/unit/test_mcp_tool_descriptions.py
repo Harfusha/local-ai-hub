@@ -251,7 +251,7 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
     assert "exclude generated/minified files" in lean
     assert "`solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget" in lean
     assert "Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`" in lean
-    assert "For `search`, optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries." in lean
+    assert "For `search`, `path` is an advisory ranking hint and may return other files. Use `local_ai_artifact` with `action=source` for an exact file slice. Optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries." in lean
     assert "`search` paging uses optional `limit` and `offset`; `top_k` is not a valid argument. Lower `limit` if a response-budget rejection occurs." in lean
     assert "For `review_diff`, pass a bounded `diff` when the working-tree review exceeds the context budget; do not retry the same oversized input." in lean
     assert "actual provider availability, context/resource limits" in lean

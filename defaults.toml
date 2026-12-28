@@ -602,7 +602,7 @@ use_git_grep_fallback = true # fast tracked-file search when rg is unavailable
 ripgrep_timeout_seconds = 8.0
 # Keep foreground Git helpers strictly bounded; slow repositories fall back to cached/Python paths.
 git_grep_timeout_seconds = 4.0
-git_files_timeout_seconds = 3.0
+git_files_timeout_seconds = 8.0
 git_files_cache_ttl_seconds = 3.0
 git_files_slow_cooldown_seconds = 15.0
 max_snippets_per_file = 3

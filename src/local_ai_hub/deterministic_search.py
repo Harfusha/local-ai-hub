@@ -970,16 +970,24 @@ class DeterministicSearchMixin:
         error = batch_replace_argument_error(edits)
         if error or type(dry_run) is not bool:
             return {"success": False, "status_code": 400, "applied": False,
-                    "error": error or "dry_run must be boolean"}
+                    "error": error or "dry_run must be boolean",
+                    "error_code": "batch_replace_invalid_request",
+                    "terminal": True, "retryable": False}
         p_root = Path(self._root(root)).resolve()
 
         owned_scopes: list[Path] = []
         for owned_path in owned_paths or []:
             if not isinstance(owned_path, str) or not owned_path or owned_path != owned_path.strip() or "\x00" in owned_path:
-                return {"success": False, "applied": False, "error": "invalid verified lease path"}
+                return {"success": False, "status_code": 400, "applied": False,
+                        "error": "invalid verified lease path",
+                        "error_code": "batch_replace_invalid_lease_path",
+                        "terminal": True, "retryable": False}
             scope = (p_root / owned_path).resolve()
             if not scope.is_relative_to(p_root):
-                return {"success": False, "applied": False, "error": "verified lease path escapes project root"}
+                return {"success": False, "status_code": 400, "applied": False,
+                        "error": "verified lease path escapes project root",
+                        "error_code": "batch_replace_invalid_lease_path",
+                        "terminal": True, "retryable": False}
             owned_scopes.append(scope)
 
         def covered_by_verified_lease(target_path: Path) -> bool:
@@ -1000,9 +1008,15 @@ class DeterministicSearchMixin:
             
             p_candidate = (p_root / p_str).resolve()
             if not p_candidate.is_relative_to(p_root):
-                return {"success": False, "error": f"path '{p_str}' escapes project root"}
+                return {"success": False, "status_code": 400, "applied": False,
+                        "error": f"path '{p_str}' escapes project root",
+                        "error_code": "batch_replace_path_outside_root",
+                        "terminal": True, "retryable": False, "path": p_str}
             if not p_candidate.is_file():
-                return {"success": False, "error": f"file not found: {p_str}"}
+                return {"success": False, "status_code": 404, "applied": False,
+                        "error": f"file not found: {p_str}",
+                        "error_code": "batch_replace_file_not_found",
+                        "terminal": True, "retryable": False, "path": p_str}
             if p_candidate in inspected:
                 resolved_files[p_str] = p_candidate
                 continue
@@ -1069,10 +1083,14 @@ class DeterministicSearchMixin:
                 if cur_sha.lower() != str(expected_sha).lower():
                     return {
                         "success": False,
+                        "status_code": 409,
                         "applied": False,
                         "error": f"CAS conflict for {p_str}: expected sha256 {str(expected_sha)[:12]}, file has {cur_sha[:12]}",
+                        "error_code": "batch_replace_cas_conflict",
                         "conflict": True,
                         "current_sha256": cur_sha,
+                        "terminal": True,
+                        "retryable": False,
                         "path": p_str,
                     }
 
@@ -1080,17 +1098,23 @@ class DeterministicSearchMixin:
             if count == 0:
                 return {
                     "success": False,
+                    "status_code": 409,
                     "applied": False,
                     "error": f"edit #{idx}: target text not found in {p_str}",
                     "error_code": "batch_replace_target_missing",
+                    "terminal": True,
+                    "retryable": False,
                     "path": p_str,
                 }
             if count > 1:
                 return {
                     "success": False,
+                    "status_code": 422,
                     "applied": False,
                     "error": f"edit #{idx}: target text found multiple times ({count}) in {p_str}. Must be unique.",
                     "error_code": "batch_replace_target_ambiguous",
+                    "terminal": True,
+                    "retryable": False,
                     "path": p_str,
                 }
             hunks = dirty_hunks.get(fpath)
@@ -1102,8 +1126,12 @@ class DeterministicSearchMixin:
                     if not covered_by_verified_lease(fpath):
                         return {
                             "success": False,
+                            "status_code": 409,
                             "applied": False,
                             "error": f"refusing replacement overlapping unowned dirty hunk: {p_str}",
+                            "error_code": "batch_replace_dirty_hunk_conflict",
+                            "terminal": True,
+                            "retryable": False,
                             "path": p_str,
                         }
             start = current_text.index(old_str)
@@ -1123,8 +1151,12 @@ class DeterministicSearchMixin:
                     rel = str(fpath.relative_to(p_root)).replace("\\", "/")
                     return {
                         "success": False,
+                        "status_code": 422,
                         "applied": False,
                         "error": f"Syntax error in {rel} after replacement: {syn_err.msg}",
+                        "error_code": "batch_replace_syntax_error",
+                        "terminal": True,
+                        "retryable": False,
                         "path": rel,
                     }
 
@@ -1166,7 +1198,10 @@ class DeterministicSearchMixin:
                     written.write_bytes(original_bytes[written])
                 except OSError:
                     unresolved.append(str(written.relative_to(p_root)))
-            return {"success": False, "applied": None if unresolved else False, "conflict": isinstance(exc, ValueError),
+            return {"success": False, "status_code": 409 if isinstance(exc, ValueError) else 500,
+                    "applied": None if unresolved else False, "conflict": isinstance(exc, ValueError),
+                    "error_code": "batch_replace_concurrent_modification" if isinstance(exc, ValueError) else "batch_replace_write_failed",
+                    "terminal": True, "retryable": False,
                     "rollback_unconfirmed": unresolved,
                     "error": f"Replacement stopped during disk write: {exc}"}
 

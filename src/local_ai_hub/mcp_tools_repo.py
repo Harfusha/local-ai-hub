@@ -581,6 +581,7 @@ def _local_ai_repo_impl(
             "limit": limit if explicit_limit else 24,
             "offset": offset,
             "search_mode": search_mode,
+            **({"exact_count": True} if search_mode == "lexical" else {}),
         }
         search_result = _post("/api/search", search_payload, timeout=float(min(120, services_module._timeout("quick"))), path_hints=normalized_hints or None)
         if unavailable_features and isinstance(search_result, dict) and search_result.get("success") is True:

@@ -1375,7 +1375,7 @@ class HTTPPostRoutesMixin:
                     offset=payload.get("offset", 0),
                     path_hints=payload.get("path_hints"),
                     search_mode=search_mode,
-                    exact_count=payload.get("exact_count", False),
+                    exact_count=payload.get("exact_count", search_mode == "lexical"),
                     execution_budget=payload.get("execution_budget"),
                 )
                 status = int(result.pop("status_code", 200))

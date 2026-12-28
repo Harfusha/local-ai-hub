@@ -40,10 +40,11 @@ def _identity_namespace(ambient):
     functions = {"_build_mcp_client", "prepare_shared_http_transport", "_adoption_client_identity"}
 
     class FakeClient:
-        def __init__(self, *, config_path, auto_start):
+        def __init__(self, *, config_path, auto_start, _loaded_config=None):
             self.agent = ambient.get("LOCAL_AI_AGENT_PROFILE") or ambient.get("LOCAL_AI_AGENT") or "generic"
             self.config_path = config_path
             self.auto_start = auto_start
+            self.loaded_config = _loaded_config
 
     namespace = {
         "_SHARED_HTTP_TRANSPORT": False, "shared_http_bootstrap_active": shared_http_bootstrap_active,
@@ -175,7 +176,16 @@ def test_supervisor_imports_mcp_under_explicit_bootstrap_without_environment_cha
 
     namespace = {"__builtins__": {**vars(builtins), "__import__": importer}, "__package__": "local_ai_hub", "Path": Path}
     _execute_nodes([method], namespace)
-    fake = types.SimpleNamespace(config={"mcp_http": {"enabled": True, "port": 12345}}, _mcp_http=None)
+    def fake_bind(port: int, _attempt: int) -> None:
+        service = Service(port)
+        service.start()
+        fake._mcp_http = service
+
+    fake = types.SimpleNamespace(
+        config={"mcp_http": {"enabled": True, "port": 12345}},
+        _mcp_http=None,
+        _bind_mcp_http=fake_bind,
+    )
     before = dict(os.environ)
     namespace["_start_mcp_http"](fake)
     assert observed == [True, "fake start"]

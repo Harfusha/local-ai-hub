@@ -31,7 +31,7 @@ def local_ai_rag(
     """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. Reranking follows its local configuration and runtime availability; evaluation receipts do not gate it. If reranking is disabled, unavailable, or rejected by resource admission, retrieval keeps its baseline ranking. CUDA is preferred on NVIDIA, with CPU fallback subject to actual request and resource limits. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.rag:
-        return {"success": False, "unsupported": True, "error": "RAG backend is disabled (features.rag=false in config.toml)"}
+        return {"success": False, "status_code": 403, "unsupported": True, "terminal": True, "retryable": False, "error": "RAG backend is disabled (features.rag=false in config.toml)"}
     valid_actions = tuple(services_module.RagAction.__args__)
     if not isinstance(action, str) or action not in valid_actions:
         action_label = action if isinstance(action, str) else f"<{type(action).__name__}>"
@@ -49,18 +49,23 @@ def local_ai_rag(
             return services_module.account_projection(result, workspace_page_prefix(receipt, len(receipt["workspaces"])))
         return services_module._compact(result)
     if action == "docset_index" and (not isinstance(workspace, str) or not workspace.strip()):
-        return {"success": False, "error": "workspace is required for action='docset_index'", "terminal": True, "retryable": False}
+        return {"success": False, "status_code": 400, "error": "workspace is required for action='docset_index'", "terminal": True, "retryable": False}
     if action == "docset_search" and (
         not isinstance(workspace, str) or not workspace.strip()
         or not isinstance(query, str) or not query.strip()
     ):
         field = "workspace" if not isinstance(workspace, str) or not workspace.strip() else "query"
-        return {"success": False, "error": f"{field} is required for action='docset_search'", "terminal": True, "retryable": False}
+        return {"success": False, "status_code": 400, "error": f"{field} is required for action='docset_search'", "terminal": True, "retryable": False}
+    if action == "search" and (not isinstance(query, str) or not query.strip()):
+        return {"success": False, "status_code": 400, "error": "query is required for action='search'", "terminal": True, "retryable": False}
     if action in {"index", "search", "docset_index", "ingest_document", "ingest_diagram"}:
         explicit_root = str(root or "").strip()
         if not services_module.is_rooted_path(explicit_root):
             return {
                 "success": False,
+                "status_code": 400,
+                "terminal": True,
+                "retryable": False,
                 "error": "RAG repository actions require an explicit absolute project root; do not use MCP process cwd",
             }
         root = services_module._client_root(explicit_root)
@@ -108,6 +113,7 @@ def local_ai_rag(
         if not isinstance(content, str) or not content.strip():
             return services_module._compact({
                 "success": False,
+                "status_code": 400,
                 "terminal": True,
                 "retryable": False,
                 "error": "content is required for ingest_document",
@@ -122,6 +128,7 @@ def local_ai_rag(
         if not isinstance(image_path, str) or not image_path.strip():
             return services_module._compact({
                 "success": False,
+                "status_code": 400,
                 "terminal": True,
                 "retryable": False,
                 "error": "image_path is required for ingest_diagram",

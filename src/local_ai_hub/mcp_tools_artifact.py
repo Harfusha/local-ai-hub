@@ -12,7 +12,7 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     from . import mcp_server as services_module
 
     if not services_module.operation_enabled(services_module.FEATURES, "local_ai_artifact"):
-        return {"success": False, "unsupported": True, "error": "local_ai_artifact is disabled in configuration"}
+        return {"success": False, "status_code": 403, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_artifact is disabled in configuration"}
     if action == "source":
         from .repository_scope import RepositoryScopeError
         from .source_slice import authorize_source_root, read_source_slice, source_scope_error
@@ -22,7 +22,7 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
             arguments["slices"] = slices
         error = services_module.validate_operation_arguments("local_ai_artifact", "source", arguments)
         if error is not None:
-            return {"success": False, "error": error, "terminal": True, "retryable": False}
+            return {"success": False, "status_code": 400, "error": error, "terminal": True, "retryable": False}
         arguments.pop("root")
         try:
             target_workspace = authorize_source_root(services_module.CFG, root)
@@ -31,22 +31,22 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
         return services_module._compact(read_source_slice(target_workspace, **arguments), "artifact")
     if slices is not None:
         if action not in {"get", "slice"}:
-            return {"success": False, "error": "slices are only valid for get or slice actions"}
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "slices are only valid for get or slice actions"}
         if not isinstance(slices, list) or not slices or len(slices) > 16:
-            return {"success": False, "error": "slices must contain 1 to 16 ranges"}
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "slices must contain 1 to 16 ranges"}
         aggregate_max_chars = min(services_module.MAX_TEXT, 50_000)
         total_requested = 0
         for item in slices:
             if not isinstance(item, dict) or set(item) != {"offset", "max_chars"}:
-                return {"success": False, "error": "each slice must contain only offset and max_chars"}
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "each slice must contain only offset and max_chars"}
             item_offset, item_max_chars = item["offset"], item["max_chars"]
             if isinstance(item_offset, bool) or not isinstance(item_offset, int) or item_offset < 0:
-                return {"success": False, "error": "slice offset must be a non-negative integer"}
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "slice offset must be a non-negative integer"}
             if isinstance(item_max_chars, bool) or not isinstance(item_max_chars, int) or not 1 <= item_max_chars <= 50_000:
-                return {"success": False, "error": "slice max_chars must be between 1 and 50000"}
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "slice max_chars must be between 1 and 50000"}
             total_requested += item_max_chars
             if total_requested > aggregate_max_chars:
-                return {"success": False, "error": f"combined slice max_chars cannot exceed {aggregate_max_chars}"}
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": f"combined slice max_chars cannot exceed {aggregate_max_chars}"}
     validation_arguments: dict[str, Any] = {}
     if path != "":
         validation_arguments["path"] = path
@@ -72,15 +72,15 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
         validation_arguments["extra_fields"] = extra_fields
     validation_error = services_module.validate_operation_arguments("local_ai_artifact", action, validation_arguments)
     if validation_error is not None:
-        return {"success": False, "error": validation_error}
+        return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": validation_error}
     requested_max_chars = max_chars
     if action in {"get", "slice"}:
         if not isinstance(binary, bool):
-            return {"success": False, "error": "binary must be a boolean"}
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "binary must be a boolean"}
         if slices is None and not binary:
             text_limit = min(services_module.MAX_TEXT, 50_000)
             if text_limit < 1:
-                return {"success": False, "error": "MCP text limit is invalid", "terminal": True, "retryable": False}
+                return {"success": False, "status_code": 500, "error": "MCP text limit is invalid", "terminal": True, "retryable": False}
             # max_chars is a caller maximum, not a requirement to return that
             # many characters. Keep the existing transport cap and let the
             # backend observe the real range and continuation.
@@ -95,12 +95,12 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
         return result
     if slices is not None:
         if section or binary or offset != 0 or max_chars != 4000:
-            return {"success": False, "error": "multi-slice retrieval cannot be combined with section, binary, offset, or max_chars"}
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "multi-slice retrieval cannot be combined with section, binary, offset, or max_chars"}
     if action == "list":
         return services_module._compact(services_module.CLIENT.post("/api/artifact/list", {"limit": 20}), "artifact")
     if artifact_id.startswith("E"):
         if section or binary:
-            return {"success": False, "error": "evidence supports text slices only"}
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "evidence supports text slices only"}
         from .evidence_paging import matches_verified_evidence_page
 
         page_request = {"slices": slices} if slices is not None else {"offset": offset, "max_chars": max_chars}

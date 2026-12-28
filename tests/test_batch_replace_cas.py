@@ -77,3 +77,61 @@ def test_batch_replace_preserves_mixed_line_endings_and_reports_byte_digest(tmp_
     assert result["success"] is True
     assert target.read_bytes() == b"start\r\nnew\r\nlast\r\n"
     assert result["sha256"]["mixed.txt"] == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def test_batch_replace_returns_typed_4xx_status_codes(tmp_path: Path):
+    import subprocess
+
+    target = tmp_path / "sample.py"
+    target.write_text("alpha = 1\nbeta = 1\n", encoding="utf-8")
+    engine = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}})
+
+    missing_file = engine.batch_replace(
+        str(tmp_path), [{"path": "missing.py", "old": "a", "new": "b"}],
+    )
+    assert missing_file["status_code"] == 404
+    assert missing_file["error_code"] == "batch_replace_file_not_found"
+    assert missing_file["terminal"] is True and missing_file["retryable"] is False
+
+    outside = engine.batch_replace(
+        str(tmp_path), [{"path": "../outside.py", "old": "a", "new": "b"}],
+    )
+    assert outside["status_code"] == 400
+    assert outside["error_code"] == "batch_replace_path_outside_root"
+
+    missing_target = engine.batch_replace(
+        str(tmp_path), [{"path": "sample.py", "old": "gamma = 9", "new": "gamma = 10"}],
+    )
+    assert missing_target["status_code"] == 409
+    assert missing_target["error_code"] == "batch_replace_target_missing"
+
+    ambiguous = engine.batch_replace(
+        str(tmp_path), [{"path": "sample.py", "old": "= 1", "new": "= 2"}],
+    )
+    assert ambiguous["status_code"] == 422
+    assert ambiguous["error_code"] == "batch_replace_target_ambiguous"
+
+    syntax_err = engine.batch_replace(
+        str(tmp_path), [{"path": "sample.py", "old": "alpha = 1", "new": "def broken(:"}],
+    )
+    assert syntax_err["status_code"] == 422
+    assert syntax_err["error_code"] == "batch_replace_syntax_error"
+
+    cas_conflict = engine.batch_replace(
+        str(tmp_path), [{"path": "sample.py", "old": "alpha = 1", "new": "alpha = 2", "expected_sha256": "0" * 64}],
+    )
+    assert cas_conflict["status_code"] == 409
+    assert cas_conflict["error_code"] == "batch_replace_cas_conflict"
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "--", "sample.py"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True)
+    target.write_text("alpha = 99\nbeta = 1\n", encoding="utf-8")
+    dirty_conflict = engine.batch_replace(
+        str(tmp_path), [{"path": "sample.py", "old": "alpha = 99", "new": "alpha = 100"}],
+    )
+    assert dirty_conflict["status_code"] == 409
+    assert dirty_conflict["error_code"] == "batch_replace_dirty_hunk_conflict"
+    assert dirty_conflict["terminal"] is True and dirty_conflict["retryable"] is False
