@@ -3236,6 +3236,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     try:
         selector = "detail" if name == "local_ai_status" else "action"
         validation_arguments = dict(arguments)
+        reconnect = services_module._catalog_reconnect_error(name, validation_arguments)
+        if reconnect is not None:
+            return finalize(services_module._mcp_budget_payload(name, arguments, reconnect), account_unwrapped_error=True)
         validation = services_module.validate_operation_call(name, validation_arguments, features=services_module.FEATURES)
         if validation is not None:
             status_code, error = validation
