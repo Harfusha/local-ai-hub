@@ -3137,6 +3137,23 @@ class AffinityScheduler:
         if not isinstance(total, int) or not isinstance(available, int):
             job.capacity_retry_at = now + 1.0
             return False
+        sampled_at = admission.get("vram_sample_timestamp")
+        gpu_identity = admission.get("capacity_gpu_identity")
+        gpu_index = admission.get("capacity_gpu_index")
+        if sampled_at is not None and (
+            type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
+            or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+        ):
+            job.capacity_retry_at = now + 1.0
+            return False
+        bound_sample = (
+            sampled_at is not None and type(gpu_index) is int and gpu_index >= 0
+            and isinstance(gpu_identity, str) and re.fullmatch(r"[a-f0-9]{64}", gpu_identity) is not None
+        )
+        if not bound_sample:
+            # Without an exact device/time binding, no outstanding lease can
+            # be credited as already allocated. Bound their sum by measured free.
+            total = min(total, available)
         internal = self._owned_internal_gpu_digest()
         snapshot = store.capacity_snapshot(expected_internal_digest=internal) if internal else store.capacity_snapshot()
         if snapshot is None:
@@ -3153,6 +3170,10 @@ class AffinityScheduler:
                     reservation["generation"] if reservation is not None else None
                 ),
                 expected_internal_digest=internal,
+                # The atomic store distinguishes pending claims from verified
+                # residency credit on this exact sample. Do not spend one
+                # measured free pool twice across concurrent owners.
+                **({"free_sample_timestamp": sampled_at, "capacity_gpu_identity": gpu_identity} if bound_sample else {}),
             )
         except (OSError, ValueError):
             job.capacity_retry_at = now + 1.0
