@@ -177,6 +177,11 @@ fn knowledge_heading(
     }
 }
 
+fn business_logic_count_text(locale: crate::settings::Locale, value: &Value) -> String {
+    value.as_u64().map(|count| count.to_string())
+        .unwrap_or_else(|| translations::text(locale, "Unknown").to_owned())
+}
+
 fn business_logic_omission_warning(locale: crate::settings::Locale, count: u64) -> Option<String> {
     (count > 0).then(|| {
         translations::text(locale, "Decision paths without process-flow graphs: {count}.")
@@ -515,7 +520,11 @@ fn project_business_logic_draft(
             }
             if let Some(scan) = draft.get("source_scan") {
                 ui.small(translations::text(locale, "Indexed paths scanned: {count}")
-                    .replace("{count}", &scan["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                    .replace("{count}", &business_logic_count_text(locale, &scan["scanned_files"])));
+                if let Some(count) = scan["current_file_observations_processed"].as_u64() {
+                    ui.small(translations::text(locale, "Current file observations processed: {count}")
+                        .replace("{count}", &count.to_string()));
+                }
                 if scan["skipped_files"].as_u64().unwrap_or(0) > 0 {
                     ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
                         "Source files exceeding the analysis limit: {count}")
@@ -541,13 +550,27 @@ fn project_business_logic_draft(
                     };
                     ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
                         message));
+                } else if scan["status"] == "complete" {
+                    ui.small(translations::text(locale, "Source publication scan completed."));
+                } else if scan["status"] == "partial" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source publication scan was partial."));
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source publication scan status is unknown."));
                 }
             }
             if let Some(scan) = draft.get("page_scan") {
-                ui.small(translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}")
-                    .replace("{count}", &scan["processed_files"].as_u64().unwrap_or(0).to_string())
-                    .replace("{generated}", &scan["generated_pages"].as_u64().unwrap_or(0).to_string())
-                    .replace("{failed}", &scan["failed_pages"].as_u64().unwrap_or(0).to_string()));
+                // Initial disabled scans have no counters; a scan disabled in
+                // progress may retain its observed counters. Missing is not zero.
+                if scan["status"] != "disabled" || ["processed_files", "generated_pages", "failed_pages"]
+                    .iter().any(|key| scan[*key].as_u64().is_some())
+                {
+                    ui.small(translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}")
+                        .replace("{count}", &business_logic_count_text(locale, &scan["processed_files"]))
+                        .replace("{generated}", &business_logic_count_text(locale, &scan["generated_pages"]))
+                        .replace("{failed}", &business_logic_count_text(locale, &scan["failed_pages"])));
+                }
                 if scan["status"] == "pending" {
                     ui.label(translations::text(locale, "Source synthesis is still running."));
                 } else if scan["status"] == "partial" {
@@ -563,13 +586,18 @@ fn project_business_logic_draft(
                     }
                 } else if scan["status"] == "disabled" {
                     ui.label(translations::text(locale, "Source synthesis is disabled in preprocessing settings."));
+                } else if scan["status"] == "complete" {
+                    ui.small(translations::text(locale, "Source synthesis scan completed."));
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source synthesis scan status is unknown."));
                 }
             }
             let coverage = &draft["coverage"];
             ui.small(
                 translations::text(locale, "Evidence coverage: {covered} of {total} source files")
-                    .replace("{covered}", &coverage["files_with_business_evidence"].as_u64().unwrap_or(0).to_string())
-                    .replace("{total}", &coverage["source_files"].as_u64().unwrap_or(0).to_string()),
+                    .replace("{covered}", &business_logic_count_text(locale, &coverage["files_with_business_evidence"]))
+                    .replace("{total}", &business_logic_count_text(locale, &coverage["source_files"])),
             );
             if coverage["parsed_guard_scan_truncated"] == true {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(
@@ -1341,21 +1369,21 @@ impl Desktop {
                 });
                 if let Some(turns) = chat["turns"].as_array() {
                     for turn in turns {
-                        theme::series_card(ui, 2).inner_margin(10).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.add(egui::Label::new(theme::title(
-                                turn["question"].as_str().unwrap_or_default(), 15.0,
-                            )).wrap());
-                        });
+                        ui.separator();
+                        ui.strong(turn["question"].as_str().unwrap_or_default());
                         let answer = &turn["answer"];
                         if let Some(statements) = answer["statements"].as_array() {
                             if statements.is_empty() {
                                 ui.small(translations::text(locale, "No current cited declarations or drafts matched."));
                             }
                             for statement in statements {
-                                if statement["origin_kind"] == "generated_draft" {
-                                    theme::badge(ui, translations::text(locale, "Generated draft for review"),
-                                        ui.visuals().warn_fg_color);
+                                let provisional_label = match statement["origin_kind"].as_str() {
+                                    Some("source_candidate") => Some("Source candidate for review"),
+                                    Some("generated_draft") => Some("Generated draft for review"),
+                                    _ => None,
+                                };
+                                if let Some(label) = provisional_label {
+                                    ui.small(translations::text(locale, label));
                                 }
                                 ui.add(egui::Label::new(statement["statement"].as_str().unwrap_or_default()).wrap());
                                 if let Some(sources) = statement["sources"].as_array() {
@@ -1399,12 +1427,7 @@ impl Desktop {
                 let response = ui.add_enabled_ui(send, |ui| {
                     theme::primary_button(ui, translations::text(locale, "Ask privately"))
                 }).inner;
-                let chars = self.knowledge_workflow.chat_draft.chars().count();
-                ui.small(format!("{chars} / 1000"));
-                if ui.available_size_before_wrap().x >= 96.0 {
-                    let color = if chars >= 900 { ui.visuals().warn_fg_color } else { theme::accent(ui) };
-                    theme::progress_track(ui, chars as f32 / 1000.0, 88.0, color);
-                }
+                ui.small(format!("{} / 1000", self.knowledge_workflow.chat_draft.chars().count()));
                 response
             }).inner;
             if ask.clicked() {
@@ -2221,90 +2244,6 @@ impl Desktop {
         }
     }
 
-    fn knowledge_start_available(&self) -> bool {
-        !self.repo.trim().is_empty() && self.knowledge_query.trim().is_empty()
-            && self.can_navigate() && !self.operator_catalog.is_empty()
-            && self.knowledge_workflow.search_result.is_none()
-            && self.knowledge_workflow.browse_error.is_none()
-            && !self.knowledge_workflow.editor.loaded
-            && self.knowledge_browse_pending().is_none()
-    }
-
-    fn knowledge_search_starts(&mut self, ui: &mut egui::Ui) {
-        let czech = self.locale == crate::settings::Locale::Czech;
-        let file = if czech {
-            ("Kód a dokumentace", "Najděte konkrétní funkci, soubor nebo úryvek textu.", "Hledat v souborech")
-        } else {
-            ("Code and documentation", "Find a function, file or passage of text.", "Search files")
-        };
-        let chat = if czech {
-            ("Otázka k projektu", "Zeptejte se na pravidla projektu a ověřte zdroje odpovědi.", "Otevřít chat")
-        } else {
-            ("Project questions", "Ask about project rules and check the sources behind the answer.", "Open chat")
-        };
-        let chat_available = self.operator_catalog.iter().any(|op| op["name"] == "Private chat ask");
-        let compact = compact_knowledge_search(ui.ctx());
-        let choices = [file, chat];
-        let starts = &choices[..if chat_available { 2 } else { 1 }];
-        if compact {
-            ui.horizontal_wrapped(|ui| {
-                for (index, &(_, description, action)) in starts.iter().enumerate() {
-                    if ui.button(action).on_hover_text(description).clicked() {
-                        self.open_knowledge_start(ui, index == 0);
-                    }
-                }
-            });
-            return;
-        }
-        let columns = if ui.available_width() >= 560.0 { starts.len() } else { 1 };
-        for (row_index, row) in starts.chunks(columns).enumerate() {
-            ui.columns(columns, |cells| {
-                for (column, (cell, &(heading, description, action))) in cells.iter_mut().zip(row).enumerate() {
-                    let is_file = row_index == 0 && column == 0;
-                    let series = if is_file { 0 } else { 2 };
-                    theme::series_card(cell, series).inner_margin(14).show(cell, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                            theme::icon(ui.painter(), mark, if is_file { 1 } else { 3 }, theme::series_color(ui, series));
-                            ui.add(egui::Label::new(theme::title(heading, 16.0)).wrap());
-                        });
-                        ui.add(egui::Label::new(egui::RichText::new(description).color(theme::muted(ui))).wrap());
-                        if ui.button(action).clicked() {
-                            self.open_knowledge_start(ui, is_file);
-                        }
-                    });
-                }
-            });
-        }
-        let query = self.operator_catalog.iter().any(|op| op["name"] == "Knowledge query");
-        let export = self.operator_catalog.iter().any(|op| op["name"] == "Export project business logic");
-        if query || export {
-            let ctx = ui.ctx().clone();
-            theme::card(ui).inner_margin(14).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    theme::icon(ui.painter(), mark, 2, theme::series_color(ui, 1));
-                    ui.label(theme::title(if czech { "Pravidla a procesy" } else { "Rules and workflows" }, 16.0));
-                    if query { self.business_overview_button(ui, &ctx, true); }
-                    if export { self.business_export_button(ui, &ctx, true); }
-                });
-            });
-        }
-    }
-
-    fn open_knowledge_start(&mut self, ui: &mut egui::Ui, is_file: bool) {
-        if is_file {
-            ui.data_mut(|data| data.insert_temp(knowledge_search_source_id(self.scope_id), true));
-            ui.memory_mut(|memory| memory.request_focus(egui::Id::unique(
-                ("knowledge_query_input", self.scope_id, true),
-            )));
-        } else {
-            self.knowledge_workflow.section = Section::Chat;
-        }
-    }
-
     fn knowledge_catalog_results(&mut self, ui: &mut egui::Ui) {
         if let Some(message) = self.knowledge_browse_pending() {
             ui.horizontal(|ui| {
@@ -2390,10 +2329,6 @@ impl Desktop {
                 self.knowledge_limit,
             );
         if search.is_none() && !self.knowledge_workflow.editor.loaded {
-            if self.knowledge_start_available() {
-                ui.add_space(8.0);
-                self.knowledge_search_starts(ui);
-            }
             return;
         }
         ui.add_space(4.0);
@@ -2402,28 +2337,6 @@ impl Desktop {
             ui.small(translations::text(self.locale, "{count} loaded").replace("{count}", &rows.len().to_string()))
                 .on_hover_text(translations::text(self.locale, "Declarations describe intended, observed or interpreted behavior. Source freshness and runtime verification are separate."));
         });
-        // Compact cards already show per-record freshness. Keep the first statement in view.
-        if rows.len() > 1 && !compact_knowledge_search(ui.ctx()) {
-            let mut counts = [0_u64; 4];
-            for item in &rows {
-                counts[match item["freshness"].as_str() {
-                    Some("fresh") => 0,
-                    Some("matching_sources") => 1,
-                    Some("stale") => 2,
-                    _ => 3,
-                }] += 1;
-            }
-            if counts[3] < rows.len() as u64 {
-                let colors = [theme::accent(ui), theme::series_color(ui, 2),
-                    ui.visuals().warn_fg_color, theme::muted(ui)];
-                let parts: Vec<_> = ["Fresh", "Matching sources", "Stale", "Unknown"]
-                    .into_iter().zip(counts).zip(colors)
-                    .filter(|((_, n), _)| *n > 0)
-                    .map(|((label, n), color)| (translations::text(self.locale, label), n, color))
-                    .collect();
-                theme::distribution(ui, &parts, false);
-            }
-        }
         let business_search = search.and_then(|value| value.get("business_logic_search"));
         if let Some(page) = search.and_then(|value| value.get("business_logic_record_page")) {
             let context = ui.ctx().clone();
@@ -2866,19 +2779,6 @@ impl Desktop {
                 ),
             };
             theme::empty_state(ui, title, detail);
-            if search.is_none() && self.knowledge_workflow.editor.mode != "read_only" && can_select {
-                let action = if self.locale == crate::settings::Locale::Czech { "Otevřít editor" } else { "Open editor" };
-                if ui.button(action).clicked() {
-                    self.knowledge_workflow.section = Section::Records;
-                }
-            } else if search.is_some() && self.can_navigate() && !self.repo.trim().is_empty() {
-                let action = if self.locale == crate::settings::Locale::Czech {
-                    "Zkusit stejný dotaz v souborech"
-                } else { "Try this query in files" };
-                if !self.knowledge_query.trim().is_empty() && ui.button(action).clicked() {
-                    self.open_knowledge_start(ui, true);
-                }
-            }
             return;
         }
         if search.is_some_and(|search| search["complete"] != true || search["truncated"] == true) {
@@ -3258,19 +3158,20 @@ impl Desktop {
             ("lexical", _) => "Keyword search",
             _ => "Not reported",
         }};
-        let mode_caption = format!("{} · {}", translations::text(self.locale, "Retrieval mode"),
-            translations::text(self.locale, mode_label));
+        ui.small(format!(
+            "{} · {}",
+            translations::text(self.locale, "Retrieval mode"),
+            translations::text(self.locale, mode_label)
+        ));
         let provider = response["provider"]
             .as_str()
             .or_else(|| response["retrieval_provider"].as_str())
             .filter(|value| !value.is_empty())
             .unwrap_or(translations::text(self.locale, "Not reported"));
-        ui.horizontal_wrapped(|ui| {
-            theme::badge(ui, &mode_caption, if lexical_fallback {
-                ui.visuals().warn_fg_color
-            } else { theme::series_color(ui, 2) });
-            ui.small(format!("{} · {provider}", translations::text(self.locale, "Provider")));
-        });
+        ui.small(format!(
+            "{} · {provider}",
+            translations::text(self.locale, "Provider")
+        ));
         let stale_index = response["reindex_required"] == true
             || response["index_state"] == "stale"
             || response["stale_reason"].as_str().is_some();
@@ -3999,18 +3900,7 @@ impl Desktop {
         }
         ctx.data_mut(|data| data.insert_temp(source_id, indexed));
         if !indexed && self.operator_catalog.is_empty() && root_ready {
-            if compact_knowledge_search(ctx) {
-                ui.horizontal_wrapped(|ui| self.knowledge_catalog_loading(ui, ctx));
-            } else {
-                theme::series_card(ui, 2).inner_margin(10).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                        theme::icon(ui.painter(), mark, 3, theme::series_color(ui, 2));
-                        self.knowledge_catalog_loading(ui, ctx);
-                    });
-                });
-            }
+            ui.horizontal_wrapped(|ui| self.knowledge_catalog_loading(ui, ctx));
         } else if !indexed {
             if let Some(reason) = browse_reason {
                 ui.small(translations::text(self.locale, reason));
@@ -4041,18 +3931,7 @@ impl Desktop {
             let field_width = if stacked {
                 (ui.available_width() - 16.0).max(64.0)
             } else {
-                // A wrapping row also counts space already used by the search label.
-                // Keep compact layouts within the same two-line control budget.
-                if compact_knowledge_search(ctx) {
-                    (ui.available_width() - 238.0).max(110.0)
-                } else {
-                    let run_label = translations::text(self.locale, "Run search");
-                    let run_width = ui.fonts_mut(|fonts| {
-                        fonts.layout_no_wrap(run_label.to_owned(), button_font.clone(), text_color).size().x
-                    });
-                    let reserve = run_width + button_padding + ui.spacing().item_spacing.x + 22.0;
-                    (ui.available_size_before_wrap().x - reserve).max(110.0)
-                }
+                (ui.available_width() - 238.0).max(110.0)
             };
             let query = ui
                 .add(
@@ -4066,9 +3945,6 @@ impl Desktop {
                         .min_size(egui::vec2(0.0, 30.0)),
                 )
                 .labelled_by(label.id);
-            if source_changed && query.enabled() {
-                query.request_focus();
-            }
             if self
                 .knowledge_workflow
                 .editor
@@ -4188,14 +4064,11 @@ impl Desktop {
                 knowledge_action_disabled_reason(root_ready, query_valid, search_registered, true)
             })
             .flatten();
-        if !compact_knowledge_search(ctx) && !self.operator_catalog.is_empty()
-            && (indexed || !self.knowledge_start_available()) {
-            ui.horizontal_wrapped(|ui| {
-                if !indexed {
-                    self.business_overview_button(ui, ctx, ready);
-                }
-                self.business_export_button(ui, ctx, ready);
-            });
+        if !indexed && !compact_knowledge_search(ctx) {
+            self.business_overview_button(ui, ctx, ready);
+        }
+        if !compact_knowledge_search(ctx) {
+            self.business_export_button(ui, ctx, ready);
         }
         let can_search = query_valid && search_reason.is_none();
         if clicked || (enter && !clicked && can_search && ready) {
@@ -5134,6 +5007,54 @@ mod tests {
         assert!(workflow.chat_current.is_some());
         workflow.ensure_scope(2, "project-b");
         assert!(workflow.chat_current.is_none());
+    }
+
+    #[test]
+    fn private_chat_distinguishes_source_candidates_from_generated_drafts() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.chat_current = Some(json!({
+                "id":"synthetic-chat", "revision":1,
+                "turns":[{
+                    "question":"Synthetic question",
+                    "answer":{"selection_complete":true,"statements":[
+                        {"origin_kind":"source_candidate","layer":"interpretation","source_candidate":true,
+                         "statement":"Source-only claim","sources":[{"path":"source.py","start_line":1,"end_line":2}]},
+                        {"origin_kind":"generated_draft","layer":"interpretation",
+                         "statement":"Generated-only claim","sources":[{"path":"generated.py","start_line":3,"end_line":4}]},
+                        {"origin_kind":"human_review","layer":"intended",
+                         "statement":"Reviewed claim","sources":[{"path":"reviewed.py","start_line":5,"end_line":6}]},
+                        {"origin_kind":"future_kind","statement":"Unknown origin claim"},
+                        {"statement":"Missing origin claim"}
+                    ]}
+                }]
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(1000.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_private_chat(ui, &context),
+            );
+            let visible = rendered_text(&output);
+            let source = translations::text(locale, "Source candidate for review");
+            let generated = translations::text(locale, "Generated draft for review");
+            assert!(visible.contains(&format!("{source}\nSource-only claim")));
+            assert!(visible.contains(&format!("{generated}\nGenerated-only claim")));
+            assert_eq!(visible.matches(source).count(), 1);
+            assert_eq!(visible.matches(generated).count(), 1);
+            for text in ["source.py:1–2", "generated.py:3–4", "reviewed.py:5–6",
+                         "Reviewed claim", "Unknown origin claim", "Missing origin claim"] {
+                assert!(visible.contains(text), "{text}: {visible}");
+            }
+            assert!(app.operations.is_empty());
+        }
     }
 
     #[test]
@@ -6191,31 +6112,6 @@ mod tests {
     }
 
     #[test]
-    fn knowledge_start_shortcuts_are_local_and_yield_to_results_and_errors() {
-        let mut app = browse_fixture();
-        assert!(!app.knowledge_start_available());
-        app.knowledge_workflow.editor.loaded = false;
-        assert!(app.knowledge_start_available());
-        app.knowledge_workflow.browse_error = Some("Cannot read the catalog".into());
-        assert!(!app.knowledge_start_available());
-        app.knowledge_workflow.browse_error = None;
-        app.knowledge_workflow.search_result = Some(json!({"records":[]}));
-        assert!(!app.knowledge_start_available());
-        app.knowledge_workflow.search_result = None;
-        app.knowledge_query = "shipping".into();
-        assert!(!app.knowledge_start_available());
-        let ctx = egui::Context::default();
-        let _ = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
-            app.open_knowledge_start(ui, true);
-            assert_eq!(ui.data(|d| d.get_temp::<bool>(knowledge_search_source_id(app.scope_id))), Some(true));
-            app.open_knowledge_start(ui, false);
-        });
-        assert!(app.knowledge_workflow.section == Section::Chat);
-        assert_eq!(app.knowledge_query, "shipping");
-        assert!(app.operations.is_empty() && app.pending.is_none());
-    }
-
-    #[test]
     fn knowledge_source_switch_localizes_and_preserves_query_without_searching() {
         for locale in [
             crate::settings::Locale::English,
@@ -6329,6 +6225,61 @@ mod tests {
             assert!(visible.contains(translations::text(locale, "Source publication scan is running.")));
             assert!(visible.contains(&translations::text(locale, "Indexed paths scanned: {count}").replace("{count}", "16")));
             assert_eq!(visible.matches("Payment is required.").count(), 1);
+        }
+    }
+
+    #[test]
+    fn business_logic_progress_shows_partial_file_and_unknown_counters_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let context = egui::Context::default();
+            theme::install(&context);
+            let mut draft = json!({
+                "status":"source_candidates","generation_method":"source_candidates",
+                "freshness":"matching_sources",
+                "source_scan":{"status":"pending","scanned_files":0,"current_file_observations_processed":32},
+                "page_scan":{"status":"disabled"},
+                "coverage":{"source_files":10,"files_with_business_evidence":0},
+                "rules":[],"processes":[],"entities":[],"relationships":[],"evidence":[]
+            });
+            let render = |app: &mut Desktop, draft: &Value| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| project_business_logic_draft(app, ui, &context, draft),
+                )
+            };
+            let count = |key: &str, value: &str| translations::text(locale, key).replace("{count}", value);
+            let shown = rendered_text(&render(&mut app, &draft));
+            assert!(shown.contains(&count("Indexed paths scanned: {count}", "0")));
+            assert!(shown.contains(&count("Current file observations processed: {count}", "32")));
+            assert!(shown.contains(translations::text(locale, "Source synthesis is disabled in preprocessing settings.")));
+            let counters = translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}");
+            let zero = counters.replace("{count}", "0").replace("{generated}", "0").replace("{failed}", "0");
+            assert!(!shown.contains(&zero));
+            draft["source_scan"] = json!({"status":"partial","scanned_files":1});
+            draft["page_scan"] = json!({"status":"disabled","processed_files":0,"generated_pages":0,"failed_pages":0});
+            let shown = rendered_text(&render(&mut app, &draft));
+            assert!(shown.contains(&zero));
+            assert!(shown.contains(translations::text(locale, "Source publication scan was partial.")));
+            assert!(!shown.contains(&count("Current file observations processed: {count}", "32")));
+            draft["source_scan"] = json!({"status":"unknown"});
+            draft["page_scan"] = json!({"status":"future","processed_files":2,"generated_pages":null,"failed_pages":"0"});
+            draft["coverage"] = json!({});
+            let shown = rendered_text(&render(&mut app, &draft));
+            let unknown = translations::text(locale, "Unknown");
+            assert!(shown.contains(&count("Indexed paths scanned: {count}", unknown)));
+            assert!(shown.contains(&counters.replace("{count}", "2").replace("{generated}", unknown).replace("{failed}", unknown)));
+            assert!(shown.contains(&translations::text(locale, "Evidence coverage: {covered} of {total} source files")
+                .replace("{covered}", unknown).replace("{total}", unknown)));
+            assert!(shown.contains(translations::text(locale, "Source publication scan status is unknown.")));
+            assert!(shown.contains(translations::text(locale, "Source synthesis scan status is unknown.")));
         }
     }
 
@@ -6897,7 +6848,6 @@ mod tests {
             ] {
                 let mut app = browse_fixture();
                 app.locale = locale;
-                app.service = Some(true);
                 app.operator_catalog = action_available
                     .iter()
                     .map(|name| json!({"name":name}))
@@ -6943,15 +6893,14 @@ mod tests {
                 };
                 if !root_ready {
                     let recovery = match locale {
-                        crate::settings::Locale::English => "Select registered project",
-                        crate::settings::Locale::Czech => "Vybrat registrovaný projekt",
+                        crate::settings::Locale::English => "Select registered project…",
+                        crate::settings::Locale::Czech => "Vybrat registrovaný projekt…",
                     };
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.role() == egui::accesskit::Role::Button
-                            && node.label().is_some_and(|label| label.starts_with(recovery))
+                            && node.label() == Some(recovery)
                             && !node.is_disabled()
-                    }), "Project recovery should be an enabled accessible button; labels: {:?}",
-                        tree.nodes.iter().filter_map(|(_, node)| node.label()).collect::<Vec<_>>());
+                    }));
                     assert!(!tree.nodes.iter().any(|(_, node)| {
                         node.label() == Some(translations::text(locale, action_unavailable))
                     }));

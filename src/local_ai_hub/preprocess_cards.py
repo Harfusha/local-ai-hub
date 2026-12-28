@@ -17,6 +17,7 @@ from .source_business_scenarios import SCENARIO_SUFFIXES
 
 PROJECT_PROMPT_VERSION = 40
 BUSINESS_SOURCE_SCAN_VERSION = 41
+_MAX_BUSINESS_CITATIONS = 12
 
 
 def _warm_card_unstarted(result: dict[str, Any]) -> bool:
@@ -739,6 +740,8 @@ def _include_verified_source_links(
                           "retrieval_hint": f"direct_{kind}_link", "source_relation_id": group_id,
                           "source_relation": {"source_entity": relation.get("source_entity"),
                                               "target_entity": relation.get("target_entity")}})
+        if len(group) > _MAX_BUSINESS_CITATIONS:
+            result["coverage"].update(citation_group_limit_reached=True, truncated=True)
         if group and len(groups) + len(group) <= group_budget:
             groups.extend(group)
             seen_groups.add(group_id)
@@ -805,15 +808,23 @@ def _business_evidence_groups(evidence: list[dict[str, Any]]):
 def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
                                inventory: dict[str, Any], limit: int = 40000) -> tuple[str, set[str]]:
     """Keep the prompt valid JSON and reserve space for cited source evidence."""
+    groups = list(_business_evidence_groups(inventory["evidence"]))
+    coverage = dict(inventory["coverage"])
+    if any(len(group) > _MAX_BUSINESS_CITATIONS for group in groups):
+        coverage.update(citation_group_limit_reached=True, truncated=True)
     payload: dict[str, Any] = {"profile": {}, "repo_map": {}, "modules": [],
                                "business_logic_evidence": [],
-                               "business_logic_coverage": inventory["coverage"]}
+                               "business_logic_coverage": coverage}
 
     def fits() -> bool:
         return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= limit
 
     ids: set[str] = set()
-    for group in _business_evidence_groups(inventory["evidence"]):
+    for group in groups:
+        if len(group) > _MAX_BUSINESS_CITATIONS:
+            # A larger group cannot be cited completely within the validator\'s bound.
+            # Retain it in the source inventory, not as impossible prompt input.
+            continue
         # Short request-local citations are mapped back to source identities
         # during validation. Models need not reproduce long hashes.
         start = len(payload["business_logic_evidence"])
@@ -852,7 +863,9 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
             prompt, ids = _project_generation_prompt(*nav, {**inventory, "evidence": evidence})
             if not ids:
                 continue
-            schema = schema_for_count(len(ids))
+            largest_group = max((len(group) for group in _business_evidence_groups(evidence)
+                                 if all(item["id"] in ids for item in group)), default=1)
+            schema = schema_for_count(len(ids), largest_group)
             schema_tokens = estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
             if estimate_tokens(prompt) + system_tokens + schema_tokens <= budget:
                 return prompt, ids, schema
@@ -895,14 +908,17 @@ def _background_prompt_policy(preprocessor: Any, model: str) -> Any:
     return ModelExecutionPolicy(preprocessor.config)
 
 
-def _project_business_generation_schema(project_schema: dict[str, Any], evidence_count: int) -> dict[str, Any]:
+def _project_business_generation_schema(project_schema: dict[str, Any], evidence_count: int,
+                                        largest_group: int = 1) -> dict[str, Any]:
     """Keep the background response small and emit claims before the summary."""
     business = project_schema["properties"]["business_logic"]
     fields = business["properties"]
     if type(evidence_count) is not int or not 1 <= evidence_count <= 64:
         raise ValueError("project generation requires 1 to 64 supplied evidence items")
+    if type(largest_group) is not int or not 1 <= largest_group <= min(_MAX_BUSINESS_CITATIONS, evidence_count):
+        raise ValueError("invalid complete citation group size")
     aliases = [f"E{index}" for index in range(1, evidence_count + 1)]
-    citations = {"type": "array", "minItems": 1, "maxItems": min(3, len(aliases)),
+    citations = {"type": "array", "minItems": 1, "maxItems": min(max(3, largest_group), len(aliases)),
                  "items": {"type": "string", "enum": aliases}}
 
     def claim_group(field: str, limit: int) -> dict[str, Any]:
@@ -998,7 +1014,7 @@ def _validated_project_business_logic(
         return bool(sources and claim_words.intersection(words(" ".join(sources))))
 
     def valid_ids(value: Any) -> list[str]:
-        if not isinstance(value, list) or not 1 <= len(value) <= 12:
+        if not isinstance(value, list) or not 1 <= len(value) <= _MAX_BUSINESS_CITATIONS:
             return []
         ids = list(dict.fromkeys(aliases.get(item, item) for item in value if isinstance(item, str)))
         if len(ids) != len(value) or any(item not in evidence_by_id for item in ids):
@@ -3037,7 +3053,7 @@ class PreprocessCardsMixin:
                     output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400))
                     fitted = _fit_project_business_prompt(
                         {}, {}, [], {**inventory, "evidence": batch},
-                        lambda n: _project_business_generation_schema(services_module.PROJECT_SCHEMA, n),
+                        lambda n, group: _project_business_generation_schema(services_module.PROJECT_SCHEMA, n, group),
                         _background_prompt_policy(self, model), model, system, output_tokens,
                     )
                     prompt, supplied, schema = fitted if fitted else ("", set(), None)
@@ -3487,8 +3503,8 @@ class PreprocessCardsMixin:
                 output_tokens += int(self.cfg.get("project_business_logic_output_tokens", 1400))
             fitted = None
             if supplied_ids:
-                def schema_for_count(n: int) -> Any:
-                    business_schema = _project_business_generation_schema(services_module.PROJECT_SCHEMA, n)
+                def schema_for_count(n: int, largest_group: int) -> Any:
+                    business_schema = _project_business_generation_schema(services_module.PROJECT_SCHEMA, n, largest_group)
                     if business_only:
                         return business_schema
                     # Supplied citations mean this is a combined request, not

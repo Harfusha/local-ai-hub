@@ -122,10 +122,18 @@ def collect_sources(bundle: dict[str, Any], root: Path) -> dict[str, Any]:
     return {**bundle, "drafts": collected}
 
 
+def _prediction_scope(value: dict[str, Any]) -> str:
+    scope = value.get("prediction_scope", "end_to_end")
+    if not isinstance(scope, str) or scope not in {"end_to_end", "model_synthesis"}:
+        raise ValueError("invalid prediction scope")
+    return scope
+
+
 def blind_packet(candidate: dict[str, Any]) -> dict[str, Any]:
     """Expose source cases to labelers without model predictions."""
     if not isinstance(candidate, dict) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", _text(candidate.get("revision"))):
         raise ValueError("candidate revision must be a Git or source digest")
+    model_only = _prediction_scope(candidate) == "model_synthesis"
     cases = _cases(candidate.get("cases"))
     packet = []
     seen_sources = set()
@@ -136,6 +144,17 @@ def blind_packet(candidate: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("duplicate source case")
         seen_sources.add(source_id)
         _claims(case.get("predictions"))
+        if model_only:
+            for claim in case["predictions"]:
+                kind, details, refs = claim.get("kind"), claim.get("details"), claim.get("evidence_ids")
+                if (claim.get("origin") != "model_synthesis_draft"
+                        or not isinstance(refs, list) or not refs
+                        or any(not isinstance(ref, str) or not ref for ref in refs)
+                        or len(set(refs)) != len(refs)
+                        or kind not in ("summary", "rules", "processes", "entities", "relationships")
+                        or (kind == "summary" and details is not None)
+                        or (kind != "summary" and (not isinstance(details, dict) or "source_candidate" in details))):
+                    raise ValueError("model synthesis prediction provenance required")
         packet.append({"case_id": key, "language": language, "source": source, "source_sha256": source_id[1]})
     return {"schema": 1, "cases": packet}
 
@@ -144,12 +163,21 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
     """Prepare review cases from source-refreshed business drafts."""
     if not isinstance(value, dict):
         raise ValueError("draft bundle required")
+    model_only = _prediction_scope(value) == "model_synthesis"
     drafts = _cases(value.get("drafts"))
     cases = []
     for key, entry in drafts.items():
         draft = entry.get("business_logic")
         if not isinstance(draft, dict) or draft.get("epistemic_class") != "llm_draft":
             raise ValueError("business draft required")
+        generated_claims_allowed = True
+        if model_only:
+            status, method = draft.get("status"), draft.get("generation_method")
+            if (status not in ("generated_draft", "partial_evidence", "evidence_only",
+                               "source_candidates", "no_source_evidence", "stale_evidence")
+                    or method not in (None, "project_page_synthesis", "source_candidates")):
+                raise ValueError("completed canonical business draft provenance required")
+            generated_claims_allowed = status in ("generated_draft", "partial_evidence") and method != "source_candidates"
         # The review scope must be supplied independently of the model's citations.
         # Otherwise omitted source rules disappear from the recall denominator.
         source_files = entry.get("source_files")
@@ -189,10 +217,12 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
         predictions = {}
         occurrences: dict[str, int] = {}
 
-        def add(kind: str, statement: Any, refs: Any, details: Any = None) -> None:
+        def add(kind: str, statement: Any, refs: Any, details: Any = None, *, include: bool = True) -> None:
             statement = _text(statement)
             if (not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or ref not in sources for ref in refs)):
                 raise ValueError("claim must reference current evidence")
+            if not include:
+                return
             claim = {"kind": kind, "statement": statement, "evidence_ids": refs, "details": details}
             identity = digest(claim)
             occurrence = occurrences.get(identity, 0)
@@ -201,9 +231,12 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                 # Preserve repeated output so duplicate predictions cannot disappear
                 # from the precision denominator during review.
                 identity = digest({"claim": claim, "occurrence": occurrence})
-            predictions[identity] = {"id": identity, **claim}
+            predictions[identity] = {"id": identity, **claim,
+                                     **({"origin": "model_synthesis_draft"} if model_only else {})}
 
         if draft.get("summary"):
+            if model_only and not generated_claims_allowed:
+                raise ValueError("model synthesis summary provenance unavailable")
             add("summary", draft["summary"], draft.get("summary_evidence_ids"))
         reviewed_flows: set[str] = set()
         for group in ("rules", "processes", "entities", "relationships"):
@@ -214,7 +247,12 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(item, dict):
                     raise ValueError("invalid claim")
                 details = {k: v for k, v in item.items() if k not in ("statement", "evidence_ids")}
-                add(group, item.get("statement"), item.get("evidence_ids"), details)
+                source_candidate = item.get("source_candidate") is True
+                if model_only and (("source_candidate" in item and not source_candidate)
+                                   or (not source_candidate and not generated_claims_allowed)):
+                    raise ValueError("model synthesis claim provenance unavailable")
+                add(group, item.get("statement"), item.get("evidence_ids"), details,
+                    include=not model_only or not source_candidate)
                 if group != "processes":
                     continue
                 for evidence_id in item["evidence_ids"]:
@@ -233,11 +271,11 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                         if step_id in steps:
                             raise ValueError("duplicate process flow step")
                         steps[step_id] = title
-                        add("process_step", title, [evidence_id], {"step": step})
+                        add("process_step", title, [evidence_id], {"step": step}, include=not model_only)
                     flow_entry = flow.get("entry")
                     if not isinstance(flow_entry, str) or flow_entry not in steps:
                         raise ValueError("invalid process flow entry")
-                    add("process_entry", steps[flow_entry], [evidence_id], {"entry": flow_entry})
+                    add("process_entry", steps[flow_entry], [evidence_id], {"entry": flow_entry}, include=not model_only)
                     for edge in flow["transitions"]:
                         if (not isinstance(edge, dict) or not isinstance(edge.get("from"), str)
                                 or not isinstance(edge.get("to"), str) or edge["from"] not in steps
@@ -247,7 +285,7 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
                         statement = f'{steps[edge["from"]]} → {steps[edge["to"]]}'
                         if condition:
                             statement += f" — {condition}"
-                        add("process_transition", statement, [evidence_id], edge)
+                        add("process_transition", statement, [evidence_id], edge, include=not model_only)
                     reviewed_flows.add(evidence_id)
         source_packet = "\n\n".join(
             f"--- {path} (sha256 {file_digests[path]}, {len(content)} characters) ---\n{content}"
@@ -256,7 +294,8 @@ def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
         cases.append({"case_id": key, "language": _text(entry.get("language")),
                       "source": source_packet, "source_sha256": file_digests,
                       "predictions": list(predictions.values()), "coverage": draft.get("coverage", {})})
-    candidate = {"revision": value.get("revision"), "cases": cases}
+    candidate = {"revision": value.get("revision"), "cases": cases,
+                 **({"prediction_scope": "model_synthesis"} if model_only else {})}
     blind_packet(candidate)
     return candidate
 
@@ -413,6 +452,7 @@ def assess(candidate: dict[str, Any], gold: dict[str, Any], mapping: dict[str, A
     if not source_binding_verified:
         acceptance_reasons.append("current_source_binding_unverified")
     return {"status": status, "metric_status": metric_status,
+            **({"prediction_scope": "model_synthesis"} if _prediction_scope(candidate) == "model_synthesis" else {}),
             "reasons": reasons, "acceptance_reasons": acceptance_reasons, "score": result,
             "candidate_sha256": digest(candidate), "packet_sha256": digest(packet),
             "gold_sha256": digest(gold), "mapping_sha256": digest(mapping), "policy_sha256": digest(policy),

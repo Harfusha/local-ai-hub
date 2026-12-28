@@ -126,7 +126,13 @@ class PrivateKnowledgeChat:
             if generated_search is not None and len(answer["statements"]) < 8:
                 from .knowledge_chat_candidates import draft_chat_statements
 
-                drafts = generated_search(str(self.root), question.strip(), 4)
+                draft_query = question.strip()
+                if follow_up and turns:
+                    # An explicitly requested follow-up can use the preceding
+                    # question already loaded for this exact private chat.
+                    # Put the current question first for the bounded anchors.
+                    draft_query = (draft_query + " " + turns[-1]["question"])[:2000]
+                drafts = generated_search(str(self.root), draft_query, 4, match_mode="relevant")
                 answer["statements"].extend(draft_chat_statements(drafts, 8 - len(answer["statements"])))
                 answer["generated_search_status"] = drafts.get("status", "unavailable")
             turn = {"question": question.strip(), "answer": answer, "created": time.time()}
