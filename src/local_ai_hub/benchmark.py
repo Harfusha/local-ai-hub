@@ -155,6 +155,17 @@ def _configured_native_benchmark_context(runtime: Any, config: Mapping[str, Any]
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
 
 
+def _failed_context_projection(requested: Any) -> dict[str, Any]:
+    """Record only a bounded explicit requested window, never failed-run residency."""
+    # Positive signed-32-bit values are safe diagnostic integers even if the
+    # request was outside the supported native/generic window. Booleans,
+    # arbitrary strings and unbounded integers are not context receipts.
+    if type(requested) is not int or not 0 < requested <= 2**31 - 1:
+        return {}
+    return {"requested_context_tokens": requested, "context_qualified": False,
+            "context_qualification_status": "unknown"}
+
+
 def _preparation_failure_projection(value: Any) -> dict[str, Any]:
     """Keep only bounded scheduler diagnostics, never native exception messages."""
     if not isinstance(value, Mapping):
@@ -1089,6 +1100,7 @@ class HardwareBenchmarkRunner:
                 result["inference_attempts"] = None
                 result["inference_attempts_status"] = "unknown"
         if result.get("success") is not True:
+            context_evidence = _failed_context_projection(context_tokens)
             record = {
                 "record_type": "hardware_attempt", "success": False, "timestamp": time.time(),
                 "model": result.get("model") if isinstance(result.get("model"), str) else model,
@@ -1099,6 +1111,7 @@ class HardwareBenchmarkRunner:
                 "retryable": result.get("retryable") is True,
                 "inference_attempts": result.get("inference_attempts"),
                 "inference_attempts_status": result.get("inference_attempts_status", "unknown"),
+                **context_evidence,
             }
             if result.get("scheduler_state") in ("pending", "dispatching", "running"):
                 record["scheduler_state"] = result["scheduler_state"]
@@ -1108,7 +1121,7 @@ class HardwareBenchmarkRunner:
                         and all(char.isalnum() or char in "_-" for char in value)):
                     record[key] = value
             self._persist_record(record)
-            return {**result, "attempt_recorded": True}
+            return {**result, **context_evidence, "attempt_recorded": True}
         return result
 
     def _run_attempt(
@@ -2014,6 +2027,7 @@ class HardwareBenchmarkRunner:
                     "request_not_sent": latest.get("request_not_sent") is True,
                     "operation_not_started": latest.get("operation_not_started") is True,
                     "retryable": latest.get("retryable") is True,
+                    **_failed_context_projection(latest.get("requested_context_tokens")),
                 }
             ttft_ms = latest.get("ttft_ms")
             call_latency_ms = latest.get("call_latency_ms")
