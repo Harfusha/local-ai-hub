@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -11,6 +12,16 @@ from tools import check_critical_coverage as critical_coverage
 
 MODULE = "src/local_ai_hub/agent_memory.py"
 FUNCTION = "src/local_ai_hub/agent_memory.py::MemoryStore.record"
+
+
+def test_critical_ci_uses_pinned_python_environment():
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    critical = workflow.split("\n  critical-coverage:\n", 1)[1].split("\n  package:\n", 1)[0]
+    assert 'python-version: "3.13"' in critical
+    assert 'python -m pip install -e ".[dev]" -c tools/ci-constraints-py3.13.txt' in critical
+    assert "tools/check_critical_coverage.py" in critical
+    assert "--baseline tools/critical-coverage-win32-py3.13.json" in critical
 
 
 def test_critical_contract_tracks_current_command_broker_surface():

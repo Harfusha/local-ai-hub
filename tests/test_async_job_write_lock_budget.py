@@ -43,7 +43,7 @@ def test_async_finalization_waits_for_short_external_writer_lock(tmp_path, monke
         return {"success": True}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}},
+        {"server": {"state_dir": str(tmp_path)}, "models": {"fast_code": "fixture-model"}},
         _Scheduler(),
         _Artifacts(),
         executor,

@@ -37,6 +37,8 @@ def test_unavailable_or_changed_archive_does_not_send_password(tmp_path, monkeyp
 
     class Handler(HTTPAdminMixin, BaseHTTPRequestHandler):
         def do_POST(self):
+            # Match the real dispatcher: consume the request before closing.
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self._handle_post_diagnostics_export({})
 
         def _send(self, status, body):
@@ -75,6 +77,7 @@ def test_diagnostics_http_stream_decrypts_only_with_response_password(tmp_path, 
 
     class Handler(HTTPAdminMixin, BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self._handle_post_diagnostics_export({})
 
         def _common_headers(self):

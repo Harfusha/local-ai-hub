@@ -30,7 +30,7 @@ def crash(action, payload):
     os._exit(17)
 
 manager = AsyncJobManager(
-    {"server": {"state_dir": str(root)}, "async_jobs": {"max_attempts": 3}},
+    {"server": {"state_dir": str(root)}, "async_jobs": {"max_attempts": 3}, "models": {"fast_code": "fixture-model"}},
     scheduler=SimpleNamespace(resource_status=lambda: {"available": True, "pressure_level": "nominal", "context_budget_factor": 1.0}),
     artifacts=ArtifactStore(root) if sys.argv[3] == "complete-exit" else None, executor=crash,
 )
@@ -60,7 +60,7 @@ def test_recover_after_real_worker_exit(tmp_path, monkeypatch, supplied):
         return {"success": True, "value": "recovered"}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}},
+        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}, "models": {"fast_code": "fixture-model"}},
         scheduler=SimpleNamespace(resource_status=lambda: {"available": True, "pressure_level": "nominal", "context_budget_factor": 1.0}),
         artifacts=None, executor=execute,
     )
@@ -100,7 +100,7 @@ def test_second_manager_does_not_steal_live_worker_lease(tmp_path, monkeypatch):
         job = (tmp_path / "job").read_text(encoding="utf-8")
         calls = []
         manager = AsyncJobManager(
-            {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}},
+            {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}, "models": {"fast_code": "fixture-model"}},
             scheduler=SimpleNamespace(resource_status=lambda: {"available": True, "pressure_level": "nominal", "context_budget_factor": 1.0}),
             artifacts=None, executor=lambda *args: calls.append(args),
         )
@@ -130,7 +130,7 @@ def test_completed_result_survives_abrupt_process_exit(tmp_path, monkeypatch):
     calls = []
     artifacts = ArtifactStore(tmp_path)
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}},
+        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"max_attempts": 3}, "models": {"fast_code": "fixture-model"}},
         scheduler=SimpleNamespace(resource_status=lambda: {"available": True, "pressure_level": "nominal", "context_budget_factor": 1.0}),
         artifacts=artifacts, executor=lambda *args: calls.append(args),
     )

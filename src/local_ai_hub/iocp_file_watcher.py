@@ -227,9 +227,11 @@ class IOCPFileWatcher:
                 # Timeouts are normal. Retry an arm that failed so a transient
                 # Windows error cannot leave the root unwatched indefinitely.
                 if not res and completion_error != WAIT_TIMEOUT:
+                    # No OVERLAPPED was dequeued. The previous read may still
+                    # own its buffer, so never re-arm it here. Let the worker
+                    # cancel/drain the pending read during handle cleanup.
                     self._publish_control_event("watcher_error")
-                    armed = False
-                    recovery_pending = True
+                    return
                 if not armed:
                     armed = self._arm_read(k32, buffer, overlapped)
                     self._pending_read = armed
@@ -331,13 +333,20 @@ class IOCPFileWatcher:
                 # A create followed by a write must reach consumers even inside
                 # the debounce window, since the first scan may precede the write.
                 event_key = (full_path, action_name)
+                # A different action ends the previous debounce window for this
+                # path, so delete/recreate sequences cannot lose the new create.
+                for other_action in ACTION_NAMES.values():
+                    if other_action != action_name:
+                        self._recent_events.pop((full_path, other_action), None)
                 while self._recent_events:
                     oldest = next(iter(self._recent_events.values()))
                     if now - oldest < self.debounce_seconds:
                         break
                     self._recent_events.popitem(last=False)
                 last_time = self._recent_events.get(event_key, 0.0)
-                if self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
+                # Repeated writes can arrive after a consumer rebuilt its cache.
+                # Deliver every modification so that the later write invalidates it.
+                if action_name == "modified" or self.debounce_seconds <= 0 or now - last_time >= self.debounce_seconds:
                     if self.debounce_seconds > 0:
                         self._recent_events[event_key] = now
                         self._recent_events.move_to_end(event_key)

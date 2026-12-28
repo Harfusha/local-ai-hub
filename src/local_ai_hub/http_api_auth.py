@@ -331,7 +331,7 @@ class HttpAuthorizationMixin:
             raise services_module.RequestBodyError("Content-Type must be application/json", 415)
         try:
             value = services_module.json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, services_module.json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise services_module.RequestBodyError(f"invalid JSON body: {exc}") from exc
         if not isinstance(value, dict):
             raise services_module.RequestBodyError("JSON request body must be an object")

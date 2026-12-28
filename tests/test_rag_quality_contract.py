@@ -19,6 +19,28 @@ from local_ai_hub.rag import RAGStore
 from local_ai_hub.scheduler import QueueFullError
 
 
+def test_search_preserves_raised_query_embedding_uncertainty(tmp_path):
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
+
+    store = _store(tmp_path)
+    workspace = "uncertain-embedding"
+    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0]], dtype=np.float32))
+
+    def fail_embed(*_args, **_kwargs):
+        raise AuxiliaryAdmissionError({
+            "success": False, "outcome_unknown": True, "cleanup_unconfirmed": True,
+            "retryable": False,
+        })
+
+    store.services.embed = fail_embed
+    result = store.search("fixture", workspace=workspace, top_k=1)
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["cleanup_unconfirmed"] is True
+    assert result["results"] == []
+    assert result["retryable"] is False
+
+
 class _QueryServices:
     route = {
         "model": "quality-test-model",

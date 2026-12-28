@@ -336,6 +336,7 @@ def test_http_task_completion_uses_persisted_project_receipts(
     assert task is not None
     state_data = dict(task.checkpoint.state_data)
     state_data["repository_revision"] = repository_revision
+    state_data["memory_audit"] = {"used_ids": [], "not_used_reason": "Isolated verification fixture uses no memory."}
     app.agent_tasks.checkpoint(
         task_id,
         TaskCheckpoint(phase=task.checkpoint.phase, state_data=state_data),
@@ -461,7 +462,8 @@ def test_http_task_completion_uses_persisted_project_receipts(
             headers={"Content-Type": "application/json", "X-LocalAI-Agent": "agent"},
             method="POST",
         )
-        with urllib.request.urlopen(valid_completion, timeout=5) as response:
+        # Formal completion persists several fenced transitions and can exceed 5s on Windows.
+        with urllib.request.urlopen(valid_completion, timeout=30) as response:
             completion = json.loads(response.read().decode("utf-8"))
         assert completion["success"] is True
         assert completion["task"]["status"] == "completed"

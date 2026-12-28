@@ -11,7 +11,7 @@ def test_failed_benchmark_retains_safe_scheduler_evidence(tmp_path, monkeypatch)
         "error": "SchedulerTimeoutError",
         "error_code": "scheduler_caller_timeout",
         "scheduler_state": "pending",
-        "wait_reason": "gpu_capacity",
+        "wait_reason": "gpu-capacity",
         "job_id": "job_123",
         "request_not_sent": True,
         "operation_not_started": True,
@@ -22,7 +22,7 @@ def test_failed_benchmark_retains_safe_scheduler_evidence(tmp_path, monkeypatch)
     record = json.loads(history.read_text(encoding="utf-8"))[-1]
     assert record["error_code"] == "scheduler_caller_timeout"
     assert record["scheduler_state"] == "pending"
-    assert record["wait_reason"] == "gpu_capacity"
+    assert record["wait_reason"] == "gpu-capacity"
     assert record["job_id"] == "job_123"
     assert "private prompt" not in json.dumps(record)
 

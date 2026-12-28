@@ -24,6 +24,25 @@ def _paired():
     return {"schema": 3, "cases": [case]}, billing
 
 
+def test_billing_keeps_per_case_cost_regressions_visible():
+    results, billing = _paired()
+    second = deepcopy(results["cases"][0])
+    second["case_id"] = "case-2"
+    for arm in ("raw", "compact"):
+        second[arm]["identity"]["case_id"] = "case-2"
+    results["cases"].append(second)
+    for charge in deepcopy(billing["charges"]):
+        charge["identity"]["case_id"] = "case-2"
+        if charge["arm"] == "compact":
+            charge["amount_microunits"] = 80
+        billing["charges"].append(charge)
+
+    report = evaluate_billing(results, billing)
+    assert report["raw_minus_compact_microunits"] == 0
+    assert [pair["raw_minus_compact_microunits"] for pair in report["pairs"]] == [-20, 20]
+    assert [pair["case_id"] for pair in report["pairs"]] == ["case-1", "case-2"]
+
+
 def test_billing_preserves_negative_savings():
     results, billing = _paired()
     report = evaluate_billing(results, billing)

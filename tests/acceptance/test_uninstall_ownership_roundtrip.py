@@ -13,6 +13,39 @@ import setup
 import uninstall
 
 
+def test_linked_install_root_cannot_rewrite_manifest(tmp_path: Path) -> None:
+    import pytest
+    import install_ownership
+
+    root = tmp_path / "install"
+    root.mkdir()
+    manifest = install_ownership.write_install_manifest(root, ["original"])
+    original = manifest.read_bytes()
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(root, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    with pytest.raises(ValueError, match="link or reparse"):
+        install_ownership.write_install_manifest(link, ["replacement"])
+    assert manifest.read_bytes() == original
+
+
+def test_reparse_marker_is_rejected_without_overwriting(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    import install_ownership
+
+    root = tmp_path / "install"
+    root.mkdir()
+    manifest = install_ownership.write_install_manifest(root, ["original"])
+    original = manifest.read_bytes()
+    is_link_or_reparse = install_ownership._is_link_or_reparse
+    monkeypatch.setattr(install_ownership, "_is_link_or_reparse", lambda path: path == manifest or is_link_or_reparse(path))
+    with pytest.raises(ValueError, match="link or reparse"):
+        install_ownership.write_install_manifest(root, ["replacement"])
+    assert manifest.read_bytes() == original
+
+
 def test_uninstall_deactivates_owned_skills_across_configured_hosts(tmp_path: Path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()

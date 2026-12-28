@@ -2,7 +2,7 @@
 
 import sys
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -111,14 +111,32 @@ def test_http_post_managed_update_requires_exact_candidate(update_surface):
 
 
 @pytest.mark.parametrize("outcome", ["installed", "failed"])
-def test_managed_update_rejects_candidate_superseded_by_external_report(update_surface, outcome):
+@pytest.mark.parametrize("started_seconds_ago", [0, 60])
+def test_managed_update_rejects_candidate_superseded_by_external_report(
+    update_surface, outcome, started_seconds_ago,
+):
     request, _, release, launched = update_surface
     _checked(release)
     (release.root / "auto-update-report.json").write_text(json.dumps({
-        "status": outcome, "checked_at": datetime.now(timezone.utc).isoformat(),
+        "status": outcome,
+        "checked_at": (datetime.now(timezone.utc) - timedelta(seconds=started_seconds_ago)).isoformat(),
     }), encoding="utf-8")
     assert release.status(check=False)["check"]["status"] == "not_checked"
     status, _ = request("POST", "/api/managed-updates", {
+        "action": "install", "version": VERSION, "revision": REVISION, "confirm_restart": True,
+    })
+    assert status == 409 and not launched
+
+
+def test_desktop_update_rejects_late_report_with_earlier_start(update_surface):
+    request, desktop, _, launched = update_surface
+    _checked(desktop)
+    (desktop.root / "auto-update-desktop.json").write_text(json.dumps({
+        "status": "installed",
+        "checked_at": (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat(),
+    }), encoding="utf-8")
+    assert desktop.status(check=False)["check"]["status"] == "not_checked"
+    status, _ = request("POST", "/api/updates", {
         "action": "install", "version": VERSION, "revision": REVISION, "confirm_restart": True,
     })
     assert status == 409 and not launched

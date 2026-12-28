@@ -12,6 +12,37 @@ from local_ai_hub.client import HubClient
 from local_ai_hub.features import FeatureSet
 
 
+def test_mcp_artifact_list_returns_stored_metadata(running_http_hub, tmp_path, monkeypatch):
+    base_url, app = running_http_hub
+    bundle_id = app.artifacts.put_json(
+        {"page": {"title": "Synthetic review"}, "review_ready": True,
+         "review_completeness": "complete", "privacy": {"mode": "privacy_redacted"}},
+        kind="frontend-review-bundle",
+    )
+    unrelated_id = app.artifacts.put("unrelated", kind="report")
+    config = tmp_path / "client.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n[server]\n'
+        + f'port={urlsplit(base_url).port}\nstate_dir={json.dumps((tmp_path / "client-state").as_posix())}\n',
+        encoding="utf-8",
+    )
+    client = HubClient(config_path=str(config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet.from_config(app.config))
+
+    async def read():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            response = await session.call_tool("local_ai_artifact", {"action": "list"})
+            return response.structuredContent
+
+    result = asyncio.run(read())
+    assert result["success"] is True
+    rows = {row["artifact_id"]: row for row in result["artifacts"]}
+    assert rows[bundle_id]["kind"] == "frontend-review-bundle"
+    assert rows[unrelated_id]["kind"] == "report"
+    assert rows[unrelated_id]["size_bytes"] == len("unrelated")
+
+
 def test_evidence_slices_use_one_verified_read(running_http_hub, tmp_path, monkeypatch, mcp_diagnostics_enabled):
     base_url, app = running_http_hub
     content = b"first line\nsecond line\n"

@@ -25,6 +25,25 @@ def test_scope_index_bounds_preserve_literal_sqlite_matches(scope):
     assert bounded == original
 
 
+def test_bulk_fts_mapping_survives_batch_boundary_and_rollback():
+    from local_ai_hub.rag_storage import RAGStorageMixin
+    store = object.__new__(RAGStorageMixin)
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.executescript("""
+            CREATE VIRTUAL TABLE chunk_fts USING fts5(workspace UNINDEXED, path UNINDEXED, chunk_no UNINDEXED, text);
+            CREATE TABLE chunk_fts_path_rows(fts_rowid INTEGER PRIMARY KEY, workspace TEXT, path TEXT);
+        """)
+        con.execute("BEGIN")
+        store._insert_chunk_fts_rows(con, [("w", str(i), i, "needle") for i in range(4101)])
+        assert con.execute(
+            "SELECT count(*) FROM chunk_fts f JOIN chunk_fts_path_rows m "
+            "ON f.rowid=m.fts_rowid AND f.path=m.path AND f.workspace=m.workspace"
+        ).fetchone()[0] == 4101
+        con.rollback()
+        assert con.execute("SELECT count(*) FROM chunk_fts").fetchone()[0] == 0
+        assert con.execute("SELECT count(*) FROM chunk_fts_path_rows").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("other_workspace", ["other", "target"])
 def test_scoped_fts_map_preserves_results_and_avoids_global_scan(tmp_path, other_workspace):
     database = tmp_path / "rag.sqlite3"

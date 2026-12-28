@@ -96,11 +96,12 @@ def _release_crosses_embedding_reset_boundary(previous: str, candidate: str) -> 
 def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhouse: Path) -> None:
     # Hash-locked bootstrap requirements must be resolved separately. A hash
     # on any requirement enables pip's hash mode for the entire invocation.
+    constraints = requirements.parent / "tools" / "release-runtime-constraints.txt"
     run([str(python), "-I", "-m", "pip", "--isolated", "download", "--only-binary=:all:",
-         "--no-input", "--disable-pip-version-check", "--dest", str(wheelhouse),
+         "--no-input", "--disable-pip-version-check", "--constraint", str(constraints), "--dest", str(wheelhouse),
          "-r", str(requirements)], timeout=600)
     run([str(python), "-I", "-m", "pip", "--isolated", "download", "--only-binary=:all:",
-         "--no-input", "--disable-pip-version-check", "--dest", str(wheelhouse),
+         "--no-input", "--disable-pip-version-check", "--constraint", str(constraints), "--dest", str(wheelhouse),
          str(wheel)], timeout=600)
 
 

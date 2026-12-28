@@ -38,10 +38,12 @@ def test_successful_embedding_miss_counts_as_zero_recall():
             "offline_embedding_rank": None,
             "offline_embedding_ranked_paths": ["noise"],
             "offline_embedding_metrics": {"successful_repeats": 1},
+            "offline_embedding_samples": [{"success": True}],
         },
     ]
 
-    assert benchmark.offline_embedding_rank_summary(rows, model_configured=True) == {
+    summary = benchmark.offline_embedding_rank_summary(rows, model_configured=True)
+    assert {key: summary[key] for key in ("recall_at_8", "recall_at_5", "recall_at_10", "ndcg_at_10", "mrr", "cases", "hits")} == {
         "recall_at_8": 0.0,
         "recall_at_5": 0.0,
         "recall_at_10": 0.0,

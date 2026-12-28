@@ -11,6 +11,7 @@ def test_affected_run_forwards_verification_choice():
         return {"success": True}
 
     service = SimpleNamespace(
+        config={},
         agent_state=None,
         commands=SimpleNamespace(run=run),
         _authorize_command_action=lambda *a, **k: None,

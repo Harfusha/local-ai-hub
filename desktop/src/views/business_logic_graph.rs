@@ -200,13 +200,19 @@ fn draw_graph_canvas(
         let visuals = ui.style().interact_selectable(&response, state.is_open());
         painter.rect_filled(node_rect, 6.0, visuals.bg_fill);
         painter.rect_stroke(node_rect, 6.0, visuals.bg_stroke, egui::StrokeKind::Inside);
-        painter.text(
-            node_rect.center(),
-            egui::Align2::CENTER_CENTER,
+        let mut title_layout = egui::text::LayoutJob::simple(
             title,
             egui::FontId::proportional(14.0),
             visuals.text_color(),
+            (node_rect.width() - 12.0).max(1.0),
         );
+        title_layout.wrap.max_rows = 1;
+        title_layout.wrap.break_anywhere = true;
+        title_layout.wrap.overflow_character = Some('…');
+        let title_galley = ui.fonts_mut(|fonts| fonts.layout_job(title_layout));
+        let title_origin = node_rect.center() - title_galley.size() * 0.5;
+        painter.with_clip_rect(node_rect.shrink(4.0))
+            .galley(title_origin, title_galley, visuals.text_color());
         if state.is_open() {
             expanded_entities.push(index);
         }
@@ -457,6 +463,24 @@ mod tests {
         assert_eq!(graph_state.unrepresented_relationships, 0);
         assert!(output.shapes.len() >= 5);
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn long_graph_node_titles_are_elided_within_the_node() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let title = "Long entity title ".repeat(30);
+        let entities = json!([{"id": "long", "title": title.clone()}]);
+        let output = context.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_graph_canvas(ui, entities.as_array().unwrap(), &[]);
+            });
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.elided
+        )));
+        assert!(output.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+            .any(|(_, node)| node.label() == Some(title.as_str())));
     }
 
     #[test]

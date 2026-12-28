@@ -23,6 +23,9 @@ def test_shutdown_keeps_checkpoint_resources_until_worker_exits(tmp_path):
         prep._set_project(str(root), status="running", phase="hash")
         worker.start()
         prep._cpu_thread = worker
+        prep.request_shutdown()
+        assert prep._stop.is_set()
+        assert prep._project_row(str(root))["status"] == "running"
         assert prep.close(timeout=0.01) is False
         assert prep._project_row(str(root))["status"] == "running"
         release.set()

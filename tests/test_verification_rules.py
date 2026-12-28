@@ -264,8 +264,14 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
             )
 
         def complete(self, task_id: str, *, _trusted_current_revision=None, **kwargs: object) -> object:
+            from local_ai_hub.agent_tasks import TaskState, TaskStatus
+
             assert _trusted_current_revision == "rev-1"
-            return SimpleNamespace(to_dict=lambda: {"task_id": task_id, **kwargs})
+            return TaskState(
+                task_id=task_id, status=TaskStatus.COMPLETED,
+                contract=GoalContract(goal="verify", acceptance_criteria=("check",)),
+                context=ScopeContext(task_id=task_id, repository_id=coordination_id),
+            )
 
     class Recovery:
         def lookup(self, *_args: object) -> None:
