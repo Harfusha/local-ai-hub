@@ -27,6 +27,8 @@ def test_missing_file_prune_removes_search_rows_and_invalidates_index_cache(tmp_
             con.execute(f"CREATE TABLE {table}(root TEXT,path TEXT)")
         for table in ("module_cards", "project_cards", "hot_query_state", "task_capsules"):
             con.execute(f"CREATE TABLE {table}(root TEXT)")
+        con.execute("CREATE TABLE project_business_logic_pages(root TEXT,path TEXT,input_digest TEXT,draft_json TEXT,updated_at REAL, PRIMARY KEY(root,path,input_digest))")
+        con.execute("CREATE TABLE project_business_logic_terms(root TEXT,term TEXT,path TEXT,input_digest TEXT, PRIMARY KEY(root,term,path,input_digest))")
         initialize_fts_rows(con, allow_create=True)
         for table in ("file_refs", "source_index"):
             con.execute(f"INSERT INTO {table} VALUES(?, 'a.py')", (str(root),))
@@ -63,6 +65,8 @@ def test_failed_code_index_prune_keeps_file_reference_for_retry(tmp_path):
             con.execute(f"INSERT INTO {table} VALUES(?, 'a.py')", (str(root),))
         for table in ("module_cards", "project_cards", "hot_query_state", "task_capsules"):
             con.execute(f"CREATE TABLE {table}(root TEXT)")
+        con.execute("CREATE TABLE project_business_logic_pages(root TEXT,path TEXT,input_digest TEXT,draft_json TEXT,updated_at REAL, PRIMARY KEY(root,path,input_digest))")
+        con.execute("CREATE TABLE project_business_logic_terms(root TEXT,term TEXT,path TEXT,input_digest TEXT, PRIMARY KEY(root,term,path,input_digest))")
         con.commit()
 
     def connect():
@@ -100,6 +104,8 @@ def test_missing_file_prune_splits_large_project_into_bounded_batches(tmp_path):
         insert_fts_rows(con, [(str(root), path, "indexed source text") for path in paths])
         for table in ("module_cards", "project_cards", "hot_query_state", "task_capsules"):
             con.execute(f"CREATE TABLE {table}(root TEXT)")
+        con.execute("CREATE TABLE project_business_logic_pages(root TEXT,path TEXT,input_digest TEXT,draft_json TEXT,updated_at REAL, PRIMARY KEY(root,path,input_digest))")
+        con.execute("CREATE TABLE project_business_logic_terms(root TEXT,term TEXT,path TEXT,input_digest TEXT, PRIMARY KEY(root,term,path,input_digest))")
         con.commit()
 
     batches = []

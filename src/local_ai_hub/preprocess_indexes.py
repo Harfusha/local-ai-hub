@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Sequence
 
+from .business_search_revision import delete_removed_business_paths
 from .preprocess_card_store import DETERMINISTIC_FILE_CARD_MODELS
 
 
@@ -177,6 +178,7 @@ class PreprocessIndexesMixin:
                 has_index = "source_index" in tables
                 with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor missing refs"):
                     fts_paths: list[str] = []
+                    removed_paths: list[str] = []
                     for rel in batch:
                         status = existence[rel]
                         if (status in ("missing", "escaped", "directory")
@@ -186,6 +188,7 @@ class PreprocessIndexesMixin:
                                 (root, rel, pending_hashes[rel]),
                             ).rowcount
                             if deleted:
+                                removed_paths.append(rel)
                                 if has_index:
                                     con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, rel))
                                 if has_fts:
@@ -198,6 +201,7 @@ class PreprocessIndexesMixin:
                         else:
                             # Uncertain or reappeared paths must be hashed again.
                             con.execute("UPDATE file_refs SET needs_hash=1,rag_hash=NULL WHERE root=? AND path=?", (root, rel))
+                    delete_removed_business_paths(con, root, removed_paths)
                     if fts_paths:
                         placeholders = ",".join("?" for _ in fts_paths)
                         self._delete_fts_rows(
@@ -272,6 +276,7 @@ class PreprocessIndexesMixin:
             def remove_refs(con: sqlite3.Connection) -> None:
                 paths = [(root, path) for path in still_missing]
                 con.executemany("DELETE FROM file_refs WHERE root=? AND path=?", paths)
+                delete_removed_business_paths(con, root, still_missing)
                 con.executemany("DELETE FROM source_index WHERE root=? AND path=?", paths)
                 placeholders = ",".join("?" for _ in still_missing)
                 self._delete_fts_rows(

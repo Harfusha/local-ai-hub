@@ -1,6 +1,25 @@
 """Transactional revision tracking for business-search cursors."""
 
 import sqlite3
+from collections.abc import Iterable
+
+from .sqlite_support import sqlite_batches
+
+
+def delete_removed_business_paths(con: sqlite3.Connection, root: str, paths: Iterable[str]) -> None:
+    """Prune only caller-admitted removed paths with no current file reference.
+
+    Call within the existing file-reference writer transaction. The canonical
+    root/path indexes scope cleanup to the affected derived pages and terms.
+    """
+    for batch in sqlite_batches(sorted(set(paths))):
+        placeholders = ",".join("?" for _ in batch)
+        for table in ("project_business_logic_pages", "project_business_logic_terms"):
+            con.execute(
+                f"DELETE FROM {table} WHERE root=? AND path IN ({placeholders}) AND NOT EXISTS ("
+                f"SELECT 1 FROM file_refs WHERE file_refs.root={table}.root AND file_refs.path={table}.path)",
+                (root, *batch),
+            )
 
 
 def business_search_revisions_valid(con: sqlite3.Connection) -> bool:

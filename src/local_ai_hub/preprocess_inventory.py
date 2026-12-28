@@ -3,6 +3,8 @@ from __future__ import annotations
 import stat
 from typing import Any
 
+from .business_search_revision import delete_removed_business_paths
+
 
 class PreprocessInventoryMixin:
     def _step_incremental_inventory(self, row: dict[str, Any], dirty_paths: set[str], *,
@@ -136,6 +138,7 @@ class PreprocessInventoryMixin:
                 con.execute("DELETE FROM file_refs WHERE root=? AND path=?", (root, rel))
                 con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, rel))
                 self._delete_fts_rows(con, "root=? AND path=?", (root, rel))
+            delete_removed_business_paths(con, root, deleted)
             for rel in content_changed.difference(deleted):
                 con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, rel))
                 self._delete_fts_rows(con, "root=? AND path=?", (root, rel))
@@ -479,6 +482,7 @@ class PreprocessInventoryMixin:
                 con.execute("DELETE FROM file_refs WHERE root=? AND path=?", (root, path))
                 con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, path))
                 self._delete_fts_rows(con, "root=? AND path=?", (root, path))
+            delete_removed_business_paths(con, root, deleted)
             for path, item in new_files.items():
                 existing = old.get(path)
                 # Inventory requests require a fresh scan, not a full content
