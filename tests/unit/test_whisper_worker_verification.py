@@ -62,9 +62,122 @@ def test_worker_verifies_local_weights_once_before_loading(tmp_path, monkeypatch
     loader = Mock(side_effect=lambda stream, **_: stream.read())
     assert load_verified_checkpoint(located.cached_model, digest, time.monotonic() + 5, loader) == b"valid fixture"
     loader.assert_called_once()
+    assert loader.call_args.kwargs == {"map_location": "cpu", "weights_only": True}
 
     weights.write_bytes(b"changed fixture")
     loader.reset_mock()
     with pytest.raises(ValueError, match="immutable hash"):
         load_verified_checkpoint(located.cached_model, digest, time.monotonic() + 5, loader)
+    loader.assert_not_called()
+
+
+class _ObservedWeights:
+    def __init__(self, stream, observer):
+        self.stream = stream
+        self.observer = observer
+
+    def __enter__(self):
+        self.stream.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.stream.__exit__(*args)
+
+    def fileno(self):
+        return self.stream.fileno()
+
+    def seek(self, offset):
+        return self.stream.seek(offset)
+
+    def read(self, length=-1):
+        data = self.stream.read(length)
+        self.observer(data)
+        return data
+
+
+def _observe_checkpoint_reads(monkeypatch, observer):
+    # Observe the existing buffered reader as well as direct descriptor reads;
+    # the latter proves the physical hash read bound after the correction.
+    fdopen, read = os.fdopen, os.read
+    monkeypatch.setattr(os, "fdopen", lambda *args, **kwargs: _ObservedWeights(fdopen(*args, **kwargs), observer))
+    def observed_read(fd, length):
+        data = read(fd, length)
+        observer(data)
+        return data
+    monkeypatch.setattr(os, "read", observed_read)
+
+
+def test_worker_rejects_checkpoint_change_at_hash_eof_before_loader(tmp_path, monkeypatch):
+    weights = tmp_path / "weights.pt"
+    original = b"verified fixture"
+    weights.write_bytes(original)
+    changed = False
+    def observe(data):
+        nonlocal changed
+        if not data and not changed:
+            changed = True
+            weights.write_bytes(b"changed!fixture")
+    _observe_checkpoint_reads(monkeypatch, observe)
+    loader = Mock(side_effect=lambda stream, **_: stream.read())
+    with pytest.raises(ValueError, match="changed"):
+        load_verified_checkpoint(str(weights), hashlib.sha256(original).hexdigest(), time.monotonic()+5, loader)
+    assert changed
+    loader.assert_not_called()
+
+
+def test_worker_checkpoint_growth_is_bounded_to_expected_bytes_plus_eof(tmp_path, monkeypatch):
+    weights = tmp_path / "weights.pt"
+    original = b"small fixture"
+    weights.write_bytes(original)
+    read_sizes = []
+    def observe(data):
+        read_sizes.append(len(data))
+        if len(read_sizes) == 1:
+            with weights.open("ab") as stream:
+                stream.write(b"x" * (3 * 1024 * 1024))
+    _observe_checkpoint_reads(monkeypatch, observe)
+    loader = Mock()
+    with pytest.raises(ValueError):
+        load_verified_checkpoint(str(weights), hashlib.sha256(original).hexdigest(), time.monotonic()+5, loader)
+    assert sum(read_sizes) == len(original)+1, read_sizes
+    loader.assert_not_called()
+
+
+def test_worker_checkpoint_deadline_after_eof_does_not_start_loader(tmp_path, monkeypatch):
+    from local_ai_hub import whisper_worker
+    weights = tmp_path / "weights.pt"
+    original = b"verified fixture"
+    weights.write_bytes(original)
+    clock = [1.0]
+    monkeypatch.setattr(whisper_worker.time, "monotonic", lambda: clock[0])
+    def observe(data):
+        if not data:
+            clock[0] = 3.0
+    _observe_checkpoint_reads(monkeypatch, observe)
+    loader = Mock()
+    with pytest.raises(TimeoutError):
+        load_verified_checkpoint(str(weights), hashlib.sha256(original).hexdigest(), 2.0, loader)
+    loader.assert_not_called()
+
+
+def test_worker_rejects_replaced_checkpoint_path_before_loader(tmp_path, monkeypatch):
+    weights = tmp_path / "weights.pt"
+    replacement = tmp_path / "replacement.pt"
+    original = b"verified fixture"
+    weights.write_bytes(original)
+    replacement.write_bytes(original)
+    changed = False
+    def observe(data):
+        nonlocal changed
+        if not data and not changed:
+            changed = True
+            try:
+                os.replace(replacement, weights)
+            except PermissionError:
+                pytest.skip("host denies replacement of open checkpoint")
+    _observe_checkpoint_reads(monkeypatch, observe)
+    loader = Mock()
+    with pytest.raises(ValueError, match="changed"):
+        load_verified_checkpoint(str(weights), hashlib.sha256(original).hexdigest(), time.monotonic()+5, loader)
+    assert changed
     loader.assert_not_called()
