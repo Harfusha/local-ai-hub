@@ -28,8 +28,21 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 # models are resident, even if the provider marked it complete.
                 available = False
                 continue
-            placement_observed = entry.get("placement_observed") is True
-            placement_source = entry.get("placement_source")
+            if backend == "ollama":
+                # Strict inventory preserves the provider's raw /api/ps
+                # size and size_vram rather than the normalized details
+                # view. The same complete pair establishes placement here
+                # without another inventory read (including real zero VRAM).
+                ollama_size = entry.get("size")
+                ollama_vram = entry.get("size_vram")
+                placement_observed = (
+                    type(ollama_size) is int and ollama_size > 0
+                    and type(ollama_vram) is int and 0 <= ollama_vram <= ollama_size
+                )
+                placement_source = "ollama_loaded_inventory" if placement_observed else "unknown"
+            else:
+                placement_observed = entry.get("placement_observed") is True
+                placement_source = entry.get("placement_source")
             row: dict[str, Any] = {
                 "name": entry["name"],
                 "placement_observed": placement_observed,
@@ -135,7 +148,17 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                         settings["host_expert_planned_bytes"] = host["expert_bytes"]
                     if settings:
                         row["native_plan_settings"] = settings
-            if placement_observed:
+            if backend == "ollama":
+                # Do not publish inconsistent or undeclared placement from
+                # arbitrary normalized fields supplied in an external row.
+                row["size_bytes"] = ollama_size if type(ollama_size) is int and ollama_size > 0 else None
+                row["vram_bytes"] = None
+                if placement_observed:
+                    cpu = ollama_size - ollama_vram
+                    row.update(vram_bytes=ollama_vram, cpu_bytes=cpu,
+                               gpu_fraction=round(ollama_vram / ollama_size, 4),
+                               cpu_offload_fraction=round(cpu / ollama_size, 4))
+            elif placement_observed:
                 vram = entry.get("vram_bytes", entry.get("size_vram"))
                 cpu = entry.get("cpu_bytes")
                 size = entry.get("size_bytes", entry.get("size"))
