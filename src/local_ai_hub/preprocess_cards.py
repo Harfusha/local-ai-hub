@@ -173,10 +173,18 @@ def _decision_process_flow_omitted(
             continue
         process_quote = guard.get("process_quote")
         decision_quote = guard.get("quote")
+        group_line = guard.get("decision_group_line_start")
+        group_quote = guard.get("decision_group_quote")
+        group_offset = guard.get("decision_group_start_byte")
         covered = False
         for item in process_evidence:
             process_source_quote = item.get("quote")
             flow = item.get("flow")
+            if type(group_line) is int and (not isinstance(group_quote, str)
+                    or process_source_quote != group_quote or item.get("line_start") != group_line
+                    or type(group_offset) is not int or item.get("decision_group_start_byte") != group_offset):
+                # An identical arm in another returned match is not coverage.
+                continue
             if (item.get("source_kind") != source_kind or not isinstance(process_source_quote, str)
                     or not isinstance(flow, dict)
                     or not ((isinstance(process_quote, str) and process_source_quote == process_quote)
@@ -190,6 +198,9 @@ def _decision_process_flow_omitted(
                 if candidate.get("source_kind") == source_kind
                 and isinstance(candidate.get("quote"), str)
                 and candidate["quote"] in process_source_quote
+                and (type(group_line) is not int or (candidate.get("decision_group_line_start") == group_line
+                     and candidate.get("decision_group_quote") == group_quote
+                     and candidate.get("decision_group_start_byte") == group_offset))
             ]
             if source_decisions and len(transitions) >= len(source_decisions):
                 covered = True
@@ -417,7 +428,10 @@ def _project_business_logic_evidence(
                 flow = fragment["process_flow"]
                 process_evidence.append({"field": "process_flow", "value": describe_call_sequence(flow),
                     "quote": fragment["evidence"][0]["quote"], "line_start": fragment["evidence"][0]["line_start"],
-                    "flow": flow, "source_kind": "python_call_sequence" if path.lower().endswith(".py") else "parsed_call_sequence"})
+                    "flow": flow, "source_kind": ("python_call_sequence" if path.lower().endswith(".py") else
+                        "parsed_match_decision" if fragment.get("source_kind") == "parsed_match_decision" else "parsed_call_sequence"),
+                    **({"decision_group_start_byte": fragment["decision_group_start_byte"]}
+                       if type(fragment.get("decision_group_start_byte")) is int else {})})
             python_sequence_quotes = {
                 (process.get("line_start"), process["quote"]) for process in process_evidence
                 if process.get("source_kind") == "python_call_sequence"

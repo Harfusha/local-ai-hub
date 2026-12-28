@@ -1356,6 +1356,12 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                 block = expression.child_by_field_name("body") if expression.type == "match_expression" else None
                 if block is not None and block.type == "match_block":
                     function = _node_text(name, source_bytes)
+                    # Bind every arm to this exact enclosing returned match,
+                    # independently of whether a complete process is supported.
+                    group_quote = (_node_text(statement, source_bytes)
+                                   if statement.end_byte - statement.start_byte <= 2000 else "")
+                    if not 4 <= len(group_quote) <= 500:
+                        group_quote = None
                     for arm in block.named_children[:64]:
                         if arm.type not in {"match_conditional_expression", "match_default_expression"}:
                             continue
@@ -1371,7 +1377,9 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                             results.append({"field": "business_rules", "source_kind": "parsed_match_decision",
                                 "line_start": arm.start_point[0] + 1,
                                 "value": f"In {function}, a match arm for {label} returns {returned}. Verify its domain meaning.",
-                                "quote": quote})
+                                "quote": quote, "decision_group_quote": group_quote,
+                                "decision_group_line_start": statement.start_point[0] + 1,
+                                "decision_group_start_byte": statement.start_byte})
                             if len(results) >= limit:
                                 return results
                     continue
