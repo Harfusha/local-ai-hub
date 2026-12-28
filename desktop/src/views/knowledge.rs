@@ -189,7 +189,7 @@ fn project_business_logic_rows(rows: &[Value]) -> Vec<&Value> {
         .filter(|item| {
             matches!(
                 item["record"]["kind"].as_str(),
-                Some("process" | "business_rule" | "entity" | "feature" | "integration")
+                Some("process" | "business_rule" | "entity" | "feature" | "integration" | "requirement")
             ) || (item["record"]["kind"] == "observation"
                 && item["record"]["payload"]["domain"] == "business_logic")
         })
@@ -2793,6 +2793,7 @@ impl Desktop {
                             "entity" => "Entity",
                             "feature" => "Feature",
                             "integration" => "Integration",
+                            "requirement" => "Requirement",
                             "observation" => "Observation",
                             _ => "Record",
                         };
@@ -4864,13 +4865,15 @@ mod tests {
             json!({"record":{"kind":"entity","payload":{"title":"Order"}}}),
             json!({"record":{"kind":"feature","payload":{"title":"Checkout"}}}),
             json!({"record":{"kind":"integration","payload":{"title":"Payments"}}}),
+            json!({"record":{"kind":"requirement","payload":{"title":"Keep evidence"},"provenance":{"origin_kind":"human_review"}}}),
+            json!({"record":{"kind":"observation","payload":{"title":"Observed guard","domain":"business_logic"}}}),
+            json!({"record":{"kind":"observation","payload":{"title":"Other observation","domain":"technical"}}}),
             json!({"record":{"kind":"task","payload":{"title":"Implementation task"}}}),
         ];
 
         let overview = project_business_logic_rows(&rows);
 
-        assert_eq!(overview.len(), 5);
-        assert!(overview.iter().all(|item| item["record"]["kind"] != "task"));
+        assert_eq!(overview, rows[..7].iter().collect::<Vec<_>>());
         assert_eq!(
             overview
                 .iter()
@@ -4881,9 +4884,42 @@ mod tests {
                 "business_rule",
                 "entity",
                 "feature",
-                "integration"
+                "integration",
+                "requirement",
+                "observation"
             ]
         );
+    }
+
+    #[test]
+    fn reviewed_requirement_is_visible_in_business_overview_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.editor.records.truncate(1);
+            app.knowledge_workflow.editor.records[0]["record"]["provenance"]["origin_kind"] =
+                json!("human_review");
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_catalog_results(ui),
+            );
+            let visible = rendered_text(&output);
+            let overview = translations::text(locale, "Project business logic overview");
+            let label = translations::text(locale, "Requirement");
+            let title = "Keep source evidence with every decision";
+            let start = visible.find(overview).expect("requirement-only business overview");
+            let detail = visible[start..].find(title).expect("requirement in overview");
+            assert!(visible[start..start + detail].contains(label), "{visible}");
+        }
     }
 
     #[test]
