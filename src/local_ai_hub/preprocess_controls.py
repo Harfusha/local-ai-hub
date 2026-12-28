@@ -105,14 +105,15 @@ class PreprocessControlsMixin:
         hierarchical_semantic_enabled = prep_cfg.get("hierarchical_semantic_enabled") is True
         fallback_enabled = resilience.get("model_fallback_enabled", True) is True
 
+        from .basalt_profiles import experimental_mini
         draft_model = None
         refiner_model = None
         if cascade_enabled:
             d = str(prep_cfg.get("draft_model") or "").strip()
-            if d and d != primary:
+            if d and d != primary and not experimental_mini(d):
                 draft_model = d
             r = str(prep_cfg.get("refiner_model") or "").strip()
-            if r and r != primary:
+            if r and r != primary and not experimental_mini(r):
                 refiner_model = r
 
         fallback_models: list[str] = []

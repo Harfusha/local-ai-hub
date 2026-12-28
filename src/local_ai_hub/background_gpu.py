@@ -202,10 +202,14 @@ def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, t
     """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
+    from .basalt_profiles import experimental_mini
     prep = config.get("preprocessing", {})
     names = [model]
     if prep.get("cascade_enabled", True):
-        names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model")) if name)
+        # The foreground MiniCPM native route is text-only; it is not an
+        # optional structured preprocessing artifact or worker candidate.
+        names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model"))
+                     if name and not experimental_mini(name))
     names = list(dict.fromkeys(names))
     entries = {}
     for name in names:
@@ -297,8 +301,10 @@ class IdleGPUWorker:
         prep_cfg = config.get("preprocessing", {})
         prep_cfg = prep_cfg if isinstance(prep_cfg, dict) else {}
         self.model = str(prep_cfg.get("model") or config.get("models", {}).get("background_code", "") or "")
-        self._preprocessing_models = frozenset(str(name) for name in (self.model,
-            prep_cfg.get("draft_model"), prep_cfg.get("refiner_model")) if isinstance(name, str) and name)
+        from .basalt_profiles import experimental_mini
+        optional_models = tuple(name for name in (prep_cfg.get("draft_model"), prep_cfg.get("refiner_model"))
+                                if isinstance(name, str) and name and not experimental_mini(name))
+        self._preprocessing_models = frozenset(name for name in (self.model, *optional_models) if name)
         self._resident_model: str | None = None
         self._cpu_resident_model: str | None = None
         self.idle_seconds = max(0.0, float(self.cfg.get("idle_seconds", 60.0)))
