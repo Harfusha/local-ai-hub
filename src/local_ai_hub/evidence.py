@@ -135,6 +135,9 @@ class _BoundedSourceHashReader(io.RawIOBase):
         return count
 
 
+_RETENTION_SLACK = 32
+
+
 class EvidenceStore:
     """Content-addressed exact evidence slices shared by every local/cloud agent.
 
@@ -148,6 +151,10 @@ class EvidenceStore:
         self.max_entries = _safe_positive_int(max_entries, 100_000, minimum=1000)
         self._lock = threading.RLock()
         self._touched_ids: set[str] = set()
+        # Observe the existing DB on the first write, not construction/read.
+        # Advance only from committed INSERT OR IGNORE row counts.
+        self._retained_entries: int | None = None
+        self._retention_insertions = 0
         state_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -380,6 +387,28 @@ class EvidenceStore:
             "AND evidence.root=evidence_source_provenance.root)"
         )
 
+    def _retention_checkpoint(self, con: sqlite3.Connection, inserted: int) -> tuple[int, int]:
+        """Reconcile a bounded insert cadence without counting on duplicate writes.
+
+        The estimate is exact for a sole writer. Each store reconciles on its
+        first write and at most one stride of new inserts. Concurrent writers
+        can temporarily add rows outside this local estimate.
+        Return the observation for adoption only after the writer commits.
+        """
+        estimate = None if self._retained_entries is None else self._retained_entries + inserted
+        pending = self._retention_insertions + inserted
+        if estimate is not None and pending < _RETENTION_SLACK and estimate <= self.max_entries:
+            return estimate, pending
+        count = int(con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0])
+        if count > self.max_entries:
+            removed = con.execute(
+                "DELETE FROM evidence WHERE id IN (SELECT id FROM evidence ORDER BY accessed_at ASC LIMIT ?)",
+                (count - self.max_entries + _RETENTION_SLACK,),
+            ).rowcount
+            self._prune_orphaned_source_provenance(con)
+            count -= removed
+        return count, 0
+
     def record_source_provenance(
         self, evidence_id: str, *, root: str, source_code: str
     ) -> bool:
@@ -461,15 +490,11 @@ class EvidenceStore:
         now = time.time()
         try:
             with self._lock, closing(self._connect()) as con:
-                con.execute("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", (eid, clean_root, path, file_hash, start, end, text, now, now))
+                inserted = con.execute("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", (eid, clean_root, path, file_hash, start, end, text, now, now)).rowcount
                 con.execute("UPDATE evidence SET accessed_at=?,hits=hits+1 WHERE id=?", (now, eid))
-                # Probabilistic count check (1 in 32 inserts) to prevent table scan on every write
-                if int(now * 1000) % 32 == 0:
-                    count = int(con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0])
-                    if count > self.max_entries:
-                        con.execute("DELETE FROM evidence WHERE id IN (SELECT id FROM evidence ORDER BY accessed_at ASC LIMIT ?)", (count - self.max_entries + 32,))
-                        self._prune_orphaned_source_provenance(con)
+                retained, pending = self._retention_checkpoint(con, inserted)
                 con.commit()
+                self._retained_entries, self._retention_insertions = retained, pending
         except sqlite3.DatabaseError:
             return None
         return eid
@@ -534,7 +559,7 @@ class EvidenceStore:
         if inserts:
             try:
                 with self._lock, closing(self._connect()) as con:
-                    con.executemany("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", inserts)
+                    inserted = con.executemany("INSERT OR IGNORE INTO evidence(id,root,path,file_hash,start_line,end_line,text,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,?,?,0)", inserts).rowcount
                     if source_code is not None:
                         con.executemany(
                             "INSERT OR IGNORE INTO evidence_source_provenance"
@@ -542,11 +567,9 @@ class EvidenceStore:
                             [(row[0], clean_root, source_code, now) for row in inserts],
                         )
                     con.executemany("UPDATE evidence SET accessed_at=?,hits=hits+1 WHERE id=?", updates)
-                    count = int(con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0])
-                    if count > self.max_entries:
-                        con.execute("DELETE FROM evidence WHERE id IN (SELECT id FROM evidence ORDER BY accessed_at ASC LIMIT ?)", (count - self.max_entries + 32,))
-                        self._prune_orphaned_source_provenance(con)
+                    retained, pending = self._retention_checkpoint(con, inserted)
                     con.commit()
+                    self._retained_entries, self._retention_insertions = retained, pending
             except sqlite3.DatabaseError as store_exc:
                 logger.debug(
                     "Evidence batch persistence skipped (%s)",
@@ -912,6 +935,7 @@ class EvidenceStore:
             with self._lock, closing(self._connect()) as con:
                 con.execute("DELETE FROM evidence")
                 con.commit()
+                self._retained_entries, self._retention_insertions = None, 0
                 self._touched_ids.clear()
         except sqlite3.DatabaseError:
             pass
