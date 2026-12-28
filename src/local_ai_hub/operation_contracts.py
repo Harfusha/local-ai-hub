@@ -741,6 +741,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
+            "source": ("root", "path"),
             "pipeline": ("root", "steps"),
             "batch_replace": ("edits",),
             **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
@@ -775,6 +776,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "explain_query": ("query",),
             "dependency_slice": ("query",),
             "structural_search": ("query",),
+            "source": ("root", "path"),
             "batch_replace": ("edits",),
             "pipeline": ("root", "steps"),
             **{action: ("root",) for action in PREPROCESS_LIFECYCLE_ACTIONS},
@@ -2200,7 +2202,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "api_spec": "api_spec: query optionally selects framework; limit 1..200 (default 50). Continue with next_offset as offset and inventory_revision as expected_revision; no source rescan.",
         "structural_search": "structural_search: query, optional path and max_results (not limit).",
         "code_index": "code_index: query, limit/offset/include_code, no path.",
-        "source": "source: root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
+        "source": "source: explicit absolute root and path; query with optional max_chars selects a literal-centered first page. Explicit line_start/line_end selects a range. Continue with line_start=requested_line_start, line_end=requested_line_end, source_offset=next_offset, expected_file_sha256=file_sha256; omit query.",
         "git_status": "git_status: optional path, no limit.",
         "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
         "find_files": "find_files: pattern, limit/offset, not query.",
@@ -2215,7 +2217,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
     },
     "local_ai_artifact": {
-        "source": "source: root, path, optional line_start/line_end and offset; max_chars=512..12000.",
+        "source": "source: explicit absolute root and path, optional line_start/line_end; max_chars=512..12000. Continue with the same requested line range, offset=next_offset and expected_file_sha256=file_sha256.",
         "slice": "slice: artifact_id, offset, max_chars; no line_start/line_end. Use source for file lines.",
     },
 }
@@ -2248,6 +2250,13 @@ def _apply_action_field_hints(
     if notes and selector in properties:
         current = properties[selector].get("description", "")
         properties[selector]["description"] = " ".join((current, *notes)).strip()
+    if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in actions:
+        properties["expected_file_sha256"]["description"] = (
+            "Required with nonzero source continuation offset; pass the returned file_sha256 unchanged."
+        )
+        properties["root"]["description"] = (
+            "For source, provide an explicit absolute authorized repository root; never the adapter cwd."
+        )
     if tool == "local_ai_artifact" and "source" in actions and "max_chars" in properties:
         properties["max_chars"]["description"] = "For source use 512..12000; get/slice have their separate limits."
 
@@ -2293,6 +2302,17 @@ def _api_spec_page_constraint() -> dict[str, Any]:
             "allOf": [{"if": {"properties": {"offset": {"minimum": 1}}, "required": ["offset"]},
                        "then": {"required": ["expected_revision"],
                                 "properties": {"expected_revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}}]}
+
+
+def _source_continuation_constraint(selector: str, offset: str) -> dict[str, Any]:
+    return {
+        "if": {"properties": {selector: {"const": "source"}}, "required": [selector]},
+        "then": {"allOf": [{
+            "if": {"properties": {offset: {"minimum": 1}}, "required": [offset]},
+            "then": {"required": ["expected_file_sha256"],
+                     "properties": {"expected_file_sha256": {"pattern": "^[0-9a-f]{64}$"}}},
+        }]},
+    }
 
 
 def _preprocess_status_constraint() -> dict[str, Any]:
@@ -2404,8 +2424,12 @@ def operation_tool_input_schema(
                 })
         # Only the common primitive shapes need portable conditional checks;
         # the complete action registry remains authoritative at dispatch.
+        if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in actions:
+            constraints.append(_source_continuation_constraint(
+                selector, "source_offset" if tool == "local_ai_repo" else "offset",
+            ))
         focused = {
-            "local_ai_repo": ("structural_search", "batch_replace", "pipeline"),
+            "local_ai_repo": ("structural_search", "batch_replace", "pipeline", "source"),
             "local_ai_artifact": ("source", "slice"),
             "local_ai_coord": ("plan_task_edit", "task_checkpoint"),
         }
@@ -2415,8 +2439,10 @@ def operation_tool_input_schema(
             action_contract = contract["actions"][action]
             required = [field for field in action_contract["required"] if field in properties]
             then = {"required": required}
-            if tool == "local_ai_artifact" and action == "source":
-                then["properties"] = {"max_chars": {"minimum": 512, "maximum": 12000}}
+            if tool in {"local_ai_repo", "local_ai_artifact"} and action == "source":
+                then["properties"] = {"root": {"minLength": 1}, "path": {"minLength": 1}}
+                if tool == "local_ai_artifact":
+                    then["properties"]["max_chars"] = {"minimum": 512, "maximum": 12000}
             if tool == "local_ai_repo" and action == "batch_replace":
                 then["properties"] = {"staged": False}
                 then["dependentRequired"] = {"owner": ["lease_id"], "lease_id": ["owner"]}
@@ -3415,6 +3441,10 @@ def _cached_operation_parameters_schema(
                 "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
             },
         ))
+    if tool in {"local_ai_repo", "local_ai_artifact"} and "source" in available_actions:
+        parameters.setdefault("allOf", []).append(_source_continuation_constraint(
+            selector_field, "source_offset" if tool == "local_ai_repo" else "offset",
+        ))
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -4171,6 +4201,12 @@ def validate_operation_arguments(
             nested_error = _validate_nested_schema(arguments[field], nested_schema, field, action)
             if nested_error:
                 return nested_error
+    if tool in {"local_ai_repo", "local_ai_artifact"} and action == "source":
+        offset = arguments.get("source_offset" if tool == "local_ai_repo" else "offset", 0)
+        if type(offset) is int and offset > 0:
+            digest = arguments.get("expected_file_sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                return "expected_file_sha256 must be the returned file_sha256 for a source continuation"
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
