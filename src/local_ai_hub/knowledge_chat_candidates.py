@@ -163,8 +163,12 @@ def append_business_logic_context(
         )
         proposed_lines = [*lines, rendered]
         proposed = current + header + "".join(proposed_lines)
-        if budget <= 0 or estimate_tokens(proposed) > budget:
+        if budget <= 0:
             break
+        if estimate_tokens(proposed) > budget:
+            # One large complete citation group must not hide smaller
+            # later candidates. Keep the existing order and hard budget.
+            continue
         lines.append(rendered)
         included.append({
             "id": statement["id"], "kind": statement["kind"], "title": statement["title"],
