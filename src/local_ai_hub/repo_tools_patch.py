@@ -432,15 +432,18 @@ class RepoToolsPatchMixin(RepoToolsContract):
             result["targeted"] = True
         return result
 
-    def file_inventory(self, root: str, include_hashes: bool = True) -> dict[str, Any]:
-        """Return a deterministic file inventory backed by the shared snapshot cache.
-
-        Preprocessing uses this as its durable content-addressed source of truth.
-        """
+    def file_inventory(self, root: str, include_hashes: bool = True, *, max_files: int | None = None) -> dict[str, Any]:
+        """Return a bounded inventory and its explicit coverage status."""
         base = self._root(root)
+        inventory_status: dict[str, Any] = {
+            "complete": True, "reasons": [], "examples": {},
+            "examples_truncated": False, "excluded_link_paths": 0,
+        }
         items: list[dict[str, Any]] = []
         total_bytes = 0
-        for path, file_stat in self._iter_files_with_stat(str(base)):
+        for path, file_stat in self._iter_files_with_stat(
+            str(base), max_files=max_files, inventory_status=inventory_status,
+        ):
             try:
                 rel = str(path.relative_to(base)).replace("\\", "/")
                 item: dict[str, Any] = {
@@ -453,12 +456,17 @@ class RepoToolsPatchMixin(RepoToolsContract):
                 items.append(item)
                 total_bytes += int(file_stat.st_size)
             except Exception:
+                inventory_status["complete"] = False
+                if "inventory_error" not in inventory_status["reasons"]:
+                    inventory_status["reasons"].append("inventory_error")
                 continue
         items.sort(key=lambda x: x["path"])
         digest = hashlib.sha256(
             "\n".join(f"{x['path']}:{x.get('sha256','')}:{x['size']}" for x in items).encode("utf-8")
         ).hexdigest()
-        return {"success": True, "root": str(base), "files": items, "file_count": len(items), "total_bytes": total_bytes, "inventory_sha256": digest}
+        return {"success": True, "root": str(base), "files": items, "file_count": len(items),
+                "total_bytes": total_bytes, "inventory_sha256": digest,
+                "complete": inventory_status["complete"], "inventory_status": inventory_status}
 
     def file_slice(self, root: str, path: str, start_line: int = 1, end_line: int = 240, max_chars: int = 16000) -> dict[str, Any]:
         """Read an exact bounded source slice through the snapshot cache."""

@@ -135,19 +135,16 @@ class _DebouncedEventHandler(FileSystemEventHandler):
             self._handle_event(event.src_path, "modified")
 
     def on_created(self, event: Any) -> None:
-        if not getattr(event, "is_directory", False):
-            self._handle_event(event.src_path, "created")
+        # Directory changes can affect entire indexed subtrees without child events.
+        self._handle_event(event.src_path, "created")
 
     def on_deleted(self, event: Any) -> None:
-        if not getattr(event, "is_directory", False):
-            self._handle_event(event.src_path, "deleted")
+        self._handle_event(event.src_path, "deleted")
 
     def on_moved(self, event: Any) -> None:
-        if not getattr(event, "is_directory", False):
-            # A rename changes both indexed paths. Filter each side separately
-            # so moves into or out of ignored directories also reconcile.
-            self._handle_event(event.src_path, "deleted")
-            self._handle_event(event.dest_path, "created")
+        # Filter each side separately, including directory moves across ignore boundaries.
+        self._handle_event(event.src_path, "deleted")
+        self._handle_event(event.dest_path, "created")
 
     def cancel_all(self) -> None:
         with self._lock:

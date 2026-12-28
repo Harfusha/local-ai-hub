@@ -352,6 +352,53 @@ def test_php_class_and_function_queries_ignore_markup_and_comments(tmp_path):
 
 
 
+def test_php_reference_attributes_and_heredoc_are_distinguished(tmp_path):
+    source = tmp_path / "Controller.php"
+    source.write_text(
+        "<?php\n"
+        "class Controller {\n"
+        "    #[Route] public function &realMethod() { return $this->value; }\n"
+        "    public function &\n"
+        "    multilineReference() { return $this->value; }\n"
+        "    public function render() {\n"
+        "        $sql = <<<'SQL'\n"
+        "function fakeMethod() {}\n"
+        "class FakeClass {}\n"
+        "        SQL;\n"
+        "        return $sql;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert [m["line"] for m in _scan(tmp_path, "fn:realMethod")["matches"]] == [3]
+    assert [m["line"] for m in _scan(tmp_path, "fn:multilineReference")["matches"]] == [4]
+    assert _scan(tmp_path, "fn:fakeMethod")["matches"] == []
+    assert _scan(tmp_path, "class:FakeClass")["matches"] == []
+
+
+def test_first_page_rejects_source_change_during_scan(tmp_path, monkeypatch):
+    from local_ai_hub import structural_search
+
+    source = tmp_path / "methods.php"
+    source.write_text("<?php function needle() {}\n", encoding="utf-8")
+    inventory = structural_search.source_inventory_revision
+    calls = []
+
+    def change_after_initial_inventory(*args, **kwargs):
+        revision = inventory(*args, **kwargs)
+        calls.append(revision)
+        if len(calls) == 1:
+            source.write_text("<?php function changed() {}\n", encoding="utf-8")
+        return revision
+
+    monkeypatch.setattr(structural_search, "source_inventory_revision", change_after_initial_inventory)
+    result = _scan(tmp_path, "fn:needle", path="methods.php", max_results=1)
+    assert (result["success"], result["status_code"], result["error_code"]) == (
+        False, 409, "stale_search_revision",
+    )
+    assert "matches" not in result
+
+
 def test_php_namespace_and_multiline_method_declarations(tmp_path):
     source = tmp_path / "Invoice.php"
     source.write_text(

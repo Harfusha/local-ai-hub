@@ -12,7 +12,17 @@ class PreprocessInventoryMixin:
         root = str(row["root"])
         force_options = {"_force_generation": _force_generation} if _force_generation is not None else {}
         base = services_module.Path(root)
-        settings = self._project_settings(root)
+        _, project_context = self._project_config_context(root)
+        policy_digest = getattr(project_context, "config_digest", None)
+        errors = getattr(getattr(project_context, "resolution", None), "error_codes", None)
+        if (getattr(project_context, "settings", None) is None
+                or str(getattr(project_context, "root", "")) != root
+                or type(policy_digest) is not str or len(policy_digest) != 64
+                or any(char not in "0123456789abcdef" for char in policy_digest)
+                or type(errors) is not tuple or errors
+                or not callable(getattr(project_context, "config_is_current", None))):
+            return False
+        settings = project_context.settings
         now = services_module.time.time()
         paths = sorted(set(str(x).replace("\\", "/") for x in dirty_paths if x))
         if not paths:
@@ -27,6 +37,18 @@ class PreprocessInventoryMixin:
                 f"SELECT path,content_hash,size,mtime_ns,card_key,rag_hash,needs_hash FROM file_refs WHERE root=? AND path IN ({placeholders})",
                 (root, *paths),
             ).fetchall()
+            old_paths = {str(r["path"]) for r in old_rows}
+            for rel in paths:
+                if rel in old_paths:
+                    continue
+                # A directory event may refer to a removed or replaced subtree.
+                # The root/path index makes this a bounded prefix lookup.
+                directory = rel.rstrip("/")
+                if con.execute(
+                    "SELECT 1 FROM file_refs WHERE root=? AND path>=? AND path<? LIMIT 1",
+                    (root, directory + "/", directory + "0"),
+                ).fetchone() is not None:
+                    return False
         old = {str(r["path"]): r for r in old_rows}
 
         manifest_names = {
@@ -68,9 +90,24 @@ class PreprocessInventoryMixin:
                     continue
                 present[rel] = (size, mtime_ns)
                 topology_changed = topology_changed or rel not in old
+            elif stat.S_ISDIR(info.st_mode):
+                # New or moved directories may contain files absent from this batch.
+                return False
             elif rel in old:
                 deleted.add(rel)
                 topology_changed = True
+
+        if any(rel not in old for rel in present):
+            limit = max(0, int(self.repo_tools.max_files))
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                count = int(con.execute(
+                    "SELECT COUNT(1) FROM (SELECT 1 FROM file_refs WHERE root=? LIMIT ?)",
+                    (root, limit + 1),
+                ).fetchone()[0])
+            additions = sum(rel not in old for rel in present)
+            if count > limit or count + additions - len(deleted) > limit:
+                # Full inventory decides completeness under the configured bound.
+                return False
 
         if not present and not deleted:
             # Editors can emit transient create/delete events before the file is visible.
@@ -151,6 +188,10 @@ class PreprocessInventoryMixin:
             # Keep project-wide derived caches intact. Per-path source rows above
             # are invalidated precisely; a broad change must never clear every
             # module/project cache in one operation.
+        # A policy change can affect files outside this dirty batch. Defer
+        # to full inventory rather than publishing under the old policy.
+        if project_context.config_is_current() is not True:
+            return False
         self._write_retry(_apply)
 
         structural_hash = row.get("structural_hash")
@@ -161,7 +202,7 @@ class PreprocessInventoryMixin:
                 "structure": [(path, services_module.Path(path).suffix.lower()) for path in all_paths],
                 "models": {k: self.config.get("models", {}).get(k) for k in ("fast_code", "heavy_code", "reasoning")},
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
-                "project_config": getattr(self._project_config_context(root)[1], "config_digest", ""),
+                "project_config": policy_digest,
                 "project_type": getattr(settings, "project_type", None),
                 "solution_path": getattr(settings, "solution_path", None),
                 "language_overrides": getattr(settings, "language_overrides", {}),
@@ -244,6 +285,18 @@ class PreprocessInventoryMixin:
         return False
 
     def _step_inventory(self, row: dict[str, Any]) -> bool:
+        consumed: set[str] = set()
+        completed = False
+        try:
+            completed = self._step_inventory_with_paths(row, consumed)
+            return completed
+        finally:
+            # A failed or interrupted scan cannot acknowledge consumed watcher
+            # events. Require content reconciliation before trusting coverage.
+            if consumed and not completed:
+                self._defer_watch_reconciliation(str(row["root"]), content_recheck=True)
+
+    def _step_inventory_with_paths(self, row: dict[str, Any], consumed: set[str]) -> bool:
         from . import preprocess as services_module
         from .preprocess_status import _metadata_only_worktree_alias
 
@@ -300,6 +353,7 @@ class PreprocessInventoryMixin:
         settings = project_context.settings
         config_digest = project_context.config_digest
         dirty_paths = self._consume_dirty_paths(root)
+        consumed.update(dirty_paths)
         if (not request_pending and dirty_paths and row.get("last_complete_at") and not force
                 and not self._pending_stub_cards(root)):
             if self._step_incremental_inventory(row, dirty_paths, _force_generation=request_generation):
@@ -311,6 +365,12 @@ class PreprocessInventoryMixin:
             if self._defer_missing_project_root(root):
                 return False
             raise RuntimeError(str(inventory.get("error", "inventory failed")))
+        if inventory.get("complete") is not True:
+            reasons = ",".join(str(reason) for reason in inventory.get("inventory_status", {}).get("reasons", []))
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error="inventory_incomplete:" + (reasons or "unknown"))
+            return False
         if self._yield():
             return False
         _, current_context = self._project_config_context(root)
@@ -348,6 +408,10 @@ class PreprocessInventoryMixin:
             if path not in old or int(old[path]["size"] or 0) != int(item.get("size", 0))
             or int(old[path]["mtime_ns"] or 0) != int(item.get("mtime_ns", 0))
         }
+        # A concurrent ordinary inventory request can force a full scan even
+        # when watcher paths are present. Their content may have changed with
+        # identical size and timestamp, so carry those paths into hashing.
+        changed.update(dirty_paths)
         deleted = set(old) - set(new_files)
         changed.update(deleted)
         changed_ratio = len(changed) / max(1, max(len(old), len(new_files)))

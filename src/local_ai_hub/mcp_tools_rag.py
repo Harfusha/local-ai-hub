@@ -82,7 +82,7 @@ def local_ai_rag(
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,
             **({"language": language} if language is not None else {}),
-        }), extra_fields=["reindex_requested", "reindex_scheduled", "reindex_required"])
+        }), extra_fields=["reindex_requested", "reindex_scheduled", "reindex_required", "retrieval_execution"])
     if action == "docset_index":
         request = {"name": workspace, "root": root}
         if document_languages is not None:
@@ -94,7 +94,7 @@ def local_ai_rag(
         return services_module._compact(services_module.CLIENT.post("/api/rag/docset/search", {
             "name": workspace, "query": query, "top_k": max(1, min(top_k, 12)),
             **({"language": language} if language is not None else {}),
-        }))
+        }), extra_fields=["retrieval_execution"])
     if action == "ingest_document":
         if not isinstance(content, str) or not content.strip():
             return services_module._compact({

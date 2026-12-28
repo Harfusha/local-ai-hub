@@ -123,13 +123,28 @@ class RepoToolsSearchBackendMixin(RepoToolsContract):
                 self._hash_only_cache.move_to_end(key)
                 cached_digest = cached_digest or h_item[4]
                 verify_content = True
+        # Open through the same handle-validated traversal used for RAG inputs.
+        # The path may have been replaced after stat or project containment checks.
+        from .rag import RAGStore
+        absolute = path.absolute()
+        try:
+            fd, opened = RAGStore._safe_open_diagram(Path(absolute.anchor), absolute)
+        except ValueError as exc:
+            raise OSError("source hash path could not be verified") from exc
+        if not os.path.samestat(stat, opened):
+            os.close(fd)
+            raise OSError("source hash identity changed before reading")
         h = hashlib.sha256()
-        with path.open("rb") as fh:
+        with os.fdopen(fd, "rb") as fh:
             while True:
                 chunk = fh.read(1024 * 1024)
                 if not chunk:
                     break
                 h.update(chunk)
+            finished = os.fstat(fh.fileno())
+        if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (
+                finished.st_size, finished.st_mtime_ns, finished.st_ctime_ns):
+            raise OSError("source hash changed while reading")
         digest = h.hexdigest()
         with self._snapshot_lock:
             snapshot = self._snapshots.get(key)

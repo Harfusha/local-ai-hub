@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Iterable
@@ -799,6 +800,7 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             yielded = 0
             for path in self._iter_project_search_files(base, project_settings, max_depth):
                 if yielded >= limit:
+                    incomplete("file_limit", path)
                     break
                 yielded += 1
                 try:
@@ -843,6 +845,7 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             walk_options: dict[str, Any] = {"followlinks": False}
             if inventory_status is not None:
                 walk_options["onerror"] = walk_error
+            limit_reached = False
             for dirpath, dirnames, filenames in os.walk(base, **walk_options):
                 if expired():
                     return
@@ -910,11 +913,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         except OSError:
                             incomplete("inventory_error", p)
                             continue
-                    candidates.append(p)
                     if len(candidates) >= limit:
                         incomplete("file_limit", p)
+                        limit_reached = True
                         break
-                if len(candidates) >= limit:
+                    candidates.append(p)
+                if limit_reached:
                     break
         count = 0
         for path in candidates:
@@ -1012,7 +1016,9 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                     self._hash_only_cache.popitem(last=False)
             return cached[4], cached[5]
         lines = raw.decode("utf-8", errors="replace").splitlines()
-        size = len(raw)
+        # The cache retains Python strings and their list, not the raw bytes.
+        # Short lines can occupy much more memory than the source file.
+        size = max(len(raw), sys.getsizeof(lines) + sum(map(sys.getsizeof, lines)))
         with self._snapshot_lock:
             if cached is not None:
                 self.snapshot_verified_rehashes += 1

@@ -677,10 +677,10 @@ class ServiceRepositoryMixin:
 
             if not cache_results:
                 state = state_override if isinstance(state_override, dict) else self._repo_cache_state(root) or {}
-            elif operation == "search" and tracker is not None:
-                # Exact counts cover the whole repository, including files not
-                # present in the previous page. A TTL-cached fingerprint cannot
-                # prove that no new match appeared since the previous request.
+            elif operation in {"search", "det:extract-api-spec"} and tracker is not None:
+                # Exact search counts and API inventories cover the whole repository.
+                # A TTL-cached fingerprint cannot prove that new source files
+                # have not appeared since the previous request.
                 state = (
                     state_override if isinstance(state_override, dict)
                     else tracker.fingerprint(root, force=True) or {}
@@ -1724,6 +1724,16 @@ class ServiceRepositoryMixin:
                         page_ceiling, page_limit * 2,
                     )
             else:
+                # Earlier pages may have changed after their patch revalidation.
+                current_snapshot = self.deterministic.split_changes(root, [], **cancel_options)
+                if current_snapshot.get("cancelled") is True:
+                    return _cancelled_observation()
+                current_metadata = current_snapshot.get("git_snapshot_metadata") or {}
+                if (current_snapshot.get("success") is not True
+                        or current_snapshot.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                        or current_metadata.get("git_dir") != session["worktree_id"]):
+                    mark_stale(database, session_id=session_id, canonical_root=canonical)
+                    return self._stale_snapshot_response("post_revalidation_snapshot_changed")
                 payload["result"] = finalization_result
                 finalization_state = None
                 final_result = finalization_result
@@ -2563,12 +2573,13 @@ class ServiceRepositoryMixin:
             # A continuation is a read of one known retained extraction, not
             # permission to rescan or substitute a fresh/foreign snapshot.
             try:
-                preprocessor = getattr(self, "preprocessor", None)
-                state = preprocessor.cache_fingerprint(canonical) if preprocessor is not None else None
-                if not isinstance(state, dict) or not state.get("fingerprint"):
-                    tracker = getattr(self, "repo_state", None)
-                    observe = getattr(tracker, "last_cache_observation", None)
-                    state = observe(canonical) if callable(observe) else None
+                tracker = getattr(self, "repo_state", None)
+                observe = getattr(tracker, "last_cache_observation", None)
+                if callable(observe):
+                    state = observe(canonical)
+                else:
+                    preprocessor = getattr(self, "preprocessor", None)
+                    state = preprocessor.cache_fingerprint(canonical) if preprocessor is not None else None
                 snapshot = lookup(snapshot_key(state)) if isinstance(state, dict) else None
             except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
                 snapshot = None

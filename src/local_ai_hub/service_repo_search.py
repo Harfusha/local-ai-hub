@@ -446,9 +446,13 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                         "terminal": True, "retryable": False, "operation_not_started": True,
                         "request_not_sent": True, "index_state": "unknown"}
         deadline = time.perf_counter() + timeout
-        raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
-                         use_reranker=use_reranker, semantic_only=True, priority=1,
-                         deadline=deadline)
+        with self.scheduler.auxiliary_foreground(deadline) as gpu_ready:
+            if not gpu_ready:
+                return [], {"success": False, "error_code": "gpu_preemption_unconfirmed",
+                            "terminal": True, "retryable": False, "operation_not_started": True}
+            raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
+                             use_reranker=use_reranker, semantic_only=True, priority=3,
+                             deadline=deadline)
         if stop_search(raw):
             fields = (
                 "error", "error_code", "in_progress", "outcome_unknown", "cancelled",

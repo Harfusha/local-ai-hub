@@ -166,39 +166,64 @@ def test_iocp_fallback_uses_workspace_relative_exclusions(tmp_path, monkeypatch)
         watcher.stop()
 
 
-def test_debounced_event_handler_coalescing():
+def test_directory_changes_are_forwarded_without_child_events(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    handler = _DebouncedEventHandler(str(tmp_path), lambda *_: None)
+    changes = []
+    monkeypatch.setattr(handler, "_handle_event", lambda path, action: changes.append((path, action)))
+    source = str(tmp_path / "old")
+    dest = str(tmp_path / "new")
+    event = SimpleNamespace(is_directory=True, src_path=source, dest_path=dest)
+    handler.on_created(event)
+    handler.on_deleted(event)
+    handler.on_moved(event)
+    handler.on_modified(event)
+    assert changes == [(source, "created"), (source, "deleted"),
+                       (source, "deleted"), (dest, "created")]
+
+
+def test_debounced_event_handler_coalescing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.local_ai_hub import preprocess_watchdog
+
     dispatched = []
+    timers = []
+    current = [None]
 
-    def on_change(root: str, rel_path: str, change_type: str):
-        dispatched.append((rel_path, change_type))
+    class FakeTimer:
+        def __init__(self, interval, function, args):
+            self.function = function
+            self.args = args
+            self.cancelled = False
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        handler = _DebouncedEventHandler(
-            root=tmpdir,
-            callback=on_change,
-            debounce_window_s=0.1,  # Fast 100ms for unit testing
-        )
+        def start(self):
+            timers.append(self)
 
-        dummy_file = os.path.join(tmpdir, "main.py")
+        def cancel(self):
+            self.cancelled = True
 
-        class MockEvent:
-            is_directory = False
-            src_path = dummy_file
+    # Drive timer callbacks explicitly so CPU scheduling cannot split the burst
+    # or delay delivery past a fixed sleep.
+    monkeypatch.setattr(preprocess_watchdog, "threading", SimpleNamespace(
+        Lock=threading.Lock, Timer=FakeTimer, current_thread=lambda: current[0],
+    ))
+    handler = _DebouncedEventHandler(
+        root=str(tmp_path), callback=lambda root, path, kind: dispatched.append((path, kind)),
+        debounce_window_s=0.1,
+    )
+    event = SimpleNamespace(is_directory=False, src_path=str(tmp_path / "main.py"))
+    for _ in range(5):
+        handler.on_modified(event)
 
-        # Trigger 5 rapid modifications
-        for _ in range(5):
-            handler.on_modified(MockEvent())
-
-        assert handler.events_received == 5
-        assert handler.events_debounced == 4
-
-        # Wait for debounce window to fire
-        time.sleep(0.25)
-
-        assert len(dispatched) == 1
-        assert dispatched[0][0] == "main.py"
-        assert dispatched[0][1] == "modified"
-        assert handler.callbacks_dispatched == 1
+    assert handler.events_received == 5
+    assert handler.events_debounced == 4
+    assert all(timer.cancelled for timer in timers[:-1])
+    for timer in timers:
+        current[0] = timer
+        timer.function(*timer.args)
+    assert dispatched == [("main.py", "modified")]
+    assert handler.callbacks_dispatched == 1
 
 
 def test_watchdog_daemon_lifecycle():

@@ -91,9 +91,9 @@ def test_rag_completion_does_not_mark_a_new_version_as_indexed(tmp_path, change)
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
-        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
-        con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old')", (str(root),))
+        con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'file.py', 'old', 'old')", (str(root),))
         con.commit()
 
     def connect():
@@ -160,9 +160,9 @@ def test_recreated_file_is_not_removed_by_old_rag_batch(tmp_path, recreate):
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
-        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
-        con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old')", (str(root),))
+        con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'file.py', 'old', 'old')", (str(root),))
         _seed_source_fts(con, [(str(root), "file.py", "old")])
         con.commit()
 
@@ -219,9 +219,9 @@ def test_reference_cleanup_rechecks_reappeared_source(tmp_path):
 
     with closing(connect()) as con:
         con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER,rag_hash TEXT)")
-        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, 'old')", (str(root),))
-        con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old')", (str(root),))
+        con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'file.py', 'old', 'old')", (str(root),))
         con.commit()
     prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
     prep._db_lock = threading.RLock()
@@ -251,13 +251,13 @@ def test_stale_rag_refs_are_invalidated_in_bounded_write_batches(tmp_path, monke
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
-        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.executemany(
             "INSERT INTO file_refs VALUES(?, ?, ?, 0, ?, 0, 3, 0, 0.0)",
             [(str(root), name, old_hash, None) for name in names],
         )
         con.executemany(
-            "INSERT INTO source_index VALUES(?, ?, ?, 'old')",
+            "INSERT INTO source_index(root, path, content_hash, text) VALUES(?, ?, ?, 'old')",
             [(str(root), name, old_hash) for name in names],
         )
         _seed_source_fts(con, [(str(root), name, "old") for name in names])
@@ -358,9 +358,9 @@ def test_rag_cleanup_escaped_path_removes_ref_safely(tmp_path):
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
-        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.execute("INSERT INTO file_refs VALUES(?, 'escaped.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
-        con.execute("INSERT INTO source_index VALUES(?, 'escaped.py', 'old', 'old')", (str(root),))
+        con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'escaped.py', 'old', 'old')", (str(root),))
         _seed_source_fts(con, [(str(root), "escaped.py", "old")])
         con.commit()
 

@@ -114,6 +114,9 @@ def test_repo_rag_search_passes_configured_deadline(tmp_path):
         "features": {"rag": True, "reranker": False},
         "resilience": {"repository_search_timeout_seconds": 0.5},
     }
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    services.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
     services.rag = StubRag()
 
     started = time.perf_counter()

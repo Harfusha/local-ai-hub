@@ -35,7 +35,7 @@ from .code_index_locks import (
     _code_index_write_lock,
     _query_cache_generation,
 )
-from .code_index_parse_blobs import load_parse_blobs
+from .code_index_parse_blobs import ParseBlobLRU, load_parse_blobs
 from .code_index_scoring import (
     _CallablePathPolicy,
     _code_index_candidate_score,
@@ -116,7 +116,7 @@ class CodeIndex(
         self._status_cache: dict[str, Any] = {}
         self._rev_cache: dict[str, Any] = {}
         self._rev_lock = threading.Lock()
-        self._parse_blob_l1 = MemoryLRUCache(max_entries=4096, ttl_seconds=3600)
+        self._parse_blob_l1 = ParseBlobLRU(max_entries=4096, ttl_seconds=3600)
         self._parse_diagnostic = threading.local()
         self._query_l1 = MemoryLRUCache(max_entries=2048, ttl_seconds=1800)
         self._symbol_l1 = MemoryLRUCache(max_entries=2048, ttl_seconds=1800)

@@ -217,6 +217,28 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
     lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
                        "use_reranker": False, "deadline": deadline}
     lexical = measured_search("lexical", **lexical_options)
+    semantic_execution = semantic.get("retrieval_execution")
+    lexical_execution = lexical.get("retrieval_execution") if isinstance(lexical, dict) else None
+    execution = None
+    if all(isinstance(item, dict) and item.get("scope") == "uncached_retrieval"
+           and item.get("retry_count_measured") is True
+           and type(item.get("computations")) is int and item["computations"] >= 0
+           and type(item.get("retry_count")) is int and item["retry_count"] >= 0
+           for item in (semantic_execution, lexical_execution)):
+        execution = {
+            "scope": "uncached_retrieval",
+            "computations": semantic_execution["computations"] + lexical_execution["computations"],
+            "retry_count": semantic_execution["retry_count"] + lexical_execution["retry_count"],
+            "retry_count_measured": True,
+        }
+
+    def with_execution(result: dict[str, Any]) -> dict[str, Any]:
+        combined = dict(result)
+        combined.pop("retrieval_execution", None)
+        if execution is not None:
+            combined["retrieval_execution"] = execution
+        return combined
+
     if cancel_event is not None and cancel_event.is_set():
         return cancelled
     if stop_search(lexical) or (isinstance(lexical, dict) and lexical.get("success") is False):
@@ -231,13 +253,14 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
             and isinstance(semantic.get("results"), list) and semantic["results"]):
         # The lexical attempt returned no evidence, so retain the semantic result.
         # Its trace includes the attempt without counting a fallback that was not used.
-        return {**semantic, "retrieval_trace_id": current_retrieval_trace()} if telemetry is not None else semantic
+        retained = with_execution(semantic)
+        return {**retained, "retrieval_trace_id": current_retrieval_trace()} if telemetry is not None else retained
     code = semantic["fallback"]
     from .retrieval_fallback_metrics import record_retrieval_fallback
     record_retrieval_fallback(telemetry, "semantic_to_lexical", code)
     preserved = ("reindex_required", "embedding_retrieval_available",
                  "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
-    return {**lexical, "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
+    return {**with_execution(lexical), "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
                          if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,
             "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
 

@@ -89,6 +89,44 @@ def test_failed_request_invalidates_coverage_until_reconciled(tmp_path, monkeypa
         else:
             assert coverage == [True]
             assert prep._missed_watch_events.get(root, 0) > 0
-            assert not any(recheck for _, recheck in calls)
+            assert all(recheck for _, recheck in calls)
+    finally:
+        prep.close()
+
+
+def test_watcher_backlog_overflow_requires_content_reconciliation(tmp_path, monkeypatch):
+    from local_ai_hub import preprocess_registry
+
+    monkeypatch.setattr(preprocess_registry, "_MAX_DIRTY_PATHS_PER_ROOT", 2)
+    root = tmp_path / "repo"
+    root.mkdir()
+    paths = [root / f"file_{i}.py" for i in range(3)]
+    for path in paths:
+        path.write_text("x = 1", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    root_key = str(root.resolve())
+    prep.register(root_key)
+    prep._background_work_allowed = lambda: True
+    prep._watcher_active = True
+    prep._watched_roots = frozenset({root_key})
+    try:
+        assert prep._watcher_covers(root_key)
+        revision = prep._watch_revisions.get(root_key, 0)
+        for path in paths:
+            assert prep.notify_path_changed(str(path), root_hint=root_key, watcher_event="modified")
+        assert len(prep._dirty_paths[root_key]) == 2
+        assert prep._missed_watch_events[root_key] == 1
+        assert root_key in prep._missed_watch_content
+        assert not prep._watcher_covers(root_key)
+        # The durable content recheck also advances the revision.
+        assert prep._watch_revisions[root_key] >= revision + len(paths)
+        row = prep._project_row(root_key)
+        assert row["inventory_content_recheck_generation"] == row["inventory_request_generation"] > 0
     finally:
         prep.close()

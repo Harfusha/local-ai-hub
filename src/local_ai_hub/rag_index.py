@@ -1111,6 +1111,8 @@ class RAGIndexMixin:
         should_yield: Any | None = None,
         document_languages: dict[str, str | None] | None = None,
         _space_override: str | None = None, _identity_retry: bool = False,
+        _rescan_vectors: dict[tuple[str, str, str], Any] | None = None,
+        _rescan_files: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         from .async_jobs import current_job_should_stop
         from .rag_index_wait import RAGIndexStopped
@@ -1319,9 +1321,27 @@ class RAGIndexMixin:
                 "error": "embedding-space reindex could not inspect previously indexed files",
             }
         deleted_paths = sorted(old_paths - current_paths)
-        # Previously unreadable, never-published files do not appear in the
-        # indexed deletion set. A complete discovery may retire only their
-        # conclusively absent markers, not existing unreadable or unknown paths.
+        # Never-published paths have no files row for normal policy pruning.
+        # Clear an existing marker only for a demonstrably excluded regular
+        # file. Missing, linked, malformed and unreadable paths stay separate.
+        excluded_uncertainty: set[str] = set()
+        policy_digest = getattr(project_context, "config_digest", None)
+        if not discovery_errors and policy_digest:
+            for rel in uncertain_retry_paths - old_paths - current_paths:
+                if ("*" in rel or "\\" in rel or ":" in rel
+                        or any(part in {"", ".", ".."} for part in rel.split("/"))):
+                    continue
+                candidate = root_path / rel
+                try:
+                    if candidate.resolve(strict=True) != candidate or not candidate.is_file():
+                        continue
+                    allowed, _ = self._project_path_decision(
+                        root_path, candidate, project_context, phase="rag", size_bytes=0,
+                    )
+                    if not allowed:
+                        excluded_uncertainty.add(rel)
+                except (OSError, RuntimeError, ValueError):
+                    continue
         absent_unindexed_uncertainty = ({
             rel for rel in uncertain_retry_paths - old_paths - current_paths
             if self._uncertainty_path_is_absent(root_path, rel)
@@ -1462,6 +1482,15 @@ class RAGIndexMixin:
             route = route_by_path[rel]
             route_id = route_id_by_path[rel]
             cache_hash = stable_hash({"content_hash": file_hash, "language": language, "route_id": route_id})
+            # The first pass already split these bytes against the exact
+            # language and route. Reuse only complete, space-matched files
+            # within this one build. The publication check still rereads them.
+            if _rescan_files and embedding_space and route is not None:
+                prepared = _rescan_files.get((rel, cache_hash))
+                if prepared and all(r["embedding_space"] == embedding_space and r["embedding"]
+                                    for r in prepared):
+                    row = (rel, mtime_ns, size, cache_hash, file_hash, language, route_id, len(prepared))
+                    return rel, row, prepared, 1, 0
             file_chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
             chunk_seq = 0
             records: list[dict[str, Any]] = []
@@ -1760,6 +1789,23 @@ class RAGIndexMixin:
                         pending_by_hash.setdefault(str(record["hash"]), []).append(index)
                 changed_indices = [indices[0] for indices in pending_by_hash.values()]
 
+        if changed_indices and _rescan_vectors:
+            # Reuse only within this unpublished build, after final chunk splitting.
+            # The chunk hash includes language and route. Require exact text too.
+            remaining_indices = []
+            for index in changed_indices:
+                record = changed_records[index]
+                vector = _rescan_vectors.get((embedding_space, record["hash"], record["text"]))
+                if vector is None:
+                    remaining_indices.append(index)
+                    continue
+                for duplicate in pending_by_hash[record["hash"]]:
+                    changed_records[duplicate]["embedding"] = vector
+                    changed_records[duplicate]["embedding_space"] = embedding_space
+                    reused_chunks += 1
+            changed_indices = remaining_indices
+            _rescan_vectors.clear()
+
         if changed_indices:
             observed_embedding_space: str | None = None
             total_embedding_chunks = len(changed_indices)
@@ -1958,6 +2004,10 @@ class RAGIndexMixin:
                 con, max_duration_seconds=publish_budget_seconds, rollback_label="RAG index publish"
             ):
                 publish_started = time.monotonic()
+                if len(changed_records) >= 8192:
+                    # This connection is private to the atomic publication. Keep
+                    # hot index pages resident across the delete/insert phases.
+                    con.execute("PRAGMA cache_size=-131072")
                 for rel in deleted_paths:
                     current = con.execute(
                         "SELECT language,route_id,source_hash FROM files WHERE workspace=? AND path=?",
@@ -2057,19 +2107,24 @@ class RAGIndexMixin:
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="insert_files", budget_seconds=publish_budget_seconds,
                 )
-                for offset in range(0, len(publish_paths), 500):
-                    batch_paths = publish_paths[offset:offset + 500]
-                    placeholders = ",".join("?" for _ in batch_paths)
-                    con.execute(
+                # Write the same validated rows in CAS key order, without
+                # reading every vector back from the chunks table and joining files.
+                by_path = {row[0]: row[3] for row in file_rows}
+                cas_rows = sorted(
+                    (r for r in changed_records if r["path"] in by_path
+                     and r["embedding_space"] and r["embedding"]
+                     and r["embedding"] != b"[]"
+                     and not (isinstance(r["embedding"], str) and r["embedding"].strip() == "[]")),
+                    key=lambda r: (by_path[r["path"]], r["embedding_space"], r["chunk_no"]),
+                )
+                for offset in range(0, len(cas_rows), 2048):
+                    created = time.time()
+                    con.executemany(
                         "INSERT OR REPLACE INTO content_rag_chunks "
                         "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) "
-                        "SELECT f.content_hash,c.embedding_space,c.chunk_no,c.text,c.embedding,? "
-                        "FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path "
-                        f"WHERE c.workspace=? AND c.path IN ({placeholders}) "
-                        "AND c.embedding IS NOT NULL AND length(c.embedding)>0 AND c.embedding_space<>'' "
-                        "AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]') "
-                        "AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')",
-                        (time.time(), workspace, *batch_paths),
+                        "VALUES(?,?,?,?,?,?)",
+                        ((by_path[r["path"]], r["embedding_space"], r["chunk_no"],
+                          r["text"], r["embedding"], created) for r in cas_rows[offset:offset + 2048]),
                     )
                     _check_rag_publish_budget(
                         started_at=publish_started, stage="insert_content_cas", budget_seconds=publish_budget_seconds,
@@ -2091,7 +2146,11 @@ class RAGIndexMixin:
                 uncertainty_changed = self._update_workspace_read_uncertainty(
                     con, workspace,
                     uncertain_paths=read_uncertain_paths,
-                    clear_paths=set(publish_paths) | {
+                    clear_paths=set(publish_paths) | (
+                        excluded_uncertainty if excluded_uncertainty and
+                        getattr(self.project_context(root_path), "config_digest", None) == policy_digest
+                        else set()
+                    ) | {
                         rel for rel in absent_unindexed_uncertainty
                         if self._uncertainty_path_is_absent(root_path, rel)
                     },
@@ -2113,6 +2172,32 @@ class RAGIndexMixin:
         except RAGIndexStopped as exc:
             return dict(exc.result, workspace=workspace, processed_paths=[])
         except _RAGSourceChangedBeforePublish as exc:
+            # A long interactive rebuild can race an editor. The publication
+            # transaction has not committed. Re-read the workspace once with
+            # the same budget, then enforce the full source checks again.
+            if (_rescan_vectors is None and embedding_space
+                    and len(changed_indices) > _INDEX_EMBED_BATCH_SIZE
+                    and not current_job_should_stop()):
+                vectors_by_text = {
+                    (embedding_space, record["hash"], record["text"]): record["embedding"]
+                    for record in changed_records
+                    if record["embedding_space"] == embedding_space and record["embedding"]
+                }
+                prepared_files: dict[tuple[str, str], list[dict[str, Any]]] = {}
+                for record in changed_records:
+                    key = (record["path"], record["file_content_hash"])
+                    prepared_files.setdefault(key, []).append(record)
+                report_progress(85.0, "rechecking changed sources before publication")
+                changed_records.clear()
+                old_chunks.clear()
+                verified_raw_by_path.clear()
+                rescanned = self._index_locked(
+                    str(root_path), workspace, should_yield=should_yield, document_languages=document_languages,
+                    _space_override=embedding_space, _identity_retry=True,
+                    _rescan_vectors=vectors_by_text, _rescan_files=prepared_files,
+                )
+                return {**rescanned, "source_rescanned": True,
+                        "first_pass_embedded_chunks": len(changed_indices)}
             return {
                 "success": False, "retryable": True, "workspace": workspace,
                 "error": "source_changed_before_publish",

@@ -269,13 +269,22 @@ class RAGSearchMixin:
 
     def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
+        execution_lock = threading.Lock()
+        uncached_computations = 0
 
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             if (semantic_only and result.get("degraded") is True and not result.get("results")
                     and result.get("fallback") not in (None, "empty_index")):
                 result["success"] = False
                 result.setdefault("error_code", result["fallback"])
-            return self._postprocess_search_payload(result, top_k)
+            result = self._postprocess_search_payload(result, top_k)
+            with execution_lock:
+                count = uncached_computations
+            result["retrieval_execution"] = {
+                "scope": "uncached_retrieval", "computations": count,
+                "retry_count": max(0, count - 1), "retry_count_measured": True,
+            }
+            return result
 
         def route_wait_failure() -> dict[str, Any]:
             cancelled = cancel_event is not None and cancel_event.is_set()
@@ -417,6 +426,9 @@ class RAGSearchMixin:
             )
 
         def uncached_search() -> dict[str, Any]:
+            nonlocal uncached_computations
+            with execution_lock:
+                uncached_computations += 1
             options = dict(retrieval_options)
             if deadline is not None or cancel_event is not None:
                 options.update(deadline=deadline, cancel_event=cancel_event)
@@ -481,13 +493,13 @@ class RAGSearchMixin:
             if stop_search(raw):
                 result = {**stopped_search_result(raw), "index_revision": revision, "search_cache": cache_info}
                 result.pop("_cacheable", None)
-                return result
+                return finish(result)
             if cancel_event is not None and cancel_event.is_set():
-                return {
+                return finish({
                     "success": False, "cancelled": True, "terminal": True, "retryable": False,
                     "error": "search cancelled", "results": [],
                     "index_revision": revision, "search_cache": cache_info,
-                }
+                })
             with closing(self._connect()) as con:
                 con.execute("BEGIN")
                 latest_generation = self._workspace_index_generation(con, workspace)
@@ -501,12 +513,12 @@ class RAGSearchMixin:
             if _search_limit_reached(deadline, cancel_event):
                 return finish(route_wait_failure())
             if attempt:
-                return {
+                return finish({
                     "success": False, "workspace": workspace, "results": [], "fully_indexed": False,
                     "status_code": 409, "retryable": True, "terminal": False,
                     "error_code": "index_changed_during_search", "error": "Index changed during both search attempts",
                     "index_revision": revision, "search_cache": {**cache_info, "revision": revision},
-                }
+                })
             generation, publication = latest_generation, latest_publication
             raw = uncached_search()
             hit, coalesced = False, False
@@ -586,7 +598,10 @@ class RAGSearchMixin:
                 result.pop("reindex_scheduled", None)
                 result.pop("reindex_requested", None)
                 result.pop("reindex_schedule_error", None)
-                if managed and result.get("results"):
+                if managed:
+                    # The route changed even if the invalidated results were
+                    # already cleared above. Never report a successful managed
+                    # search under unverified route evidence.
                     result.update({"success": False, "results": [], "fully_indexed": False,
                                    "error_code": "structural_route_evidence_changed"})
                 return finish(result)

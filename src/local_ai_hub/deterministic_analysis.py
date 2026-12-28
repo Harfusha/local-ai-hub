@@ -50,6 +50,10 @@ class DeterministicAnalysisMixin:
             ).fetchall()]
             if expected_hash is None:
                 file_row = con.execute("SELECT language,is_test FROM files WHERE root=? AND path=?", (root_s, path)).fetchone()
+        return self._file_card_from_rows(root_s, path, expected_hash, file_row, rows)
+
+    def _file_card_from_rows(self, root_s: str, path: str, expected_hash: str | None,
+                             file_row: Any, rows: list[dict[str, Any]]) -> dict[str, Any]:
         kinds: dict[str, list[str]] = defaultdict(list)
         for r in rows:
             value = str(r.get("name") or r.get("value") or "")
@@ -78,6 +82,39 @@ class DeterministicAnalysisMixin:
             except Exception:
                 ci = {}
         return build_file_card(path, language, is_test, kinds, symbols, deps, ci)
+
+    def file_card_batch(self, root: str, expected_hashes: dict[str, str]) -> dict[str, dict[str, Any]]:
+        """Read at most 32 digest-bound cards from one deterministic snapshot."""
+        if len(expected_hashes) > 32:
+            raise ValueError("file card batch exceeds 32 paths")
+        if not expected_hashes:
+            return {}
+        root_s = self._root(root)
+        paths = list(expected_hashes)
+        placeholders = ",".join("?" for _ in paths)
+        facts: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        with self._lock, closing(self._connect()) as con:
+            con.execute("BEGIN")
+            files = {str(row["path"]): row for row in con.execute(
+                f"SELECT path,content_hash,language,is_test FROM files WHERE root=? AND path IN ({placeholders})",
+                (root_s, *paths),
+            ).fetchall()}
+            valid = [path for path in paths if expected_hashes[path]
+                     and path in files and files[path]["content_hash"] == expected_hashes[path]]
+            if valid:
+                placeholders = ",".join("?" for _ in valid)
+                for row in con.execute(
+                    f"SELECT path,kind,name,value,line,extra_json FROM facts WHERE root=? AND path IN ({placeholders}) "
+                    "ORDER BY path,line,kind", (root_s, *valid),
+                ):
+                    facts[str(row["path"])].append(dict(row))
+        valid_paths = set(valid)
+        return {
+            path: (self._file_card_from_rows(root_s, path, expected_hashes[path], files[path], facts[path])
+                   if path in valid_paths else
+                   {"success": False, "error_code": "deterministic_source_digest_unverified"})
+            for path in paths
+        }
 
     def module_card(self, root: str, module: str, file_cards: list[dict[str, Any]]) -> dict[str, Any]:
         """Synthesize a factual module card without an LLM.

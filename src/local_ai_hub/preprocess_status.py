@@ -1359,7 +1359,12 @@ def _derive_preprocess_status(
                 phase_progress_counts=observed_progress,
             )
 
-            if inventory_incomplete:
+            inventory_blocked = str(row["last_error"] or "").startswith("inventory_incomplete:")
+            if inventory_blocked:
+                reasons = str(row["last_error"]).partition(":")[2]
+                waiting_reason = active_detail = f"Inventory incomplete ({reasons}); check limits and refresh preprocessing"
+                speed_str, eta_str = "idle", "—"
+            elif inventory_incomplete:
                 waiting_reason = active_detail = "Index inventory is incomplete; refresh preprocessing"
                 speed_str, eta_str = "idle", "—"
 
@@ -1412,7 +1417,7 @@ def _derive_preprocess_status(
                                "checkpoint_outcome_unknown"
                            }
                            else _safe_error_class(stored_error_code)) if has_error else None)
-            if inventory_incomplete:
+            if inventory_incomplete or inventory_blocked:
                 error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 

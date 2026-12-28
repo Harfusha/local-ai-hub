@@ -683,6 +683,44 @@ class DeterministicIndexMixin:
         self._stats["fact_blob_misses"] += 1
         return None
 
+    def _fact_blobs_get(self, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], list[dict[str, Any]] | None]:
+        """Resolve distinct supplied identities in bounded SQLite batches."""
+        result: dict[tuple[str, str], list[dict[str, Any]] | None] = {}
+        missing: list[tuple[str, str]] = []
+        for content_hash, language in dict.fromkeys(pairs):
+            pair = (content_hash, language)
+            key = f"{content_hash}:{__version__}:{language}"
+            cached = self._fact_blob_l1.get(key)
+            result[pair] = cached
+            if cached is None:
+                missing.append(pair)
+        if missing:
+            try:
+                with self._lock, closing(self._connect()) as con:
+                    con.execute("BEGIN")
+                    for batch in sqlite_batches(missing):
+                        clauses = " OR ".join("(content_hash=? AND language=?)" for _ in batch)
+                        params = [value for pair in batch for value in pair]
+                        rows = con.execute(
+                            f"SELECT content_hash,language,facts_json FROM fact_blobs WHERE analyzer_version=? AND ({clauses})",
+                            (__version__, *params),
+                        ).fetchall()
+                        for row in rows:
+                            try:
+                                facts = json.loads(str(row[2]))
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(facts, list):
+                                pair = (str(row[0]), str(row[1]))
+                                result[pair] = facts
+                                self._fact_blob_l1.set(f"{pair[0]}:{__version__}:{pair[1]}", facts)
+            except sqlite3.DatabaseError:
+                # Missing or unavailable persistent blobs fall back to source.
+                pass
+        for facts in result.values():
+            self._stats["fact_blob_hits" if facts is not None else "fact_blob_misses"] += 1
+        return result
+
     def _fact_blob_put(self, content_hash: str, language: str, facts: list[dict[str, Any]]) -> None:
         key = f"{content_hash}:{__version__}:{language}"
         self._fact_blob_l1.set(key, facts)
@@ -807,10 +845,10 @@ class DeterministicIndexMixin:
         # reading source. Retain that exact object for this request, including
         # a valid empty list, rather than representing absent source as [].
         candidates: list[tuple[str, str, str, list[str] | None]] = []
-        observed_blobs: dict[tuple[str, str], list[dict[str, Any]] | None] = {}
         blob_map: dict[tuple[str, str], list[dict[str, Any]]] = {}
         cached = failed = 0
         stale_paths: list[str] = []
+        valid_refs: list[tuple[str, str | None, Path, str]] = []
         for path, supplied_hash in normalized:
             target = (base / path).resolve(strict=False)
             try:
@@ -819,7 +857,12 @@ class DeterministicIndexMixin:
                 failed += 1; continue
             if not target.is_file():
                 failed += 1; continue
-            language = self._language(path)
+            valid_refs.append((path, supplied_hash, target, self._language(path)))
+        observed_blobs = self._fact_blobs_get([
+            (digest, language) for path, digest, _target, language in valid_refs
+            if digest and existing.get(path) != digest
+        ])
+        for path, supplied_hash, target, language in valid_refs:
             if supplied_hash:
                 if existing.get(path) == supplied_hash:
                     cached += 1
@@ -827,8 +870,6 @@ class DeterministicIndexMixin:
                 # Clean worktrees can reuse extracted facts by content identity
                 # without reopening the same source bytes.
                 key = (supplied_hash, language)
-                if key not in observed_blobs:
-                    observed_blobs[key] = self._fact_blob_get(supplied_hash, language)
                 facts = observed_blobs[key]
                 if facts is not None:
                     blob_map[key] = facts

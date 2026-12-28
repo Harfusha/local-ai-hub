@@ -630,6 +630,27 @@ class PreprocessStorageMixin:
                                 "AND status IN ('queued','waiting','complete')",
                                 (reason, services_module.time.time(), root),
                             )
+                        else:
+                            # Configuration may have changed while the Hub was
+                            # offline. Revalidate through the normal bounded
+                            # inventory queue without forcing content rehashes.
+                            # Keep pauses, waiting backoff, and uncertain
+                            # checkpoints intact.
+                            con.execute(
+                                """UPDATE projects SET
+                                       status=CASE WHEN status='complete' THEN 'queued' ELSE status END,
+                                       phase='inventory',
+                                       inventory_request_generation=inventory_request_generation+1,
+                                       retry_after=CASE WHEN status='complete' THEN 0 ELSE retry_after END,
+                                       next_check_at=CASE WHEN status='complete' THEN 0 ELSE next_check_at END,
+                                       updated_at=?
+                                   WHERE root=? AND paused=0
+                                     AND status IN ('complete','queued','waiting')
+                                     AND (status='complete' OR phase<>'inventory')
+                                     AND COALESCE(last_error,'') NOT IN
+                                         ('project_cleanup_pending','checkpoint_outcome_unknown')""",
+                                (services_module.time.time(), root),
+                            )
                 # A running checkpoint at process startup may have committed
                 # work before its acknowledgement was lost. Require inspection
                 # and explicit resume rather than replaying that checkpoint.

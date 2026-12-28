@@ -11,6 +11,7 @@ import sqlite3
 import time
 from typing import Any
 
+from .auxiliary_execution import AuxiliaryAdmissionError
 from .cache import stable_hash
 from .rag_centroids import (
     _decode_centroid_vector,
@@ -477,6 +478,10 @@ class RAGRetrievalMixin:
                     embedding_inputs,
                     priority=priority, query=True, **embed_options, **operation_options,
                 )
+            except AuxiliaryAdmissionError as exc:
+                # Preserve worker ownership and cancellation evidence before
+                # deciding whether lexical fallback is safe.
+                query_result = exc.result()
             except Exception as exc:
                 reason = getattr(exc, "reason", None)
                 if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", reason):
@@ -1130,12 +1135,17 @@ class RAGRetrievalMixin:
                         # eligible scoped sample. The same scorer runs once.
                         if stage_retrieval:
                             rerank_options["top_k"] = len(candidates)
-                        if managed or rag_cfg.get("reranker_windowing") is True:
-                            from .reranker_contracts import windowed_rerank
+                        try:
+                            if managed or rag_cfg.get("reranker_windowing") is True:
+                                from .reranker_contracts import windowed_rerank
 
-                            rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
-                        else:
-                            rr = self.reranker.rerank(query, documents, **rerank_options)
+                                rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
+                            else:
+                                rr = self.reranker.rerank(query, documents, **rerank_options)
+                        except AuxiliaryAdmissionError as exc:
+                            # Preserve uncertain worker ownership through the same
+                            # result handling used for returned reranker failures.
+                            rr = exc.result()
                         if any(rr.get(flag) is True for flag in (
                             "outcome_unknown", "cleanup_unconfirmed", "in_progress",
                         )):
@@ -1163,6 +1173,16 @@ class RAGRetrievalMixin:
                                 "retryable": False, "error": rr.get("error") or "search cancelled",
                                 "results": [], "reranked": False,
                             }
+                        if rr.get("success"):
+                            returned = rr.get("results")
+                            expected = min(max(1, rerank_options["top_k"]), len(candidates))
+                            if (not isinstance(returned, list) or len(returned) != expected
+                                    or any(not isinstance(row, dict) or type(row.get("index")) is not int
+                                           or not 0 <= row["index"] < len(candidates)
+                                           or type(row.get("score")) not in (int, float)
+                                           or not math.isfinite(row["score"]) for row in returned)
+                                    or len({row["index"] for row in returned}) != len(returned)):
+                                rr = {"success": False, "error_code": "reranker_scores_incomplete"}
                         if managed and rr.get("success"):
                             from .reranker_contracts import BGE_RERANKER
                             returned=rr.get("results")

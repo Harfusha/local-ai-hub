@@ -96,7 +96,16 @@ def test_debounce_preserves_different_actions_for_same_path(tmp_path):
     for action in (1, 3, 3):
         notification = struct.pack("<III", 0, action, len(name)) + name
         assert watcher._parse_notifications(notification, len(notification))
-    assert [event.action for event in watcher.poll_events()] == ["created", "modified"]
+    assert [event.action for event in watcher.poll_events()] == ["created", "modified", "modified"]
+
+
+def test_debounce_preserves_recreation_after_delete(tmp_path):
+    watcher = IOCPFileWatcher(directory=tmp_path, debounce_ms=5000)
+    name = "sample.py".encode("utf-16le")
+    for action in (1, 2, 1):
+        notification = struct.pack("<III", 0, action, len(name)) + name
+        assert watcher._parse_notifications(notification, len(notification))
+    assert [event.action for event in watcher.poll_events()] == ["created", "deleted", "created"]
 
 
 def test_debounce_cache_is_bounded(monkeypatch, tmp_path):
@@ -212,6 +221,34 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
     assert events[0].path == str(tmp_path.resolve())
     assert events[-1].path.endswith("later.txt")
     assert callback_events == events
+
+
+def test_iocp_dequeue_failure_does_not_rearm_pending_overlapped(monkeypatch, tmp_path):
+    events = []
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=events.append)
+    arms = []
+    cleanup_pending = []
+
+    class BrokenDequeue:
+        def ReadDirectoryChangesW(self, *args):
+            arms.append(args)
+            if len(arms) > 1:
+                raise AssertionError("pending OVERLAPPED was re-armed")
+            return 1
+
+        def GetQueuedCompletionStatus(self, *_args):
+            # Failure with no dequeued OVERLAPPED leaves the read pending.
+            return 0
+
+        def GetLastError(self):
+            return 6  # ERROR_INVALID_HANDLE, distinct from WAIT_TIMEOUT
+
+    watcher._kernel32 = BrokenDequeue()
+    monkeypatch.setattr(watcher, "_close_handles", lambda: cleanup_pending.append(watcher._pending_read))
+    watcher._worker_loop()
+    assert len(arms) == 1
+    assert cleanup_pending == [True]
+    assert [event.action for event in events] == ["watcher_error"]
 
 
 def test_iocp_watcher_unexpected_worker_exit_publishes_fail_closed_event(monkeypatch, tmp_path):

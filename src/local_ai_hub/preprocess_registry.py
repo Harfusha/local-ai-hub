@@ -10,6 +10,7 @@ from .preprocess_code_index import code_index_progress_stats
 
 
 _CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
+_MAX_DIRTY_PATHS_PER_ROOT = 4096
 
 class PreprocessRegistryMixin:
     @staticmethod
@@ -791,10 +792,20 @@ class PreprocessRegistryMixin:
             root = str(root_path)
             matched_any = True
             matched_pairs.append((root, rel))
+            needs_recheck = False
             with self._dirty_lock:
                 paths = self._dirty_paths.setdefault(root, set())
                 first = not paths
-                paths.add(rel)
+                if rel in paths or len(paths) < _MAX_DIRTY_PATHS_PER_ROOT:
+                    paths.add(rel)
+                else:
+                    # A large change burst can exceed the incremental backlog.
+                    # Retain queued paths and require a full content recheck for
+                    # omitted events. The watcher loop persists the request and
+                    # clears this marker only if no newer events arrived.
+                    needs_recheck = not self._missed_watch_events.get(root, 0)
+                    self._missed_watch_events[root] = self._missed_watch_events.get(root, 0) + 1
+                    self._missed_watch_content.add(root)
                 self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
                 if watcher_event in {"created", "modified", "deleted", "moved"}:
                     events = getattr(self, "_recent_watch_events", None)
@@ -804,6 +815,10 @@ class PreprocessRegistryMixin:
                         events[key] = (services_module.time.time(), watcher_event)
                         while len(events) > 2048:
                             events.pop(next(iter(events)))
+            if needs_recheck:
+                # Persist the first overflow immediately. Keep the missed marker
+                # until the watcher loop reconciles any newer overflow events.
+                self.request_project_inventory(root, content_recheck=True)
             if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
                 try:
                     self.ingest_cache.invalidate(rel, root=root)

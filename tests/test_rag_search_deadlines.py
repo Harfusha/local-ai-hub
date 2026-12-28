@@ -9,6 +9,26 @@ from local_ai_hub.search_modes import rag_search_deadlines, run_rag_search_with_
 from local_ai_hub.rag_search import RAGSearchMixin
 
 
+def test_rag_fallback_preserves_measured_retrieval_retries():
+    def search(_query, **options):
+        lexical = options.get("lexical_only", False)
+        return {
+            "success": True, "results": [{"path": "example.py"}] if lexical else [],
+            **({} if lexical else {"degraded": True, "fallback": "embedding_backend"}),
+            "retrieval_execution": {
+                "scope": "uncached_retrieval", "computations": 1 if lexical else 2,
+                "retry_count": 0 if lexical else 1, "retry_count_measured": True,
+            },
+        }
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 5)
+    assert result["semantic_fallback_used"] is True
+    assert result["retrieval_execution"] == {
+        "scope": "uncached_retrieval", "computations": 3,
+        "retry_count": 1, "retry_count_measured": True,
+    }
+
+
 def test_fts_query_is_interrupted_when_its_deadline_expires():
     class Connection:
         progress = None

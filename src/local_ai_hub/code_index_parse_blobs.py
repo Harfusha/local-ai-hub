@@ -1,10 +1,97 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
+import sys
+import threading
+import time
 import zlib
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from typing import Any
+
+
+class ParseBlobLRU:
+    """Bound parse results retained by the private, read-only CodeIndex cache.
+
+    Callers must treat cached values as immutable after insertion. Sizes count
+    shared objects more than once, which conservatively limits retained memory.
+    """
+
+    def __init__(self, max_entries: int = 4096, ttl_seconds: float = 3600,
+                 max_bytes: int = 32 * 1024**2, max_entry_bytes: int = 2 * 1024**2):
+        if min(max_entries, ttl_seconds, max_bytes, max_entry_bytes) <= 0:
+            raise ValueError("Parse cache limits must be positive")
+        self.max_entries = max_entries
+        self.ttl_seconds = ttl_seconds
+        self.max_bytes = max_bytes
+        self.max_entry_bytes = min(max_entry_bytes, max_bytes)
+        self._entries: OrderedDict[str, tuple[float, Any, int]] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.RLock()
+
+    @property
+    def retained_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    def _value_size(self, value: Any) -> int | None:
+        # Stop traversing oversized, cyclic, or unsupported values. Parser
+        # results contain built-in containers and scalar values.
+        remaining = self.max_entry_bytes
+
+        def visit(item: Any, depth: int) -> bool:
+            nonlocal remaining
+            if depth > 64 or type(item) not in (dict, list, tuple, str, bytes, int, float, bool, type(None)):
+                return False
+            remaining -= sys.getsizeof(item)
+            if remaining < 0:
+                return False
+            if type(item) is dict:
+                return all(visit(k, depth + 1) and visit(v, depth + 1) for k, v in item.items())
+            if type(item) in (list, tuple):
+                return all(visit(v, depth + 1) for v in item)
+            return True
+
+        if not visit(value, 0):
+            return None
+        return self.max_entry_bytes - remaining
+
+    def get(self, key: str) -> Any | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            expires, value, weight = entry
+            if time.monotonic() >= expires:
+                del self._entries[key]
+                self._bytes -= weight
+                return None
+            self._entries.move_to_end(key)
+            return value
+
+    def set(self, key: str, value: Any) -> None:
+        size = self._value_size(value)
+        expires = time.monotonic() + self.ttl_seconds
+        # Include key, entry tuple and conservative OrderedDict overhead.
+        weight = (sys.getsizeof(key) + (size or 0) + sys.getsizeof((expires, value, 0))
+                  + sys.getsizeof(expires) + sys.getsizeof(0) + 128)
+        with self._lock:
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._bytes -= previous[2]
+            if size is None or weight > self.max_entry_bytes:
+                return
+            while self._entries and (len(self._entries) >= self.max_entries or self._bytes + weight > self.max_bytes):
+                _, (_, _, removed_weight) = self._entries.popitem(last=False)
+                self._bytes -= removed_weight
+            self._entries[key] = (expires, value, weight)
+            self._bytes += weight
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
 
 
 def encode_parse_blob(payload: str) -> bytes:

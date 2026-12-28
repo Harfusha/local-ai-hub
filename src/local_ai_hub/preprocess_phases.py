@@ -112,8 +112,16 @@ class PreprocessPhaseMixin:
                         break
                     if attempt == 1:
                         unstable = True
-            except Exception:
-                digest = ""
+            except OSError as exc:
+                raise services_module._RetryablePreprocessingError(
+                    f"Source hash unavailable for {rel}: {type(exc).__name__}",
+                    retry_after_seconds=30, error_code="source_hash_unavailable",
+                ) from exc
+            if not digest:
+                raise services_module._RetryablePreprocessingError(
+                    f"Source hash unavailable for {rel}", retry_after_seconds=30,
+                    error_code="source_hash_unavailable",
+                )
             if unstable:
                 raise RuntimeError(f"source kept changing during preprocessing hash: {rel}")
             old_hash = str(item["content_hash"] or "")
@@ -122,10 +130,17 @@ class PreprocessPhaseMixin:
 
         # A CPU-only index admission reserves one worker for this micro-step.
         index_step = getattr(self, "_cpu_index_step", None)
-        if getattr(index_step, "owner", None):
-            hashed_results = list(map(_hash_one, pending))
-        else:
-            hashed_results = list(self._hash_pool().map(_hash_one, pending))
+        try:
+            if getattr(index_step, "owner", None):
+                hashed_results = list(map(_hash_one, pending))
+            else:
+                hashed_results = list(self._hash_pool().map(_hash_one, pending))
+        except services_module._RetryablePreprocessingError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                # The inventory may have changed since selection. Reconcile
+                # missing paths before attempting the pending hashes again.
+                self.request_project_inventory(root)
+            raise
         now = services_module.time.time()
         accepted = []
         with self._db_lock, services_module.closing(self._connect()) as con:

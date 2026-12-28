@@ -1969,7 +1969,9 @@ class PreprocessCardsMixin:
                     self._stats["file_card_hits"] += cache_hits
                 progressed = True
 
-        for item in items:
+        batch_start = -1
+        batch_cards: dict[str, dict[str, services_module.Any]] | None = None
+        for item_index, item in enumerate(items):
             if self._yield():
                 # Previously stored cards remain committed. Resume this batch
                 # from the existing per-file references after foreground work.
@@ -2001,7 +2003,24 @@ class PreprocessCardsMixin:
                 try:
                     from .deterministic import DeterministicEngine
                     if type(self.deterministic) is DeterministicEngine:
-                        det = self.deterministic.file_card(root, str(item["path"]), expected_hash=content_hash)
+                        start = (item_index // 32) * 32
+                        if start != batch_start:
+                            batch_start = start
+                            expected = {
+                                str(candidate["path"]): str(candidate["content_hash"])
+                                for candidate in items[start:start + 32]
+                                if not cached_cards.get((str(candidate["content_hash"]), str(candidate["path"])))
+                            }
+                            try:
+                                batch_cards = self.deterministic.file_card_batch(root, expected)
+                            except Exception:
+                                # Keep the existing per-file path if the optional
+                                # snapshot cannot be read.
+                                batch_cards = None
+                        if batch_cards is None:
+                            det = self.deterministic.file_card(root, str(item["path"]), expected_hash=content_hash)
+                        else:
+                            det = batch_cards.get(str(item["path"]), {"success": False})
                     else:
                         det = self.deterministic.file_card(root, str(item["path"]))
                 except Exception:

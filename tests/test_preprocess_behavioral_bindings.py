@@ -82,12 +82,24 @@ def test_mcp_preprocess_resume_clears_pause(indexed_project):
 
 
 def test_mcp_preprocess_refreshes_isolated_project(indexed_project, monkeypatch):
+    import asyncio
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
     root, _, pre, _ = indexed_project
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {"repo": True, "preprocessing": True}}))
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 1, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+
+    def call(action):
+        _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {"action": action, "root": str(root)}))
+        return result
+
     assert pre.register(str(root))["success"]
     monkeypatch.setattr(pre, "_wake_all", lambda: None)
-    refreshed = local_ai_repo(action="preprocess_refresh", root=str(root))
+    refreshed = call("preprocess_refresh")
     assert _wire(refreshed)["success"], refreshed
-    paused = local_ai_repo(action="preprocess_business_logic_refresh", root=str(root))
+    paused = call("preprocess_business_logic_refresh")
     assert not paused["success"] and paused["retryable"], paused
 
     def complete_project(con):
@@ -98,7 +110,7 @@ def test_mcp_preprocess_refreshes_isolated_project(indexed_project, monkeypatch)
 
     pre._write_retry(complete_project)
     monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
-    queued = local_ai_repo(action="preprocess_business_logic_refresh", root=str(root))
+    queued = call("preprocess_business_logic_refresh")
     assert _wire(queued)["queued"], queued
     assert pre._project_row(str(root))["phase"] == "project"
 

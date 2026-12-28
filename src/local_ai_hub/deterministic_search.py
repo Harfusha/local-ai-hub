@@ -1082,6 +1082,7 @@ class DeterministicSearchMixin:
                     "success": False,
                     "applied": False,
                     "error": f"edit #{idx}: target text not found in {p_str}",
+                    "error_code": "batch_replace_target_missing",
                     "path": p_str,
                 }
             if count > 1:
@@ -1089,6 +1090,7 @@ class DeterministicSearchMixin:
                     "success": False,
                     "applied": False,
                     "error": f"edit #{idx}: target text found multiple times ({count}) in {p_str}. Must be unique.",
+                    "error_code": "batch_replace_target_ambiguous",
                     "path": p_str,
                 }
             hunks = dirty_hunks.get(fpath)

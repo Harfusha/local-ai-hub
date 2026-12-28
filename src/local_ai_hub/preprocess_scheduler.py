@@ -450,7 +450,12 @@ class PreprocessSchedulerMixin:
             return True
         # Match the BOM-aware decoder used by RAG indexing. Reading UTF-16 as
         # UTF-8 makes whitespace-only files appear nonempty forever.
-        with candidate.open("rb") as raw:
+        from .rag import RAGStore
+        try:
+            fd, _ = RAGStore._safe_open_diagram(root_path, candidate)
+        except FileNotFoundError:
+            return True
+        with services_module.os.fdopen(fd, "rb") as raw:
             prefix = raw.read(4)
             raw.seek(0)
             if prefix.startswith((b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
@@ -1072,11 +1077,13 @@ class PreprocessSchedulerMixin:
                         if root not in watches:
                             handler = _Handler(self, root)
                             watches[root] = observer.schedule(handler, root, recursive=True)
-                            # Routine attachment needs fresh inventory. A known
-                            # missed event needs content reconciliation as well.
+                            # A new attachment follows an unobserved interval,
+                            # including process downtime or eviction from the
+                            # watch budget. Metadata can remain unchanged while
+                            # file content changes, so reconcile content too.
                             with self._dirty_lock:
                                 missed_count = int(self._missed_watch_events.get(root, 0))
-                                recheck = root in self._missed_watch_content
+                            recheck = True
                             if self.request_project_inventory(root, content_recheck=recheck):
                                 reconciled_missed[root] = missed_count
                             else:
@@ -1109,11 +1116,8 @@ class PreprocessSchedulerMixin:
         finally:
             self._watched_roots = frozenset()
             self._watcher_active = False
-            for watch in list(watches.values()):
-                try:
-                    observer.unschedule(watch)
-                except Exception as cleanup_exc:
-                    services_module.logger.debug("Filesystem watcher cleanup failed (%s)", type(cleanup_exc).__name__)
+            # Watchdog stops all emitters before joining them. Unscheduling
+            # one root at a time serializes Windows directory-read waits.
             watches.clear()
             try:
                 observer.stop()

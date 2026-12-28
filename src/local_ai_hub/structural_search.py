@@ -34,9 +34,24 @@ def _masked_declaration_lines(source: str, suffix: str) -> list[str]:
             if source[pos] not in "\r\n":
                 chars[pos] = " "
 
+    heredoc_end: re.Pattern[str] | None = None
+    heredoc_start = re.compile(r"""<<<[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))[ \t]*\r?\n""", re.ASCII)
+
     while i < length:
         current = source[i]
         following = source[i + 1] if i + 1 < length else ""
+
+        if state == "heredoc":
+            closing = heredoc_end.match(source, i) if heredoc_end and (i == 0 or source[i - 1] == "\n") else None
+            if closing:
+                mask(i, closing.end())
+                i = closing.end()
+                state = "code"
+                heredoc_end = None
+            else:
+                mask(i, i + 1)
+                i += 1
+            continue
 
         if state == "line_comment":
             if current in "\r\n":
@@ -90,7 +105,16 @@ def _masked_declaration_lines(source: str, suffix: str) -> list[str]:
             i += 2
             state = "block_comment"
             continue
-        if suffix == ".php" and current == "#":
+        if suffix == ".php" and source.startswith("<<<", i):
+            opening = heredoc_start.match(source, i)
+            if opening:
+                label = next(group for group in opening.groups() if group is not None)
+                heredoc_end = re.compile(r"[ \t]*" + re.escape(label) + r"(?![A-Za-z0-9_])")
+                mask(i, opening.end())
+                i = opening.end()
+                state = "heredoc"
+                continue
+        if suffix == ".php" and current == "#" and following != "[":
             mask(i, i + 1)
             i += 1
             state = "line_comment"
@@ -255,6 +279,10 @@ def search_structurally(
                     "error": "source inventory changed; restart pagination at zero",
                     "current_revision": inventory_revision,
                     "restart_offset": 0, "restart_match_offset": 0}
+
+    # Verify the first page after scanning too, before returning its revision.
+    if expected_revision is None:
+        expected_revision = inventory_revision
 
     files_scanned = 0
     for file_index, fpath in enumerate(files_to_scan):
@@ -457,7 +485,7 @@ def search_structurally(
                 if fpath.suffix == ".php" and (
                     (
                         target_pattern.startswith(("fn:", "function:"))
-                        and re.search(r"\bfunction\s*$", declaration_line, re.I)
+                        and re.search(r"\bfunction(?:\s*&)?\s*$", declaration_line, re.I)
                     )
                     or (
                         target_pattern.startswith(("class:", "struct:", "interface:"))
@@ -531,6 +559,10 @@ def search_structurally(
                         rf"\b(?:def|function|fn|func)\s+\*?\s*{escaped_name}\b",
                         declaration_probe, re.I,
                     )
+                    php_reference = (
+                        fpath.suffix == ".php"
+                        and re.search(rf"\bfunction\s*&\s*{escaped_name}\b", declaration_probe, re.I)
+                    )
                     go_receiver = (
                         fpath.suffix == ".go"
                         and re.search(
@@ -546,7 +578,7 @@ def search_structurally(
                             declaration_probe, re.I,
                         )
                     )
-                    if ordinary_declaration or go_receiver or js_assignment:
+                    if ordinary_declaration or php_reference or go_receiver or js_assignment:
                         matched = True
                         struct_type = f"function:{fn_name}"
                         desc = f"Function declaration matching '{fn_name}'"

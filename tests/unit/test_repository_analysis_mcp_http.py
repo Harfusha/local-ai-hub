@@ -35,6 +35,7 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
     (root / "alpha.py").write_text("import beta\n\ndef calculate(x):\n    return x + 1\n", encoding="utf-8")
     (root / "beta.py").write_text("import alpha\n", encoding="utf-8")
     (root / "gamma.py").write_text("from alpha import calculate\n\ndef invoke():\n    return calculate(1)\n", encoding="utf-8")
+    (root / "polymorphism.py").write_text("class Parent:\n    pass\n\nclass Child(Parent):\n    pass\n", encoding="utf-8")
     (root / "requirements.txt").write_text("example-package==1.0.0\n", encoding="utf-8")
     with closing(sqlite3.connect(root / "fixture.sqlite")) as db:
         db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
@@ -45,7 +46,14 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                     "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={root / '.git' / 'no-hooks'}",
                     "commit", "-qm", "Initial fixture"], check=True, capture_output=True, timeout=10)
-    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    seen_posts = set()
+
+    class RecordingHandler(http_server.Handler):
+        def do_POST(self):
+            seen_posts.add(self.path.split("?", 1)[0])
+            return super().do_POST()
+
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), RecordingHandler)
     config = tmp_path / "hub.toml"
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version=1\n'
@@ -80,7 +88,7 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         client._http_port = server.server_address[1]
         client.base_url = f"http://127.0.0.1:{client._http_port}"
         monkeypatch.setattr(mcp_server, "CLIENT", client)
-        indexed = app.code_index.update_files_batch(str(root), ["alpha.py", "beta.py", "gamma.py"])
+        indexed = app.code_index.update_files_batch(str(root), ["alpha.py", "beta.py", "gamma.py", "polymorphism.py"])
         assert indexed["success"] is True, indexed
         monkeypatch.setattr(app.external_tools, "code_index", app.code_index)
         monkeypatch.setattr(app.external_tools, "serena_enabled", False)
@@ -134,6 +142,30 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
             "action": "ast_outline", "root": str(root), "path": "alpha.py",
         }))
         assert outline["success"] is True and "calculate" in json.dumps(outline), outline
+        def repo_action(action, **arguments):
+            _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+                "action": action, "root": str(root), **arguments,
+            }))
+            return result
+
+        for action, arguments, expected in (
+            ("map", {}, "alpha.py"),
+            ("profile", {}, "Python"),
+            ("investigate", {"query": "calculate"}, "calculate"),
+            ("call_graph", {"query": "invoke"}, "calculate"),
+            ("implementations", {"query": "Parent"}, "Child"),
+            ("refactor_impact", {"path": "alpha.py", "query": "calculate"}, "gamma.py"),
+            ("skeletonize", {"query": "def calculate(x):\n    return x + 1\n"}, "calculate"),
+        ):
+            result = repo_action(action, **arguments)
+            assert result["success"] is True, (action, result)
+            assert expected.lower() in json.dumps(result).lower(), (action, result)
+            if action == "skeletonize":
+                assert "return x + 1" not in result["skeleton_code"] and "..." in result["skeleton_code"], result
+        renamed = repo_action("ast_refactor", path="alpha.py", old_symbol="calculate",
+                              new_symbol="renamed_calculate", staged=False)
+        assert renamed["success"] is True and "renamed_calculate" in json.dumps(renamed), renamed
+        assert "def calculate" in (root / "alpha.py").read_text(encoding="utf-8")
         _, cycles = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
             "action": "circular_dependencies", "root": str(root), "language": "python",
         }))
@@ -213,6 +245,15 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         with urlopen(f"{client.base_url}/api/code/ast_outline?{query_root}", timeout=15) as response:
             get_outline = json.load(response)
         assert get_outline["success"] and "calculate" in json.dumps(get_outline), get_outline
+        (tmp_path / "outside.py").write_text("PRIVATE_FIXTURE_SENTINEL = 1\n", encoding="utf-8")
+        for invalid_path in ("missing.py", "../outside.py"):
+            status, rejected_outline = _http_json(
+                f"{client.base_url}/api/code/ast_outline?{urlencode({'root': str(root), 'path': invalid_path})}"
+            )
+            assert status == (404 if invalid_path == "missing.py" else 403), rejected_outline
+            assert rejected_outline["success"] is False and rejected_outline["terminal"] is True, rejected_outline
+            assert "PRIVATE_FIXTURE_SENTINEL" not in json.dumps(rejected_outline)
+
         with urlopen(f"{client.base_url}/api/repo/topology?{query_root}", timeout=15) as response:
             get_topology = json.load(response)
         assert get_topology["success"] and get_topology["module_graph"]["edge_count"] >= 2, get_topology
@@ -222,6 +263,33 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         with urlopen(f"{client.base_url}/api/git/history_search?{urlencode({'root': str(root), 'query': 'Initial fixture'})}", timeout=15) as response:
             get_history = json.load(response)
         assert get_history["success"] and get_history["count"] == 1, get_history
+        for endpoint, arguments, expected in (
+            ("/api/code/symbol", {"symbol": "calculate"}, "calculate"),
+            ("/api/code/find_symbol", {"pattern": "calculate"}, "calculate"),
+            ("/api/code/symbols_overview", {"path": "alpha.py"}, "calculate"),
+            ("/api/code/find_referencing_symbols", {"symbol": "calculate"}, "gamma.py"),
+            ("/api/code/callees", {"symbol": "invoke"}, "calculate"),
+            ("/api/code/ast_outline", {"path": "alpha.py"}, "calculate"),
+        ):
+            status, result = _http_json(client.base_url + endpoint,
+                                        {"root": str(root), **arguments})
+            assert status == 200 and result["success"], (endpoint, result)
+            assert expected in json.dumps(result), (endpoint, result)
+        status, invalid_callees = _http_json(client.base_url + "/api/code/callees",
+                                               {"root": str(root), "symbol": "invoke", "limit": 0})
+        assert status == 400 and invalid_callees["success"] is False, invalid_callees
+        for endpoint in ("/api/code/find_implementations", "/api/code/implementations"):
+            status, implementations = _http_json(client.base_url + endpoint,
+                                                   {"root": str(root), "symbol": "Parent"})
+            assert status == 200 and implementations["success"], (endpoint, implementations)
+            assert "Child" in json.dumps(implementations["implementations"]), implementations
+        status, declaration = _http_json(client.base_url + "/api/code/declaration",
+                                         {"root": str(root), "symbol": "calculate"})
+        assert status == 200 and declaration["success"], declaration
+        assert declaration["declaration"]["name"] == "calculate", declaration
+        status, missing_declaration = _http_json(client.base_url + "/api/code/declaration",
+                                                 {"root": str(root), "symbol": "missing_fixture_symbol"})
+        assert status == 404 and missing_declaration["error_code"] == "declaration_not_found", missing_declaration
         symbol_query = urlencode({"root": str(root), "symbol": "calculate"})
         status, git_state = _http_json(f"{client.base_url}/api/git/status?{urlencode({'root': str(root)})}")
         assert status == 200 and git_state["success"] and "requirements.txt" in json.dumps(git_state), git_state
@@ -393,6 +461,40 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         }))
         assert scan["success"] and scan["leak_count"] >= 1, scan
         assert "AKIA" + "IOSFODNN7EXAMPLE" not in json.dumps(scan), scan
+        audit = repo_action("security_audit")
+        assert audit["success"] is True and "AKIA" + "IOSFODNN7EXAMPLE" not in json.dumps(audit), audit
+        reachability = repo_action("reachability_dead_code", path="gamma.py", limit=10)
+        assert reachability["success"] is True and reachability["complete"] is True, reachability
+        assert reachability["entrypoints"] == ["gamma.py"] and reachability["dead_code_count"] > 0, reachability
+        (root / "api_fixture.py").write_text(
+            'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items():\n    return []\n',
+            encoding="utf-8",
+        )
+        spec = repo_action("api_spec")
+        assert spec["success"] is True, spec
+        assert any(row["path"] == "/items" and row["method"] == "GET" for row in spec["endpoints"]), spec
+        first_page = repo_action("api_spec", limit=1)
+        assert first_page["success"] and first_page["next_offset"] == 1, first_page
+        next_page = repo_action("api_spec", limit=1, offset=1, expected_revision=first_page["inventory_revision"])
+        assert next_page["success"] and next_page["inventory_revision"] == first_page["inventory_revision"], next_page
+        assert {row["path"] for row in first_page["endpoints"] + next_page["endpoints"]} == {"/items", "/api/items"}
+
+        imports = repo_action("resolve_imports", query="calculate")
+        assert imports["success"] is True and "calculate" in json.dumps(imports), imports
+        (root / "tests").mkdir(exist_ok=True)
+        (root / "tests" / "test_alpha.py").write_text(
+            "from alpha import calculate\n\ndef test_calculate(): assert calculate(1) == 2\n", encoding="utf-8"
+        )
+        matrix = repo_action("test_matrix", changed_paths=["tests/test_alpha.py"])
+        assert matrix["success"] is True and "test_alpha.py" in json.dumps(matrix), matrix
+        diff = "--- a/alpha.py\n+++ b/alpha.py\n@@ -3,1 +3,1 @@\n-    return x + 1\n+    return x + 2\n"
+        graph_diff = repo_action("call_graph_diff", diff=diff)
+        assert graph_diff["success"] is True, graph_diff
+        status, symbols = _http_json(client.base_url + "/api/symbol_callgraph", {
+            "root": str(root), "symbol": "calculate",
+        })
+        assert status == 200 and symbols["success"] and "calculate" in json.dumps(symbols), symbols
+
         config_url = f"{client.base_url}/api/project/config"
         status, initial = _http_json(f"{config_url}?{urlencode({'root': str(root)})}")
         assert status == 200 and initial["success"], initial
@@ -405,6 +507,43 @@ def test_repository_analysis_on_isolated_git_project(tmp_path, monkeypatch):
         assert effective["config_revision"] != initial["config_revision"]
         status, conflict = _http_json(config_url, change)
         assert status == 409 and conflict["error_code"] == "revision_conflict", conflict
+        expected_posts = {
+            "/api/repo/schema_inspect", "/api/repo/explain_query",
+            "/api/repo/env_compat", "/api/repo/circular_dependencies",
+            "/api/repo/generate_types", "/api/repo/complexity",
+            "/api/repo/mutation_test", "/api/repo/generate_dataset",
+            "/api/repo/diagnose",
+            "/api/repo/briefing",
+            "/api/repo/deterministic",
+            "/api/repo/impact",
+            "/api/repo/synthesize_rules",
+            "/api/repo/state",
+            "/api/repo/code_invariants",
+            "/api/repo/profile_digest",
+            "/api/repo/callers",
+            "/api/repo/find_files",
+            "/api/repo/dead_code",
+            "/api/repo/secret_scan",
+            "/api/repo/migration_drift",
+            "/api/repo/package_audit",
+            "/api/repo/file_info",
+            "/api/repo/hotspots",
+            "/api/repo/cross_repo_contract",
+            "/api/repo/type_stubs",
+        }
+        expected_posts.update({
+            "/api/cross_project_graph", "/api/cross_project_symbols", "/api/cross_project_impact",
+            "/api/repo/knowledge/query", "/api/repo/patch", "/api/repo/revert",
+            "/api/audit_dependencies", "/api/code/ast_outline",
+        })
+        expected_posts.update({
+            "/api/repo/map", "/api/repo/profile", "/api/repo/investigate",
+            "/api/repo/call_graph", "/api/refactor_impact", "/api/repo/skeletonize",
+            "/api/repo/reachability_dead_code", "/api/repo/api_spec",
+            "/api/resolve_imports", "/api/test_matrix", "/api/repo/call_graph_diff",
+            "/api/repo/dependency_slice", "/api/security_audit", "/api/symbol_callgraph",
+        })
+        assert expected_posts <= seen_posts, expected_posts - seen_posts
     finally:
         if client is not None:
             client.close()

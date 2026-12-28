@@ -2,7 +2,7 @@ import json
 import sqlite3
 import threading
 
-from local_ai_hub.code_index_parse_blobs import load_parse_blobs
+from local_ai_hub.code_index_parse_blobs import ParseBlobLRU, load_parse_blobs
 
 
 class FakeCodeIndex:
@@ -27,6 +27,37 @@ class CountingConnection:
 
     def close(self):
         self.connection.close()
+
+
+def test_parse_lru_bounds_bytes_and_entries_and_preserves_types():
+    cache = ParseBlobLRU(max_entries=2, max_bytes=4096, max_entry_bytes=2048)
+    value = ([{"name": "first", "location": (1, 2), 3: "value"}], [], [], {"status": "parsed"})
+    cache.set("a", value)
+    cached = cache.get("a")
+    assert cached is value
+    assert cached[0][0]["location"] == (1, 2)
+    assert cached[0][0][3] == "value"
+    cache.set("b", value)
+    cache.get("a")
+    cache.set("c", value)
+    assert cache.get("b") is None
+    assert cache.get("a") is not None
+    assert 0 < cache.retained_bytes <= 4096
+    cache.set("a", (["x" * 2048], [], [], {}))
+    assert cache.get("a") is None
+    cache.clear()
+    assert cache.retained_bytes == 0
+
+
+def test_parse_lru_evicts_by_bytes_before_entry_count():
+    cache = ParseBlobLRU(max_entries=10, max_bytes=4096, max_entry_bytes=4096)
+    value = ([{"name": "x" * 2300}], [], [], {})
+    cache.set("first", value)
+    assert cache.get("first") is not None
+    cache.set("second", value)
+    assert cache.get("first") is None
+    assert cache.get("second") == value
+    assert cache.retained_bytes <= 4096
 
 
 def _single_batch(items):

@@ -3591,13 +3591,14 @@ def test_cpu_background_session_reserves_measured_ram_without_qualification_and_
     assert worker._cpu_lease is False
 
 
-def test_cpu_background_qwen4b_override_uses_normal_capacity_admission(tmp_path):
-    worker, loaded, _released, reservations, _stopped, _events = _cpu_capacity_worker(tmp_path)
-    worker.model = "qwen3.5:4b-q4_K_M"
+@pytest.mark.parametrize("model", ["qwen3.5:4b-q4_K_M", "QWEN3.5:4B"])
+def test_gpu_only_qwen4b_never_admits_cpu_background_session(tmp_path, model):
+    worker, loaded, released, reservations, _stopped, events = _cpu_capacity_worker(tmp_path)
+    worker.model = model
 
-    assert worker._acquire_cpu_session() is True
-    assert loaded == ["start", "load"]
-    assert len(reservations) == 1
+    assert worker._acquire_cpu_session() is False
+    assert loaded == released == reservations == events == []
+    assert worker._cpu_capacity_lease is None
 
 
 def test_cpu_capacity_denial_prevents_model_load(tmp_path):

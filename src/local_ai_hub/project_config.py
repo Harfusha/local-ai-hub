@@ -1286,10 +1286,19 @@ def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
     root_patch: dict[str, Any] = {}
     missing_tables: dict[str, dict[str, Any]] = {}
     for key, value in patch.items():
+        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
+        if value is None and table:
+            next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
+            end = table.end() + next_table.start() if next_table else len(text)
+            comments = "".join(
+                line for line in text[table.start():end].splitlines(keepends=True)
+                if line.lstrip().startswith("#")
+            )
+            text = text[:table.start()] + comments + text[end:]
+            continue
         if not isinstance(value, dict):
             root_patch[key] = value
             continue
-        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
         if table:
             next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
             end = table.end() + next_table.start() if next_table else len(text)
@@ -1300,7 +1309,8 @@ def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
             top_level_end = first_table.start() if first_table else len(text)
             assignment = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", text[:top_level_end])
             if assignment:
-                root_patch[key] = {nested_key: nested_value for nested_key, nested_value in value.items() if nested_value is not None}
+                existing = tomllib.loads(text).get(key, {})
+                root_patch[key] = _apply_project_config_patch(existing, value)
             else:
                 missing_tables[key] = value
     first_table = re.search(r"(?m)^[ \t]*\[", text)
@@ -1399,12 +1409,12 @@ def patch_project_config(
             # was prepared or flushed. Never publish over that observed revision.
             check_revision()
             os.replace(temporary, path)
-            if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
-                directory_fd = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
+            # Replacement has committed. A directory sync failure cannot undo it.
+            durability_warning = False
+            try:
+                _sync_project_config_directory(project_root)
+            except OSError:
+                durability_warning = True
         except OSError:
             raise ProjectConfigError("config_write_failed") from None
         finally:
@@ -1419,7 +1429,17 @@ def patch_project_config(
             "success": True,
             "changed": True,
             "revision": hashlib.sha256(encoded).hexdigest(),
+            **({"durability_warning": "directory_sync_failed"} if durability_warning else {}),
         }
+
+
+def _sync_project_config_directory(project_root: Path) -> None:
+    if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
+        directory_fd = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 def project_config_metadata_preview(root: str) -> dict[str, Any]:

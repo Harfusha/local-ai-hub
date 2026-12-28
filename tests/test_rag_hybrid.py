@@ -2392,6 +2392,24 @@ def test_rag_partial_capture_keeps_only_individually_verified_source_chunks(tmp_
         policy.close()
 
 
+def test_policy_exclusion_retires_only_unindexed_out_of_scope_markers(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "policy-marker"
+    root.mkdir()
+    (root / ".local-ai.toml").write_text('exclude_paths = ["ignored/**"]\n', encoding="utf-8")
+    (root / "ignored").mkdir()
+    (root / "ignored" / "old.py").write_bytes(b"bad\x00input")
+    (root / "active.py").write_bytes(b"still\x00unreadable")
+    workspace = store.workspace_id(str(root))
+    with closing(store._connect()) as con:
+        store._update_workspace_read_uncertainty(con, workspace,
+            uncertain_paths={"ignored/old.py", "active.py", "*", "../outside.py"})
+        con.commit()
+    assert store.index(str(root), workspace=workspace)["success"]
+    with closing(store._connect()) as con:
+        assert store._workspace_read_uncertain_paths(con, workspace) == {"active.py", "*", "../outside.py"}
+
+
 def test_authoritative_index_clears_only_absent_never_indexed_uncertainty(tmp_path, monkeypatch):
     store = _store(tmp_path)
     root = tmp_path / "uncertain-absent"

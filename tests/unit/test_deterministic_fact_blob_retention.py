@@ -5,6 +5,25 @@ import pytest
 from test_deterministic_fact_source_binding import _engine,_facts,_blob,digest
 
 
+def test_bulk_fact_lookup_matches_single_for_cached_persisted_empty_and_missing(tmp_path, monkeypatch):
+    with _engine(tmp_path) as (a, b, engine):
+        full, empty, missing = (digest(value) for value in (b"full", b"empty", b"missing"))
+        engine._fact_blob_put(full, "python", [{"name": "fixture"}])
+        engine._fact_blob_put(empty, "python", [])
+        engine._fact_blob_l1.clear()
+        expected = {(h, "python"): engine._fact_blob_get(h, "python") for h in (full, empty, missing)}
+        engine._fact_blob_l1.clear()
+        engine._fact_blob_get(full, "python")  # One L1 hit, one persisted hit, one miss.
+        connections = []
+        connect = engine._connect
+        monkeypatch.setattr(engine, "_connect", lambda *args, **kwargs: (connections.append(True), connect(*args, **kwargs))[1])
+        actual = engine._fact_blobs_get([(full, "python"), (empty, "python"),
+                                         (missing, "python"), (empty, "python")])
+        assert actual == expected
+        assert actual[(empty, "python")] == [] and actual[(missing, "python")] is None
+        assert len(connections) == 1
+
+
 @pytest.mark.parametrize('empty',[False,True])
 def test_exact_observed_fact_blob_survives_persistent_eviction_without_fake_empty_parse(tmp_path,monkeypatch,empty):
     with _engine(tmp_path) as (a,b,engine):
@@ -29,16 +48,16 @@ def test_one_qualified_blob_lookup_for_duplicate_digest_no_bulk_reread(tmp_path,
         engine._fact_blob_l1.clear()  # actual persistent hit
         paths=['one.py','two.py','three.py']
         for path in paths:(b/path).write_bytes(raw)
-        statements=[];original=engine._connect;lookups=[];getter=engine._fact_blob_get
+        statements=[];original=engine._connect;lookups=[];getter=engine._fact_blobs_get
         def connect(*a,**k):
             con=original(*a,**k);con.set_trace_callback(statements.append);return con
         monkeypatch.setattr(engine,'_connect',connect)
-        monkeypatch.setattr(engine,'_fact_blob_get',lambda *a:(lookups.append(a),getter(*a))[1])
+        monkeypatch.setattr(engine,'_fact_blobs_get',lambda pairs:(lookups.append(pairs),getter(pairs))[1])
         monkeypatch.setattr(engine.repo_tools,'_read_snapshot',lambda *a,**k:pytest.fail('verified blob hit must remain cheap'))
         result=engine.update_files_batch(str(b),[(path,h) for path in paths])
         assert result['updated']==3 and result['fact_blob_hits']==3
-        assert len(lookups)==1 and len([q for q in statements if q.startswith('SELECT facts_json FROM fact_blobs')])==1
-        assert not any(q.startswith('SELECT content_hash,language,facts_json FROM fact_blobs') for q in statements)
+        assert len(lookups)==1 and set(lookups[0])=={(h,'python')}
+        assert len([q for q in statements if q.startswith('SELECT content_hash,language,facts_json FROM fact_blobs')])==1
         assert all(_facts(engine,b,path)==['retained_fixture'] for path in paths)
 
 
@@ -48,12 +67,14 @@ def test_retained_blob_survives_unresolved_bulk_lookup_error_and_fresh_sibling(t
         (a/'same.py').write_bytes(old);(b/'same.py').write_bytes(old);(b/'fresh.py').write_bytes(fresh)
         assert engine.update_file(str(a),'same.py',h)['success'];assert engine._fact_blob_get(h,'python') is not None
         with closing(engine._connect()) as con,con:con.execute('DELETE FROM fact_blobs WHERE content_hash=?',(h,))
-        original=engine._connect;attempts=[];reads=[];read=engine.repo_tools._read_snapshot
+        original=engine._connect;attempts=[];reads=[];read=engine.repo_tools._read_snapshot;bulk_queries=[0]
         class BrokenBulk:
             def __init__(self,con):self.con=con
             def execute(self,sql,params=()):
                 if 'SELECT content_hash,language,facts_json FROM fact_blobs' in sql:
-                    attempts.append(params);raise sqlite3.OperationalError('synthetic unavailable bulk lookup')
+                    bulk_queries[0]+=1
+                    if bulk_queries[0]>1:
+                        attempts.append(params);raise sqlite3.OperationalError('synthetic unavailable bulk lookup')
                 return self.con.execute(sql,params)
             def __getattr__(self,name):return getattr(self.con,name)
         monkeypatch.setattr(engine,'_connect',lambda *a,**k:BrokenBulk(original(*a,**k)))
