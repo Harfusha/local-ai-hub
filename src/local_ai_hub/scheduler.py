@@ -5139,7 +5139,9 @@ class AffinityScheduler:
                 # of letting an adapter quirk kill the dispatcher thread.
                 evicted = list(prepared) if isinstance(prepared, (list, tuple, set)) else []
             except Exception as exc:
-                from .ollama_models import ManagedNativeModelNotSelected, ModelPreparationNotStarted
+                from .ollama_models import (
+                    ManagedNativeModelNotSelected, ModelPreparationNotStarted, OllamaModelNotFoundError,
+                )
                 from .managed_routes import MANAGED_MODEL_NOT_SELECTED
                 admission = getattr(exc, "admission", None)
                 if isinstance(admission, dict) and admission.get("state") == "rejected":
@@ -5183,8 +5185,12 @@ class AffinityScheduler:
                     valid_reasons = {*_PREPARATION_REASONS.values(), *_RESOURCE_REASONS,
                                      "cancelled", "deadline_expired", "os_error", "invalid_configuration",
                                      "unclassified_failure"}
-                    if not (isinstance(stage, str) and stage in valid_stages
-                            and isinstance(reason, str) and reason in valid_reasons):
+                    if type(exc) is OllamaModelNotFoundError:
+                        # The provider already verified the missing-model response.
+                        # Do not expose its original response body or classify text guesses.
+                        stage, reason = "model_preparation", "ollama_model_not_found"
+                    elif not (isinstance(stage, str) and stage in valid_stages
+                              and isinstance(reason, str) and reason in valid_reasons):
                         stage, reason = "model_preparation", "unclassified_failure"
                     preparation_failure = {
                         "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
