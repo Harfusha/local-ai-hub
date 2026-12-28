@@ -1817,6 +1817,35 @@ class EmbeddingModel:
         threading.Thread(target=drain, name="embedding-failed-load-cleanup", daemon=True).start()
         return drained
 
+    def _retain_embedding_gpu_until_drained(self, reservation: tuple[str, str], drained: Any) -> None:
+        """Protect an uncertain local operation until its exact drain is acknowledged."""
+        store = getattr(self, "_gpu_reservation_store", None)
+        if store is None:
+            return
+        exclusive = re.fullmatch(r"[0-9a-f]{64}", reservation[0]) is not None
+
+        def drain() -> None:
+            if exclusive:
+                # Unlike durable capacity claims, exclusive reservations can
+                # otherwise expire and be reaped while a failed worker lives.
+                from .gpu_sharing import capacity_guard
+
+                with capacity_guard(store, *reservation) as lost:
+                    event = drained if isinstance(drained, threading.Event) else threading.Event()
+                    while not event.wait(1.0):
+                        if lost is not None and lost.is_set():
+                            return
+                    if lost is None or not lost.is_set():
+                        self._release_embedding_gpu(reservation)
+            elif isinstance(drained, threading.Event):
+                # Shared capacity claims have no TTL. Preserve their existing
+                # exact-event drain without introducing periodic store probes.
+                drained.wait()
+                self._release_embedding_gpu(reservation)
+
+        if exclusive or isinstance(drained, threading.Event):
+            threading.Thread(target=drain, name="embedding-gpu-drain", daemon=True).start()
+
     def _release_embedding_gpu(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
         if store is None:
@@ -2540,10 +2569,12 @@ class EmbeddingModel:
         self._execution_local.gpu_fence_digest = digest
         terminal_response = False
         physical_callback_started = False
+        physical_model = None
 
         def compute_owned_embedding() -> dict[str, Any] | None:
-            nonlocal physical_callback_started
+            nonlocal physical_callback_started, physical_model
             physical_callback_started = True
+            physical_model = getattr(self, "_model", None)
             return self._encode_uncached(texts, query=query, priority=priority)
 
         try:
@@ -2609,13 +2640,11 @@ class EmbeddingModel:
                 drained = (
                     self._execution_local.gpu_cleanup_event
                     if self._execution_local.gpu_cleanup_event_bound
-                    else getattr(getattr(self, "_model", None), "cleanup_event", None)
+                    else getattr(physical_model, "cleanup_event", None)
+                    if physical_model is not None and self._model is physical_model
+                    else None
                 )
-                if isinstance(drained, threading.Event):
-                    def release_after_drain() -> None:
-                        drained.wait()
-                        self._release_embedding_gpu(reservation)
-                    threading.Thread(target=release_after_drain, name="embedding-gpu-drain", daemon=True).start()
+                self._retain_embedding_gpu_until_drained(reservation, drained)
 
     def _encode_uncached(self, texts: list[str], query: bool = False, priority: int = 3,
                          *, cache_only: bool = False) -> dict[str, Any] | None:
