@@ -800,7 +800,7 @@ class ServiceContextMixin:
             try:
                 knowledge, technical_budget = reserve_knowledge_context(
                     self.config, root, query, token_budget=token_budget,
-                    changed_paths=tuple(kwargs.get("changed_paths") or ()),
+                    changed_paths=tuple(kwargs.get("changed_paths") or ()), include_reviewed_receipts=True,
                 )
                 if technical_budget < token_budget:
                     kwargs = {**kwargs, "max_tokens": technical_budget}
@@ -809,7 +809,26 @@ class ServiceContextMixin:
         import time
         from .retrieval_observability import emit_request_detail
         retrieval_started = time.perf_counter()
+        reviewed_receipts = knowledge.get("reviewed_receipts") or []
+        if reviewed_receipts:
+            kwargs = {**kwargs, "defer_business_logic_context": True}
         packed = _impl_hybrid_context(self, *packed_args, **kwargs)
+        attached_before_drafts = False
+        if isinstance(packed, dict) and packed.get("_business_logic_context_pending") is True:
+            packed = dict(packed)
+            packed.pop("_business_logic_context_pending", None)
+            packed = attach_knowledge_context(packed, knowledge, token_budget=token_budget)
+            text = knowledge.get("text", "")
+            # Only actual attachment, not a reserved budget or an unverified
+            # candidate, may suppress a draft with identical source citations.
+            attached = (bool(text) and isinstance(packed.get("context"), str)
+                        and packed["context"].startswith(text + "\n\n")
+                        and packed.get("knowledge_context_digest") == hashlib.sha256(text.encode("utf-8")).hexdigest()
+                        and packed.get("retrieval", {}).get("knowledge_context_status") != "budget_omitted")
+            from .service_hybrid_context import _append_business_logic_context
+            packed = _append_business_logic_context(self, packed, root, query, token_budget,
+                                                    reviewed_records=reviewed_receipts if attached else None)
+            attached_before_drafts = True
         if isinstance(packed, dict):
             emit_request_detail(getattr(self, "telemetry", None), packed, (time.perf_counter() - retrieval_started) * 1000)
         if isinstance(packed, dict) and packed.get("context_source") == "deterministic-fast-fallback":
@@ -817,7 +836,7 @@ class ServiceContextMixin:
             record_retrieval_fallback(getattr(self, "telemetry", None), "adaptive_to_deterministic", packed.get("degraded_reason"))
         return (
             attach_knowledge_context(packed, knowledge, token_budget=token_budget)
-            if isinstance(packed, dict) and type(token_budget) is int else packed
+            if not attached_before_drafts and isinstance(packed, dict) and type(token_budget) is int else packed
         )
 
     def _external_context_candidates(self, *args: Any, **kwargs: Any) -> Any:

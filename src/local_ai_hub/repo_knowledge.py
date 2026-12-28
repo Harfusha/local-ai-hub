@@ -971,7 +971,7 @@ def is_business_logic_overview_query(query: str) -> bool:
 
 def build_knowledge_context(
     root: str, query: str, *, token_budget: int, changed_paths: tuple[str, ...] = (),
-    prioritize_reviewed: bool = False,
+    prioritize_reviewed: bool = False, include_reviewed_receipts: bool = False,
 ) -> dict[str, Any]:
     """Bounded read-only business context for the existing adaptive retrieval path.
 
@@ -1000,7 +1000,8 @@ def build_knowledge_context(
         candidates = query_result["records"]
         conflict_candidates: set[str] = set()
         deferred_reviews: list[dict[str, Any]] = []
-        if prioritize_reviewed:
+        reviewed_receipts: list[dict[str, Any]] = []
+        if prioritize_reviewed or include_reviewed_receipts:
             # Declaration conflicts are only candidates until current source
             # and dependency checks establish both sides. Inspect the same
             # bounded result inventory, never fetch a wider catalog.
@@ -1011,7 +1012,7 @@ def build_knowledge_context(
                 if isinstance(key, str) and type(value) is bool:
                     claim_values.setdefault(key, set()).add(value)
             conflict_candidates = {key for key, values in claim_values.items() if len(values) > 1}
-            if query_result["query_mode"] == "ranked_declarations":
+            if prioritize_reviewed and query_result["query_mode"] == "ranked_declarations":
                 direct = min(len(candidates), query_result["direct_match_count"])
                 def review_rank(item: Mapping[str, Any]) -> bool:
                     provenance = item["record"]["provenance"]
@@ -1070,17 +1071,20 @@ def build_knowledge_context(
             if "verification_targets" in payload:
                 projection["verification_targets"] = payload["verification_targets"]
                 projection["verification_status"] = "declared_obligations_not_run"
-            if prioritize_reviewed:
+            reviewed_current = False
+            if prioritize_reviewed or include_reviewed_receipts:
                 provenance = record["provenance"]
                 reviewed = provenance["origin_kind"] == "human_review" or bool(provenance.get("review_ref"))
+                conflict = payload.get("claim_key") in conflict_candidates
+                current = (freshness == "matching_sources" and not conflict
+                           and projection.get("source_assertion", {}).get("status", "matches") == "matches")
+                reviewed_current = reviewed and current
+            if prioritize_reviewed:
                 projection["origin_kind"] = provenance["origin_kind"]
                 if "claim_key" in payload:
                     projection.update(claim_key=payload["claim_key"], claim_value=payload["claim_value"])
-                conflict = payload.get("claim_key") in conflict_candidates
                 if conflict:
                     projection["claim_conflict"] = "declared_conflict_candidate_needs_revalidation"
-                current = (freshness == "matching_sources" and not conflict
-                           and projection.get("source_assertion", {}).get("status", "matches") == "matches")
                 projection["review_status"] = (
                     "reviewed_current" if reviewed and current else
                     "reviewed_needs_revalidation" if reviewed else "unreviewed_declaration"
@@ -1099,6 +1103,11 @@ def build_knowledge_context(
                 break
             selected.append(projection)
             text = candidate
+            if include_reviewed_receipts and reviewed_current:
+                # Request-local identity only, bound to this exact selected
+                # text and existing source/revision/epoch checks. Not rendered.
+                reviewed_receipts.append({"kind": projection["kind"], "statement": projection["statement"],
+                                          "source_refs": projection["source_refs"], "review_status": "reviewed_current"})
         if prioritize_reviewed:
             for projection in deferred_reviews:
                 if len(selected) >= 4:
@@ -1124,6 +1133,8 @@ def build_knowledge_context(
         if prioritize_reviewed:
             result.update(context_records=selected, declared_conflict_candidate_count=len(conflict_candidates))
             result["needs_revalidation"] = result["needs_revalidation"] or bool(conflict_candidates)
+        if include_reviewed_receipts:
+            result["reviewed_receipts"] = reviewed_receipts
         return result
     except RepoPlanConflictError:
         return {"status": "publication_pending_or_changed", "text": "", "needs_revalidation": True}
@@ -1133,7 +1144,7 @@ def build_knowledge_context(
 
 def reserve_knowledge_context(
     config: Mapping[str, Any], root: str, query: str, *, token_budget: int,
-    changed_paths: tuple[str, ...] = (),
+    changed_paths: tuple[str, ...] = (), include_reviewed_receipts: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Reserve a bounded share of the existing technical retrieval budget."""
     from .budget import estimate_tokens
@@ -1148,7 +1159,8 @@ def reserve_knowledge_context(
         return {"status": "unavailable", "text": "", "needs_revalidation": True}, token_budget
     # Reserve room for the separator too.
     knowledge = build_knowledge_context(authorized, query, token_budget=min(400, token_budget // 5) - 2,
-                                        changed_paths=changed_paths)
+                                        changed_paths=changed_paths,
+                                        **({"include_reviewed_receipts": True} if include_reviewed_receipts else {}))
     text = knowledge.get("text", "")
     reserved = estimate_tokens(text + "\n\n") if text else 0
     return knowledge, token_budget - reserved
