@@ -304,7 +304,7 @@ class LlamaCppManagedRuntime:
         self._recovery_routes: dict[str, dict[str, Any]] = {}
         self._prepared_recovery_routes: dict[str, dict[str, Any]] = {}
         self._recovery_process: subprocess.Popen[Any] | None = None
-        self._runner_option_cache: dict[tuple[str, int, int], frozenset[str]] = {}
+        self._runner_option_cache: dict[tuple[str, tuple[int, ...]], frozenset[str]] = {}
 
     @staticmethod
     def _host_platform() -> tuple[str, str]:
@@ -316,14 +316,32 @@ class LlamaCppManagedRuntime:
 
     def _runner_options(self, binary: Path) -> frozenset[str]:
         """Return CLI options advertised by this exact runner, with pinned fallback."""
+        from .model_file_identity import model_file_stat_identity
+
+        cache_key: tuple[str, tuple[int, ...]] | None = None
+
+        def observe() -> tuple[str, tuple[int, ...]]:
+            resolved = binary.resolve(strict=True)
+            info = resolved.stat()
+            identity = model_file_stat_identity(resolved)
+            if (not stat.S_ISREG(info.st_mode) or info.st_size <= 0
+                    or len(identity) != 6 or any(type(value) is not int for value in identity)
+                    or identity[0] <= 0 or identity[1] <= 0 or identity[-1] <= 0
+                    or identity[:5] != (info.st_dev, info.st_ino, info.st_size,
+                                         info.st_mtime_ns, info.st_ctime_ns)
+                    or binary.resolve(strict=True) != resolved):
+                raise ValueError("managed runner identity unavailable or changed")
+            return str(resolved), identity
+
         try:
-            info = binary.stat()
-            cache_key = (str(binary.resolve()), info.st_size, info.st_mtime_ns)
+            cache_key = observe()
             cached = self._runner_option_cache.get(cache_key)
             if cached is not None:
+                if observe() != cache_key:
+                    raise ValueError("managed runner identity changed")
                 return cached
             result = run_hidden(
-                [str(binary), "--help"], capture_output=True, timeout=3.0,
+                [cache_key[0], "--help"], capture_output=True, timeout=3.0,
                 check=False, text=True, errors="replace", max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
@@ -338,9 +356,12 @@ class LlamaCppManagedRuntime:
                 options = frozenset(option_set)
             else:
                 options = frozenset()
+            if observe() != cache_key:
+                raise ValueError("managed runner changed during option probe")
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
             options = frozenset()
-            cache_key = (str(binary), -1, -1)
+            # Unknown or changed artifacts cannot inherit optional flags.
+            cache_key = None
         if not options:
             # The packaged builds have a known minimum surface. Optional newer
             # flags are never inferred from version labels or user config.
@@ -351,7 +372,7 @@ class LlamaCppManagedRuntime:
             })
             if self.cuda_selected:
                 options |= frozenset({"--moe-cache-mib"})
-        self._runner_option_cache = {cache_key: options}
+        self._runner_option_cache = {cache_key: options} if cache_key is not None else {}
         return options
 
     def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
