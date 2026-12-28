@@ -437,12 +437,22 @@ def verify_managed_results(store: Any, workspace: str, result: dict[str, Any], g
             raise RuntimeError("managed evidence deadline")
         raw,_ = _read_source(root,root.joinpath(*path.split("/")))
         text,sha = raw.decode("utf-8"),_sha(raw)
+        for _,candidate in group:
+            if (sha!=candidate.source_sha or raw[candidate.start_byte:candidate.end_byte]!=candidate.raw.encode("utf-8")
+                    or text[candidate.start_char:candidate.end_char]!=candidate.raw):
+                raise RuntimeError("managed selected original source changed")
+        # UTF-8 byte lengths are additive across consecutive character
+        # slices. Verify every recorded start (including duplicate starts)
+        # without re-encoding the same source prefix for each occurrence.
+        start_char=start_byte=0
+        for _,candidate in sorted(group,key=lambda pair: pair[1].start_char):
+            if candidate.start_char>start_char:
+                start_byte+=len(text[start_char:candidate.start_char].encode("utf-8"))
+                start_char=candidate.start_char
+            if start_byte!=candidate.start_byte:
+                raise RuntimeError("managed selected original source changed")
         for index,candidate in group:
             item=items[index]
-            if (sha!=candidate.source_sha or raw[candidate.start_byte:candidate.end_byte]!=candidate.raw.encode("utf-8")
-                    or text[candidate.start_char:candidate.end_char]!=candidate.raw
-                    or len(text[:candidate.start_char].encode("utf-8"))!=candidate.start_byte):
-                raise RuntimeError("managed selected original source changed")
             projected={**item,"source_sha256":candidate.source_sha,"raw_sha256":candidate.raw_sha,
                        "start_char":candidate.start_char,"end_char":candidate.end_char,
                        "start_byte":candidate.start_byte,"end_byte":candidate.end_byte,
