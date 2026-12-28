@@ -1035,6 +1035,66 @@ fn tray_distinguishes_offline_from_degraded_in_czech() {
     );
 }
 
+
+#[test]
+fn tray_preserves_transport_confirmed_degraded_liveness_without_action_authority() {
+    use crate::settings::Locale;
+    for (locale, degraded_label, unknown_mode) in [
+        (Locale::English, "Degraded", "unknown"),
+        (Locale::Czech, "Degradovaný", "neznámý"),
+    ] {
+        let confirmed = snapshot_from_value(&serde_json::json!({
+            "status": {"success": false, "hub_online": true, "degraded": true,
+                "dependency_status": {"scheduler": {"degraded": true}},
+                "mode": "gaming", "active_tasks_count": 0,
+                "preprocessing": {"paused": true, "projects": []}}
+        }), locale);
+        assert_eq!(confirmed.status, degraded_label);
+        assert!(confirmed.hub_online);
+        assert!(!confirmed.hub_available);
+        assert!(!confirmed.idle);
+        assert_eq!(confirmed.mode, unknown_mode);
+        assert_eq!(confirmed.active_tasks, None);
+        assert_eq!(confirmed.preprocessing_paused, None);
+        assert!(confirmed.preprocessing_source.is_none());
+        assert_eq!(
+            confirmed.action_enablement(),
+            [false, false, false, false, false, false, true, false]
+        );
+        // Missing/malformed dependency authority, explicit offline and unknown
+        // transport outcomes cannot be promoted merely by other positive flags.
+        for status in [
+            serde_json::json!({"success": false, "hub_online": true, "degraded": true}),
+            serde_json::json!({"success": false, "hub_online": true, "degraded": true, "dependency_status": []}),
+            serde_json::json!({"success": false, "hub_online": true, "degraded": false, "dependency_status": {}}),
+            serde_json::json!({"success": false, "hub_online": true, "degraded": true, "dependency_status": {}, "outcome_unknown": true}),
+            serde_json::json!({"success": true, "hub_online": false}),
+            serde_json::json!({"success": true, "hub_online": "true"}),
+            serde_json::json!({"success": true, "hub_online": null}),
+            serde_json::json!({"success": true, "hub_online": true, "outcome_unknown": true}),
+            serde_json::json!({"success": true, "hub_online": true, "outcome_unknown": "unknown"}),
+            serde_json::json!({"success": false, "degraded": true}),
+        ] {
+            let denied = snapshot_from_value(&serde_json::json!({"status": status}), locale);
+            assert_eq!(denied.status, "Offline");
+            assert!(!denied.hub_online);
+            assert!(!denied.hub_available);
+            assert_eq!(denied.action_enablement(), [false, false, false, false, false, false, true, false]);
+        }
+        // Legacy envelopes without hub_online and canonical connected receipts
+        // retain their existing fields and mutation admission.
+        for status in [
+            serde_json::json!({"success": true, "degraded": false, "active_tasks_count": 2}),
+            serde_json::json!({"success": true, "hub_online": true, "degraded": false, "active_tasks_count": 2}),
+        ] {
+            let healthy = snapshot_from_value(&serde_json::json!({"status": status}), locale);
+            assert!(healthy.hub_online);
+            assert!(healthy.hub_available);
+            assert_eq!(healthy.active_tasks, Some(2));
+        }
+    }
+}
+
 #[test]
 fn tray_marks_a_confirmed_restart_in_progress_and_disables_backend_actions() {
     let snapshot = snapshot_from_value(
