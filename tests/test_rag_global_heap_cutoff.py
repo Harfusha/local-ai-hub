@@ -92,6 +92,14 @@ def _observe(monkeypatch, store, *, python_fallback=False):
 
         monkeypatch.setattr(obj, name, measured)
 
+    original_norm = np.linalg.norm
+
+    def observed_norm(value, *args, **kwargs):
+        if getattr(value, "ndim", None) == 2 and kwargs.get("axis") == 1:
+            counts["matrix_norms"] += 1
+        return original_norm(value, *args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "norm", observed_norm)
     wrap(np, "argpartition", "partition")
     wrap(np, "lexsort", "lexsort")
     wrap(rag_retrieval, "_reverse_text_order", "reverse")
@@ -135,6 +143,7 @@ def test_lower_pages_skip_candidate_work_but_score_every_row(tmp_path, monkeypat
     assert _rank(_search(store, workspace)) == _oracle(chunks, scores)
     assert embedding.calls == 1
     assert counts["numpy_rows"] + counts["python_rows"] == len(scores)
+    assert counts["matrix_norms"] == (0 if python_fallback else 4)
     assert counts["partition"] == (0 if python_fallback else 1)
     assert counts["lexsort"] == 0
     assert counts["reverse"] == 32
@@ -255,6 +264,39 @@ def test_managed_two_variant_cutoff_uses_combined_max_for_late_winners(tmp_path,
     assert result["semantic_query_variant_count"] == 2
     assert result["vector_rows_scored"] == 96 and result["vector_scan_complete"] is True
     assert counts["numpy_rows"] + counts["python_rows"] == 192
+    assert counts["matrix_norms"] == (0 if python_fallback else 3)
     assert counts["partition"] == (0 if python_fallback else 2)
     assert counts["lexsort"] == (0 if python_fallback else 2)
     assert dispatched == [[question, question[:-1]]] and embedding.calls == 1
+
+@pytest.mark.parametrize("dimension", [3, 384, 1024])
+@pytest.mark.parametrize("unusual_rows", [False, True])
+def test_shared_row_norms_keep_two_exact_cosine_scores_bitwise(dimension, unusual_rows):
+    from local_ai_hub.rag_centroids import _fine_cosine_scores
+
+    rng = np.random.default_rng(864 + dimension)
+    matrix = rng.standard_normal((64, dimension), dtype=np.float32)
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+    q = rng.standard_normal(dimension, dtype=np.float32)
+    q /= np.linalg.norm(q)
+    alternate = rng.standard_normal(dimension, dtype=np.float32)
+    alternate /= np.linalg.norm(alternate)
+    if unusual_rows:
+        matrix[0] = 0.0
+        matrix[1, 0] = np.inf
+        matrix[2, 0] = np.nan
+        matrix[3] *= 1e-14
+        matrix[4] = -0.0
+        matrix[5] = np.finfo(np.float32).max
+    before = matrix.tobytes()
+    with np.errstate(invalid="ignore", over="ignore"):
+        expected_raw = _fine_cosine_scores(matrix, q)
+        expected_alternate = _fine_cosine_scores(matrix, alternate)
+        row_norms = np.linalg.norm(matrix, axis=1)
+        raw = _fine_cosine_scores(matrix, q, row_norms.copy())
+        alternate_scores = _fine_cosine_scores(matrix, alternate, row_norms)
+
+    assert raw.tobytes() == expected_raw.tobytes()
+    assert alternate_scores.tobytes() == expected_alternate.tobytes()
+    assert np.maximum(raw, alternate_scores).tobytes() == np.maximum(expected_raw, expected_alternate).tobytes()
+    assert matrix.tobytes() == before

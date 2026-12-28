@@ -22,11 +22,11 @@ def _centroid_threshold_reached(chunk_count: int) -> bool:
     return chunk_count > _CENTROID_FILTER_MIN_CHUNKS
 
 
-def _fine_cosine_scores(matrix: Any, query_vector: Any) -> Any:
-    """Exact cosine stage, kept separate so candidate filtering stays measurable."""
+def _fine_cosine_scores(matrix: Any, query_vector: Any, owned_row_norms: Any = None) -> Any:
+    """Exact cosine stage; any supplied row norms are consumed as output."""
     import numpy as np
 
-    norms = np.linalg.norm(matrix, axis=1)
+    norms = np.linalg.norm(matrix, axis=1) if owned_row_norms is None else owned_row_norms
     valid = np.isfinite(norms) & (norms > 1e-9)
     if valid.any():
         dot_scores = np.dot(matrix, query_vector)

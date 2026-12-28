@@ -858,10 +858,15 @@ class RAGRetrievalMixin:
                                     or not np.all(np.isclose(np.einsum("ij,ij->i",matrix,matrix), 1.0, rtol=0.01))):
                         return {"success":False,"workspace":workspace,"results":[],"degraded":True,
                                 "fully_indexed":False,"error_code":"structural_vector_invalid"}
-                    scores = _fine_cosine_scores(matrix, q)
                     if alternate_vec is not None:
-                        # Two scores per row in the same bounded keyset scan.
-                        scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q))
+                        # Both exact scores use the same immutable matrix.
+                        # Each scoring call owns its output norm array.
+                        row_norms = np.linalg.norm(matrix, axis=1)
+                        scores = _fine_cosine_scores(matrix, q, row_norms.copy())
+                        scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q, row_norms))
+                        del row_norms
+                    else:
+                        scores = _fine_cosine_scores(matrix, q)
                     # The complete batch has already been scored and validated.
                     # Equal (or unordered) maxima must still use the existing
                     # deterministic path/chunk/hash tie selection.
