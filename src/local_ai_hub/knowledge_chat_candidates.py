@@ -83,8 +83,16 @@ def append_business_logic_context(
         "page_scan_status": search_result.get("page_scan_status"),
         "coverage_complete": False,
     }
+    if search_result.get("match_mode") == "relevant":
+        metadata.update(match_mode="relevant", query_term_count=search_result.get("query_term_count"),
+                        minimum_claim_overlap=search_result.get("minimum_claim_overlap"))
     if not drafts:
-        metadata["status"] = "no_match" if search_result.get("status") == "available" else metadata["status"]
+        if search_result.get("status") == "available":
+            incomplete_ranked = (search_result.get("match_mode") == "relevant"
+                                 and (search_result.get("truncated") is True
+                                      or search_result.get("page_scan_status") != "complete"
+                                      or bool(search_result.get("stale_candidates"))))
+            metadata["status"] = "search_incomplete" if incomplete_ranked else "no_match"
         metadata["omitted_count"] = 0
         result["business_logic_context"] = metadata
         return result

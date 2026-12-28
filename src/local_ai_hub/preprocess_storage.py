@@ -993,8 +993,9 @@ class PreprocessStorageMixin:
             self._db_maintenance_lock.release()
 
     def search_project_business_logic(self, root: str, query: str, limit: int = 4, *,
-                                      offset: int = 0, expected_revision: str | None = None) -> dict[str, Any]:
-        """Search generated file drafts and recheck each matching source."""
+                                      offset: int = 0, expected_revision: str | None = None,
+                                      match_mode: str = "all") -> dict[str, Any]:
+        """Search exact indexed pages or a bounded one-shot relevant task context."""
         from . import preprocess as services_module
         from .preprocess_cards import (
             _business_logic_page_digest, _business_logic_query_terms, _business_logic_terms, _project_business_logic_evidence,
@@ -1002,7 +1003,16 @@ class PreprocessStorageMixin:
         )
 
         terms = _business_logic_query_terms(query)
-        if (not terms or len(terms) > 8 or type(limit) is not int or not 1 <= limit <= 8
+        if match_mode == "relevant":
+            # Preserve the order of the caller's high-signal anchors when a
+            # compound expands into more than eight indexed lexical terms.
+            import re
+            ordered = dict.fromkeys(word for word in re.findall(r"[^\W_]+", query.casefold(), re.UNICODE)
+                                    if word in terms)
+            terms = set(list(ordered)[:8])
+        ranked = match_mode == "relevant"
+        if (match_mode not in {"all", "relevant"} or (ranked and (offset or expected_revision))
+                or not terms or len(terms) > 8 or type(limit) is not int or not 1 <= limit <= 8
                 or type(offset) is not int or not 0 <= offset <= 10_000_000
                 or (offset and not expected_revision)):
             return {"status": "invalid_query", "matches": [], "truncated": False}
@@ -1015,28 +1025,40 @@ class PreprocessStorageMixin:
             with services_module.closing(self._read_connection(
                 deadline=deadline,
             )) as con:
+                # Rank ordinary task context by the number of matching
+                # query anchors. One incidental term cannot admit a draft
+                # when the task supplied multiple meaningful terms.
+                minimum = min(2, len(terms)) if ranked else len(terms)
+                comparison = ">=" if ranked else "="
+                ordering = "t.matched DESC,f.path,t.input_digest" if ranked else "f.path,t.input_digest"
                 sql = f"""WITH candidates AS (
-                           SELECT path,input_digest FROM project_business_logic_terms
+                           SELECT path,input_digest,COUNT(*) AS matched FROM project_business_logic_terms
                            WHERE root=? AND term IN ({placeholders})
-                           GROUP BY path,input_digest HAVING COUNT(*)=?
+                           GROUP BY path,input_digest HAVING COUNT(*){comparison}?
                        )
                        SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,p.input_digest,p.draft_json
                        FROM candidates t JOIN project_business_logic_pages p
                          ON p.root=? AND p.path=t.path AND p.input_digest=t.input_digest
                        JOIN file_refs f ON f.root=p.root AND f.path=p.path
-                       LEFT JOIN content_cards c ON c.card_key=f.card_key ORDER BY f.path,t.input_digest"""
-                params = (resolved, *sorted(terms), len(terms), resolved)
-                rows = con.execute(sql + " LIMIT 65 OFFSET ?", (*params, offset)).fetchall()
+                       LEFT JOIN content_cards c ON c.card_key=f.card_key ORDER BY {ordering}"""
+                params = (resolved, *sorted(terms), minimum, resolved)
+                # A context request only needs four drafts; bound source
+                # revalidation to sixteen candidate pages plus a sentinel.
+                candidate_limit = 16 if ranked else 64
+                rows = con.execute(sql + " LIMIT ? OFFSET ?", (*params, candidate_limit + 1, offset)).fetchall()
                 state = con.execute("SELECT card_json FROM project_cards WHERE root=?", (resolved,)).fetchone()
                 search_revision = None
-                try:
-                    search_revision = _business_search_revision(con, resolved, terms)
-                except (TypeError, TimeoutError, sqlite3.Error):
-                    pass
+                if not ranked:
+                    try:
+                        search_revision = _business_search_revision(con, resolved, terms)
+                    except (TypeError, TimeoutError, sqlite3.Error):
+                        pass
                 if expected_revision and search_revision != expected_revision:
                     return {"status": "search_changed" if search_revision else "search_scan_budget_exceeded",
                             "matches": [], "truncated": True, "restart_query": f"business logic search {query}"}
-                positions = {str(row["path"]): -1 for row in rows[:64]}
+                # Ordinary context consumes source citations, not public
+                # source-page navigation or a resumable exact-search cursor.
+                positions = {} if ranked else {str(row["path"]): -1 for row in rows[:64]}
                 if positions:
                     try:
                         catalog_revision, _, _ = _business_catalog_page(con, resolved, -1, deadline, positions)
@@ -1053,7 +1075,7 @@ class PreprocessStorageMixin:
             matches = []
             stale = 0
             consumed = 0
-            for row in rows[:64]:
+            for row in rows[:candidate_limit]:
                 consumed += 1
                 inventory = _project_business_logic_evidence(
                     resolved, [row], total_files=1, max_evidence=64, per_file_limit=64,
@@ -1067,13 +1089,24 @@ class PreprocessStorageMixin:
                     stale += 1
                     continue
                 path_terms = _business_logic_terms(str(row["path"]))
+                def claim_score(text: str) -> int:
+                    return len(terms & _business_logic_terms(text))
                 def relevant(text: str) -> bool:
-                    return bool(terms & _business_logic_terms(text)) or terms <= path_terms
+                    if ranked:
+                        return claim_score(text) >= minimum
+                    return bool(claim_score(text)) or terms <= path_terms
                 entities = fresh.get("entities", [])
                 for group in ("rules", "processes", "entities", "relationships"):
-                    fresh[group] = [item for item in fresh.get(group, []) if relevant(
-                        " ".join(str(item.get(key, "")) for key in ("title", "statement", "source_entity", "target_entity")),
-                    )][:8]
+                    if ranked:
+                        scored = [(claim_score(" ".join(str(item.get(key, "")) for key in (
+                            "title", "statement", "source_entity", "target_entity",
+                        ))), index, item) for index, item in enumerate(fresh.get(group, []))]
+                        fresh[group] = [item for score, index, item in sorted(scored, key=lambda row: (-row[0], row[1]))
+                                        if score >= minimum][:8]
+                    else:
+                        fresh[group] = [item for item in fresh.get(group, []) if relevant(
+                            " ".join(str(item.get(key, "")) for key in ("title", "statement", "source_entity", "target_entity")),
+                        )][:8]
                 endpoints = {str(item.get(key, "")).casefold() for item in fresh["relationships"]
                              for key in ("source_entity", "target_entity")}
                 for entity in entities:
@@ -1101,6 +1134,9 @@ class PreprocessStorageMixin:
                     "source_navigation": "available" if catalog_revision else "unavailable",
                     "stale_candidates": stale, "truncated": more,
                     "pagination_status": "available" if search_revision else "unavailable"}
+            if ranked:
+                result.update(match_mode="relevant", query_term_count=len(terms),
+                              minimum_claim_overlap=minimum, pagination_status="not_requested")
             if more and search_revision:
                 result["next_query"] = f"business logic search page {next_offset} {search_revision} {query}"
             return result
