@@ -102,6 +102,8 @@ def test_capabilities_uses_assist_projection_from_same_refresh(monkeypatch):
 
 def test_retrieval_and_work_evidence_survives_projection_without_gating_dispatch():
     features = FeatureSet({
+        "models": {"fast_code": "fixture"},
+        "_hardware": {"profile": "balanced", "inventory_deferred": True},
         "_assist_manifest": {"capabilities": {
             "embedding_retrieval": {"state": "red", "reason": "retrieval_evaluation_failed"},
             "reranking": {"state": "green", "reason": "installed_and_measured"},

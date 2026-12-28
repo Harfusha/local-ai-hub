@@ -467,6 +467,31 @@ class LlamaCppRoutingTests(unittest.TestCase):
                     result = runtime.request_stream("/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "hi"}, lambda _chunk: None, timeout=1)
         self.assertEqual(result.get("response"), "ok")
 
+    def test_enabled_ollama_keeps_separately_managed_cuda_model_on_native_route(self):
+        model = "native-vision"
+        config = self._config(mode="on")
+        with tempfile.TemporaryDirectory() as state_dir:
+            config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
+            config["ollama"] = {"enabled": True}
+            config["models"] = {"vision": model}
+            config["llama_cpp"].update(
+                backend="cuda", lazy_load_models=True, managed_with_ollama=False,
+                managed_model_logicals=[model], fallback_to_ollama=False, allow_cpu_fallback=False,
+                models={model: {"url": "http://127.0.0.1:12438", "served_model": model}},
+            )
+            runtime = OllamaRuntime(config)
+            runtime.llama_cpp_managed.status = lambda: {"mode": "CUDA0"}
+            runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": [{
+                "backend": "llama.cpp-cuda", "name": model,
+                "endpoint_url": "http://127.0.0.1:12438", "status": "loaded",
+            }]}
+            with patch.object(runtime.llama_cpp, "request_stream", return_value={"success": True, "response": "native"}) as native_call, \
+                 patch("local_ai_hub.ollama._open_interruptible_response", side_effect=AssertionError("managed route must not reach Ollama")):
+                result = runtime.request_stream("/api/generate", {"model": model, "prompt": "hi"}, lambda _chunk: None, timeout=1)
+        native_call.assert_called_once()
+        self.assertEqual(result.get("response"), "native")
+        self.assertEqual(result.get("_lah_provider"), "llama.cpp-cuda")
+
     def test_router_mode_stream_translates_generate_and_chat(self):
         router = LlamaCppRouter(self._config())
         schema = {

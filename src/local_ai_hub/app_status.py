@@ -49,10 +49,28 @@ def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, di
         assist = config.get("_assist_manifest")
         return configured, assist if isinstance(assist, dict) else {}, "loaded_snapshot"
 
+    from hashlib import sha256
     from .model_file_identity import model_file_stat_identity
     cacheable = True
     try:
-        stamp = (str(path), model_file_stat_identity(path)) if path is not None else (None, None)
+        if path is None:
+            stamp = (None, None)
+        else:
+            identity = model_file_stat_identity(path)
+            # Evidence is capped at 4 MiB by its loader. Hash its bounded bytes
+            # because NTFS ChangeTime can stay unchanged for rapid same-size writes.
+            max_evidence_bytes = 4 * 1024 * 1024
+            if identity[2] > max_evidence_bytes:
+                stamp = None
+                cacheable = False
+            else:
+                with path.open("rb") as stream:
+                    content = stream.read(max_evidence_bytes + 1)
+                if len(content) > max_evidence_bytes:
+                    stamp = None
+                    cacheable = False
+                else:
+                    stamp = (str(path), identity, sha256(content).digest())
     except FileNotFoundError:
         stamp = (str(path), "missing")
     except OSError:

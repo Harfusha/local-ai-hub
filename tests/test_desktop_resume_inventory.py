@@ -73,9 +73,10 @@ def test_per_root_resume_requeues_incomplete_inventory_only(tmp_path):
         assert (completed["generation"], completed["force_refresh"], completed["inventory_hash"],
                 completed["structural_hash"], completed["next_check_at"], completed["retry_after"]) == (
                     7, 0, "inventory-cache", "structure-cache", 99, 88)
+        assert stuck["force_refresh"] == 0
+        assert rag["force_refresh"] == 1
         for row in (stuck, rag):
             assert row["generation"] == 7
-            assert row["force_refresh"] == 0
             assert row["inventory_hash"] == "inventory-cache"
             assert row["structural_hash"] == "structure-cache"
     finally:

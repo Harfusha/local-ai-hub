@@ -52,20 +52,21 @@ def test_desktop_http_and_mcp_share_authorized_inventory(tmp_path, monkeypatch):
                     action="preprocess_status", mode="all_projects", limit=1,
                     offset=1, expected_revision=mcp_first["inventory_revision"],
                 )
-                # Force small real HTTP pages so the desktop must follow the
-                # same revision across requests, as the MCP caller does above.
+                # Keep the HTTP page small so the desktop must follow the same
+                # revision across requests, as the MCP caller does above.
+                from tools import desktop_project_pages as desktop_pages_module
                 from urllib.parse import parse_qs, urlsplit
 
+                monkeypatch.setattr(desktop_pages_module, "PROJECT_PAGE_SIZE", 1)
                 original_get = client.get
                 desktop_pages = []
 
-                def small_pages(path, *args, **kwargs):
+                def record_pages(path, *args, **kwargs):
                     if path.startswith("/api/preprocess/projects?"):
                         desktop_pages.append(parse_qs(urlsplit(path).query))
-                        path = path.replace("limit=100", "limit=1")
                     return original_get(path, *args, **kwargs)
 
-                monkeypatch.setattr(client, "get", small_pages)
+                monkeypatch.setattr(client, "get", record_pages)
                 desktop = control.read("Projects")
                 assert [query["offset"] for query in desktop_pages] == [["0"], ["1"]]
                 assert "revision" not in desktop_pages[0]

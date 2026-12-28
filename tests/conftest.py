@@ -516,7 +516,12 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             sig = _test_item_signature(item)
             item._cached_sig = sig
-            if passed_cache.get(item.nodeid) == sig:
+            # Cached results are valid only for explicitly marked pure unit
+            # tests. A marker exclusion or any additional storage/network/model
+            # marker makes the selected test ineligible for skipping.
+            markers = {mark.name for mark in item.iter_markers()}
+            cacheable = "unit" in markers and markers <= {"unit", "fast"}
+            if cacheable and passed_cache.get(item.nodeid) == sig:
                 deselected.append(item)
             else:
                 selected.append(item)

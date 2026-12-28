@@ -228,7 +228,7 @@ def test_strict_service_never_calls_ordinary_submit_or_retries_native_error(post
         assert result['success'] is True
 
 
-def test_opt_in_config_requires_selected_pinned_exclusive_cuda_vision():
+def test_opt_in_config_requires_selected_pinned_cuda_vision_and_allows_separate_ollama():
     import copy
     import tomllib
     from local_ai_hub.config import ConfigError, validate_config
@@ -244,6 +244,13 @@ def test_opt_in_config_requires_selected_pinned_exclusive_cuda_vision():
                  models={MODEL: {'url': 'http://127.0.0.1:12438', 'served_model': MODEL, 'context_length': CONTEXT,
                      'model_filename': 'q.gguf', 'model_sha256': 'a'*64, 'mmproj_filename': 'p.gguf', 'mmproj_sha256': 'b'*64}})
     validate_config(config)
+    mixed = copy.deepcopy(config)
+    mixed['ollama']['enabled'] = True
+    validate_config(mixed)
+    bad_dir = copy.deepcopy(config)
+    bad_dir['llama_cpp']['model_dir'] = 'relative/models'
+    with pytest.raises(ConfigError, match='model_dir'):
+        validate_config(bad_dir)
     for invalid in ('boolean', 'lazy', 'projector', 'vision_disabled'):
         bad = copy.deepcopy(config)
         if invalid == 'boolean': bad['llama_cpp']['explicit_model_loads'] = 1
@@ -252,6 +259,26 @@ def test_opt_in_config_requires_selected_pinned_exclusive_cuda_vision():
         else: bad['features']['vision'] = False
         with pytest.raises(ConfigError, match='explicit_model_loads'):
             validate_config(bad)
+
+
+def test_exact_native_vision_load_can_coexist_with_separate_ollama_text(sibling):
+    from local_ai_hub.llama_cpp_runtime import llama_cpp_managed_selected
+    _explicit_config(sibling.config)
+    sibling.config['ollama']['enabled'] = True
+    sibling.owner._write_preset(device='CUDA0')
+    sibling.owner._managed_process.args += ['--no-models-autoload']
+    assert llama_cpp_managed_selected(sibling.config)
+    assert sibling.owner.explicit_vision_load_identity(sibling.model) is not None
+
+
+def test_managed_runtime_uses_configured_central_model_directory(tmp_path):
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+    central_model_dir = tmp_path / 'central-models'
+    owner = LlamaCppManagedRuntime({
+        'server': {'state_dir': str(tmp_path / 'state')},
+        'llama_cpp': {'mode': 'on', 'backend': 'cuda', 'model_dir': str(central_model_dir)},
+    })
+    assert owner.model_dir == central_model_dir.resolve()
 
 
 def test_explicit_false_preserves_auto_native_profile_default(tmp_path, monkeypatch):
