@@ -255,7 +255,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "2026-12-29. 20 Node checks + 2 checkpoint integrations passed. AppContainer real Windows pipe and managed Node MCP handshake with live Hub status and temporary repo, 4/4 incl checkpoint cases. OpenCode 2.2.5 launcher both repo-status and acceptance-smoke passed after forwarding wait_for_client in test instrumentation (2/2, 33.55s, synthetic provider and handlers). Verify combined model-driven real session, host controls and admission separately.",
+      "next_action": "2026-12-29. 20 Node checks + 2 checkpoint integrations passed. AppContainer real Windows pipe and managed Node MCP handshake with live Hub status and temporary repo, 4/4 incl checkpoint cases. OpenCode 2.2.5 launcher both repo-status and acceptance-smoke passed after forwarding wait_for_client in test instrumentation (2/2, 33.55s, synthetic provider and handlers). Verify combined model-driven real session, host controls and admission separately. Windows real OpenCode 2.2.5 standalone host, standard JS plugin and Python stdio MCP to isolated live Hub passed in 17.46 s. Scripted provider saw local_ai_repo then recovered a random marker created in README after initial context via git_diff on the matching tool call. Synthetic 128k declaration and usage do not measure real model capability. Separate real CLI goal status and receipt completion proof in plan_vee_completion.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
