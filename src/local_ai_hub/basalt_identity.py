@@ -39,6 +39,74 @@ _QWEN4_ENCODER_FILES = ("serve/models/qwen4.py", "serve/models/qwen4_encoding.py
                        "serve/models/__init__.py", "serve/frontend.py", "serve/server.py")
 
 
+# Official single-file v0.11.0 Inkling 2 Mini MX8 pack (docs/models/inkling2.md).
+# The converter preserves mixed expert storage; file_type=40 alone is NOT
+# proof that all weights are NVFP4. Reuse the already verified file receipt.
+_INKLING_MX8_PACK_SHA = "28ec70723feaa037942a02f55b9d5e898276f3e62a3b1fa083745f932a041b99"
+_INKLING_MX8_QUANTIZATION = "Basalt Inkling2:NVFP4-MX8"
+_INKLING_MX8_EXPERT_BYTES = 15_670_484_992
+_INKLING_MX8_LAYOUT_SHA = "222a6d09bfd0e8a06d55ab63e607d3f37efa81657514940661eba503f59fbb43"
+_INKLING_MX8_GEOMETRY = {
+    "general.file_type": 40, "general.quantization_version": 2,
+    "inkling2.block_count": 24, "inkling2.embedding_length": 2304,
+    "inkling2.expert_count": 128, "inkling2.expert_used_count": 8,
+    "inkling2.expert_feed_forward_length": 1152, "inkling2.loop.start": 6,
+    "inkling2.loop.end": 18, "inkling2.loop.count": 3,
+    "inkling2.attention.head_count": 24, "inkling2.attention.head_count_kv": 8,
+    "inkling2.attention.key_length": 128, "inkling2.attention.sliding_window": 1024,
+}
+
+def _inkling_mx8_layout_identity(meta: Mapping[str, Any], sections: Mapping[str, Any],
+                                read_section: Callable[[str, int], tuple[bytes, str]]) -> str:
+    """Bind the official converter's actual mixed expert layout and DSpark geometry."""
+    kv = meta["gguf_kv"]
+    checkpoint = meta.get("checkpoint")
+    tensors = meta.get("tensors")
+    if (meta.get("arch") != "inkling2" or meta.get("format") != "basalt"
+            or type(meta.get("version")) is not int or meta["version"] != 2 or "stq" in meta
+            or kv.get("general.architecture") != "inkling2"
+            or kv.get("tokenizer.ggml.pre") != "inkling2" or "tokenizer.chat_protocol" in kv
+            or any(type(kv.get(key)) is not int or kv[key] != value
+                   for key, value in _INKLING_MX8_GEOMETRY.items())
+            or not isinstance(checkpoint, Mapping)
+            or checkpoint.get("bf16_projections") != "Q8_0 (ggml reference rounding)"
+            or not isinstance(checkpoint.get("experts_nvfp4"), str) or not checkpoint["experts_nvfp4"]
+            # The original published v0.5.6 converter accidentally omitted
+            # this prose annotation for native MXFP8; the exact file and layout
+            # hashes above/below remain mandatory. If present, it must agree.
+            or ("experts_mxfp8" in checkpoint and checkpoint["experts_mxfp8"] != (
+                "layers 20, 21, 22, 23: native MXFP8 (type 46: 4 UE8M0 scales + "
+                "128 E4M3 codes per 132-byte block, codes and scales as stored)"))
+            or meta.get("dspark") != {"source": "mtp.safetensors", "form": "BF16 and F32 as stored"}
+            or "dflash2" in meta or not isinstance(tensors, Mapping)
+            or "dspark.markov.w1.weight" not in tensors
+            or any(name not in sections for name in ("experts", "experts.layout", "gguf", "vision/mmproj", _TEMPLATE))
+            or sections["experts"][1] != _INKLING_MX8_EXPERT_BYTES
+            or sections["gguf"][1] <= 0 or sections["vision/mmproj"][1] <= 0):
+        raise ValueError("Official Inkling2 MX8 metadata mismatch")
+    _, digest = read_section("experts.layout", 4096)
+    # The bounded reader recomputes the digest from the section, not the header.
+    if digest != _INKLING_MX8_LAYOUT_SHA:
+        raise ValueError("Official Inkling2 MX8 expert layout mismatch")
+    return digest
+
+
+def _inkling_mx8_receipt_matches(proof: Mapping[str, Any]) -> bool:
+    from .basalt_distribution import WINDOWS_X64_V011
+    metadata = proof["metadata"]
+    return (proof["pack"]["sha256"] == _INKLING_MX8_PACK_SHA
+            and proof["engine"]["sha256"] == WINDOWS_X64_V011["engine_sha256"]
+            and proof.get("runtime_version") == WINDOWS_X64_V011["version"]
+            and metadata.get("architecture") == "inkling2"
+            and "chat_protocol" in metadata and metadata["chat_protocol"] is None
+            and metadata.get("quantization") == _INKLING_MX8_QUANTIZATION
+            and type(metadata.get("inkling2_loop_count")) is int and metadata["inkling2_loop_count"] == 3
+            and metadata.get("inkling2_expert_layout_digest") == _INKLING_MX8_LAYOUT_SHA
+            and proof.get("template_source") == "embedded_chat_template_section"
+            and proof.get("renderer") == []
+            and proof.get("template_digest") == metadata.get("embedded_template_digest"))
+
+
 @lru_cache(maxsize=256)
 def _sha256_json(content: str) -> str:
     # Only canonical metadata enters this cache, never model file contents.
@@ -148,8 +216,8 @@ def valid_basalt_file_receipt(path: Path | str, receipt: Any) -> bool:
         return False
 
 
-def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
-    """Bounded real section bytes and hashes; never trusts just header digests."""
+def read_basalt_pack_metadata(path: Path | str, *, verified_pack_sha256: str | None = None) -> dict[str, Any]:
+    """Read bounded real section bytes; optional digest is from prior full verification."""
     import os
     before = _path_identity(path)
     with Path(before["path"]).open("rb") as handle:
@@ -212,11 +280,18 @@ def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
         if (kv["general.architecture"] == protocol == "minicpm5" and stq is None
                 and meta_sha == MINICPM_META_SHA and template_sha == MINICPM_TEMPLATE_SHA):
             quantization=MINICPM_QUANTIZATION
+        extra = {}
+        if verified_pack_sha256 == _INKLING_MX8_PACK_SHA:
+            if template_sha is None:
+                raise ValueError("Official Inkling2 MX8 chat template missing")
+            layout_digest = _inkling_mx8_layout_identity(meta, sections, section)
+            quantization = _INKLING_MX8_QUANTIZATION
+            extra = {"inkling2_loop_count": 3, "inkling2_expert_layout_digest": layout_digest}
         if _stat_key(os.fstat(handle.fileno()))!=opened or _path_identity(path)!=before:
             raise ValueError("Basalt pack changed during section read")
         return {"file_identity":before,"meta_sha256":meta_sha,"architecture":kv["general.architecture"],
                 "chat_protocol":protocol,"tokenizer_digest":_hash(tokenizer),"tokenizer_sections":tokenizer,
-                "embedded_template_digest":template_sha,"quantization":quantization}
+                "embedded_template_digest":template_sha,"quantization":quantization, **extra}
 
 
 def _mini_renderer_names(root: Path) -> list[str]:
@@ -305,7 +380,14 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
         raise ValueError("Basalt pack proof does not match expected digest")
     if not valid_basalt_file_receipt(executable,engine_receipt):
         engine_receipt=verify_basalt_file(executable,deadline=deadline,should_stop=should_stop)
-    metadata=read_basalt_pack_metadata(pack)
+    if pack_receipt["sha256"] == _INKLING_MX8_PACK_SHA:
+        from .basalt_distribution import WINDOWS_X64_V011
+        if (native_profile != "stable" or runtime_version != WINDOWS_X64_V011["version"]
+                or engine_receipt["sha256"] != WINDOWS_X64_V011["engine_sha256"]):
+            raise ValueError("Official Inkling2 MX8 runtime mismatch")
+        metadata=read_basalt_pack_metadata(pack, verified_pack_sha256=pack_receipt["sha256"])
+    else:
+        metadata=read_basalt_pack_metadata(pack)
     if metadata["file_identity"]!=pack_receipt["file_identity"]:
         raise ValueError("Basalt pack changed between hash and section read")
     renderer=[]
@@ -370,6 +452,11 @@ def valid_basalt_artifact_proof(cfg: Any, proof: Any) -> bool:
                 or not all(isinstance(d, str) and _SHA.fullmatch(d) for d in
                            (metadata["tokenizer_digest"], proof["template_digest"]))):
             return False
+        if (proof["pack"]["sha256"] == _INKLING_MX8_PACK_SHA
+                or metadata.get("quantization") == _INKLING_MX8_QUANTIZATION
+                or "inkling2_loop_count" in metadata
+                or "inkling2_expert_layout_digest" in metadata):
+            return _inkling_mx8_receipt_matches(proof)
         if proof.get("template_source") == "native_qwen4_encoder_source_bundle":
             renderer = proof["renderer"]
             root = Path(cfg.executable).resolve().parent.parent
