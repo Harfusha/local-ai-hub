@@ -2176,7 +2176,7 @@ impl Desktop {
                 && self.current() == "Resident inventory"
             {
                 self.invalidate_inventory_reads();
-                self.refresh(ctx);
+                self.reconnect_refresh_due = true;
             }
             self.retain_background_result(done);
             return;
