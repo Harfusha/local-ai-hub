@@ -85,7 +85,19 @@ def _nonnegative(obj: dict[str, Any], key: str) -> int:
     return value
 
 
-def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: int) -> None:
+def _inkling2_pinned_ram_bytes(memory: dict[str, Any]) -> int:
+    """Inkling2's plan reports the actual page-locked expert spill, not a file-backed complement."""
+    host = memory["host"]
+    if not isinstance(host, dict):
+        raise RuntimeError("Basalt Inkling2 host memory plan mismatch")
+    ram = sum(_nonnegative(host, key) for key in ("expert_bytes", "pinned", "ple", "pageable"))
+    if _nonnegative(host, "total") != ram:
+        raise RuntimeError("Basalt Inkling2 host memory plan mismatch")
+    return ram
+
+
+def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: int, *,
+                  verified_inkling2_pinned_spill: bool = False) -> None:
     """Reject native refusal, bad device identity and over-budget planned residency."""
     try:
         memory = plan['memory']; cards = memory['cards']; host = memory['host']; devices = plan['cards']
@@ -99,6 +111,13 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             raise RuntimeError('Basalt plan device/context mismatch')
         if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
             raise RuntimeError('Basalt model identity missing')
+        # The provider bound this specific architecture to the canonical
+        # artifact receipt before starting the dry-run process. Never infer
+        # a pinned-spill budget from an unverified architecture label alone.
+        if (type(verified_inkling2_pinned_spill) is not bool
+                or (plan['arch'] == 'inkling2') != verified_inkling2_pinned_spill
+                or (verified_inkling2_pinned_spill and cfg.native_profile != 'stable')):
+            raise RuntimeError('Basalt Inkling2 native plan identity unverified')
         advertised_kv = plan.get('kv')
         if cfg.kv == 'nvfp4':
             # v0.11 native plans publish the adapter's supported/default/
@@ -124,11 +143,14 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         reserve = (mini_native_reserve_mib(cfg.context) if cfg.native_profile == MINICPM_PROFILE else cfg.vram_reserve_mib)
         if used > cfg.vram_cap_bytes or free - used < reserve * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
-        # expert_bytes is full complement, not actual resident RAM; cap only that term.
-        ram = _nonnegative(host, 'expert_bytes')
-        if cfg.resident_budget_gib is not None:
-            ram = min(ram, cfg.resident_budget_gib * GIB)
-        ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
+        if verified_inkling2_pinned_spill:
+            ram = _inkling2_pinned_ram_bytes(memory)
+        else:
+            # Legacy resident-budget mode caps the expert complement only.
+            ram = _nonnegative(host, 'expert_bytes')
+            if cfg.resident_budget_gib is not None:
+                ram = min(ram, cfg.resident_budget_gib * GIB)
+            ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
         available = min(physical_available, _nonnegative(host, 'available'))
         if ram > cfg.ram_cap_bytes:
             raise RuntimeError('Basalt RAM cap exceeded')
@@ -159,6 +181,8 @@ _PREPARATION_REASONS = {
     "Basalt RAM budget/reserve exceeded": "native_plan_ram_budget_exceeded",
     "Basalt RAM cap exceeded": "native_plan_ram_cap_exceeded",
     "Basalt RAM reserve low": "native_plan_ram_reserve_low",
+    "Basalt Inkling2 native plan identity unverified": "native_plan_identity_mismatch",
+    "Basalt Inkling2 host memory plan mismatch": "native_plan_invalid",
     "Basalt launcher exited before identity capture": "launcher_exited",
     "Basalt native readiness identity mismatch": "native_identity_mismatch",
     "Basalt native image capability unverified": "native_image_capability_unverified",
@@ -199,7 +223,7 @@ def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
     elif isinstance(exc, ResourceTelemetryError):
         reason = "resource_telemetry_unavailable"
     elif detail in {f"Invalid Basalt plan field: {field}" for field in
-                    ("used", "free", "expert_bytes", "pinned", "ple", "pageable", "available")}:
+                    ("used", "free", "expert_bytes", "pinned", "ple", "pageable", "available", "total")}:
         reason = "native_plan_invalid"
     if reason is None:
         for prefix in ("Basalt resource admission: ", "Basalt resource guard: "):
@@ -564,7 +588,9 @@ class BasaltRuntime:
 
     def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None, *,
               reserve_mib: int | None = None, shared_model_budget: int | None = None,
-              elastic: bool = False) -> dict[str, Any]:
+              elastic: bool = False, verified_inkling2_pinned_spill: bool = False) -> dict[str, Any]:
+        if type(verified_inkling2_pinned_spill) is not bool:
+            raise RuntimeError("Basalt Inkling2 native plan identity unverified")
         e = self._entry(reserve_mib=reserve_mib, elastic=elastic)
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
         flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
@@ -598,7 +624,8 @@ class BasaltRuntime:
         checked_cfg = (replace(self.config, vram_reserve_mib=reserve_mib,
             vram_cap_bytes=min(self.config.vram_cap_bytes, shared_model_budget))
             if reserve_mib is not None and shared_model_budget is not None else self.config)
-        validate_plan(plan, checked_cfg, psutil.virtual_memory().available)
+        validate_plan(plan, checked_cfg, psutil.virtual_memory().available,
+                      **({"verified_inkling2_pinned_spill": True} if verified_inkling2_pinned_spill else {}))
         if self.config.native_profile == MINICPM_PROFILE and (plan.get('arch') != 'minicpm5' or plan.get('spec') != 8):
             raise RuntimeError('Basalt native readiness identity mismatch')
         return plan
@@ -889,7 +916,9 @@ class BasaltRuntime:
         return result
 
     def start(self, cancelled: Callable[[], bool] | None = None, timeout: float = 300, *,
-              capacity_grant: Any | None = None) -> BasaltReadiness:
+              capacity_grant: Any | None = None, verified_inkling2_pinned_spill: bool = False) -> BasaltReadiness:
+        if type(verified_inkling2_pinned_spill) is not bool:
+            raise RuntimeError("Basalt Inkling2 native plan identity unverified")
         with self._lock:
             if self.ready is not None:
                 return self.ready
@@ -908,7 +937,9 @@ class BasaltRuntime:
             stage = "native_plan"
             startup_output = None
             try:
-                plan_options: dict[str, Any] = {}
+                plan_options: dict[str, Any] = (
+                    {"verified_inkling2_pinned_spill": True} if verified_inkling2_pinned_spill else {}
+                )
                 before = None
                 if capacity_grant is not None:
                     from .basalt_capacity import NativeCapacityGrant, NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
@@ -932,13 +963,18 @@ class BasaltRuntime:
                         raise RuntimeError('Basalt shared capacity changed before launch')
                     reserve = max(self.config.vram_reserve_mib,
                         (before.vram_free_bytes - plan_budget + MIB - 1) // MIB)
-                    plan_options = {"reserve_mib": reserve, "shared_model_budget": plan_budget,
-                                    "elastic": True}
+                    plan_options.update(reserve_mib=reserve, shared_model_budget=plan_budget, elastic=True)
                 plan = self._plan(directory, min(deadline, started + 90), cancelled, **plan_options)
                 self._check(deadline, cancelled)
                 stage = "resource_admission"
                 guard = self._prepare_resource_guard()
                 admitted_baseline = guard.baseline
+                # A pinned spill cannot use the page file. Recheck the same
+                # full plan against the existing fresh pre-launch RAM sample.
+                if (verified_inkling2_pinned_spill
+                        and admitted_baseline.physical_available_bytes - _inkling2_pinned_ram_bytes(plan["memory"])
+                        < self.config.ram_reserve_mib * MIB):
+                    raise RuntimeError("Basalt RAM reserve low")
                 entry_options: dict[str, Any] = {}
                 if capacity_grant is not None:
                     current = admitted_baseline

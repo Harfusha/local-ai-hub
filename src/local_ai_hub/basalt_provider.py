@@ -270,8 +270,15 @@ class BasaltProvider:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise BasaltPreStartRefusal("basalt_preparation_deadline_expired")
-        runtime.start(cancelled=should_stop, timeout=remaining,
-                      **({"capacity_grant": grant} if grant is not None else {}))
+        start_options = {"capacity_grant": grant} if grant is not None else {}
+        if required and before is not None and before.get("metadata", {}).get("architecture") == "inkling2":
+            # 'before' has already passed the same current stat-bound proof
+            # and digest fence above; the exact published MX8 receipt is the
+            # architecture authority, not a route name or a native plan label.
+            from .basalt_identity import _inkling_mx8_receipt_matches
+            if _inkling_mx8_receipt_matches(before):
+                start_options["verified_inkling2_pinned_spill"] = True
+        runtime.start(cancelled=should_stop, timeout=remaining, **start_options)
         if not route_current():
             raise RuntimeError("Basalt resident identity changed during preparation")
         ready = runtime.ready
