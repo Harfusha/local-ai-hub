@@ -9,7 +9,7 @@ import re
 import sqlite3
 import tempfile
 import threading
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -54,7 +54,7 @@ def _merge_status(previous: str | None, current: str) -> str:
 def _parse_status(raw: bytes) -> dict[str, str]:
     if raw and not raw.endswith(b"\0"):
         raise ValueError("Incomplete Git status")
-    result = {}
+    result: dict[str, str] = {}
     for record in raw.split(b"\0")[:-1]:
         if len(record) < 4 or record[2:3] != b" ":
             raise ValueError("Malformed Git status")
@@ -148,7 +148,7 @@ def _file_relation_coverage(
             "method": "git_similarity", "limitations": limitations}
 
 
-def _resolve_commit(git: Any, revision: str) -> str:
+def _resolve_commit(git: Callable[..., bytes], revision: str) -> str:
     if (
         not isinstance(revision, str) or not revision or len(revision) > 512
         or revision.startswith("-") or any(ord(c) < 32 or c.isspace() for c in revision)
@@ -417,9 +417,9 @@ class _NumstatInventoryStream:
 
 
 def _group(
-    statuses: dict[str, str],
-    staged: dict[str, tuple[int | None, int | None]],
-    unstaged: dict[str, tuple[int | None, int | None]],
+    statuses: Mapping[str, str],
+    staged: Mapping[str, tuple[int | None, int | None]],
+    unstaged: Mapping[str, tuple[int | None, int | None]],
 ) -> list[dict[str, Any]]:
     # A filename match is not evidence that two changes belong in one commit.
     # Keep each observed path independently addressable; the dependency graph
@@ -673,7 +673,10 @@ def run_split_changes(
             raise ValueError("Git inventory exceeds output budget")
         if cp.returncode != 0:
             raise ValueError("Git inventory unavailable")
-        return cp.stdout
+        output = cp.stdout
+        if not isinstance(output, bytes):
+            raise ValueError("Git inventory unavailable")
+        return output
 
     try:
         top_raw = git("rev-parse", "--show-toplevel")
@@ -701,11 +704,12 @@ def run_split_changes(
         relation_scopes: list[str] = []
         relation_applicable = False
         relation_untracked_present = False
-        atom_git = git
+        atom_git: Callable[..., bytes] = git
         snapshot_before = None
         if base is None:
             disk_inventory = _SQLiteInventory() if git_runner is run_hidden else None
             snapshot_before = _git_snapshot_metadata(git, top, cacheable=git_runner is run_hidden)
+            identity_base, identity_head = snapshot_before["head"], snapshot_before["index_digest"]
             status_stream = _StatusInventoryStream(
                 disk_inventory.mapping("status") if disk_inventory is not None else None
             ) if git_runner is run_hidden else None
@@ -734,13 +738,13 @@ def run_split_changes(
                 relation_applicable = True
                 relation_args = ("diff", "--name-status", "-z", "--find-renames=50%", "--find-copies=50%",
                                  "--find-copies-harder", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
-                relation_scopes_to_scan = []
+                relation_scopes_to_scan: list[tuple[str, tuple[str, ...]]] = []
                 if _has_added_path(statuses, 0):
                     relation_scopes_to_scan.append(("staged", ("--cached", "--")))
                 if _has_added_path(statuses, 1):
                     relation_scopes_to_scan.append(("unstaged", ("--",)))
-                for scope, suffix in relation_scopes_to_scan:
-                    relation_raw = git(*relation_args, *suffix)
+                for scope, relation_suffix in relation_scopes_to_scan:
+                    relation_raw = git(*relation_args, *relation_suffix)
                     for path, relations in _file_relation_index(
                         relation_raw, root=str(top), scope=scope, visible_paths=statuses,
                     ).items():
@@ -749,6 +753,7 @@ def run_split_changes(
         else:
             base_sha, head_sha = _resolve_commit(git, base), _resolve_commit(git, head)
             comparison = {"base": base_sha, "head": head_sha, "kind": "exact_tree_comparison"}
+            identity_base, identity_head = base_sha, head_sha
             statuses = _parse_committed_status(git(
                 "diff", "--name-status", "-z", "--no-renames", "--no-ext-diff",
                 "--no-textconv", "--ignore-submodules=none", base_sha, head_sha, "--",
@@ -852,7 +857,7 @@ def run_split_changes(
         _annotate_file_relations(clusters, file_relations)
         by_path = observed["observations"]
         for cluster in clusters:
-            atom_ids = []
+            atom_ids: list[str] = []
             hunk_count = 0
             for change in cluster["changes"]:
                 path = change["path"]
@@ -950,7 +955,7 @@ def run_split_changes(
         "patch_coverage_complete": not observed["unavailable"],
         "git_visible_observation_complete": (
             not observed["unavailable"] and changed_paths is None
-            and (comparison is not None or snapshot_before["head"] != "unavailable")
+            and (comparison is not None or identity_base != "unavailable")
         ),
         "unavailable_patch_scopes": observed["unavailable"],
         "summary_cache_hits": observed["cache_hits"],
@@ -960,8 +965,7 @@ def run_split_changes(
         "observed_change_set_id": _identity_stream(chain(
             iter((
                 "observed-change-set-v2", str(top),
-                comparison["base"] if comparison else snapshot_before["head"],
-                comparison["head"] if comparison else snapshot_before["index_digest"],
+                identity_base, identity_head,
             )),
             (identity(path, flag) for path, flag in _sorted_items(statuses)),
             (atom["atom_id"] for path in sorted(observed["observations"])

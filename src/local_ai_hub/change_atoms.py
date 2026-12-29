@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -71,7 +71,7 @@ def _patch_file_modes(patch: bytes) -> tuple[str | None, str | None]:
 def _documentation_reference_changes(patch: bytes, path: str, *, untracked: bool = False) -> dict[str, Any] | None:
     if posixpath.splitext(path)[1].lower() not in _DOC_SUFFIXES:
         return None
-    refs = {"added": set(), "removed": set()}
+    refs: dict[str, set[str]] = {"added": set(), "removed": set()}
     for line in patch.splitlines():
         if untracked:
             state, text = "added", line.decode("utf-8", errors="replace")
@@ -186,9 +186,9 @@ def _hunks(
 
 def inspect_change_atoms(
     root: str,
-    statuses: dict[str, str],
-    staged: dict[str, tuple[int | None, int | None]],
-    unstaged: dict[str, tuple[int | None, int | None]],
+    statuses: Mapping[str, str],
+    staged: Mapping[str, tuple[int | None, int | None]],
+    unstaged: Mapping[str, tuple[int | None, int | None]],
     git: Callable[..., bytes],
     *,
     persistent_cache: Any | None = None,
@@ -299,7 +299,7 @@ def inspect_change_atoms(
                     )
                 else:
                     semantic = {"status": "unavailable", "reason": "analysis_budget"}
-            atom = {
+            atom: dict[str, object] = {
                 "semantic": semantic,
                 "content_kind": "binary" if binary else "text",
                 "atom_id": atom_id,
@@ -354,10 +354,10 @@ def inspect_change_atoms(
             unavailable.append({"path": path, "scope": "untracked", "reason": "recheck_budget"})
             continue
         try:
-            current, _ = observe_untracked(root, path)
+            current_observation, _ = observe_untracked(root, path)
         except (OSError, ValueError) as exc:
             raise ValueError("Untracked file became unavailable during inspection") from exc
-        if current != expected:
+        if current_observation != expected:
             raise ValueError("Untracked content changed during inspection")
 
     return {
