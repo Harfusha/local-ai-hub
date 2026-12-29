@@ -892,7 +892,7 @@ def test_managed_session_stops_owned_pipe_listener_before_profile_cleanup():
             session.close()
 
 
-@pytest.mark.parametrize("scenario", ["projection", "cancellation", "receipt"])
+@pytest.mark.parametrize("scenario", ["projection", "cancellation", "receipt", "goal_transport"])
 def test_managed_session_bridge_and_opencode_profile_boundary(monkeypatch, tmp_path, scenario):
     from local_ai_hub import http_server, mcp_server
     from local_ai_hub.agent_identity import ScopeContext
@@ -1051,6 +1051,9 @@ def test_managed_session_bridge_and_opencode_profile_boundary(monkeypatch, tmp_p
         bridge_copy = stage / "opencode_pipe_client.cjs"
         plugin_copy = stage / "opencode-hub-plugin.mjs"
         shutil.copy2(repo_root / "plugins/opencode/local-ai-hub/index.js", plugin_copy)
+        if scenario == "goal_transport":
+            for name in ("package.json", "core.js", "transport.js"):
+                shutil.copy2(repo_root / "tools/opencode_goal" / name, stage / name)
         environment = {
             "SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["WINDIR"],
             "LOCALAPPDATA": os.path.join(os.environ["LOCALAPPDATA"], "Packages", session.profile.name, "AC", "Temp"),
@@ -1214,6 +1217,45 @@ async function resumeTask(task,purpose,criterion,fence){
    const cancelled=await goal(cancelTask,'transition',cancelInput);
    assert.equal(cancelled.success,true,JSON.stringify(cancelled));
    assert.equal(cancelled.task.status,'cancelled');
+  }else if(scenario==='goal_transport'){
+   progress('managed goal transport');
+   const {createHash}=require('node:crypto');
+   const {createGoal}=await import(new URL('./core.js',pathToFileURL(pluginPath)));
+   const transport=await import(new URL('./transport.js',pathToFileURL(pluginPath)));
+   const sessionId=identity['ai.opencode/sessionID'];
+   const taskId='goal-'+createHash('sha256').update(sessionId).digest('hex');
+   const state={
+    ...createGoal({goal:'Managed goal transport',root,taskId,criteria:['receipt_test']}),
+    verified_execution:{version:1,units:{receipt_test:{evidence_type:'test'}}},
+   };
+   const options={
+    sessionId,clientInstanceID:plugin.opencodeClientInstanceID,
+    goalMcpCall:(args,sessionID,opts)=>mcp.request('tools/call',
+     plugin.opencodeMcpCallParams('local_ai_goal_task',args,{sessionID}),opts?.signal),
+   };
+   const created=await transport.createTask(state,sessionId,options);
+   assert.equal(created.success,true,created.error);
+   const saved=await transport.saveGoalState(state,sessionId,options);
+   assert.deepEqual(saved,{success:true,revision:1});
+   progress('managed project test');
+   const verified=await transport.runProjectCommand(state,sessionId,'receipt_test','d'.repeat(32),options);
+   assert.equal(verified.success,true,verified.error);
+   receipt=verified.verification_receipt;
+   assert.equal(receipt.passed,true);
+   progress('managed task completion');
+   const completed=await transport.completeTask(state,{...options,onMutationStart:async()=>{
+    const intent={...state,_hubRevision:1,status:'BLOCKED',pendingOperation:'task_complete',
+     pendingEventId:'event-managed',outcomeUnknown:true};
+    const recorded=await transport.saveGoalState(intent,sessionId,options);
+    assert.deepEqual(recorded,{success:true,revision:2});
+    return true;
+   }});
+   assert.equal(completed.success,true,completed.error);
+   assert.equal(completed.task.verification_receipts.receipt_test,receipt.receipt_id);
+   const recovered=await transport.getGoalStateForSession(sessionId,root,options);
+   assert.equal(recovered.state?.status,'DONE',recovered.error);
+   assert.deepEqual(recovered.state.eventIds,['event-managed']);
+   assert.equal(recovered.state.turns,1);
   }else{
    progress('receipt-gated completion');
    const receiptTask='task_pipe_receipt',receiptGoal='Managed OpenCode receipt task',criterion='receipt_test';
@@ -1269,9 +1311,9 @@ async function resumeTask(task,purpose,criterion,fence){
                 **result, "projection_errors": projection_errors, "journal_errors": journal_errors,
             }, ensure_ascii=False))
         assert Path(result["cwd"]).resolve() == project_workspace
-        if scenario == "receipt":
+        if scenario in {"receipt", "goal_transport"}:
             receipt = result["receipt"]
-            persisted = task_app.agent_tasks.get("task_pipe_receipt")
+            persisted = task_app.agent_tasks.get("task_pipe_receipt" if scenario == "receipt" else receipt["task_id"])
             assert persisted.status.value == "completed"
             assert receipt["task_id"] == persisted.task_id and receipt["criterion"] == "receipt_test"
             assert receipt["owner"] == "opencode-local" and receipt["repository_revision"] and receipt["evidence_id"]
@@ -1287,7 +1329,7 @@ async function resumeTask(task,purpose,criterion,fence){
         if scenario != "projection":
             assert not observed_status and not observed_chat
         task_routes = {"/api/agent-state/tasks"}
-        if scenario == "receipt":
+        if scenario in {"receipt", "goal_transport"}:
             task_routes.add("/api/agent-state/verification")
         assert {path for path, _agent, _token in task_request_headers} == task_routes
         assert all(agent == "opencode-local" and token == f"Bearer {host_token}"
