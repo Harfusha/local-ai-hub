@@ -398,7 +398,7 @@
           "success"
         ],
         "response_producers": [
-          "APP.deterministic.audit_dependencies"
+          "APP.services.audit_dependencies"
         ],
         "action_literals": []
       }
@@ -6956,7 +6956,7 @@
           "success"
         ],
         "response_producers": [
-          "APP.deterministic.audit_dependencies"
+          "APP.services.audit_dependencies"
         ],
         "action_literals": []
       }
