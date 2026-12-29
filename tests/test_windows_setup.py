@@ -384,8 +384,15 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
         return argparse.Namespace(returncode=0)
 
     _mock_windows_setup_run(monkeypatch, run_setup)
-    monkeypatch.setattr(windows_setup, "_service_ready", lambda _port: False)
+    readiness_calls = []
+
+    def service_ready(port, install_dir):
+        readiness_calls.append((port, install_dir))
+        return False
+
+    monkeypatch.setattr(windows_setup, "_service_ready", service_ready)
     result = windows_setup.install(request, scratch, "a" * 40)
+    assert readiness_calls == [(initial_plan["port"], Path(initial_plan["install_dir"]))]
     assert result["status"] == "failed"
     assert result["exit_code"] != 0
     assert result["needs_repair"] is True
@@ -643,23 +650,82 @@ def test_import_keeps_its_explicit_download_permission(paths):
     assert preview["choices"]["download_hf_models"] is True
 
 
-@pytest.mark.parametrize("payload, expected", [
-    ({"ready": True, "version": windows_setup.__version__}, True),
-    ({"ready": True, "version": "old-version"}, False),
-    ({"ready": True}, False),
-    ({"ready": False, "version": windows_setup.__version__}, False),
-    ([{"ready": True}], False),
+def _ready_probe_install(tmp_path):
+    from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+    install_dir = tmp_path.resolve() / "reviewed hub"
+    package = install_dir / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (install_dir / INSTALL_MANIFEST_NAME).write_text(json.dumps({
+        "schema_version": 2, "product": "local-ai-hub", "install_id": "expected-install",
+        "install_root": str(install_dir), "managed_paths": [],
+    }), encoding="utf-8")
+    return install_dir, package, package_source_fingerprint(package)
+
+
+@pytest.mark.parametrize("changes, status, expected", [
+    ({}, 200, True),
+    ({"version": "old-version"}, 200, False),
+    ({"version": None}, 200, False),
+    ({"ready": False}, 200, False),
+    ({"ready": 1}, 200, False),
+    ({"install_id": None}, 200, False),
+    ({"install_id": "other-install"}, 200, False),
+    ({"runtime_source_sha256": None}, 200, False),
+    ({"runtime_source_sha256": "0" * 64}, 200, False),
+    ({"install_id": None, "runtime_source_sha256": None}, 200, False),
+    ({"omit_identity": True}, 200, False),
+    ({"non_object": True}, 200, False),
+    ({}, 503, False),
 ])
-def test_ready_probe_requires_a_hub_at_the_expected_version(monkeypatch, payload, expected):
+def test_ready_probe_requires_reviewed_install_and_runtime_source(tmp_path, monkeypatch, changes, status, expected):
     import io
 
+    install_dir, _package, fingerprint = _ready_probe_install(tmp_path)
+    payload = {"ready": True, "version": windows_setup.__version__,
+               "install_id": "expected-install", "runtime_source_sha256": fingerprint}
+    if changes.get("omit_identity"):
+        del payload["install_id"]
+        del payload["runtime_source_sha256"]
+    elif changes.get("non_object"):
+        payload = [payload]
+    else:
+        payload.update(changes)
     response = io.BytesIO(json.dumps(payload).encode())
-    response.status = 200
-    opener = argparse.Namespace(open=lambda _url, **_kwargs: response)
-    monkeypatch.setattr(windows_setup.urllib.request, "build_opener", lambda *_args: opener)
-    assert windows_setup._service_ready(11435) is expected
+    response.status = status
+    calls = []
+
+    def open_ready(url, **kwargs):
+        calls.append((url, kwargs))
+        return response
+
+    def build_opener(proxy_handler):
+        assert proxy_handler.proxies == {}
+        return argparse.Namespace(open=open_ready)
+
+    monkeypatch.setattr(windows_setup.urllib.request, "build_opener", build_opener)
+    assert windows_setup._service_ready(11435, install_dir) is expected
+    assert calls == [("http://127.0.0.1:11435/ready", {"timeout": 5})]
     assert response.closed
 
+
+@pytest.mark.parametrize("missing", ["identity", "source"])
+def test_ready_probe_refuses_unverified_local_install_before_http(tmp_path, monkeypatch, missing):
+    from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME
+
+    install_dir, package, _fingerprint = _ready_probe_install(tmp_path)
+    if missing == "identity":
+        (install_dir / INSTALL_MANIFEST_NAME).unlink()
+    else:
+        (package / "__init__.py").unlink()
+
+    def unexpected_http(*_args):
+        pytest.fail("unverified local installation must not query a listener")
+
+    monkeypatch.setattr(windows_setup.urllib.request, "build_opener", unexpected_http)
+    assert windows_setup._service_ready(11435, install_dir) is False
 
 @pytest.mark.parametrize("component, needs_repair", [
     ({"desktop": {"status": "failed", "error": "Download failed"}}, True),

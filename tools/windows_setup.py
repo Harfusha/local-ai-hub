@@ -531,14 +531,23 @@ def verify_review(request: dict[str, Any], work: Path) -> dict[str, Any]:
     return plan
 
 
-def _service_ready(port: int) -> bool:
+def _service_ready(port: int, install_dir: Path) -> bool:
     try:
+        # The final wizard probe must still belong to the reviewed installation.
+        # A same-version listener alone is not evidence that setup activated it.
+        from local_ai_hub.install_identity import read_install_identity
+        from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+        identity = read_install_identity(install_dir)
+        expected_source = package_source_fingerprint(identity.install_root / "src" / "local_ai_hub")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/ready", timeout=5) as response:
             payload = json.load(response)
             return (
                 response.status == 200 and isinstance(payload, dict)
                 and payload.get("ready") is True and payload.get("version") == __version__
+                and payload.get("install_id") == identity.install_id
+                and payload.get("runtime_source_sha256") == expected_source
             )
     except (OSError, ValueError):
         return False
@@ -595,11 +604,11 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
     ready = None
     if code == 0 and plan["service"]:
         print("LOCAL_AI_HUB_SETUP_STAGE\tChecking that the Hub service is ready", flush=True)
-        ready = _service_ready(plan["port"])
+        ready = _service_ready(plan["port"], Path(plan["install_dir"]))
     if ready is False:
         code = 1
         status = "failed"
-        manual.append("The installed Hub did not report readiness at the expected version. Review the installation report and log, then use Review and retry.")
+        manual.append("The installed Hub did not report readiness for the reviewed installation and expected runtime source. Review the installation report and log, then use Review and retry.")
     if plan["settings"]["transcription"] and not plan["whisper_available"]:
         manual.append("Audio transcription needs the Whisper CLI on PATH. Add it and restart the Hub before using transcription.")
     if code == 0 and report:
