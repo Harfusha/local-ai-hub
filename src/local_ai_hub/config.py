@@ -120,6 +120,27 @@ def _number(
         raise ConfigError(f"{setting} must be <= {maximum:g}")
 
 
+NAMED_PREPROCESSING_PROFILE_HOLD = (
+    "Named preprocessing speculative profiles are not available in public configuration until "
+    "the isolated native owner and combined target/draft resource admission are qualified."
+)
+
+
+def named_preprocessing_profile_declared(config: Any) -> bool:
+    """A named experiment is not a configured production route."""
+    llama = config.get("llama_cpp") if isinstance(config, dict) else None
+    routes = llama.get("models") if isinstance(llama, dict) else None
+    return isinstance(routes, dict) and any(
+        isinstance(entry, dict) and "preprocessing_speculative_profile" in entry
+        for entry in routes.values()
+    )
+
+
+def require_public_preprocessing_profile_available(config: Any) -> None:
+    if named_preprocessing_profile_declared(config):
+        raise ConfigError(NAMED_PREPROCESSING_PROFILE_HOLD)
+
+
 def validate_config(data: dict[str, Any]) -> None:
     """Validate the small set of invariants that can otherwise fail late at runtime.
 
@@ -451,6 +472,7 @@ def validate_config(data: dict[str, Any]) -> None:
 
     llama_cpp = data.get("llama_cpp", {})
     if isinstance(llama_cpp, dict):
+        require_public_preprocessing_profile_available(data)
         mode = str(llama_cpp.get("mode", "auto")).strip().lower()
         if mode not in {"off", "auto", "on"}:
             raise ConfigError("llama_cpp.mode must be off, auto, or on")
@@ -613,8 +635,17 @@ def validate_config(data: dict[str, Any]) -> None:
                 "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dflash2", "draft-dspark",
             }:
                 raise ConfigError(f"llama_cpp.models.{model}.spec_draft_n_max requires a draft spec_type")
+            from .preprocessing_speculative_presets import short_speculation_options
+            try:
+                short_speculation = short_speculation_options(model, entry)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+            if short_speculation is not None and (mode != "on" or backend != "cuda" or model not in selected_models
+                                                   or type(llama_cpp.get("parallel", 1)) is not int
+                                                   or llama_cpp.get("parallel", 1) != 1):
+                raise ConfigError("Pinned short preprocessing speculation requires one selected managed CUDA slot")
             draft_filename = entry.get("spec_draft_model_filename")
-            if draft_filename is not None and spec_type not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"}:
+            if draft_filename is not None and spec_type not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"} and short_speculation is None:
                 raise ConfigError(f"llama_cpp.models.{model}.spec_draft_model_filename requires a draft model spec_type")
             if spec_type in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"} and draft_filename is None:
                 raise ConfigError(f"llama_cpp.models.{model}.{spec_type} requires spec_draft_model_filename")

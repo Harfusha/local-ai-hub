@@ -1711,6 +1711,13 @@ class PreprocessCardsMixin(PreprocessState):
         self, model: str, prompt: str, system: str, schema: Any, max_tokens: int, source: str,
         *, allow_model_fallback: bool = False, resident_basalt_only: bool = False,
     ) -> dict[str, Any]:
+        from .config import NAMED_PREPROCESSING_PROFILE_HOLD, named_preprocessing_profile_declared
+
+        if named_preprocessing_profile_declared(self.config):
+            return {"success": False, "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False,
+                    "error_code": "preprocessing_speculative_profile_unqualified",
+                    "error": NAMED_PREPROCESSING_PROFILE_HOLD}
         from . import preprocess as services_module
         from .request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
         from .basalt_profiles import experimental_mini, mini_plain_predispatch_rejection

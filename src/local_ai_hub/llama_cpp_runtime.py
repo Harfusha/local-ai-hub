@@ -352,8 +352,19 @@ class LlamaCppManagedRuntime:
                 option_set = {"--" + name for name in re.findall(r"(?<![A-Za-z0-9])--([a-z0-9]+(?:-[a-z0-9]+)*)", help_text)}
                 if re.search(r"\bLLAMA_MOE_RAM_CACHE_MIB\b", help_text):
                     option_set.add("env:LLAMA_MOE_RAM_CACHE_MIB")
-                if "--spec-type" in option_set and re.search(r"\bdraft-dspark\b", help_text):
-                    option_set.add("spec-type:draft-dspark")
+                if "--spec-type" in option_set:
+                    for spec_type in ("draft-dspark", "draft-mtp", "draft-dflash2"):
+                        if re.search(r"\b" + spec_type + r"\b", help_text):
+                            option_set.add("spec-type:" + spec_type)
+                from .preprocessing_speculative_presets import (
+                    RUNNER_CAPABILITY, RUNNER_SHA256, short_speculation_requested,
+                )
+                configured = getattr(self, "llama_config", {}).get("models", {})
+                if (getattr(self, "_preprocessing_cuda", None) is not None and isinstance(configured, dict)
+                        and any(isinstance(entry, dict) and short_speculation_requested(entry)
+                                for entry in configured.values())
+                        and self._sha256(Path(cache_key[0])) == RUNNER_SHA256):
+                    option_set.add(RUNNER_CAPABILITY)
                 options = frozenset(option_set)
             else:
                 options = frozenset()
@@ -1033,6 +1044,24 @@ class LlamaCppManagedRuntime:
             entry = configured.get(logical, {}) if isinstance(configured, dict) else {}
             if not isinstance(entry, dict):
                 entry = {}
+            from .preprocessing_speculative_presets import (
+                require_short_speculation_capabilities, short_speculation_options,
+            )
+            # Validate explicit target/draft identities before resolving local
+            # asset paths. This candidate is not an ordinary foreground route.
+            short_speculation = short_speculation_options(logical, entry)
+            if short_speculation is not None:
+                if (self._preprocessing_cuda is None or not self.cuda_selected
+                        or type(self.llama_config.get("parallel", 1)) is not int
+                        or self.llama_config.get("parallel", 1) != 1
+                        or device not in (None, "CUDA0")
+                        or (require_capabilities and device != "CUDA0")
+                        or any(other != logical and isinstance(other_entry, dict)
+                               and str(other_entry.get("served_model", other)).strip() == alias
+                               for other, other_entry in configured.items())):
+                    raise ValueError("Pinned short preprocessing speculation requires an isolated, unshared CUDA0 route")
+                if require_capabilities:
+                    require_short_speculation_capabilities(entry, short_speculation, supported_options)
             entry = catalog_pinned_model_entry(logical, entry)
             vision = device == "CUDA0" and logical == self.vision_model_logical and bool(entry.get("mmproj_filename"))
             model_path = asset_path(entry, "model_filename", "model_sha256", default=self.model_path, vision=vision)
@@ -1081,7 +1110,8 @@ class LlamaCppManagedRuntime:
             if entry.get("spec_type") == "draft-dspark" and require_capabilities:
                 require_option("spec_type", "spec-type:draft-dspark", logical, "draft-dspark")
             if draft_model_path is not None:
-                if entry.get("spec_type") not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"}:
+                if (entry.get("spec_type") not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"}
+                        and short_speculation is None):
                     raise ValueError(f"Invalid llama.cpp spec_draft_model_filename for {logical}")
                 if not require_option("spec_draft_model_filename", "--model-draft", logical, draft_model_path):
                     draft_model_path = None
@@ -1172,6 +1202,9 @@ class LlamaCppManagedRuntime:
                         raise ValueError(f"Invalid llama.cpp {config_key} for {logical}")
                     resolved_model_options[preset_key] = str(value)
                     sections.append(f"{preset_key} = {value}")
+            if short_speculation is not None:
+                for preset_key, value in short_speculation.items():
+                    sections.append(f"{preset_key} = {value}")
             for config_key, preset_key, option, value in (
                 ("moe_cache_fit", "moe-cache-fit", "--moe-cache-fit", entry.get("moe_cache_fit")),
                 ("moe_cache_cpu_share", "moe-cache-cpu-share", "--moe-cache-cpu-share", entry.get("moe_cache_cpu_share")),
@@ -1241,7 +1274,7 @@ class LlamaCppManagedRuntime:
             if context_length:
                 sections.append(f"ctx-size = {context_length}")
             sections.append("")
-            fallback = None if alias in vision_aliases else recovery_route(logical, entry)
+            fallback = None if alias in vision_aliases or short_speculation is not None else recovery_route(logical, entry)
             if fallback is not None:
                 fallback_alias = fallback["served_model"]
                 if fallback_alias in reserved_aliases:
@@ -1273,6 +1306,8 @@ class LlamaCppManagedRuntime:
                 raw_context = entry.get("context_length")
                 if isinstance(raw_context, bool) or (isinstance(raw_context, float) and not raw_context.is_integer()) or declared != alias_contexts[alias]:
                     raise ValueError(f"Conflicting context_length for shared llama.cpp alias {alias}")
+                if short_speculation_options(str(logical), entry) is not None:
+                    continue
                 fallback = recovery_route(str(logical), entry)
                 if fallback is not None:
                     recoveries[str(logical)] = fallback
@@ -1949,6 +1984,15 @@ class LlamaCppManagedRuntime:
             "--models-max", "1", "--host", "127.0.0.1", "--port", str(port),
             "--device", device,
         ]
+        from .preprocessing_speculative_presets import short_speculation_requested
+        settings = getattr(self, "llama_config", {})
+        configured = settings.get("models", {})
+        if isinstance(configured, dict) and any(
+                isinstance(configured.get(logical), dict) and short_speculation_requested(configured[logical])
+                for logical in managed_model_names(settings)):
+            if (device != "CUDA0" or getattr(self, "_preprocessing_cuda", None) is None
+                    or "--no-models-autoload" not in supported_options):
+                raise ValueError("Pinned short preprocessing speculation requires explicit CUDA0 no-autoload")
         if (device == "CUDA0" and (getattr(self, "_preprocessing_cuda", None) is not None or self._explicit_vision_loads_selected())
                 and "--no-models-autoload" in supported_options):
             args.append("--no-models-autoload")

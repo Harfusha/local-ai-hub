@@ -921,3 +921,72 @@ def test_native_file_card_context_uses_only_exact_observed_residency(monkeypatch
         assert result["success"] is True and len(calls)==1
         assert calls[0]["options"]["num_ctx"]==expected_ctx and calls[0]["prompt"]==task["prompt"]
     if scenario=="module":assert not reads
+
+
+
+@pytest.mark.parametrize(("spec_options", "admitted"), [
+    ({}, True),
+    ({"spec_type": "none"}, True),
+    ({"spec_type": "none", "spec_draft_n_max": 7}, True),
+    ({"spec_type": "none", "spec_draft_model_filename": None,
+      "spec_draft_model_sha256": None}, True),
+    ({"spec_type": "draft-dflash2", "spec_draft_model_filename": "qwen-draft.gguf",
+      "spec_draft_model_sha256": "a" * 64, "spec_draft_n_max": 7}, False),
+    ({"spec_type": "draft-mtp", "spec_draft_model_filename": "gemma-assistant.gguf",
+      "spec_draft_model_sha256": "b" * 64, "spec_draft_n_max": 3}, False),
+    ({"spec_type": "draft-mtp"}, False),
+    ({"spec_type": "unknown"}, False),
+    ({"spec_type": False}, False),
+    ({"spec_type": None}, False),
+    ({"spec_type": "none", "spec_draft_model_filename": "unexpected.gguf"}, False),
+    ({"spec_draft_model_sha256": "c" * 64}, False),
+])
+def test_cuda_full_weight_admission_never_uses_target_only_bound_for_drafts(
+    monkeypatch, spec_options, admitted,
+):
+    from local_ai_hub import backend_execution_identity, hardware
+
+    target = object()
+    path_calls = []
+    estimate_calls = []
+
+    class SyntheticPath:
+        def __truediv__(self, filename):
+            assert filename == "target.gguf"
+            return self
+
+        def resolve(self):
+            return target
+
+    def fake_path(path):
+        path_calls.append(path)
+        assert path == "synthetic-root"
+        return SyntheticPath()
+
+    def estimate(path, context, *, slots):
+        estimate_calls.append((path, context, slots))
+        return {"required_memory_bytes": 2048 * 1024**2}
+
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", fake_path)
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", estimate)
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [{"name": "sample", "vram_free_mb": 8192}])
+
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._bg_config = {
+        "_preprocessing_cuda": {"name": "sample", "model_dir": "synthetic-root"},
+        "llama_cpp": {"models": {"prep": {
+            "model_filename": "target.gguf", "context_length": 4096, **spec_options,
+        }}},
+    }
+    expected = 3072 * 1024**2 if admitted else None
+    assert worker._cuda_preprocessing_required_bytes("prep") == expected
+    assert worker._cuda_preprocessing_fit("prep") is admitted
+    assert estimate_calls == ([(target, 4096, 1)] * 2 if admitted else [])
+    assert path_calls == (["synthetic-root"] * 2 if admitted else [])
+    if not admitted:
+        # The shared caller emits this exact denial when the cold bound is
+        # unknown. Without a physical budget it must not plan a fallback.
+        # No runtime is installed in this fixture.
+        assert worker._plan_partial_shared_cuda("prep", {
+            "state": "rejected", "reason": "model_memory_unknown",
+        }) is None

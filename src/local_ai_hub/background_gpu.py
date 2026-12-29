@@ -101,6 +101,8 @@ def _gpu_only_preprocessing_model(model: str) -> bool:
 def _isolated_igpu_config(config: dict[str, Any], model: str,
                           missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """Use only registered local artifacts and an unambiguous Intel integrated adapter."""
+    from .config import require_public_preprocessing_profile_available
+    require_public_preprocessing_profile_available(config)
     if os.name != "nt" or _gpu_only_preprocessing_model(model):
         return None
     gpus = config.get("_hardware", {}).get("gpus", [])
@@ -151,6 +153,8 @@ def _isolated_igpu_config(config: dict[str, Any], model: str,
 def _isolated_cuda_config(config: dict[str, Any], model: str,
                           missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """A distinct owned CUDA router, never the foreground runner or Vulkan."""
+    from .config import require_public_preprocessing_profile_available
+    require_public_preprocessing_profile_available(config)
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS, LlamaCppManagedRuntime
     if model not in MANAGED_MODEL_ASSETS or LlamaCppManagedRuntime._host_platform() != ("win32", "amd64"):
         return None
@@ -199,6 +203,8 @@ def _native_preprocessing_context(config: dict[str, Any]) -> int:
 
 def _native_gpu_preprocessing_config(config: dict[str, Any], model: str,
                                      missing_artifact: Callable[[], None] | None = None) -> dict[str, Any] | None:
+    from .config import require_public_preprocessing_profile_available
+    require_public_preprocessing_profile_available(config)
     profile = config.get("_hardware", {}).get("profile", config.get("hardware", {}).get("profile"))
     if profile == "cpu":
         return None
@@ -275,6 +281,8 @@ def _local_preprocessing_artifacts(config: dict[str, Any], model: str,
 
 def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threads: int) -> dict[str, Any] | None:
     """Select a separate local-artifact CPU lane; never borrow the foreground router."""
+    from .config import require_public_preprocessing_profile_available
+    require_public_preprocessing_profile_available(config)
     if _gpu_only_preprocessing_model(model):
         return None
     artifacts = _local_preprocessing_artifacts(config, model)
@@ -310,6 +318,8 @@ class IdleGPUWorker:
     """
 
     def __init__(self, config: dict[str, Any], foreground_scheduler: Any):
+        from .config import require_public_preprocessing_profile_available
+        require_public_preprocessing_profile_available(config)
         self.config = config
         self.scheduler = foreground_scheduler
         self.cfg = config.get("background_gpu", {})
@@ -722,12 +732,20 @@ class IdleGPUWorker:
         marker = config.get("_preprocessing_cuda")
         if not marker:
             return None
-        # Conservative full-weight + fp16 KV upper bound using actual current
-        # configured context; the scheduler measures fresh available VRAM.
-        from .backend_execution_identity import inspect_gguf_cpu_memory
         entry = config["llama_cpp"]["models"].get(model)
         if not isinstance(entry, dict):
             return None
+        # The full-weight estimate below covers a single target only. The
+        # native partial-fit planner also rejects speculation; its plan
+        # explicitly selects non-speculative placement. Never admit a draft
+        # route using a target-only bound or silently fall back to that plan.
+        if (entry.get("spec_type", "none") != "none"
+                or entry.get("spec_draft_model_filename") is not None
+                or entry.get("spec_draft_model_sha256") is not None):
+            return None
+        # Conservative full-weight + fp16 KV upper bound using actual current
+        # configured context; the scheduler measures fresh available VRAM.
+        from .backend_execution_identity import inspect_gguf_cpu_memory
         path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
         estimate = inspect_gguf_cpu_memory(path, entry["context_length"], slots=1)
         required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
