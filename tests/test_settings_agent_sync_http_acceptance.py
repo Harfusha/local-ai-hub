@@ -11,29 +11,30 @@ import pytest
 from local_ai_hub import agent_asset_sync, http_server
 
 
-@pytest.mark.parametrize("action", ["update", "reset"])
-def test_config_http_returns_agent_sync_separately_from_persistence(monkeypatch, tmp_path, action: str) -> None:
+@pytest.mark.parametrize("action", ["update", "reset", "live_telemetry"])
+def test_config_http_defers_agent_sync_until_active_generation(monkeypatch, tmp_path, action: str) -> None:
     config_path = str(tmp_path / "config.toml")
-    app = SimpleNamespace(config={"_config_path": config_path}, telemetry=None, logger=None)
+    app = SimpleNamespace(config={"_config_path": config_path},
+                          telemetry=SimpleNamespace(mode="minimal") if action == "live_telemetry" else None,
+                          logger=None)
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "operator_settings_patch", lambda requested: requested, raising=False)
     monkeypatch.setattr(http_server, "deep_merge", lambda _base, patch: {**_base, **patch})
     monkeypatch.setattr(http_server, "validate_config", lambda _config: None)
     monkeypatch.setattr(http_server, "_save_settings_with_revision", lambda *args, **kwargs: None, raising=False)
-    monkeypatch.setattr(http_server, "_apply_live_debug_trace_toggle", lambda *_args: False)
+    monkeypatch.setattr(http_server, "_apply_live_debug_trace_toggle",
+                        lambda *_args: action == "live_telemetry")
     monkeypatch.setattr(http_server, "_safe_config_file_label", lambda _path: "config.toml")
     monkeypatch.setattr(http_server, "load_config", lambda *_args, **_kwargs: {"reloaded": True})
 
     saved = []
-    sync_result = {"skills": {"skipped": False, "updated": ["skills/demo/SKILL.md"]}, "policy": {"success": False}}
-
     def save_with_revision(path, patch, *, reset=False, expected_revision=None):
         saved.append((path, patch, reset, expected_revision))
-        return ("C:/temporary/runtime.toml", "r" * 64)
+        return ("C:/temporary/runtime.toml", "a" * 64)
 
     def refresh(path, effective_config):
         saved.append(("sync", path, effective_config))
-        return sync_result
+        raise AssertionError("settings persistence cannot publish agent assets")
 
     monkeypatch.setattr("local_ai_hub.http_admin._save_settings_with_revision", save_with_revision)
     monkeypatch.setattr(agent_asset_sync, "refresh_agent_assets_after_config_change", refresh)
@@ -54,9 +55,11 @@ def test_config_http_returns_agent_sync_separately_from_persistence(monkeypatch,
         def log_message(self, _format, *_args):
             return None
 
-    payload = {"action": action}
+    payload = {"action": "update" if action == "live_telemetry" else action}
     if action == "update":
         payload["settings"] = {"hardware.profile": "low"}
+    elif action == "live_telemetry":
+        payload["settings"] = {"telemetry.mode": "minimal"}
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
     worker = Thread(target=server.serve_forever, daemon=True)
@@ -79,8 +82,20 @@ def test_config_http_returns_agent_sync_separately_from_persistence(monkeypatch,
     assert status == 200
     response = body
     assert response["success"] is True
-    assert response["revision"] == "r" * 64
-    assert response["agent_assets_refresh"] == sync_result
-    assert response["restart_required"] is True
-    assert saved[0][2] is (action == "reset")
-    assert saved[-1][0] == "sync"
+    revision = "a" * 64
+    assert response["revision"] == revision
+    assert len(saved) == 1 and saved[0][2] is (action == "reset")
+    if action == "live_telemetry":
+        assert response["restart_required"] is False and response["applied_live"] is True
+        assert response["agent_assets"] == {"status": "not_required_for_this_update",
+                                             "settings_revision": revision, "published": False}
+        assert "agent_assets_refresh" not in response
+    else:
+        assert response["restart_required"] is True
+        assert response["agent_assets"] == {"status": "pending_restart_and_refresh",
+                                             "settings_revision": revision, "published": False}
+        assert response["agent_assets_refresh"] == {
+            "skipped": True, "reason": "pending_restart_and_refresh",
+            "settings_revision": revision, "published": False,
+            "skills": {"skipped": True, "updated": []}, "policy": {"skipped": True},
+        }

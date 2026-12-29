@@ -21,13 +21,9 @@ def _serve_settings(config_path, journal_path, ready, stop):
     )
 
     def record_refresh(_path, config):
-        from local_ai_hub.generator import generate_skill_markdown
-
-        entry = {"profile": config["hardware"]["profile"], "repo": config["features"]["repo"]}
-        Path(journal_path).with_suffix(".md").write_text(generate_skill_markdown(config), encoding="utf-8")
         with open(journal_path, "a", encoding="utf-8") as journal:
-            journal.write(json.dumps(entry) + "\n")
-        return {"skipped": True}
+            journal.write("unexpected pending-config refresh\n")
+        raise AssertionError("concurrent saves cannot publish agent assets")
 
     agent_asset_sync.refresh_agent_assets_after_config_change = record_refresh
 
@@ -66,7 +62,7 @@ def _post(port, payload):
         connection.close()
 
 
-def test_two_http_processes_serialize_settings_and_asset_refresh(tmp_path: Path):
+def test_two_http_processes_serialize_settings_without_pending_asset_publication(tmp_path: Path):
     config = tmp_path / "config.toml"
     config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[hardware]\nprofile = "balanced"\n',
                       encoding="utf-8")
@@ -112,11 +108,8 @@ def test_two_http_processes_serialize_settings_and_asset_refresh(tmp_path: Path)
         final = load_config(config, probe_hardware=False, include_capability_evidence=False)
         assert final["hardware"]["profile"] == "max"
         assert final["features"]["repo"] is True
-        last = json.loads(journal.read_text(encoding="utf-8").splitlines()[-1])
-        assert last == {"profile": final["hardware"]["profile"], "repo": final["features"]["repo"]}
-        from local_ai_hub.generator import generate_skill_markdown
-
-        assert journal.with_suffix(".md").read_text(encoding="utf-8") == generate_skill_markdown(final)
+        assert not journal.exists()
+        assert not journal.with_suffix(".md").exists()
     finally:
         stop.set()
         for process in processes:

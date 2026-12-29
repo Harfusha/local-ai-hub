@@ -30,6 +30,13 @@ def _save_settings_with_revision(
         return saved, revision
 
 
+def _deferred_agent_assets_refresh(revision: str) -> dict[str, Any]:
+    """A settings write is not authority to regenerate the installed active generation."""
+    return {"skipped": True, "reason": "pending_restart_and_refresh",
+            "settings_revision": revision, "published": False,
+            "skills": {"skipped": True, "updated": []}, "policy": {"skipped": True}}
+
+
 @lru_cache(maxsize=1)
 def _installed_hub_version() -> str | None:
     try:
@@ -147,7 +154,7 @@ class HTTPAdminMixin:
             try:
                 with exclusive_file_update(runtime_override_path(config_path), reentrant=True):
                     failure_stage = "reload"
-                    refreshed = services_module.load_config(
+                    services_module.load_config(
                         config_path, probe_hardware=False, include_capability_evidence=False,
                         include_runtime_overrides=False,
                     )
@@ -155,11 +162,6 @@ class HTTPAdminMixin:
                     target, revision = _save_settings_with_revision(
                         config_path, {}, reset=True, expected_revision=expected_revision
                     )
-                    from .agent_asset_sync import refresh_agent_assets_after_config_change
-                    try:
-                        asset_sync = refresh_agent_assets_after_config_change(config_path, refreshed)
-                    except Exception as exc:
-                        asset_sync = {"success": False, "error": type(exc).__name__}
             except (services_module.ConfigError, OSError) as exc:
                 if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
                     self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
@@ -175,7 +177,7 @@ class HTTPAdminMixin:
                 "agent_assets": {"status": "pending_restart_and_refresh", "settings_revision": revision,
                                  "published": False},
                 "reset": True,
-                "agent_assets_refresh": asset_sync,
+                "agent_assets_refresh": _deferred_agent_assets_refresh(revision),
             })
             return
         requested = payload.get("settings", {})
@@ -201,15 +203,11 @@ class HTTPAdminMixin:
                 target, revision = _save_settings_with_revision(
                     config_path, patch, expected_revision=expected_revision
                 )
-                # Serialize generated assets with other settings writes too.
-                # Persistence has committed, so refresh failures remain separate.
-                asset_sync: dict[str, Any] | None = None
-                from .agent_asset_sync import refresh_agent_assets_after_config_change, settings_affect_agent_assets
-                if settings_affect_agent_assets(requested.keys()):
-                    try:
-                        asset_sync = refresh_agent_assets_after_config_change(config_path, prospective)
-                    except Exception as exc:
-                        asset_sync = {"success": False, "error": type(exc).__name__}
+                # The persisted prospective config is not the active generation.
+                # Defer rendering until exact post-ready owner/source proof exists.
+                from .agent_asset_sync import settings_affect_agent_assets
+                asset_sync = (_deferred_agent_assets_refresh(revision)
+                              if settings_affect_agent_assets(requested.keys()) else None)
         except (services_module.ConfigError, OSError, ValueError) as exc:
             if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
                 self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
