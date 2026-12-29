@@ -91,7 +91,7 @@ Repository state bundles move their supported project-derived records. They are 
 
 Ollama is disabled by default. Enabling it selects the Ollama provider; installer provisioning additionally requires its explicit startup/fallback opt-ins. With Ollama disabled, `llama_cpp.mode = "on"` selects a managed pinned runtime/model, `"auto"` probes an existing eligible endpoint, and `"off"` disables llama.cpp. An absent selected provider is a visible availability problem, not permission to substitute another provider. The explicitly configured experimental [mixed CUDA/Ollama route](LLAMA_CPP_SYCL.md) is a separate choice with residency and admission checks.
 
-The hardware profile and explicit overrides choose model roles; installed/loaded inventories and a real bounded inference check establish readiness. Embeddings, reranking, preprocessing, foreground generation and Laya have separate settings. See [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md).
+The hardware profile and explicit overrides choose model roles; installed/loaded inventories and a real bounded inference check establish readiness. Embeddings (Nomic v2 MoE 256d), preprocessing, foreground generation and Laya have separate settings. See [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md).
 
 On Windows, background inference checks both available physical RAM and the
 process's remaining [memory commitment capacity](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex).

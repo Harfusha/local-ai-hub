@@ -48,7 +48,7 @@ The desktop reads Hub-managed log sources and the configured agent recorder, not
 
 Inspect the effective hardware profile, provider settings and installed/loaded model inventory. Ollama is disabled by default. With Ollama disabled, `llama_cpp.mode = "auto"` discovers an existing eligible endpoint, `"on"` opts into managed provisioning and `"off"` disables it. No default Ollama installation or implicit provider substitution should be inferred.
 
-Embeddings, reranking, preprocessing, foreground generation and Laya have separate models and dependencies. A configured target or HTTP success is not a quality measurement. Use a short known-answer check for the selected route; preserve a useful deterministic result when an optional inference route is unavailable. [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md) describe the supported choices.
+Embeddings (Nomic v2 MoE 256d), preprocessing, foreground generation and Laya have separate models and dependencies. A configured target or HTTP success is not a quality measurement. Use a short known-answer check for the selected route; preserve a useful deterministic result when an optional inference route is unavailable. [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md) describe the supported choices.
 
 ## Serena or indexing is degraded
 

@@ -35,7 +35,7 @@ does not authorize unloading a model or controlling another process.
 On Windows, startup verifies large managed files with the system SHA-256
 provider. The catalog pins and file identity checks still apply. Before a
 foreground managed load that exceeds measured free VRAM, the scheduler may
-expire an idle CUDA reranker worker. It skips busy workers and samples device
+expire an idle CUDA auxiliary worker. It skips busy workers and samples device
 memory again before admission. Pressure and context limits still apply even
 when inference succeeds. Check `admission_state` independently of
 `fallback_used`, retries and model output.
@@ -43,7 +43,7 @@ when inference succeeds. Check `admission_state` independently of
 Set `models.primary` to an installed, suitable text model ID to use one
 foreground identity for coding, reasoning, general assistance and configured OpenCode.
 Task strategy still controls the request's reasoning and context settings.
-Vision, background, draft, embedding, reranking and preprocessing routes remain
+Vision, background, draft, embedding and preprocessing routes remain
 independent. An empty or omitted primary keeps the configured role choices.
 The Hub does not infer a quality-qualified primary from a model name or
 download one when this setting is used.
@@ -125,12 +125,12 @@ snapshot, while evaluation changes alone do not.
 `bounded_assistance` can retain green evidence while reporting
 `operational_state="feature_disabled"` and `reason="model_tasks_disabled"` when
 the configured model-task runtime is disabled.
-Reranking availability follows the RAG and reranker config. Evaluation manifests
-are informational and never gate a configured local reranker; the actual runtime
-load and request report missing packages, incompatible vectors, resource pressure,
-or provider errors when they occur.
+Neural reranking has been completely retired (2026-12-29). Hybrid retrieval fuses
+Nomic Embed Text v2 MoE (256d Matryoshka) or the compatible legacy 384d BGE embedding
+index with BM25/FTS5, exact identifiers/symbols, intent-weighted RRF, bounded
+deterministic boosts, and SimHash deduplication.
 
-For the bundled BGE embedding and reranking models, a complete cached snapshot
+For the bundled BGE embedding model (`Harfusha/local-ai-hub-bge-small-en-v1-5-code`), a complete cached snapshot
 with the configured revision and matching weight hash loads offline even when
 downloads are enabled. A hash mismatch stops loading. If a CUDA worker cannot
 open a resolved local snapshot, it reports the original error and keeps the
@@ -150,8 +150,7 @@ Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 | `server.auto_start_ollama` | `false` | The Hub does not start Ollama by default. |
 | `llama_cpp.mode` | `"auto"` | Discover configured existing loopback endpoints; `"on"` selects the managed setup path. |
 | `models.allow_hf_downloads` | `false` | Missing Hugging Face artifacts stay cache-only unless explicitly enabled for provisioning. Inference never provisions models. |
-| `models.embedding` | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | Configured embedding artifact; provider, dimensions and vector-space identity are checked at use. |
-| `models.reranker` | `BAAI/bge-reranker-v2-m3` | Configured reranker artifact; runtime/provider availability is checked when used. |
+| `models.embedding` | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | Temporary compatibility default for existing 384d indexes; `nomic-ai/nomic-embed-text-v2-moe` (256d Matryoshka) is the unified target family (`nomic_contract.py`). |
 | `features.pull_models_during_setup` | `false` | Explicit setup download permission. Configured models do not require a quality receipt; availability is checked at runtime. |
 | `features.bounded_local_work` | `true` | The flag exposes bounded submission; runtime still checks the executor, task/path scope, applicable authorization and request/resource limits. Quality evaluations do not gate submission. |
 | `background_gpu.enabled` | `true` | Idle background preprocessing still requires compatible provider and scheduler admission; the CPU profile disables the GPU worker and retains the CPU lane. |
@@ -193,7 +192,7 @@ weights are installed or that it has passed a quality or throughput comparison.
 Check the effective configuration and actual runtime placement before making
 performance claims. No profile implicitly downloads a model.
 
-The trained embedding and configured reranker remain independent of foreground
+The embedding route remains independent of foreground
 selection. Preprocessing has its own configured route. Changing a foreground
 model does not replace these artifacts.
 
@@ -262,7 +261,7 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 ## Target hardware policy (planned, not an execution claim)
 
-The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the current embedding and Laya identities until paired evidence supports a change. Stock BGE v2 M3 is the configured reranker replacement; verify the stock route on each host before retiring any degraded trained local copy. Preprocessing is selected independently per hardware. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
+The 2026-12-29 decision retires neural reranking completely and targets a single embedding family (`nomic-ai/nomic-embed-text-v2-moe`, Matryoshka 256d) paired with deterministic hybrid retrieval. `defaults.toml` temporarily retains `Harfusha/local-ai-hub-bge-small-en-v1-5-code` until non-destructive reindex and verified per-HW exports (ONNX -> OpenVINO IR with static shapes for Intel NPU/iGPU; CUDA GGUF Q5_K_M is NOT an NPU format) are completed. Preprocessing and Laya keep their independent routes. Historical GTE/BGE reranker metrics are preserved only as inactive benchmark evidence.
 
 | Profile | Hardware description | Selection policy |
 | --- | --- | --- |
@@ -272,7 +271,7 @@ The 2026-12-23 device-routing decision separates accelerator roles from the text
 
 Profiles are hardware recommendations. They do not prove installed weights,
 quality, current free memory or provider readiness. Explicit routes and
-specialized vision, preprocessing, embedding and reranking models remain
+specialized vision, preprocessing and embedding models remain
 independent. Dedicated GPU memory, shared RAM and commit headroom must not be
 treated as interchangeable. On a constrained request, report resource
 adjustments and preserve the requested modality and output contract.
@@ -350,7 +349,6 @@ the CPU minimum for the following operations.
 | Vision and transcription | Corresponding feature and supported local provider. |
 | Speculative lint | Explicit feature enablement, command scope and runtime limits. |
 | Local automation | Explicit enablement and authorized target, session and operation. |
-| RAG reranking | RAG and reranker enabled; provider checked when used. |
 | Bounded work submission | Bounded-work opt-in, enabled executor and explicit file/command scope. |
 
 Model evaluation is informative and does not authorize or block ordinary
@@ -366,15 +364,14 @@ results remain separate evidence.
 configuration profiles. Consult the live schema for enabled actions and the
 runtime response for resource admission.
 
-With the backend and device both set to `auto`, embedding and reranking
+With the backend and device both set to `auto`, embeddings
 prefer a compatible NPU, then an identified integrated GPU, a dedicated GPU,
-other GPU candidates and finally CPU. Explicit ONNX reranker routes report
-the same provider candidates used for execution. For example,
-`DmlExecutionProvider:2` keeps adapter 2. Conflicting backend and provider
-settings yield no candidate. A listed candidate still needs a working runtime.
+other GPU candidates and finally CPU. Note that CUDA GGUF is NOT a supported NPU
+format; Intel NPU/iGPU requires verified ONNX -> OpenVINO IR static-shape export.
+Conflicting backend and provider settings yield no candidate. A listed candidate still needs a working runtime.
 
-In `/api/capabilities`, the summary and the detailed embedding and reranking
-entries use the same fields. Read `available`, `operational_state` and `reason`
+In `/api/capabilities`, the summary and the detailed embedding
+entry use the same fields. Read `available`, `operational_state` and `reason`
 for current availability. The separate `state` and `evidence_reason` describe
 prior evaluation. Missing evidence appears grey. A red evaluation can coexist
 with an available feature. A green evaluation does not prove that a provider
@@ -430,11 +427,10 @@ controlling. Search-summary failure must not replace exact search results.
 
 ## Placement and fallback
 
-Embeddings and reranking use their independently configured provider/device.
-Hardware overlays can select CUDA or Intel OpenVINO paths. Read runtime status
-before claiming GPU/NPU use. When reranking cannot run, retrieval may retain its
-candidates with heuristic ranking; that is degradation, not a successful model
-inference. CPU execution must follow the configured provider/device policy.
+Embeddings use their independently configured provider/device.
+Hardware overlays can select CUDA, llama.cpp, or Intel OpenVINO paths. Read runtime status
+before claiming GPU/NPU use. When embeddings cannot run, retrieval falls back visibly
+to deterministic lexical/FTS5 search. CPU execution must follow the configured provider/device policy.
 
 Automatic generation fallback follows the configured model roles and fallback
 limit. Model-name capability guesses and quality tiers do not gate these calls.

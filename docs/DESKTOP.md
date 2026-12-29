@@ -56,7 +56,7 @@ Use **Views** beside the page title to switch within a section. **Find a view** 
 | Projects | Choose a repository, inspect project/worktree status and edit project configuration |
 | Work | Tasks, plans and the plan board; runs, verification, incidents, requests and coordination |
 | Knowledge | Search sources, edit supported declarations, review records and transfer task context |
-| Models | Configured routes, installed/loaded models, embeddings and reranking, adaptive optimization, hardware and evaluation |
+| Models | Configured routes, installed/loaded models, embedding retrieval runtime, adaptive optimization, hardware and evaluation |
 | Diagnostics | Health, logs, recovery, storage, maintenance and exports |
 | Settings | Language and appearance, runtime preferences, activity mode, updates and client integrations |
 
@@ -189,7 +189,7 @@ Open **Routing & configuration** and press **Ctrl/Cmd+F** to find a model, profi
 
 **Inference attempts** counts observed runs, including failures. **Events** can also include cache hits and shared responses. A recent event alone cannot establish the last model run. The overview lists observed attempts first. Inventory rows use the full model name and the same reporting period when showing activity from the last loaded summary.
 
-In **Search runtimes**, choose embeddings, reranking, GPU memory or managed profiles. Compare the configured device with the active device and check any fallback reason. **Optimization** separates runtime tuning from individual model observations.
+In **Search runtimes**, choose embeddings, GPU memory or managed profiles. Compare the configured device with the active device and check any fallback reason. **Optimization** separates runtime tuning from individual model observations.
 
 Speed measurements, prompt templates and route comparisons keep separate drafts. Before comparing speeds, check that inputs, actual contexts, token units and runtime settings match. A regression report compares summaries saved under the same label. It cannot verify the previous inputs or settings.
 
@@ -205,7 +205,7 @@ Choose **Benchmark…** on the row or in the detail to prepare that tag. Check t
 
 **Loaded models** uses the read-only `GET /api/models/resident` inventory and works with detailed diagnostics off. A fresh empty inventory says **No models in memory**; an unavailable or stale inventory says **Model inventory unavailable** and never implies an empty result. Individual models display only the memory and context measurements the backend supplied.
 
-**Embeddings & reranker** shows each runtime's configured and active backend/device, loading state, errors, cache reuse and batching, plus reported memory pressure and background-work policy. **Adaptive optimization** shows runtime tuning, retained learning, evidence reuse and lossless token-routing measurements. Its per-model timings describe observed speed, not task quality. Disabled, unavailable, stale, warming and unreported sources keep their own labels; opening these views never starts inference.
+**Embeddings** shows the runtime's configured and active backend/device, loading state, errors, cache reuse and batching, plus reported memory pressure and background-work policy. **Adaptive optimization** shows runtime tuning, retained learning, evidence reuse and lossless token-routing measurements. Its per-model timings describe observed speed, not task quality. Disabled, unavailable, stale, warming and unreported sources keep their own labels; opening these views never starts inference.
 
 In **Benchmark**, **Compare model routes** runs the same reviewed prompt through the automatic and high-complexity routes in sequence. **Results** displays both recorded responses, model names, elapsed times, token counts, cache state and any measured generation rate. A failed or uncertain route preserves the other route's response. Unknown outcomes are labeled explicitly and are never automatically retried; a cached response is not a fresh generation benchmark.
 
@@ -241,7 +241,7 @@ The Home and section-navigation screenshots show an earlier layout. Follow the n
 | --- | --- |
 | Home and section navigation | [Light appearance](images/desktop-completeness/overview-light.png) |
 | All-project Home | [Workspace overview](images/desktop-completeness/overview-all-projects-light.png) · [Compact overview](images/desktop-completeness/overview-all-projects-compact.png) |
-| Embeddings, reranker and memory policy | [Dark appearance](images/desktop-completeness/search-runtimes-dark.png) |
+| Embeddings and memory policy | [Dark appearance](images/desktop-completeness/search-runtimes-dark.png) |
 | Independent route-comparison results | [Side-by-side output](images/desktop-completeness/route-comparison-light.png) |
 | Live request output | [Compact dark layout](images/desktop-completeness/trace-output-compact.png) |
 | Retained request output | [Compact content reader](images/desktop-completeness/trace-retained-compact.png) |

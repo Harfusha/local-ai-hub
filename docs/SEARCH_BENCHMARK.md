@@ -116,29 +116,20 @@ policy. Confirm backend readiness and cache-only settings beforehand when the
 comparison must not download models.
 
 Inspect each request's HTTP status, success, actual search mode, coverage,
-degradation, reranker availability and cache metadata. An unavailable semantic
+degradation and cache metadata. An unavailable semantic
 backend or heuristic fallback is a distinct result, not evidence that healthy
-RAG or model reranking was measured. Exact lexical counts and approximate
+RAG was measured. Exact lexical counts and approximate
 semantic candidate counts have different meanings; see [HTTP search](HTTP_API.md#repository-retrieval-and-context).
 
-## Reranker and embedding comparison
+## Nomic v2 MoE and hybrid comparison
 
-The offline cross-encoder uses cached weights only and disables its result cache.
-CPU work uses temporary local state; CUDA admission shares the configured Hub
-state directory. The active Hub requests retain the running service's own model
-and download policy. Optional `--embedding-model-dir` must be an absolute existing
-local SentenceTransformers directory; `--embedding-device` is `cpu` or `cuda`.
+Neural reranking has been retired (`benchmark_rag_reranker.py` removed). Compare Nomic alone, Nomic + deterministic hybrid retrieval, inactive historical GTE reference numbers, and the current Hub with:
 
 ```bash
-python tools/benchmark_rag_reranker.py --root /absolute/local-ai-hub --config /absolute/config.toml --repeats 3 --offline-device cpu
+python tools/benchmark_embedding_hybrid.py --mode reference --common-metrics /path/to/metrics.json --reranker-summary /path/to/summary.json
 ```
 
-Use `--cases /absolute/cases.json` for a reviewed alternate dataset, including the
-source-bound subset produced by [existing-card export](MODEL_TRAINING.md#existing-cards-for-embeddings).
-The script does not create exhaustive relevance labels. Its offline reranker
-measures ranking over selected candidate excerpts, not independent retrieval
-recall over the entire repository. The first successful inference and later warm
-samples remain separate from model load time and live HTTP cache behavior.
+Use `--mode live` against a running local endpoint when a GPU slot is reserved.
 
 ## Pinned embedding holdout
 

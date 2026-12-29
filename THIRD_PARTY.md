@@ -8,7 +8,7 @@ Optional/default integration targets for the current release:
 - Serena (`serena-agent==1.7.0`) — semantic coding/indexing MCP — https://github.com/oraios/serena
 - Qwen2.5-Coder and Qwen3.5 models through Ollama
 - Jina Embeddings v2 Base Code — https://huggingface.co/jinaai/jina-embeddings-v2-base-code
-- BGE Reranker v2 M3 — https://huggingface.co/BAAI/bge-reranker-v2-m3
+- Nomic Embed Text v2 MoE — https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe
 - SentenceTransformers — https://www.sbert.net/
 - OpenVINO / Optimum Intel — optional Intel CPU/GPU/NPU inference backend — https://docs.openvino.ai/
 - Model Context Protocol Python SDK — https://github.com/modelcontextprotocol/python-sdk

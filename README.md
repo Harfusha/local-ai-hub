@@ -16,7 +16,7 @@ Local AI Hub **8.2.1** is a local service for coding agents. It indexes reposito
 | Build useful agent context | Bounded, revision-aware context packs and exact source/artifact slices | [MCP and agents](docs/MCP_AND_AGENTS.md) |
 | Keep work resumable | Repository-backed plans, Agent OS tasks, checkpoints, memory and evidence-backed completion | [Desktop task and plan walkthrough](docs/DESKTOP.md#understand-a-task) · [verified execution](docs/VERIFIED_EXECUTION.md) |
 | Review and organize changes | Git snapshots, logical groups, staging previews and verified commit sequences | [Git Change Intelligence](docs/GIT_CHANGE_INTELLIGENCE.md) |
-| Run local models | Hardware-profile routing, configured inference backends, embeddings and reranking | [Model capabilities](docs/MODEL_CAPABILITIES.md) |
+| Run local models | Hardware-profile routing, configured inference backends, and Nomic v2 MoE hybrid retrieval | [Model capabilities](docs/MODEL_CAPABILITIES.md) |
 | Inspect the service | Select registered projects by name with Ctrl/Cmd+L, inspect index metadata or search knowledge records, view loaded models or trace a request into service logs | [Project selector](docs/DESKTOP.md#find-your-work) · [models and benchmarks](docs/DESKTOP.md#models-and-benchmarks) · [request walkthrough](docs/DESKTOP.md#follow-a-request) · [dashboard feature parity](docs/DESKTOP_PARITY.md) |
 | Maintain the installation | Review an update, transfer a project index or export encrypted diagnostics from the desktop | [Updates and transfers](docs/DESKTOP.md#updates-and-transfers) |
 | Review a browser tab | Local current-tab capture with privacy-redacted, screenshot-only and explicit full-capture modes | [Capture extension](browser_bridge/README.md) |
@@ -103,7 +103,7 @@ enabled = false
 mode = "auto"
 ```
 
-`auto` chooses among `cpu`, `integrated`, `low`, `balanced`, `medium`, `high` and `max` hardware profiles. Ollama is disabled by default. With Ollama disabled, llama.cpp `auto` discovers an existing eligible endpoint, `on` opts into a managed pinned runtime/model, and `off` disables that backend. Retrieval models have separate embedding/reranker settings and optional accelerator runtimes.
+`auto` chooses among `cpu`, `integrated`, `low`, `balanced`, `medium`, `high` and `max` hardware profiles. Ollama is disabled by default. With Ollama disabled, llama.cpp `auto` discovers an existing eligible endpoint, `on` opts into a managed pinned runtime/model, and `off` disables that backend. Neural reranking has been retired. Retrieval combines deterministic hybrid fusion with embeddings; `nomic-ai/nomic-embed-text-v2-moe` (Matryoshka 256d) is supported and prepared as the unified target family, while `defaults.toml` temporarily retains `Harfusha/local-ai-hub-bge-small-en-v1-5-code` for compatibility with existing 384d indexes until non-destructive reindex and verified NPU/ONNX exports complete.
 
 The configured preprocessing model is separate from foreground role routing. Check the current [model matrix](docs/MODEL_CAPABILITIES.md), [configuration guide](docs/CONFIGURATION.md) and installed inventory before changing either. No fixed performance or accuracy claim follows from a profile name.
 

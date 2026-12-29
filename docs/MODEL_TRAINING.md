@@ -99,8 +99,8 @@ not generate cards, run a model, or mutate the index. It writes a sibling
 `.manifest.json` with the corpus hash and counts. To bind existing manually judged
 retrieval cases to the exported cards, pass `--benchmark-cases` and
 `--benchmark-root`; this records source hash and path coverage and writes a
-filtered case file beside the corpus. `tools/benchmark_rag_reranker.py --cases`
-can consume that file later. Excluded cases and absent targets stay listed in the
+filtered case file beside the corpus. `tools/benchmark_embedding_hybrid.py --mode live`
+can consume verified evaluation suites later (`tools/benchmark_rag_reranker.py` was retired with the reranker). Excluded cases and absent targets stay listed in the
 manifest. It does not create embedding fine-tuning labels or run a benchmark.
 
 ```powershell
