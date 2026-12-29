@@ -382,7 +382,10 @@ def test_opencode_node_test_source_is_discoverable(tmp_path: Path) -> None:
     row = result["test_files"][0]
     assert row["run_argv"] == ["node", "--test", path]
     assert row["cases_scan_complete"] and not row["cases_truncated"]
-    assert "OpenCode proactive plan context injects active project context into system" in row["cases"]
+    assert {
+        "managed OpenCode context hook gives accurate static guidance without project or network access",
+        "ordinary context assembly never launches a per-turn process or inspects a prompt",
+    }.issubset(row["cases"])
 
 
 def test_test_matrix_scans_explicit_paths_without_repository_enumeration(tmp_path: Path, monkeypatch) -> None:
