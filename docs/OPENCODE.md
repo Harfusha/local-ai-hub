@@ -37,6 +37,13 @@ through its supported merge helpers. Standalone MCP entries use
 its MCP options. Do not copy a historical `%APPDATA%` or temporary fixture path
 into the live profile. Project configuration remains project-scoped.
 
+During a managed update, the Hub refreshes an existing standalone
+`mcp.servers.local-ai` entry only when setup recorded the plugin as unselected,
+the current plugin route is disabled, and the entry still matches its ownership
+record. An additional JSONC profile, plugin registration, competing
+`local-ai-hub` alias or user edit leaves the route pending for review.
+A verified file still requires client reload and a connection check.
+
 The installed generated instructions and live MCP schema determine available
 actions. Six core families and optional work lifecycle support depend on that
 schema; hardware/profile gates still apply to individual actions. The plugin

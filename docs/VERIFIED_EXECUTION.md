@@ -246,11 +246,16 @@ at most 128 tasks. Truncation is explicit. Plan validation is not execution proo
 
 ## Host continuation and progress signals
 
-`host_continuation=true` opts in to one bounded follow-up at supported Codex or
-Claude Stop events when managed hooks are installed/trusted and an exact active
-task has actionable work. Hooks use the local Hub; there is no generic Hub API
-authentication token. They do not start an unavailable Hub, override user
-interrupts or guarantee that another host continues indefinitely.
+Codex and Claude Stop events never block exit or query the Hub. The Codex
+plugin and project installer omit Stop registration. An older registration
+that still delivers Stop receives an empty decision.
+
+`host_continuation=true` makes a task eligible for an explicit, read-only
+`GET /api/agent-state/tasks` request with `root` and `stop_session_id`.
+The Hub can suggest a next action only for a unique active task in that
+repository and session. The response neither resumes the task nor triggers
+another host turn. Use the normal task actions to checkpoint, resume and
+complete work.
 
 Evidence age, repeated failed verification/completion attempts and repeated
 checkpoint patterns are advisory progress signals. They do not prove inactivity,

@@ -6,6 +6,28 @@ shared production use may have separate checks; they do not block ordinary
 source edits. See [the documentation baseline](history/2026-12-01-documentation-baseline.md)
 for known failures on the revision used for this documentation refresh.
 
+## Scoped focused checks
+
+The candidate checker can bind a focused check to explicit Git-visible files.
+For example, the following binds the named source file, selected test files and
+the two checker files.
+
+```powershell
+python tools/candidate_check.py --check home_activity_freshness --scope-path src/local_ai_hub/app_status.py
+```
+
+Repeat `--scope-path` for every additional dependency that must be bound.
+The checker includes selected test files, checker and bootstrap files,
+`tests/conftest.py` and `pyproject.toml` automatically.
+Other imported modules, configuration, environment and external services are
+outside this scope unless represented by an explicitly named Git-visible file.
+The current Git HEAD is also bound. Changes outside the named files can affect
+the tests and are not detected by scoped identity.
+
+A scoped receipt uses schema 3. Verify it with `--verify-receipt` and the same
+`--scope-path` arguments. Full candidate receipts use schema 2 and remain
+required for whole-tree verification. Neither receipt authenticates its author.
+
 ## Prepare an isolated development environment
 
 Follow [Contributing](../CONTRIBUTING.md) and install `.[dev]`.

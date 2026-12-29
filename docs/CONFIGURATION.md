@@ -1,5 +1,21 @@
 # Configuration
 
+## Recovering an invalid runtime override
+
+If the Hub cannot start because `config.runtime.toml` is invalid, use the installed Python environment to inspect the override without starting services.
+
+```powershell
+.\.venv\Scripts\python.exe tools\recover_config.py --config C:\Users\Adam\.local-ai-hub\config.toml inspect
+```
+
+If `recovery_required` is true, use the returned revision for an explicit reset. The command validates the base configuration, preserves the broken override in a local `.bak` file, and rejects a changed revision.
+
+```powershell
+.\.venv\Scripts\python.exe tools\recover_config.py --config C:\Users\Adam\.local-ai-hub\config.toml reset --expected-revision <revision>
+```
+
+The backup may contain sensitive settings. Keep it private and review it before removing it. Restart the Hub separately after recovery. Valid overrides are never reset by this command.
+
 [Documentation index](README.md) · [Installation](INSTALLATION.md) · [Model capabilities](MODEL_CAPABILITIES.md)
 
 [`src/local_ai_hub/defaults.toml`](../src/local_ai_hub/defaults.toml) is the source reference. Installed copies can place `defaults.toml` beside `config.toml`; do not edit defaults to customize an installation. The effective order is defaults → selected hardware profile → user `config.toml` → adjacent `config.runtime.toml`. Runtime overrides can therefore supersede a value in the primary file.

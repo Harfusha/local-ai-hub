@@ -9,6 +9,22 @@ request/resource limits. Optional evaluation evidence describes measured task
 quality; it does not gate normal dispatch. See
 [execution policy](EXECUTION_POLICY.md) for request budgets and resource admission.
 
+Pass the absolute checkout `root` to `local_ai_coord(action="client_status")`
+when checking project instructions. A plugin's working directory can differ
+from the checkout. The probe checks files for the reported host. Finding
+instructions alone establishes neither host trust nor hook delivery.
+
+A managed llama.cpp route may specify an absolute `model_dir` alongside its
+`model_filename` and optional pinned `model_sha256` in
+`[llama_cpp.models."<logical>"]`. The filename must be a regular GGUF file
+directly inside that directory. Without a route override, the global
+`llama_cpp.model_dir` applies as before. The route override selects only the
+model file. Projectors and draft files remain confined to the global managed
+directory. Isolated preprocessing profiles cannot override their directory.
+Startup digest verification, stat-bound identity receipts, alias checks and
+resource admission still apply. A declared route does not establish native
+model compatibility, residency or successful inference.
+
 When llama.cpp and Ollama run together, the scheduler can reuse a loaded
 managed CUDA text model without reserving its weights twice. It checks the
 supervisor's launch record (`state/llama.cpp.residency.json`), listener,
@@ -350,6 +366,13 @@ results remain separate evidence.
 configuration profiles. Consult the live schema for enabled actions and the
 runtime response for resource admission.
 
+With the backend and device both set to `auto`, embedding and reranking
+prefer a compatible NPU, then an identified integrated GPU, a dedicated GPU,
+other GPU candidates and finally CPU. Explicit ONNX reranker routes report
+the same provider candidates used for execution. For example,
+`DmlExecutionProvider:2` keeps adapter 2. Conflicting backend and provider
+settings yield no candidate. A listed candidate still needs a working runtime.
+
 In `/api/capabilities`, the summary and the detailed embedding and reranking
 entries use the same fields. Read `available`, `operational_state` and `reason`
 for current availability. The separate `state` and `evidence_reason` describe
@@ -365,6 +388,17 @@ This leaves the server's evaluation state intact. A failed status request
 without capability data returns an empty capability map. If a capability
 has no valid boolean availability, the response omits that entry and marks
 the status degraded.
+
+The loopback endpoint `/api/capabilities?surface=static` returns a versioned
+snapshot for MCP discovery. Version 2 uses the boolean
+`feature_flags.diagnostic_artifacts_enabled`. It carries no diagnostic output.
+Client and server must agree on the snapshot version, configuration and registry.
+An incompatible snapshot leaves the client's local discovery settings in place.
+
+A high configured profile can have a lower observed hardware ceiling. Configured
+CPU-capable actions remain visible. With the work orchestrator enabled, a missing
+text route or insufficient hardware leaves `status`, `wait`, `get` and `cancel`
+available for existing work and hides `submit`.
 
 ## Model scope and bounded execution
 

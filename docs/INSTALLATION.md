@@ -183,6 +183,7 @@ Run `python tools/setup.py --help` in the source checkout for the authoritative 
 | `--skip-agent-config` | `-SkipAgentConfig` | Skip host integration for this run. |
 | `--skip-companion-skills` | `-SkipCompanionSkills` | Skip companion skills and associated pinned Superpowers deployment. |
 | `--skip-service` | `-SkipService` | Skip service registration and setup's Hub restart. An existing runtime can still be stopped for the payload update. |
+| `--leave-managed-ollama-running` | `-LeaveManagedOllamaRunning` | For this update only, stop Hub and supervisor without asking the service to stop Ollama. Ollama process state is not verified by this option; Hub owner and listener checks still block an unconfirmed stop. |
 | `--skip-desktop` | `-SkipDesktop` | Keep the installation headless and persist `.desktop-disabled`. |
 | `--with-desktop` | `-WithDesktop` | Install a matching verified desktop and clear the headless marker after success. |
 | `--generate-only` | Use Python directly | Regenerate/install selected host artifacts without reinstalling runtime dependencies or the service. |

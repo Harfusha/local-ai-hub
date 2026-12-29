@@ -29,6 +29,13 @@ Choose **Exit desktop** in **Settings → Preferences → Desktop**, the toolbar
 
 For an isolated desktop check, the [native smoke tool](../tools/desktop_smoke.py) uses a temporary settings file. The app associates that file with its own window instance, so the check can open beside the installed desktop. The tool also supports an isolated Hub configured with a separate state directory and loopback port.
 
+The smoke report records `desktop_binary_sha256` and `desktop_binary_layout`.
+Pass `--expected-binary-sha256 <digest>` from the trusted build to verify the
+executable before launch. The runner checks it again after measurement and
+rejects a changed executable. Check `expected_binary_sha256_verified` to see
+whether a reference digest was supplied. The installation path alone cannot
+establish which revision produced the executable.
+
 For a local verified binary, `tools/install_desktop.py` requires the binary path, its SHA-256 and matching `--version`; official release installation instead requires `--from-release`, exact `--version` and `--revision`. Inspect `python tools/install_desktop.py --help` before selecting either route. Setup's `--skip-desktop` option is available through `tools/setup.py`; not every bootstrap wrapper forwards it.
 
 ## Find your work

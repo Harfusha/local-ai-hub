@@ -2,6 +2,22 @@
 
 **Status:** Laya runs only for an explicitly invoked active typed decision. Request-scoped decisions require a server-authorized repository and verified evidence; a real Agent OS task/session is optional. When capture is enabled, it records actual runtime outcomes as supervised candidates only for a verified task/session with validated evidence provenance. Taskless outcomes remain request telemetry and never become candidates. Ordinary context packing, completion, delegation, and watchdog processing do not start background inference; eligible request entrypoints may explicitly invoke typed advice. Human labels, deterministic outcomes, and Laya outputs remain separate. Model-weight training, benchmarking, card generation, and rollout remain deferred until separately requested.
 
+## Operator language annotation
+
+Use the local HTTP `POST /api/agent-state/tasks` route with
+`action="curate_dataset"`, the authorized `root`, and
+`laya_operation={"action":"annotate_language","candidate_id":"...","language":"cs","evidence_ids":["..."]}`.
+The route requires the canonical local actor and a loopback peer. The MCP
+curation route refuses language annotation. This is the existing single-owner
+loopback trust boundary. It does not authenticate an individual human.
+Supply the exact captured evidence IDs in their original order and an explicit
+lowercase language identifier. The Hub records local operator confirmation
+against the immutable captured input and evidence IDs. This records the
+operator's assertion, with no independent language detection. Missing
+annotations, including legacy language values without confirmation, are
+reported as `und` and cannot satisfy language qualification. Annotate before
+`prepare_splits`. A frozen candidate's annotation cannot be changed.
+
 ## Paired snapshot evaluation
 
 Declare thresholds with

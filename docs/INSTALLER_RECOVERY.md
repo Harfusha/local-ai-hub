@@ -57,6 +57,14 @@ expected Hub version. Saved choices alone do not establish completion.
 
 ## Managed automatic updates
 
+The updater uses the candidate's `tools/release-runtime-constraints.txt`
+when downloading dependencies and when installing both the core requirements
+and the Hub wheel offline. An existing package can move to an older or newer
+version to match the release pins. The updater runs `pip check` and verifies
+the Hub version before migrating state. If activation fails, check the
+reported rollback outcome before retrying. A confirmed rollback restores
+the previous Python environment, including its original dependency versions.
+
 The managed updater checks for a verified stable GitHub release. Run it as the installation's owning OS user using **system Python outside the managed `.venv`**. A check without `--apply` reports availability; `--apply` authorizes the update. At the default installation path:
 
 Windows PowerShell:
@@ -85,7 +93,7 @@ version and installation ID cannot satisfy this check. Rollback to an older
 runtime without a fingerprint requires independent listener ownership proof.
 The fingerprint covers Python source files, excluding caches and resources.
 
-The desktop's **Updates** flow reviews a concrete version/revision and schedules the update as a separate user task. Its status file is `auto-update-desktop.json`; ordinary scheduled/CLI results use `auto-update-report.json`. A service update and a desktop asset update have separate results.
+The desktop's **Updates** flow reviews a concrete version/revision and schedules the update as a separate user task. Its status file is `auto-update-desktop.json`; ordinary scheduled/CLI results use `auto-update-report.json`. A service update and a desktop asset update have separate results. **Hub updated with incomplete components** means the runtime update committed. Review the desktop and provider details before repairing the affected component. An intentionally skipped headless desktop does not trigger this warning. If installation fails, check the rollback message, any restore error and the recovery directory before retrying.
 
 To schedule an authorized maintenance window, run the same `--apply` command under the owning user with absolute paths. Use Task Scheduler on Windows, a systemd user timer on Linux, or a LaunchAgent on macOS. Do not schedule concurrent overlapping update attempts. No schedule is created by reading this guide.
 

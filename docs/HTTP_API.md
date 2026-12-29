@@ -51,6 +51,14 @@ The Laya service stays available for the Hub process lifetime without loading it
 
 `POST /api/laya/decision` accepts exactly `{action:"laya_decision",root,laya_operation}`; `laya_operation.action` is `evaluate_decision`, `evaluate_context_source`, or `runtime_status`. The server forces advisory mode, derives canonical repository identity and optional task/session identity, validates evidence provenance and server baselines, and emits operational telemetry. Request-scoped outcomes do not create task-linked training candidates. Ordinary context retrieval does not trigger background Laya inference. Candidate capture, review, labels, splits and export remain under task-gated `curate_dataset` operations.
 
+For candidate metadata, send `action="curate_dataset"` with an absolute
+`root` and `laya_operation={"action":"list"}` to `POST /api/agent-state/tasks`.
+`count` covers the returned page. `total_count` covers all rows matching
+the repository and optional `task_id` and `status` filters before pagination.
+When `has_more` is true, pass `next_candidate_id` as `after_candidate_id`
+in the next operation with the same filters. Each request reads a fresh
+snapshot, so reviews between requests can change the total.
+
 Laya advisory dispatch does not require a model qualification receipt. The Hub
 checks the configured route and actual provider/device availability when the
 request runs; unavailable runtime returns an isolated advisory failure without

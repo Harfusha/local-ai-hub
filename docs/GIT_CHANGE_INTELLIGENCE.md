@@ -4,12 +4,29 @@ Git Change Intelligence (GCI) observes a repository's Git-visible worktree,
 produces bounded change evidence and supports explicit staging and ordered
 local commit publication. A summary, model grouping, review declaration or green
 test alone is not commit authority. Publication requires the exact reviewed
-sequence and matching tree-verification receipts.
+sequence and matching tree-verification receipts for any configured or requested checks.
 
 The [historical implementation snapshot](history/2026-12-01-git-change-intelligence.md)
 preserves earlier PR status, test receipts, measurements and remaining-work notes.
 Those describe older revisions; they are not a current task board or acceptance
 for this branch.
+
+## Where to verify the design
+
+The [design](superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md)
+defines the numbered requirements. The [execution map](superpowers/plans/2026-11-27-git-change-intelligence-completion.md)
+identifies the single Hub plan that tracks acceptance. Use these checks when
+reviewing a candidate. Each row describes the limit of the evidence.
+
+| Sections | Implementation and checks | Further evidence needed |
+| --- | --- | --- |
+| 1–5 | [Project policy](../AGENTS.md), [observation contract](../src/local_ai_hub/service_repository.py), [updater](../tools/update_install.py) | Use the existing master. A successful migration alone cannot establish that every runtime path uses the current format. |
+| 6–7 | [Snapshot sessions](../tests/test_change_snapshot_sessions.py), [ledger](../tests/test_change_ledger.py), [task scope](../tests/test_change_task_scope_snapshot.py) | Check completeness across pages and preserve unknown authorship for unattributed work. |
+| 8–10 | [Semantics](../src/local_ai_hub/change_semantics.py), [dependency coverage](../tests/test_change_dependency_coverage.py), [projection](../tests/test_change_plan_projection.py), [delta](../src/local_ai_hub/change_plan_delta.py) | Check each language and workload separately. Matching bytes alone cannot verify a semantic grouping. |
+| 11–13 | [Preflight](../tests/test_change_commit_preflight.py), [partial staging](../tests/test_change_stage_execution.py), [publication](../tests/test_change_commit_execution.py), [task context](../tests/test_change_task_context.py) | Check receipts and recovery against actual Git state. An isolated commit provides no approval for the working checkout. |
+| 14–17 | [CLI validation](../tests/test_hubctl_changes_validation.py), [desktop](DESKTOP.md), [update migration](../tests/test_update_install.py), [project policy](../AGENTS.md) | Check live transport, native controls, preservation of user files and Git-managed knowledge on the installed candidate. |
+| 18–21 | [Context benchmark](../tools/benchmark_git_change_context.py), [paired evaluation](../tools/benchmark_git_change_evaluation.py), [regressions](../tests/test_git_change_benchmark.py) | Retain workload identity, omissions and failures. Actual usage and quality need matched provider records and independent judgments. |
+| 22–28 | [Testing](TESTING.md), [execution map](superpowers/plans/2026-11-27-git-change-intelligence-completion.md) | Bind CI, packaging, installation and platform results to the reviewed candidate. Record missing evidence before any publication decision. |
 
 ## Evidence and authority
 
@@ -58,6 +75,12 @@ is permitted only for worktrees with at most eight changed paths; larger
 worktrees require a new summary. Later delta pages use the returned opaque
 `continuation_revision` and offset. Missing/stale cursors require restarting at
 offset zero. `current_observed_change_set_id` is a delta-only input.
+
+For CLI delta requests, use the two observation IDs without path or branch
+filters. Supply `--continuation-revision` for a nonzero delta offset. A
+summary's `--continuation-token` resumes snapshot construction and cannot
+be combined with a nonzero page offset. Historical comparisons require
+`--base` when you supply `--head`.
 
 ## Stage and publish
 
@@ -144,6 +167,14 @@ Git-managed project plans and knowledge remain separate canonical project data.
 ## Measuring quality and performance
 
 `tools/benchmark_git_change_context.py` runs synthetic/local Git measurements.
+For synthetic runs, the compact estimate includes the initial paginated
+summary, the current observation required to pin the delta (`summary_refresh`),
+snapshot continuations, delta pages and one targeted diff. The separate
+unchanged-cache probe is outside this scenario. Above 16 fixture files the
+benchmark skips sequence planning and returns `commit_plan_ms: null`.
+For smaller fixtures, staging observation and sequence planning are timed
+separately. The compact timing fields measure transport accounting work.
+
 Report its observed scope, omissions, Git calls, memory and timing for the exact
 revision/environment. Byte-based token estimates are not provider billing or
 measured agent savings; grouping candidates are not a verified semantic review.

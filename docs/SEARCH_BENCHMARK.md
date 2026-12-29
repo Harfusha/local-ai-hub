@@ -7,6 +7,24 @@ comparisons also need the applicable local NLP runtime and cached weights.
 Do not run benchmarks, load models or rebuild an installation just to edit this
 guide.
 
+## Project RAG freshness
+
+For HTTP project searches on the `legacy` profile, the server compares the size,
+modification time and SHA-1 content hash of project-owned hits with the published
+index, including on cache hits. Changed, missing or unsafe paths are omitted.
+Content verification is limited to 8 MiB per file and 32 MiB per search.
+Hits outside that budget are omitted as unverified. The response sets
+`degraded=true` and `fully_indexed=false`. A detected change sets
+`reindex_required=true` with `source_metadata_changed` or
+`source_content_changed`. An unreadable file or exhausted budget yields
+`source_verification_unavailable` without requesting a reindex. An existing
+stale reason takes precedence.
+This check does not start reindexing or rerun the model.
+
+A successful search cannot certify the entire checkout. Files outside the
+returned candidates require separate source verification. Record the project inventory state and
+compare source hashes when testing index freshness.
+
 ## Exact repository search counts
 
 For `exact_count=true`, `total_matches` counts distinct snippet buckets before
