@@ -68,7 +68,10 @@ the conversation unchanged and does not request another model turn. Headless
 clients can subscribe to the `status` event on the `local-ai-hub.goal` RPC
 channel and filter events by session ID.
 
-Run `goal_verify` with a configured verification alias to record a receipt.
+Use the same name for a project command alias and its acceptance criterion.
+For the example above, configure a test command named `api-contract` and run
+`goal_verify` with that alias. A successful command under a different name
+does not satisfy this criterion.
 Completion requires fresh receipts for the bound task. If a pause checkpoint has
 an unknown outcome, the goal stays blocked until Agent OS confirms that pause.
 

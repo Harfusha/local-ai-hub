@@ -52,6 +52,78 @@ assert.equal((await getGoalStateForSession(session, root, options)).state.turns,
     )
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Node required for OpenCode transport")
+def test_goal_project_test_records_receipt_and_completes(live_api, tmp_path):
+    app, _ = live_api
+    root = tmp_path / "project"
+    (root / ".local-ai.toml").write_text(
+        '[commands.test]\nargv = ["python", "-B", "-m", "unittest", "test_goal.py"]\n'
+        '[verification_rules]\ntest = ["test"]\n',
+        encoding="utf-8",
+    )
+    (root / "test_goal.py").write_text(
+        "import unittest\n\nclass GoalTest(unittest.TestCase):\n"
+        "    def test_goal(self):\n        self.assertEqual(2 + 3, 5)\n",
+        encoding="utf-8",
+    )
+    script = r"""
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { createGoal } from "./core.js"
+import { createTask, saveGoalState, runProjectCommand, completeTask, getGoalStateForSession } from "./transport.js"
+
+const [root, baseURL] = process.argv.slice(1)
+const session = "ses_goal_project_test"
+const taskId = "goal-" + createHash("sha256").update(session).digest("hex")
+const state = {
+  ...createGoal({ goal: "Verify project test", criteria: ["test"], root, taskId }),
+  verified_execution: { version: 1, units: { test: { evidence_type: "test" } } },
+}
+const options = { baseURL, sessionId: session }
+const created = await createTask(state, session, options)
+assert.equal(created.success, true, JSON.stringify(created))
+assert.deepEqual(await saveGoalState(state, session, options), { success: true, revision: 1 })
+const result = await runProjectCommand(state, session, "test", "0123456789abcdef0123456789abcdef", options)
+assert.equal(result.success, true, result.error)
+assert.equal(result.exit_code, 0)
+const receipt = result.verification_receipt
+assert.ok(receipt, "Successful project command must have a verification receipt")
+assert.equal(receipt.task_id, taskId)
+assert.equal(receipt.criterion, "test")
+assert.equal(receipt.evidence_type, "test")
+assert.equal(receipt.passed, true)
+assert.ok(receipt.receipt_id)
+assert.ok(receipt.evidence_id)
+const completed = await completeTask(state, {
+  ...options,
+  onMutationStart: async () => {
+    const intent = { ...state, _hubRevision: 1, status: "BLOCKED", outcomeUnknown: true,
+      pendingOperation: "task_complete", pendingEventId: "successful-turn" }
+    assert.deepEqual(await saveGoalState(intent, session, options), { success: true, revision: 2 })
+    return true
+  },
+})
+assert.equal(completed.success, true, completed.error)
+assert.equal(completed.task.status, "completed")
+assert.equal(completed.task.task_id, taskId)
+assert.equal(completed.task.verification_receipts.test, receipt.receipt_id)
+const recovered = await getGoalStateForSession(session, root, { baseURL })
+assert.equal(recovered.success, true, recovered.error)
+assert.equal(recovered.state.status, "DONE")
+assert.equal(recovered.state.turns, 1)
+assert.equal(recovered.state._hubRevision, 2)
+assert.deepEqual(recovered.state.eventIds, ["successful-turn"])
+assert.equal(recovered.state.pendingOperation, undefined)
+assert.deepEqual(await getGoalStateForSession(session, root, { baseURL }), recovered)
+"""
+    subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(root),
+         f"http://127.0.0.1:{app.config['server']['port']}"],
+        cwd=Path(__file__).resolve().parents[1] / "tools" / "opencode_goal",
+        check=True, timeout=60,
+    )
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Managed broker requires a Windows repository path")
 def test_managed_goal_checkpoint_rejects_stale_digest(live_api, tmp_path):
     app, _ = live_api

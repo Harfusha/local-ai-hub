@@ -1,4 +1,4 @@
-import { hasCurrentTaskScope, requireVerifiedExecution, validateBinding } from "./core.js"
+import { hasCurrentTaskScope, requireVerifiedExecution, settleGoal, validateBinding } from "./core.js"
 import { createHash, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 
@@ -151,7 +151,8 @@ export async function runProjectCommand(state, sessionId, alias, requestId, opti
   if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, verification_unavailable: true, error: "task session fence is unavailable" }
   return client.request("/api/agent-state/verification", {
     action: "project_command", root: state.root, task_id: state.taskId, session_id: sessionId, alias,
-    request_id: requestId, attempt_fence: claimed.attempt_fence,
+    ...(typeof options.goalMcpCall === "function" ? { request_id: requestId } : {}),
+    attempt_fence: claimed.attempt_fence,
   }, true, requestId)
 }
 
@@ -177,7 +178,7 @@ async function readBoundTask(state, sessionId, options, statuses) {
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return {success: false, error: "existing task binding could not be verified"}
   }
-  if (!statuses.includes("completed")) {
+  if (!["completed", "cancelled"].includes(task.status)) {
     const claimed = await claimTaskAttemptFence(client, state, sessionId)
     if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, error: "task session fence is unavailable" }
   }
@@ -193,7 +194,10 @@ export async function getBoundTask(state, sessionId, options) {
 export async function getCompletedTask(state, sessionId, options) {
   const result = await readBoundTask(state, sessionId, options, ["completed"])
   if (result?.success !== true) return result
-  const { request } = transport(options, sessionId)
+  return verifyCompletedTask(result, state, sessionId, transport(options, sessionId))
+}
+
+async function verifyCompletedTask(result, state, sessionId, { request }) {
   const check = await request("/api/agent-state/verification", {
     action: "completion", root: state.root, task_id: state.taskId, session_id: sessionId,
   }, false)
@@ -269,7 +273,26 @@ export async function getGoalStateForSession(sessionId, root, options) {
     }
   }
   if (!validGoalStateRecord(record, task)) return { success: false, error: "Agent OS goal recovery checkpoint is unavailable" }
-  return { success: true, state: { ...record.state, _hubRevision: record.revision } }
+  const state = { ...record.state, _hubRevision: record.revision }
+  // The terminal task owns the result. Its last checkpoint is the intent
+  // written before completion, and cannot be advanced by another claim.
+  if (task.status === "completed" || task.status === "cancelled") {
+    const { outcomeUnknown, pendingOperation, pendingEventId, ...confirmed } = state
+    if (task.status === "cancelled") {
+      return { success: true, state: { ...confirmed, status: "CANCELLED", reason: "Agent OS task cancelled" } }
+    }
+    const checked = await verifyCompletedTask(result, state, sessionId, client)
+    if (!checked.success) return { success: true, state: { ...state, status: "BLOCKED", reason: checked.error, outcomeUnknown: true } }
+    if (pendingOperation === "task_complete" && outcomeUnknown === true && state.status === "BLOCKED" &&
+        Array.isArray(state.eventIds) && Number.isSafeInteger(state.turns) && state.turns >= 0) {
+      const settled = settleGoal({ ...confirmed, status: "CONTINUE" }, {
+        id: pendingEventId, type: "succeeded", verification: checked,
+      })
+      if (settled.status === "DONE") return { success: true, state: settled }
+    }
+    if (state.status !== "DONE") return { success: false, error: "completed task has no matching goal completion intent" }
+  }
+  return { success: true, state }
 }
 
 /** Persist goal state through the existing task-bound checkpoint CAS. */
@@ -285,6 +308,9 @@ export async function saveGoalState(state, sessionId, options) {
       task.contract.goal !== state.goal || task.contract.acceptance_criteria.length !== state.criteria.length ||
       !state.criteria.every((item, index) => item === task.contract.acceptance_criteria[index])) {
     return { success: false, error: "Agent OS goal task binding changed" }
+  }
+  if (task.status === "completed" || task.status === "cancelled") {
+    return { success: false, error: "terminal goal checkpoint cannot be changed" }
   }
   if (typeof task.checkpoint_revision !== "string" || !/^[a-f0-9]{64}$/.test(task.checkpoint_revision)) {
     return { success: false, error: "Agent OS goal task revision is unavailable" }

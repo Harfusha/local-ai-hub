@@ -342,7 +342,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     try {
       let state = await read(id)
       if (!state) throw new Error("no goal for this session")
-      if (state.status === "CANCELLED" || state.status === "CONTINUE" ||
+      if (state.status === "DONE" || state.status === "CANCELLED" || state.status === "CONTINUE" ||
           (state.pendingOperation === "task_checkpoint" && state.outcomeUnknown === true)) return state
       if (await sessionRoot(id) !== state.root) throw new Error("session directory no longer matches the goal")
       const pendingVerification = state.verification

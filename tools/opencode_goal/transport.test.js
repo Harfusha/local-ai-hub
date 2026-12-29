@@ -1,8 +1,39 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { createHash } from "node:crypto"
 import { createGoal } from "./core.js"
-import { cancelTask, completeTask, createTask, getCompletedTask, saveGoalState } from "./transport.js"
+import { cancelTask, completeTask, createTask, getCompletedTask, getGoalStateForSession, saveGoalState } from "./transport.js"
+
+test("terminal recovery reads fresh verification without claiming or writing", async () => {
+  const session = "ses_terminal"
+  const root = "/project"
+  const taskId = "goal-" + createHash("sha256").update(session).digest("hex")
+  const state = {
+    ...createGoal({ goal: "Verify", root, taskId, criteria: ["test"] }),
+    status: "BLOCKED", pendingOperation: "task_complete", outcomeUnknown: true, pendingEventId: "turn",
+  }
+  const task = {
+    task_id: taskId, owner: "opencode-local", repo_root: root, status: "completed",
+    context: { session_id: session }, contract: { goal: state.goal, acceptance_criteria: state.criteria },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(root), _opencode_goal: { version: 1, revision: 4, state } } },
+  }
+  const actions = []
+  const completion = { task_id: taskId, complete: true, satisfied_criteria: ["test"], unsatisfied_criteria: [], stale_criteria: ["test"] }
+  const load = () => getGoalStateForSession(session, root, { goalMcpCall: async ({ action }) => {
+    actions.push(action)
+    return { structuredContent: action === "get" ? { success: true, task } : { success: true, completion } }
+  } })
+  assert.equal((await load()).state.status, "BLOCKED")
+  completion.stale_criteria = []
+  const result = await load()
+  assert.equal(result.state.status, "DONE")
+  assert.equal(result.state.turns, 1)
+  assert.deepEqual(await load(), result)
+  task.status = "cancelled"
+  assert.equal((await load()).state.status, "CANCELLED")
+  assert.deepEqual(actions, ["get", "completion", "get", "completion", "get", "completion", "get"])
+})
 
 function taskScope(repoRoot) {
   return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
