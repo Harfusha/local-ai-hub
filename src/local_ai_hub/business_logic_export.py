@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 from collections.abc import Iterator
 from contextlib import closing
 import hashlib
@@ -540,6 +541,15 @@ def export_project_business_logic(root_path: Path, index_db: Path, output: Path 
         root = str(root_path.resolve(strict=True))
         if not Path(root).is_dir() or not index_db.is_file():
             raise ValueError("Project directory and existing index database are required")
+        if output is not None:
+            # Refuse an existing directory entry before opening the index or
+            # rendering the report. lstat also detects a dangling symlink.
+            try:
+                output.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(errno.EEXIST, "Business logic export destination already exists", str(output))
         uri = index_db.resolve(strict=True).as_uri() + "?mode=ro"
         if output is None and hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")
