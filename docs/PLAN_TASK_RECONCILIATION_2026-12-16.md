@@ -416,7 +416,7 @@ installed and hardware gates require their corresponding real environments.
 | HUB-110 | Security and path confinement hardening | `tests/test_release_hardening.py`, `tests/test_audit_release_security.py`. Open: verify on the current candidate. |
 | HUB-111 | Consolidated audit acceptance state generator and What Remains report | `tools/generate_audit_acceptance.py` resolves Git HEAD in the candidate root and fails closed on timeout. `tests/test_audit_acceptance_truth.py`: 19 scoped tests passed. Candidate-bound trusted receipts remain a separate gate. |
 | HUB-112 | Release v6 candidate hygiene and no-regression closure | `tools/release_check.py`, `tools/selftest.py`, `tests/test_release_candidate_status.py`. Open: require exact-candidate release, self-test and hosted CI evidence. |
-| HUB-113 | Pytest smoke and cache I/O | [Historical handoff](handoffs/2026-11-15-fifth-audit-agent-remaining.md): 12/12 platform smoke; `tests/conftest.py`. Recheck current matrix. |
+| HUB-113 | Pytest smoke and cache I/O | Historical handoff path is absent from this checkout; its recorded result was 12/12 platform smoke and `tests/conftest.py`. Recheck current matrix. |
 | HUB-114 | Opt-in test-result cache (with 137) | Historical handoff: `--test-result-cache`, `NO_TEST_CACHE=1`; signature covers source, fixtures, config and platform. Current acceptance unverified. |
 | HUB-115 | Critical rollback coverage | Historical handoff: CI critical cohort includes `tests/test_command_rollback.py`; historical coverage ratchet needed fresh CI. |
 | HUB-116 | Dashboard model API contract (with 123) | Historical handoff: `ui_static/app.js` reads `/api/models` list DTO; no digest/VRAM readiness inferred. Live E2E unverified. |

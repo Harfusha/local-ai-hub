@@ -1743,7 +1743,7 @@ fn overview_footer_counts_api_and_scheduler_records_without_claiming_unique_work
 fn recent_request_roots_use_basename_and_remain_available_in_expanded_details() {
     let mut snapshot = observed();
     snapshot["observability"]["recent_http"] = json!([
-        {"id":1,"root":"C:\\Users\\Adam\\repo","action":"local_ai_repo"},
+        {"id":1,"root":"C:\\Users\\FixtureUser\\repo","action":"local_ai_repo"},
         {"id":2,"root":"/worktrees/repo/","action":"local_ai_repo"},
         {"id":3,"root":"","action":"local_ai_repo"},
         {"id":4,"action":"local_ai_repo"}
@@ -1756,7 +1756,7 @@ fn recent_request_roots_use_basename_and_remain_available_in_expanded_details() 
     let visible = labels(&output);
     assert!(visible.iter().filter(|label| **label == "repo").count() >= 2);
     assert!(visible.contains(&"Project not recorded"));
-    assert!(!visible.contains(&"C:\\Users\\Adam\\repo"));
+    assert!(!visible.contains(&"C:\\Users\\FixtureUser\\repo"));
     assert!(!visible.contains(&"/worktrees/repo/"));
 
     let output = frame(&mut app, &ctx, size, vec![], false);
@@ -2052,7 +2052,7 @@ fn recent_request_trace_controls_require_exact_unmasked_ids() {
 
 #[test]
 fn recent_request_label_handles_both_separators_and_roots() {
-    assert_eq!(project_request_label("C:\\Users\\Adam\\repo\\"), "repo");
+    assert_eq!(project_request_label("C:\\Users\\FixtureUser\\repo\\"), "repo");
     assert_eq!(project_request_label("/worktrees/repo/"), "repo");
     assert_eq!(project_request_label("/"), "/");
     assert_eq!(project_request_label(""), "");

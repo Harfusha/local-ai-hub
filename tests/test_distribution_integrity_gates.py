@@ -34,6 +34,17 @@ INSTALL_INPUTS = {
 }
 
 
+@pytest.mark.parametrize("separator", [b"/", b"\\", b"\\\\"])
+def test_archive_rejects_personal_paths_even_in_extra_members(separator):
+    entries = {
+        "docs/report.md": separator.join((b"C:", b"Users", b"Adam", b"project")),
+        "tests/example.py": b"%USERPROFILE%/project",
+        "docs/example.md": separator.join((b"C:", b"Users", b"FixtureUser", b"project")),
+    }
+    errors = check_package_artifacts._compare_contents(entries, entries.__getitem__, {}, "sdist")
+    assert errors == ["sdist: personal profile path in docs/report.md"]
+
+
 def _package_fixture(root: Path) -> None:
     files = {
         "pyproject.toml": b'[project]\nname="local-ai-hub"\nversion="1.0.0"\n[tool.setuptools]\n',

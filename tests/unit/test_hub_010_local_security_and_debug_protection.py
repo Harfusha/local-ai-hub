@@ -122,7 +122,7 @@ def test_debug_traces_redacted_export_masks_secrets_and_paths():
         "authorization": "Bearer sk-proj-1234567890abcdef1234567890",
         "api_key": "secret_key_value_999",
         "password": "super_secret_password",
-        "path": "C:\\Users\\Adam\\PrivateDocuments\\secret.py",
+        "path": "C:\\Users\\FixtureUser\\PrivateDocuments\\secret.py",
         "repo_root": "/home/user/super_secret_repo",
         "nested": {
             "token": "tok_xyz123456",

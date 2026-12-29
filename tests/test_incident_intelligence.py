@@ -9,15 +9,15 @@ from src.local_ai_hub.incident_intelligence import (
 def test_failure_fingerprint_normalization():
     trace_1 = """
 Traceback (most recent call last):
-  File "C:\\Users\\Adam\\AppData\\Local\\Temp\\tmpa_j9_xha.jsonl", line 45, in <module>
+  File "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\tmpa_j9_xha.jsonl", line 45, in <module>
     open(path, 'r')
-PermissionError: [Errno 13] Permission denied: 'C:\\Users\\Adam\\AppData\\Local\\Temp\\tmpa_j9_xha.jsonl'
+PermissionError: [Errno 13] Permission denied: 'C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\tmpa_j9_xha.jsonl'
 """
     trace_2 = """
 Traceback (most recent call last):
-  File "C:\\Users\\Adam\\AppData\\Local\\Temp\\tmpb_k8_yza.jsonl", line 89, in <module>
+  File "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\tmpb_k8_yza.jsonl", line 89, in <module>
     open(path, 'r')
-PermissionError: [Errno 13] Permission denied: 'C:\\Users\\Adam\\AppData\\Local\\Temp\\tmpb_k8_yza.jsonl'
+PermissionError: [Errno 13] Permission denied: 'C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\tmpb_k8_yza.jsonl'
 """
     fp1 = FailureFingerprinter.extract_fingerprint(trace_1, exit_code=1)
     fp2 = FailureFingerprinter.extract_fingerprint(trace_2, exit_code=1)

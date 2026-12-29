@@ -574,7 +574,7 @@ Validation after the change: `python -m pytest -q -n 0 tests/test_integrated_acc
   passed **1/1**. Existing desktop fixture confirms a recovered project does
   not display retained historical errors. It does not test path-bearing text
   in an active error detail, so it does not close the privacy gap above.
-- Live `local_ai_repo(action="profile", root="C:\\Users\\Adam\\.local-ai-hub")`
+- Live `local_ai_repo(action="profile", root="%USERPROFILE%\\.local-ai-hub")`
   returned language, manifest, available-tool, CI, and suggested-command
   inventory (`req_52f82ab2f542`). This verifies the profile route only;
   suggested pytest, Ruff, mypy, Cargo, and dotnet commands were not run and do
@@ -824,7 +824,7 @@ Validation after the change: `python -m pytest -q -n 0 tests/test_integrated_acc
 - Read-only `state/preprocess.sqlite3` query found **63 registered roots**: **37 complete, 8 error, 4 queued, 5 running, 9 waiting**. The Local AI Hub root advanced to generation 40, phase `diagnostics`; the earlier source scan showed 3,774/3,774 source files but incomplete code-index coverage, 3,513/3,774 RAG chunked files, 237,208 chunks, 2 read-uncertain files, 3,727 pending file-card enrichments, and 0 content-ready projects. Indexing is still incomplete.
 - Five errored roots carry an explicit unknown project/module-generation outcome. Three other errored registrations point to absent historical Scan2Cad worktree roots. No unknown operation was replayed and no absent root was unregistered.
 - Full suite process PID 9748 (`python -B -m pytest --run-all -n 0 -q`, started 16:07 local) was still live at this snapshot; no terminal summary is available, so it is not counted as a pass. Hub server PID 2704 and desktop PID 34472 were also live.
-- Installed desktop remained at `C:\Users\Adam\.local-ai-hub\bin\desktop\8.2.1\local-ai-hub-desktop.exe`, SHA-256 `0E521A4CAD9069C5F9B7B5C06B81462BA38FA6609CF6E384544EA56F427142D9`. No installation, autostart, or restart change occurred.
+- Installed desktop remained at `%USERPROFILE%\.local-ai-hub\bin\desktop\8.2.1\local-ai-hub-desktop.exe`, SHA-256 `0E521A4CAD9069C5F9B7B5C06B81462BA38FA6609CF6E384544EA56F427142D9`. No installation, autostart, or restart change occurred.
 - Source review confirms ordinary configured generation has a test for an empty task qualification manifest, while the separate evaluated capability matrix still reports qualified routes only from qualification and host evidence. This proves neither every model role is qualification-free nor live model inference; installed desktop E2E and real AI-route execution remain open.
 
 ### Artifact isolation and batch transaction fixtures (2026-12-22)
@@ -1038,7 +1038,7 @@ Validation after the change: `python -m pytest -q -n 0 tests/test_integrated_acc
 
 ### Live desktop model inventory navigation (2026-12-22)
 
-- Computer Use observed the already-running Local AI Hub 8.2.1 window. Its accessibility tree reported `Hub online` and the selected project root `C:\Users\Adam\.local-ai-hub`.
+- Computer Use observed the already-running Local AI Hub 8.2.1 window. Its accessibility tree reported `Hub online` and the selected project root `%USERPROFILE%\.local-ai-hub`.
 - Models overview opened and displayed `Active: 0`, `Queued: 0`, `Running: 0`, but also `Model-use data unavailable in this snapshot` and `Loaded model inventory is not included in this overview snapshot`. Treat those counters as an incomplete UI snapshot, not authoritative scheduler state.
 - The Installed models view rendered **18 model families / 18 of 18 variants**, with model names, on-disk sizes, context, and runtime `ollama`. No model was pulled or benchmarked.
 - Navigating to Loaded models showed an operation `Loaded models — running` and `Loading models…`. The view did not produce an inventory during this observation. No repeated request, retry, restart, or service change was made; live loaded-model state remains unknown.
@@ -1195,7 +1195,7 @@ Validation after the change: `python -m pytest -q -n 0 tests/test_integrated_acc
 
 ### Test matrix deadline and async result/read-path spot check (2026-12-22)
 
-- Live `local_ai_repo(action="test_matrix", root="C:\\Users\\Adam\\.local-ai-hub")` returned `success=true` but `scan_complete=false`, `scan_complete_within_scope=false`, `inventory_omissions_unknown=true`, `test_files_count=0`, warning `test_file_enumeration_deadline_exceeded` (request `req_2898162ac831`). The zero count is not evidence that the repository has no tests. No retry was issued.
+- Live `local_ai_repo(action="test_matrix", root="%USERPROFILE%\\.local-ai-hub")` returned `success=true` but `scan_complete=false`, `scan_complete_within_scope=false`, `inventory_omissions_unknown=true`, `test_files_count=0`, warning `test_file_enumeration_deadline_exceeded` (request `req_2898162ac831`). The zero count is not evidence that the repository has no tests. No retry was issued.
 - `local_ai_coord(action="task_list")` ended with `terminal=true`, `retryable=false`, `outcome_unknown=true` after transport failure (request `req_aa0e9a3b05c0`); the request was not repeated and no task state was changed.
 - A separate bounded repository search request was rejected terminally because `top_k` is not an allowed `local_ai_repo` argument. After that explicit terminal rejection, one native test-path fallback identified the async reliability contract tests; the Hub request was not retried.
 - `python -B -m pytest -n 0 -q tests/test_async_job_reliability_contract.py::test_async_job_status_maps_missing_and_expired_results tests/test_async_job_reliability_contract.py::test_async_job_inventory_http_action_forwards_root_and_filters` passed **3/3 in 1.50s** (one test is parametrized). This verifies fixture behavior for missing/expired result status and HTTP inventory root/filter forwarding; it does not verify a live job result, real expiry cleanup, cross-process recovery, or the remaining async action surface.
@@ -1331,7 +1331,7 @@ Validation after the change: `python -m pytest -q -n 0 tests/test_integrated_acc
 ### Live Async jobs inventory pagination follow-up (2026-12-22)
 
 - Opened Async jobs through the global view finder. The retained-result summary showed **4** entries: Overview failed, Projects succeeded, Active requests succeeded, Projects succeeded. These are retained summaries from prior views/repository scopes; they are not a complete job inventory.
-- The inventory section identifies scope as `C:\Users\Adam\.local-ai-hub`, has state/action/time filters, and showed **50** items on the current page. Next page was enabled. Clicking it enabled First page and Previous page, confirming a second inventory page. I did not traverse or enumerate every item/page.
+- The inventory section identifies scope as `%USERPROFILE%\.local-ai-hub`, has state/action/time filters, and showed **50** items on the current page. Next page was enabled. Clicking it enabled First page and Previous page, confirming a second inventory page. I did not traverse or enumerate every item/page.
 - On page one, visible entries included a `Review changes` job with **Outcome unknown**, 0%, and an `Error recorded` attempt, plus a separate failed `Review changes` job. Page two also showed an `Outcome unknown` `Review changes` item. I did not open details, retry, resubmit, or cancel any job.
 - This confirms inventory paging and visible status rendering only. Total retained inventory size, all job details, and final outcomes for `Outcome unknown` entries remain unverified. The page labels are point-in-time live state.
 
@@ -3121,7 +3121,7 @@ Read-only `python -B tools/opencode_local.py --diagnostics` returned `launcher.s
 
 ## OpenCode config-to-runtime follow-up (LAH-285)
 
-Read-only follow-up on LAH-283: the resolved user profile is `C:/Users/Adam/.config/opencode/opencode.json` (neither `XDG_CONFIG_HOME` nor `OPENCODE_HOME` is set). It contains `mcp.servers.local-ai-hub` plus `plugins` entries for the Hub MCP and goal plugins. `opencode plugin list` confirms both local plugin packages; `opencode mcp list` and `opencode mcp list --standalone` still report no MCP servers. The background `opencode serve --service` process is running. Therefore profile files and plugin inventory do not prove the plugin server connected or that tools are visible. The repo's `verify_agent_handshake.py --probe-mcp` starts a bundled MCP subprocess whose `HubClient` uses `auto_start=True`; I did not run it because that can start a Hub process, outside this read-only check. No OpenCode config or service was changed. Next live acceptance needs an already-running authorized client session and bounded tool invocation, after the measurement window/resource check; the current mismatch remains unresolved rather than labeled a product defect.
+Read-only follow-up on LAH-283: the resolved user profile is `%USERPROFILE%/.config/opencode/opencode.json` (neither `XDG_CONFIG_HOME` nor `OPENCODE_HOME` is set). It contains `mcp.servers.local-ai-hub` plus `plugins` entries for the Hub MCP and goal plugins. `opencode plugin list` confirms both local plugin packages; `opencode mcp list` and `opencode mcp list --standalone` still report no MCP servers. The background `opencode serve --service` process is running. Therefore profile files and plugin inventory do not prove the plugin server connected or that tools are visible. The repo's `verify_agent_handshake.py --probe-mcp` starts a bundled MCP subprocess whose `HubClient` uses `auto_start=True`; I did not run it because that can start a Hub process, outside this read-only check. No OpenCode config or service was changed. Next live acceptance needs an already-running authorized client session and bounded tool invocation, after the measurement window/resource check; the current mismatch remains unresolved rather than labeled a product defect.
 
 ## Codex and Claude generated plugin caches (LAH-286)
 
@@ -3359,7 +3359,7 @@ At 2026-12-26 12:52 UTC, `python -m pytest -q -n 0 tests/test_benchmark_suite.py
 
 ## Live preprocessing error contradicts stale desktop inventory (LAH-342)
 
-At 2026-12-26 12:59:04 UTC, one read-only GET to `/api/preprocess/status?root=C:\Users\Adam\.local-ai-hub` returned request `9bb8de3738064ed6bad251be0a47cf38`. The installed service reported this project `status=error`, `phase=rag`, `paused=true`, `error_class=_NonRetryablePreprocessingError`, `error_code=embedding_backend_failed`; no active or reserved project slots. It had 2,934 of 4,071 RAG file references synced, 3,777 chunked/indexed files and `content_ready=false`. This supersedes the earlier visible inventory row saying `Recorded preprocessing · Queued`: that desktop screen explicitly showed last-loaded project data and no verification time. No `preprocess_resume` or search was sent. The underlying embedding failure and selected preprocessing provider remain unresolved; current model-list inventory does not include configured `qwen3.5:4b-q4_K_M`, but this alone does not establish which provider/path the running preprocessor uses.
+At 2026-12-26 12:59:04 UTC, one read-only GET to `/api/preprocess/status?root=%USERPROFILE%\.local-ai-hub` returned request `9bb8de3738064ed6bad251be0a47cf38`. The installed service reported this project `status=error`, `phase=rag`, `paused=true`, `error_class=_NonRetryablePreprocessingError`, `error_code=embedding_backend_failed`; no active or reserved project slots. It had 2,934 of 4,071 RAG file references synced, 3,777 chunked/indexed files and `content_ready=false`. This supersedes the earlier visible inventory row saying `Recorded preprocessing · Queued`: that desktop screen explicitly showed last-loaded project data and no verification time. No `preprocess_resume` or search was sent. The underlying embedding failure and selected preprocessing provider remain unresolved; current model-list inventory does not include configured `qwen3.5:4b-q4_K_M`, but this alone does not establish which provider/path the running preprocessor uses.
 
 ## Preprocessing model route inventory mismatch (LAH-343)
 
@@ -3419,11 +3419,11 @@ During the Core owner’s 2026-12-26 recheck (exact execution time was not prese
 
 ## Installed desktop project-picker filter and freshness boundary (LAH-357)
 
-At 2026-12-26 13:44:14 UTC, inspected the already-running executable under `C:/Users/Adam/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe` through its native accessibility tree. The Index inventory page showed 42/42 workspace rows and explicitly said “Verification time is not reported for this page.” The registered-project picker said it was showing the last loaded list and directed users to refresh projects for current data. Typing `.local-ai-hub` into the picker produced eight matching buttons, including the main checkout and separately named artifact/worktree roots; clearing the query restored the unfiltered 42-item list. This is a real installed UI interaction and demonstrates that picker substring filtering works, while also confirming that its displayed preprocessing/index statuses are recorded and may be stale. Counts for active preprocessing rows changed between observations while the page remained open, reinforcing that this screen is not a synchronized live-state proof. I did not select a project, invoke Refresh, start or cancel work, or change configuration. No production inference or model routing was exercised.
+At 2026-12-26 13:44:14 UTC, inspected the already-running executable under `%USERPROFILE%/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe` through its native accessibility tree. The Index inventory page showed 42/42 workspace rows and explicitly said “Verification time is not reported for this page.” The registered-project picker said it was showing the last loaded list and directed users to refresh projects for current data. Typing `.local-ai-hub` into the picker produced eight matching buttons, including the main checkout and separately named artifact/worktree roots; clearing the query restored the unfiltered 42-item list. This is a real installed UI interaction and demonstrates that picker substring filtering works, while also confirming that its displayed preprocessing/index statuses are recorded and may be stale. Counts for active preprocessing rows changed between observations while the page remained open, reinforcing that this screen is not a synchronized live-state proof. I did not select a project, invoke Refresh, start or cancel work, or change configuration. No production inference or model routing was exercised.
 
 ## Core-owner MoE and generated-instruction revalidation (LAH-358)
 
-At 2026-12-26 13:52:59 UTC, reconciled the latest Core-owner handoff with the maintained [Core integration record](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). That record now labels the current recheck 2026-12-26 and gives exact test nodes for the previously malformed placement follow-up. Core reports serial source/fixture evidence of **38/38** across `tests/test_moe_request_replan.py`, `tests/test_moe_cache_headroom_platform.py`, and `tests/test_scheduler_scoped_resources.py`; **12/12** selected config/preset/capability/cache-headroom cases in `tests/test_llama_cpp_runtime.py`; and **3/3** runner-placement/unknown-placement/refit cases. It also reports both provider/operator snapshot checks exit 0 with 67 provider files and no stale copies. The repo-wide whitespace pass reported tracked `git diff --check` success plus 170 untracked files without whitespace errors; only two trailing blank lines were removed, and the staged index was reported empty. These are owner-run candidate/source checks, not reruns by this audit. They do not prove runner startup, live placement, model load, inference, installed snapshot adoption, or production behavior. Core is continuing a separate static HTTP/MCP surface audit; no result from that active work is counted here.
+At 2026-12-26 13:52:59 UTC, reconciled the latest Core-owner handoff with the maintained [Core integration record](../Core00-integrace.md) (original `%USERPROFILE%/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md`). That record now labels the current recheck 2026-12-26 and gives exact test nodes for the previously malformed placement follow-up. Core reports serial source/fixture evidence of **38/38** across `tests/test_moe_request_replan.py`, `tests/test_moe_cache_headroom_platform.py`, and `tests/test_scheduler_scoped_resources.py`; **12/12** selected config/preset/capability/cache-headroom cases in `tests/test_llama_cpp_runtime.py`; and **3/3** runner-placement/unknown-placement/refit cases. It also reports both provider/operator snapshot checks exit 0 with 67 provider files and no stale copies. The repo-wide whitespace pass reported tracked `git diff --check` success plus 170 untracked files without whitespace errors; only two trailing blank lines were removed, and the staged index was reported empty. These are owner-run candidate/source checks, not reruns by this audit. They do not prove runner startup, live placement, model load, inference, installed snapshot adoption, or production behavior. Core is continuing a separate static HTTP/MCP surface audit; no result from that active work is counted here.
 ## Ollama-compatible metadata-to-chat loopback result (LAH-359)
 
 At 2026-12-26 14:08:27 UTC, incorporated the Core owner’s current serial result from `tests/unit/test_show_metadata_truth.py`, `tests/unit/test_show_deadline_no_dispatch.py`, and `tests/unit/test_http_ollama_compat.py`: **59/59 passed**. The local-loopback case exercises GET `/api/tags`, GET `/api/ps`, POST `/api/show`, and POST `/api/chat` through the registered HTTP handlers and verifies terminal assistant content, selected model and token counts. The completed chat response comes from a synthetic proxy service; this is business-level source/loopback evidence, not provider dispatch, model inference, an actual DrD client session, or installed Hub adoption. The Core owner also reports the five route/loopback authorization fixtures passed 5/5, preserving loopback-only access and rejecting retired token configuration. I did not repeat these tests or send a live request.
@@ -3441,7 +3441,7 @@ At 2026-12-26 14:21 UTC, inspected the already-open picker in the installed `8.2
 
 ## Core-owner recovery, release-binding and diagnostics gates (LAH-363)
 
-At 2026-12-26 14:27 UTC, incorporated current Core-owner source evidence from [Core integration record](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). The persisted file-card recovery path is a one-time rehabilitation for known-unstarted jobs; active leases and `outcome_unknown` remain fenced. A synthetic SQLite fixture had omitted `attempts`, causing five initial failures; the fixture was corrected and `tests/test_preprocess_legacy_qualification_retry.py` plus `tests/test_preprocess_deferral.py` passed **27/27** serially in 1.45 s. Only the test fixture changed; live preprocessing and user data were not exercised.
+At 2026-12-26 14:27 UTC, incorporated current Core-owner source evidence from [Core integration record](../Core00-integrace.md) (original `%USERPROFILE%/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md`). The persisted file-card recovery path is a one-time rehabilitation for known-unstarted jobs; active leases and `outcome_unknown` remain fenced. A synthetic SQLite fixture had omitted `attempts`, causing five initial failures; the fixture was corrected and `tests/test_preprocess_legacy_qualification_retry.py` plus `tests/test_preprocess_deferral.py` passed **27/27** serially in 1.45 s. Only the test fixture changed; live preprocessing and user data were not exercised.
 
 The release workflow now binds checkout, wheel receipt, Windows setup and disposable acceptance to the same `GITHUB_SHA`; targeted CI/release contract fixtures passed **9/9**, then strengthened `test_release_workflow_contracts` passed **1/1**. This is source/fixture evidence for revision substitution protection, not hosted CI or installed release acceptance. Separately, operator-controlled detailed diagnostics tests passed **10/10**: MCP caller fields cannot enable sensitive debug projection, while ordinary result/error fields remain. This is source projection evidence, not a real MCP client session. Exact candidate hashes and command details are in the linked Core record.
 
@@ -4907,12 +4907,12 @@ active rows were in `serena_optional` or `rag`; no root was complete. The six
 missing registered child paths were checked directly with `Test-Path` and all
 returned false:
 
-- `C:/Users/Adam/.codex/worktrees/shpotify-runtime-logs-audio/Shpotify`
-- `C:/Users/Adam/.codex/worktrees/shpotify-goal-main/Shpotify`
-- `C:/Users/Adam/.codex/worktrees/shpotify-goal-czech/Shpotify`
-- `C:/Users/Adam/.codex/worktrees/shpotify-finish-pwa/Shpotify`
-- `C:/Users/Adam/.codex/worktrees/shpotify-finish-integration/Shpotify`
-- `C:/Users/Adam/.codex/worktrees/harfusha-finish/harfusha`
+- `%USERPROFILE%/.codex/worktrees/shpotify-runtime-logs-audio/Shpotify`
+- `%USERPROFILE%/.codex/worktrees/shpotify-goal-main/Shpotify`
+- `%USERPROFILE%/.codex/worktrees/shpotify-goal-czech/Shpotify`
+- `%USERPROFILE%/.codex/worktrees/shpotify-finish-pwa/Shpotify`
+- `%USERPROFILE%/.codex/worktrees/shpotify-finish-integration/Shpotify`
+- `%USERPROFILE%/.codex/worktrees/harfusha-finish/harfusha`
 
 Their parent worktree directories exist, but the registered source roots do
 not. Registrations and any available worktree data were preserved; no roots
@@ -5708,7 +5708,7 @@ Neither fixture cohort proves live desktop or runtime behavior.
 
 Read-only Windows process inspection found PID 69900 with window title
 `Local AI Hub` and nonzero main window handle 2239044. Its executable was
-`C:/Users/Adam/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe`,
+`%USERPROFILE%/.local-ai-hub/bin/desktop/8.2.1/local-ai-hub-desktop.exe`,
 20,329,984 bytes, SHA-256
 `C7D8B979E5EB453F68B89EE096E6A72C17EBDE2DF16296B2F6B66BA4C8298B98`.
 The file timestamp was 2026-12-26 23:29:31 UTC. This establishes process and
@@ -7852,7 +7852,7 @@ observed in the desktop remains unexplained and unverified by these tests.
 The installed 8.2.1 executable ran its documented `--verify-installed` check
 without changing the interactive window. It exited 1 with `hub_online=false`
 and `Hub is offline`; the Projects read was not reached. Report saved at
-`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-3007a8ca2a524e2e8654cf250e89db42.json`.
+`%USERPROFILE%\AppData\Local\Temp\local-ai-hub-installed-check-3007a8ca2a524e2e8654cf250e89db42.json`.
 This observation does not establish why readiness failed or whether cached
 Home status was current. No service restart was performed.
 
@@ -7868,7 +7868,7 @@ loopback readiness reason read returned `ready=true`, `reason=ready` on port
 transient. After readiness was confirmed, one additional installed check
 reached Projects and exited 0 with `hub_online=true` and `projects_read=true`.
 Report saved at
-`C:\Users\Adam\AppData\Local\Temp\local-ai-hub-installed-check-4383b0e851b041ca9629acc8abc37024.json`.
+`%USERPROFILE%\AppData\Local\Temp\local-ai-hub-installed-check-4383b0e851b041ca9629acc8abc37024.json`.
 No service restart was performed.
 The source verifier now reports `Hub readiness was not confirmed` when its
 probe fails. The installed binary still contains its previous behavior. No Rust

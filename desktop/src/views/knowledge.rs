@@ -8692,7 +8692,7 @@ mod tests {
                 "provider":"Local index",
                 "semantic_fallback_used":true,
                 "semantic_fallback":"document_embedding_qualification_unavailable",
-                "semantic_fallback_reason":"private path C:\\Users\\Adam\\repo\\secret.py",
+                "semantic_fallback_reason":"private path C:\\Users\\FixtureUser\\repo\\secret.py",
                 "reindex_required":true,
                 "stale_reason":"chunker_version_mismatch",
                 "results":(0..10).map(|index| json!({

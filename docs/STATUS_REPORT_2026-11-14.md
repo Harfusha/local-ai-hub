@@ -10,11 +10,11 @@
 
 ## 1. Environment & Provenance Identity
 
-- **Repository**: `Harfusha/local-ai-hub` (`c:\Users\Adam\.local-ai-hub`)
+- **Repository**: `Harfusha/local-ai-hub` (`%USERPROFILE%\.local-ai-hub`)
 - **OS**: Windows 11 Enterprise (win32, x64)
 - **Python**: 3.13.2 (`C:\Python313\python.exe`)
 - **Git HEAD Branch**: `master`
-- **Audit Target**: `c:\Users\Adam\Downloads\local_ai_hub_third_audit_2026-11-14.md` (Items HUB-049 through HUB-075)
+- **Audit Target**: `%USERPROFILE%\Downloads\local_ai_hub_third_audit_2026-11-14.md` (Items HUB-049 through HUB-075)
 - **Local AI Hardware Profile**: `high` (RTX 5070 Ti 16GB VRAM, 32GB RAM)
 - **Installed Model Inventory**:
   - `qwen2.5-coder:7b` (`dae161e27b0e`)

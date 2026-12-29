@@ -15,6 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from importlib.util import resolve_name
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tomllib
@@ -79,8 +80,14 @@ def _compare_contents(
         errors.append(f"{label}: missing build input or runtime asset: {name}")
     # Read in archive order: seeking backwards in a compressed tar archive would
     # repeatedly decompress its prefix for every source file.
+    personal_path = re.compile(rb"[\\/]Users[\\/]+" + b"Adam" + rb"\b", re.I)
     for name in counts:
-        if name in required and read(name) != required[name]:
+        if name.endswith("/"):
+            continue
+        payload = read(name)
+        if b"users" in payload.lower() and personal_path.search(payload):
+            errors.append(f"{label}: personal profile path in {name}")
+        if name in required and payload != required[name]:
             errors.append(f"{label}: archived bytes differ from source: {name}")
     return errors
 

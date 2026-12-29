@@ -491,7 +491,13 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "status_code",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "APP.services.code_find_referencing_symbols"
         ],
@@ -1688,6 +1694,7 @@
           "complete",
           "count",
           "degraded",
+          "effective_max_chars",
           "encoding",
           "end_line",
           "error",
@@ -1695,6 +1702,12 @@
           "evidence_ids",
           "file_sha256",
           "identity",
+          "identity.artifact_id",
+          "identity.checksum",
+          "identity.encoding",
+          "identity.kind",
+          "identity.mime_type",
+          "identity.size_bytes",
           "kind",
           "line_end",
           "line_start",
@@ -1706,6 +1719,7 @@
           "relative_path",
           "requested_line_end",
           "requested_line_start",
+          "requested_max_chars",
           "retryable",
           "root",
           "sections",
@@ -1772,6 +1786,7 @@
           "complete",
           "count",
           "degraded",
+          "effective_max_chars",
           "encoding",
           "end_line",
           "error",
@@ -1779,6 +1794,12 @@
           "evidence_ids",
           "file_sha256",
           "identity",
+          "identity.artifact_id",
+          "identity.checksum",
+          "identity.encoding",
+          "identity.kind",
+          "identity.mime_type",
+          "identity.size_bytes",
           "kind",
           "line_end",
           "line_start",
@@ -1790,6 +1811,7 @@
           "relative_path",
           "requested_line_end",
           "requested_line_start",
+          "requested_max_chars",
           "retryable",
           "root",
           "sections",
@@ -3664,22 +3686,28 @@
           "cancel_reason",
           "cancel_requested",
           "cancelled",
+          "continuation_reason",
+          "count",
           "degraded",
           "error",
           "evidence_ids",
+          "has_more",
           "limit",
+          "next_offset",
           "offset",
           "retryable",
           "stale",
           "success",
           "terminal",
           "total",
+          "truncated",
           "workspaces",
           "workspaces.[].chunks",
           "workspaces.[].files",
           "workspaces.[].registration_status",
           "workspaces.[].root",
-          "workspaces.[].workspace"
+          "workspaces.[].root_available",
+          "workspaces.[].workspace_id"
         ]
       }
     },
@@ -4391,13 +4419,24 @@
           "cancel_reason",
           "cancel_requested",
           "cancelled",
+          "continuation_reason",
+          "count",
           "degraded",
           "error",
           "evidence_ids",
+          "files",
+          "has_more",
+          "limit",
+          "next_offset",
+          "offset",
+          "pattern",
           "retryable",
+          "root",
           "stale",
           "success",
-          "terminal"
+          "terminal",
+          "total_matches",
+          "truncated"
         ]
       }
     },
@@ -7256,9 +7295,14 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_code_batch_replace_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "retryable",
+          "status_code",
+          "terminal"
+        ],
         "response_producers": [
-          "APP.services.batch_replace"
+          "APP.services.batch_replace",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -7476,20 +7520,24 @@
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_config_update_1",
         "literal_response_fields": [
-          "applied_live",
+          "agent_assets",
+          "agent_assets_refresh",
           "error",
           "error_code",
+          "published",
           "reset",
           "restart_required",
           "retryable",
           "revision",
           "runtime_override_path",
-          "settings",
+          "settings_revision",
+          "status",
           "success",
           "terminal"
         ],
         "response_producers": [
-          "local:failure"
+          "local:failure",
+          "local:response_payload"
         ],
         "action_literals": [
           "reset"
@@ -8489,9 +8537,15 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_memory_get_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error_code",
+          "retryable",
+          "status_code",
+          "terminal"
+        ],
         "response_producers": [
-          "APP.memory.get"
+          "APP.memory.get",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -8504,9 +8558,15 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_memory_put_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error_code",
+          "retryable",
+          "status_code",
+          "terminal"
+        ],
         "response_producers": [
-          "APP.memory.put"
+          "APP.memory.put",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -8545,6 +8605,7 @@
           "pulled",
           "retryable",
           "running_status_available",
+          "status_code",
           "success",
           "terminal"
         ],
@@ -8558,6 +8619,24 @@
           "delete",
           "pull"
         ]
+      }
+    },
+    "POST /api/models/resident/prepare": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Explicit request prepares the resident vision model using the cancellable task service.",
+      "response_policy": "Preserve preparation outcome, admission and cancellation status. Respect operator authorization and keep internal diagnostics gated. Never retry an uncertain preparation automatically.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_models_resident_prepare_1",
+        "literal_response_fields": [],
+        "response_producers": [
+          "_invoke_cancellable_request",
+          "local:response",
+          "local:result",
+          "service_method"
+        ],
+        "action_literals": []
       }
     },
     "POST /api/patch/validate": {
@@ -8622,6 +8701,7 @@
         "literal_response_fields": [
           "error",
           "error_code",
+          "inventory_refresh",
           "retryable",
           "success",
           "terminal"
@@ -8747,9 +8827,11 @@
           "degraded",
           "error",
           "error_code",
+          "fallback_used",
           "fully_indexed",
           "operation_not_started",
           "results",
+          "retrieval_trace_id",
           "retryable",
           "semantic_fallback",
           "semantic_fallback_reason",
@@ -8763,6 +8845,7 @@
           "_invoke_cancellable_request",
           "local:result",
           "run_rag_search_with_fallback",
+          "search",
           "search_with_lexical_fallback",
           "stopped_search_result"
         ],
@@ -9576,7 +9659,13 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_repo_patch_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "status_code",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "local:res"
         ],

@@ -225,7 +225,7 @@ def test_telemetry_metadata_redacts_absolute_paths_and_payload_like_fields(tmp_p
     private_posix = "/" + "Users/" + "fixture/private/source.py"
     try:
         store.record_http(
-            action="C:\\private\\prompt.txt",
+            action="C:\\Users\\FixtureUser\\private\\prompt.txt",
             route=private_posix,
             prompt="do not persist this",
             source_text="do not persist this either",
@@ -237,7 +237,7 @@ def test_telemetry_metadata_redacts_absolute_paths_and_payload_like_fields(tmp_p
         store.close()
 
     rendered = repr(report).lower()
-    assert "c:\\users\\adam\\private" not in rendered
+    assert "fixtureuser" not in rendered
     assert private_posix.lower() not in rendered
     assert "prompt" not in rendered
     assert "source_text" not in rendered

@@ -389,7 +389,7 @@ def test_paired_comparison_rejects_free_text_metadata(field: str, value: str) ->
     assert value not in str(exc_info.value)
 
 
-@pytest.mark.parametrize("revision", ["main", "C:\\Users\\Adam\\repo", "a" * 39, "g" * 40, "b" * 41])
+@pytest.mark.parametrize("revision", ["main", "C:\\Users\\FixtureUser\\repo", "a" * 39, "g" * 40, "b" * 41])
 def test_paired_comparison_rejects_non_object_id_source_revision(revision: str) -> None:
     comparison = _comparison_input()
     comparison["candidate"]["source_revision"] = revision

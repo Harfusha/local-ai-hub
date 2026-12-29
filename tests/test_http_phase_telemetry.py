@@ -189,7 +189,7 @@ def test_json_response_records_safe_project_name_in_http_history(tmp_path, monke
     handler._common_headers = lambda **_kwargs: None
 
     try:
-        handler._send(200, {"success": True, "root": "C:\\Users\\Adam\\.local-ai-hub"})
+        handler._send(200, {"success": True, "root": "C:\\Users\\FixtureUser\\.local-ai-hub"})
         assert store.flush(1)
         recent = store.recent_http()
         assert recent[0]["root"] == ".local-ai-hub"
