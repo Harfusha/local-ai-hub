@@ -457,8 +457,188 @@ pub(super) fn relocalize_snapshot(
 
 #[cfg(test)]
 mod snapshot_locale_tests {
-    use super::{initial_snapshot, relocalize_snapshot};
+    use super::{initial_snapshot, relocalize_snapshot, snapshot_from_value, TrayActivity};
     use crate::settings::Locale;
+    use serde_json::json;
+
+    #[test]
+    fn unavailable_preprocessing_never_claims_zero_projects_or_idle() {
+        for (dependency, preprocessing) in [
+            (json!({"degraded": true}), json!({"success": false, "projects": [], "paused": false})),
+            (json!({"stale": true}), json!({"success": true, "projects": [], "paused": false})),
+            (json!({}), json!({"success": false, "projects": [], "paused": false})),
+            (json!({"degraded": false}), json!({"success": true, "stale": true, "projects": [], "paused": false})),
+            (json!({"degraded": false}), json!({"success": true, "degraded": true, "projects": [], "paused": false})),
+        ] {
+            let value = json!({"status": {
+                "success": true, "hub_online": true, "active_tasks_count": 0,
+                "mode": "active", "preprocessing": preprocessing,
+                "dependency_status": {"preprocessing.status": dependency},
+            }});
+            let snapshot = snapshot_from_value(&value, Locale::English);
+            assert!(snapshot.hub_online && snapshot.hub_available);
+            assert_eq!(snapshot.active_tasks, Some(0));
+            assert_eq!(snapshot.preprocessing.as_deref(), Some("N/A"));
+            assert_eq!(snapshot.preprocessing_tooltip.as_deref(), Some("N/A"));
+            assert!(snapshot.preprocessing_source.is_none());
+            assert!(!snapshot.idle);
+            assert!(matches!(snapshot.activity(), TrayActivity::Unknown));
+            // The unavailable display is independent of existing action
+            // readiness; this patch does not change action admission.
+            assert_eq!(snapshot.preprocessing_paused, Some(false));
+            assert!(snapshot.action_enablement()[0]);
+            let translated = relocalize_snapshot(&snapshot, Locale::Czech);
+            assert_eq!(translated.preprocessing.as_deref(), Some("N/A"));
+            assert!(translated.preprocessing_source.is_none());
+        }
+    }
+
+    #[test]
+    fn globally_paused_unknown_project_never_claims_idle() {
+        for (project, idle) in [
+            // Global pause and per-project lifecycle are independent observations.
+            (json!({"status":"unavailable","root_available":null,"paused":false,"waiting":false}), false),
+            (json!({"status":"missing","root_available":false,"paused":false,"waiting":false}), false),
+            (json!({"status":"stale","root_available":true,"paused":false,"waiting":false}), false),
+            (json!({"status":"future_backend_state","paused":false}), false),
+            (json!({"status":"waiting","paused":false,"waiting":true}), true),
+            (json!({"status":"queued","paused":false,"waiting":true}), true),
+            (json!({"status":"paused","paused":true}), true),
+            (json!({"status":"complete","root_available":true,"paused":false}), true),
+            (json!({"status":"running","root_available":true,"paused":false}), false),
+        ] {
+            let value = json!({"status": {
+                "success": true, "hub_online": true, "degraded": false,
+                "active_tasks_count": 0, "mode": "active",
+                "preprocessing": {"success": true, "paused": true, "projects": [project]},
+                "dependency_status": {"preprocessing.status": {"degraded": false}},
+            }});
+            let snapshot = snapshot_from_value(&value, Locale::English);
+            assert_eq!(snapshot.idle, idle);
+            assert_eq!(snapshot.active_tasks, Some(0));
+            assert_eq!(snapshot.preprocessing_paused, Some(true));
+            assert!(snapshot.preprocessing_source.is_some());
+            assert!(snapshot.preprocessing.as_deref().unwrap().starts_with("Projects: 1"));
+            assert_eq!(snapshot.action_enablement(), [true, true, true, true, false, true, true, true]);
+            // Retain the existing non-idle classification for a known inventory.
+            assert!(if idle {
+                matches!(snapshot.activity(), TrayActivity::Idle)
+            } else {
+                matches!(snapshot.activity(), TrayActivity::Working)
+            });
+            let translated = relocalize_snapshot(&snapshot, Locale::Czech);
+            assert_eq!(translated.idle, idle);
+            assert!(translated.preprocessing.as_deref().unwrap().starts_with("Projekty: 1"));
+            assert_eq!(translated.action_enablement(), snapshot.action_enablement());
+        }
+        let empty = snapshot_from_value(
+            &json!({"status":{"success":true,"hub_online":true,"active_tasks_count":0,
+                "preprocessing":{"success":true,"paused":true,"projects":[]}}}),
+            Locale::English,
+        );
+        assert!(empty.idle);
+        assert!(matches!(empty.activity(), TrayActivity::Idle));
+    }
+
+    #[test]
+    fn actual_empty_fresh_inventory_still_reports_zero_and_idle() {
+        for cached in [false, true] {
+            let value = json!({"status": {
+                "success": true, "hub_online": true, "active_tasks_count": 0,
+                "snapshot_cached": cached, "mode": "active",
+                "preprocessing": {"success": true, "projects": [], "paused": false},
+                "dependency_status": {"preprocessing.status": {"degraded": false}},
+            }});
+            let snapshot = snapshot_from_value(&value, Locale::English);
+            assert_eq!(snapshot.active_tasks, Some(0));
+            assert!(snapshot.preprocessing.as_deref().unwrap().starts_with("Projects: 0"));
+            assert!(snapshot.preprocessing_source.is_some());
+            assert!(snapshot.idle);
+            assert!(matches!(snapshot.activity(), TrayActivity::Idle));
+        }
+    }
+
+    #[test]
+    fn stale_whole_overview_does_not_display_last_task_count_as_current() {
+        for degraded in [false, true] {
+            let value = json!({"status": {
+                "success": true, "hub_online": true, "degraded": degraded,
+                "snapshot_stale": true, "active_tasks_count": 0,
+                "preprocessing": {"success": true, "projects": [], "paused": false},
+            }});
+            let snapshot = snapshot_from_value(&value, Locale::English);
+            assert!(snapshot.hub_online);
+            assert_eq!(snapshot.hub_available, !degraded);
+            assert_eq!(snapshot.active_tasks, None);
+            assert_eq!(snapshot.preprocessing.as_deref(), Some("N/A"));
+            assert!(snapshot.preprocessing_source.is_none());
+            assert!(!snapshot.idle);
+            if degraded {
+                assert!(matches!(snapshot.activity(), TrayActivity::Degraded));
+            } else {
+                assert!(matches!(snapshot.activity(), TrayActivity::Unknown));
+            }
+        }
+    }
+
+    #[test]
+    fn tray_reads_current_producers_nested_task_count() {
+        let mut value = json!({"status": {
+            "success": true, "hub_online": true,
+            "agent_state": {"enabled": true, "status": "healthy", "active_tasks_count": 0},
+            "preprocessing": {"success": true, "projects": [], "paused": false},
+            "dependency_status": {
+                "agent_state": {"degraded": false},
+                "preprocessing.status": {"degraded": false},
+            },
+        }});
+        for cached in [false, true] {
+            value["status"]["snapshot_cached"] = json!(cached);
+            let fresh = snapshot_from_value(&value, Locale::English);
+            assert_eq!(fresh.active_tasks, Some(0));
+            assert!(fresh.idle);
+            assert!(matches!(fresh.activity(), TrayActivity::Idle));
+            assert!(fresh.tooltip().contains("0 projects"));
+        }
+
+        value["status"]["agent_state"]["active_tasks_count"] = json!(2);
+        let working = snapshot_from_value(&value, Locale::English);
+        assert_eq!(working.active_tasks, Some(2));
+        assert!(!working.idle);
+        assert!(matches!(working.activity(), TrayActivity::Working));
+        assert!(working.tooltip().contains("Tasks 2"));
+
+        value["status"]["agent_state"]["active_tasks_count"] = json!(0);
+        value["status"]["preprocessing"]["success"] = json!(false);
+        value["status"]["dependency_status"]["preprocessing.status"]["degraded"] = json!(true);
+        let failed_prep = snapshot_from_value(&value, Locale::English);
+        assert_eq!(failed_prep.active_tasks, Some(0));
+        assert_eq!(failed_prep.preprocessing.as_deref(), Some("N/A"));
+        assert!(!failed_prep.idle);
+        assert!(matches!(failed_prep.activity(), TrayActivity::Unknown));
+        assert!(failed_prep.tooltip().contains("N/A"));
+    }
+
+    #[test]
+    fn unavailable_nested_task_count_never_falls_back_to_legacy_zero() {
+        for (agent_state, dependency) in [
+            (json!({"enabled": true, "active_tasks_count": 0}), json!({"stale": true})),
+            (json!({"enabled": true, "active_tasks_count": 0}), json!({"degraded": true})),
+            (json!({"enabled": false}), json!({"degraded": false})),
+            (json!({"enabled": true, "active_tasks_count": null}), json!({"degraded": false})),
+        ] {
+            let value = json!({"status": {
+                "success": true, "hub_online": true, "active_tasks_count": 0,
+                "agent_state": agent_state,
+                "preprocessing": {"success": true, "projects": [], "paused": false},
+                "dependency_status": {"agent_state": dependency},
+            }});
+            let snapshot = snapshot_from_value(&value, Locale::English);
+            assert_eq!(snapshot.active_tasks, None);
+            assert!(!snapshot.idle);
+            assert!(matches!(snapshot.activity(), TrayActivity::Unknown));
+        }
+    }
 
     #[test]
     fn queued_snapshot_uses_current_locale_in_both_directions() {
@@ -1056,7 +1236,8 @@ fn preprocessing_summary(
         .unwrap_or_default();
         summary.push_str(&format!(" · {name}{phase}{progress}{detail}"));
     }
-    let idle = errors == 0 && active == 0 && (globally_paused || (waiting == 0 && unknown == 0));
+    // Global pause suppresses known queued work, not uncertainty about a project.
+    let idle = errors == 0 && active == 0 && unknown == 0 && (globally_paused || waiting == 0);
     (summary, compact, idle, errors > 0)
 }
 
@@ -1165,14 +1346,40 @@ pub(super) fn snapshot_from_value(
         }
         _ => Metric::Unavailable,
     };
-    let active_tasks = if status_fields_available {
-        status["active_tasks_count"]
-            .as_u64()
-            .map(|value| value as usize)
+    // A cached-but-stale Overview cannot establish current work counts.
+    let status_values_current = status_fields_available && status["snapshot_stale"] != true;
+    let active_tasks = if status_values_current {
+        // Current live/status publishes task counts within agent_state.
+        // Fall back to the older top-level shape only when that receipt is absent;
+        // an explicitly unavailable or stale nested receipt is not a zero count.
+        let count = if let Some(agent_state) = status.get("agent_state") {
+            let dependency = &status["dependency_status"]["agent_state"];
+            if agent_state["enabled"] == true
+                && dependency["stale"] != true
+                && dependency["degraded"] != true
+            {
+                agent_state["active_tasks_count"].as_u64()
+            } else {
+                None
+            }
+        } else {
+            status["active_tasks_count"].as_u64()
+        };
+        count.and_then(|value| usize::try_from(value).ok())
     } else {
         None
     };
-    let (preprocessing, preprocessing_tooltip, preprocessing_idle, preprocessing_error) = if status_fields_available
+    // Preprocessing is an optional dependency: a healthy Hub can return a
+    // failed probe's empty fallback. It must not be presented as zero projects
+    // or an idle worker, nor resurrected by a locale change.
+    let preprocessing_current = status_values_current
+        && !crate::records::preprocessing_status_stale(status)
+        // Current producer also marks the nested receipt before public
+        // projection can compact dependency diagnostics.
+        && status["preprocessing"]["stale"] != true
+        && status["preprocessing"]["degraded"] != true
+        && status["preprocessing"]["success"] != false;
+    let (preprocessing, preprocessing_tooltip, preprocessing_idle, preprocessing_error) = if preprocessing_current
     {
         preprocessing_summary(&status["preprocessing"], locale)
     } else {
@@ -1215,7 +1422,7 @@ pub(super) fn snapshot_from_value(
         active_tasks,
         preprocessing: Some(preprocessing),
         preprocessing_tooltip: Some(preprocessing_tooltip),
-        preprocessing_source: status_fields_available.then(|| status["preprocessing"].clone()),
+        preprocessing_source: preprocessing_current.then(|| status["preprocessing"].clone()),
         idle,
         hub_online: online,
         hub_available: healthy,
