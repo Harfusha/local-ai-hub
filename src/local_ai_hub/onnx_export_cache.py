@@ -206,7 +206,7 @@ class OnnxExportCache:
                 max_bytes=self.max_model_bytes,
                 deadline=scan_deadline,
             )
-            after_copy = _tree_fingerprint(
+            after_copy = _tree_fingerprint_once(
                 source,
                 max_files=self.max_model_files,
                 max_bytes=self.max_model_bytes,
@@ -234,7 +234,7 @@ class OnnxExportCache:
                     max_bytes=self.max_model_bytes,
                     deadline=time.monotonic() + self.scan_timeout_seconds,
                 ) != source_fingerprint
-                or _tree_fingerprint(
+                or _tree_fingerprint_once(
                     source,
                     max_files=self.max_model_files,
                     max_bytes=self.max_model_bytes,

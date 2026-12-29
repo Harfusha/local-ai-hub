@@ -51,7 +51,14 @@ def _create_laya_lifecycle(laya_cfg: Any, close_session: Any, *, force_cpu_only:
 
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
-        self.config = load_config(config_path, include_capability_evidence=False)
+        generation_source_receipt = []
+        self.config = load_config(config_path, include_capability_evidence=False,
+                                  generation_source_receipt=generation_source_receipt)
+        # Keep full source identity only on the active process, not in config
+        # views or static MCP capability receipts.
+        self._generation_config_source_receipt = (
+            generation_source_receipt[0] if generation_source_receipt else None
+        )
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
         self.release_updates = ReleaseUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])

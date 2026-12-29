@@ -695,6 +695,7 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                 limit_reason=(
                     ("raw_scan" if scan_capped else "retained_paths")
                     if (selected_pattern is not None or after_path is not None) and not complete else None
+                    if (selected_pattern is not None or after_path is not None) and not complete else None
                 ),
             )
             head_after = self._git_head_revision(root, deadline=deadline) if cache_result and scope_pattern is None else None

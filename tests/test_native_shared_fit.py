@@ -18,13 +18,14 @@ def cfg():
     return BasaltConfig(Path('fake.exe'),Path('fake-python.exe'),Path('fake-pack'), 'native-model',context=262144,kv='nvfp4',vram_reserve_mib=2560)
 
 
-def setup(tmp_path,*,has_resident=True):
+def setup(tmp_path,*,has_resident=True,resident_uuid='GPU-12345678-1234'):
     store=ExternalGpuReservationStore(tmp_path/'gpu')
     if has_resident:
-        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB,
-            capacity_gpu_identity=gpu_capacity_identity('GPU-12345678-1234'))
-        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time(),
-            capacity_gpu_identity=gpu_capacity_identity('GPU-12345678-1234'));assert aux is not None
+        # Only a resident lease proven on the same physical GPU contributes
+        # existing allocation credit to the next measured capacity sample.
+        identity=gpu_capacity_identity(resident_uuid) if resident_uuid is not None else None
+        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB,capacity_gpu_identity=identity)
+        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time(),capacity_gpu_identity=identity);assert aux is not None
     else:aux=None
     s=AffinityScheduler.__new__(AffinityScheduler);s._external_gpu_store=store;s._internal_gpu_digest=None
     s._cpu_model_leases={};s._native_cold_shared_config=lambda job:cfg();s._cond=threading.Condition()
@@ -47,6 +48,19 @@ def test_native_planning_claim_then_exact_bind(tmp_path,has_resident):
     assert j.gpu_capacity_lease['requested_bytes']==7*GIB+2560*MIB
     if aux:assert aux in store.capacity_snapshot()['leases']
     assert store.capacity_snapshot()['reservation'] is None
+
+@pytest.mark.parametrize("resident_uuid", [None, "GPU-87654321-4321"])
+def test_legacy_or_foreign_gpu_residency_is_never_counted_for_native_fit(tmp_path,resident_uuid):
+    s,j,store,aux=setup(tmp_path,resident_uuid=resident_uuid)
+    assert s._claim_job_capacity(j)
+    assert j.gpu_capacity_lease["requested_bytes"]==7*GIB
+    grant=s._native_capacity_grant(j)
+    assert grant.model_budget_bytes==7*GIB-2560*MIB
+    before=store.capacity_snapshot()
+    sample=ResourceSample(0,'GPU-12345678-1234',5*GIB,11*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    assert not grant.bind(7*GIB,sample)
+    assert store.capacity_snapshot()==before and aux in before["leases"]
+
 
 def test_native_bind_refuses_new_pressure_or_stale_sample(tmp_path):
     s,j,store,aux=setup(tmp_path);assert s._claim_job_capacity(j)
@@ -89,7 +103,8 @@ def test_device_identity_or_owner_drift_denies_native_bind(tmp_path):
 
 
 def test_native_plan_replays_exact_expert_cap_elastic_and_context(tmp_path):
-    rt=BasaltRuntime(cfg()); sample=ResourceSample(0,'GPU-12345678-1234',4*GIB,12*GIB,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    rt=BasaltRuntime(cfg()); stamp=time.monotonic()
+    sample=ResourceSample(0,'GPU-12345678-1234',4*GIB,12*GIB,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     guard=SimpleNamespace(baseline=sample)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':7*GIB,'free':12*GIB,'experts':{'count':3000,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]
@@ -209,7 +224,8 @@ def test_exact_old_negative_slack_and_new_bounded_launch(tmp_path,free_delta):
     assert old_reserve==3373 and free-old_reserve*MIB-old_used==-1005824
     margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES; required=old_used-margin
     c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
-    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     current=replace(first,vram_free_bytes=free+free_delta,vram_used_bytes=16*GIB-(free+free_delta))
     guard=SimpleNamespace(baseline=current)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':3900,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
@@ -294,7 +310,8 @@ def test_base_reserve_dominant_native_dry_replay_exact_low_free(delta):
     # replay reserve2561, exact count maintained, literal slack536092416.
     free=9494237184; budget=10988197552; required=6272741632; count=797
     margin=NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES;c=replace(cfg(),vram_cap_bytes=budget);rt=BasaltRuntime(c)
-    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    first=ResourceSample(0,'GPU-12345678-1234',16*GIB-free,free,16*GIB,0,20*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     current=replace(first,vram_free_bytes=free+delta,vram_used_bytes=16*GIB-(free+delta));guard=SimpleNamespace(baseline=current)
     plan={'model':'native-pack','arch':'qwen4exp','cards':[{'visible':0,'smi':0}], 'memory':{'verdict':'ram','context':262144,'kv':'nvfp4','cards':[{'device':0,'used':required,'free':free,'experts':{'count':count,'full':10601,'bytes':3*GIB},'kv':{'bytes':2*GIB,'full':2*GIB}}], 'host':{'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
     events=[]

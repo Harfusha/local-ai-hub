@@ -33,6 +33,7 @@ from .process_utils import (
     popen_managed,
     process_executable,
     process_identity as read_process_identity,
+    process_is_alive,
     process_owner_state,
     process_parent_pid,
     run_hidden,
@@ -304,7 +305,7 @@ class LlamaCppManagedRuntime:
         self._recovery_routes: dict[str, dict[str, Any]] = {}
         self._prepared_recovery_routes: dict[str, dict[str, Any]] = {}
         self._recovery_process: subprocess.Popen[Any] | None = None
-        self._runner_option_cache: dict[tuple[str, int, int], frozenset[str]] = {}
+        self._runner_option_cache: dict[tuple[str, tuple[int, ...]], frozenset[str]] = {}
 
     @staticmethod
     def _host_platform() -> tuple[str, str]:
@@ -316,14 +317,32 @@ class LlamaCppManagedRuntime:
 
     def _runner_options(self, binary: Path) -> frozenset[str]:
         """Return CLI options advertised by this exact runner, with pinned fallback."""
+        from .model_file_identity import model_file_stat_identity
+
+        cache_key: tuple[str, tuple[int, ...]] | None = None
+
+        def observe() -> tuple[str, tuple[int, ...]]:
+            resolved = binary.resolve(strict=True)
+            info = resolved.stat()
+            identity = model_file_stat_identity(resolved)
+            if (not stat.S_ISREG(info.st_mode) or info.st_size <= 0
+                    or len(identity) != 6 or any(type(value) is not int for value in identity)
+                    or identity[0] <= 0 or identity[1] <= 0 or identity[-1] <= 0
+                    or identity[:5] != (info.st_dev, info.st_ino, info.st_size,
+                                         info.st_mtime_ns, info.st_ctime_ns)
+                    or binary.resolve(strict=True) != resolved):
+                raise ValueError("managed runner identity unavailable or changed")
+            return str(resolved), identity
+
         try:
-            info = binary.stat()
-            cache_key = (str(binary.resolve()), info.st_size, info.st_mtime_ns)
+            cache_key = observe()
             cached = self._runner_option_cache.get(cache_key)
             if cached is not None:
+                if observe() != cache_key:
+                    raise ValueError("managed runner identity changed")
                 return cached
             result = run_hidden(
-                [str(binary), "--help"], capture_output=True, timeout=3.0,
+                [cache_key[0], "--help"], capture_output=True, timeout=3.0,
                 check=False, text=True, errors="replace", max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
@@ -338,9 +357,12 @@ class LlamaCppManagedRuntime:
                 options = frozenset(option_set)
             else:
                 options = frozenset()
+            if observe() != cache_key:
+                raise ValueError("managed runner changed during option probe")
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
             options = frozenset()
-            cache_key = (str(binary), -1, -1)
+            # Unknown or changed artifacts cannot inherit optional flags.
+            cache_key = None
         if not options:
             # The packaged builds have a known minimum surface. Optional newer
             # flags are never inferred from version labels or user config.
@@ -351,7 +373,7 @@ class LlamaCppManagedRuntime:
             })
             if self.cuda_selected:
                 options |= frozenset({"--moe-cache-mib"})
-        self._runner_option_cache = {cache_key: options}
+        self._runner_option_cache = {cache_key: options} if cache_key is not None else {}
         return options
 
     def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
@@ -636,37 +658,104 @@ class LlamaCppManagedRuntime:
 
     @staticmethod
     def _sha256(path: Path) -> str:
-        digest = hashlib.sha256()
-        with path.open("rb") as source:
-            if sys.platform == "win32" and path.stat().st_size >= 8 * 1024 * 1024:
+        before = path.stat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size < 0:
+            raise OSError("Model artifact is not a regular file")
+
+        def identity(info: os.stat_result, *, cross_source: bool = False) -> tuple[int, ...]:
+            change = info.st_ctime_ns
+            # Windows path stat and descriptor fstat may report different
+            # change times. Compare the stable birth time across sources,
+            # retaining each source's own change time before/after reading.
+            if cross_source and os.name == "nt":
+                birth = getattr(info, "st_birthtime_ns", None)
+                if sys.version_info >= (3, 12) and type(birth) is not int:
+                    raise OSError("Stable Windows artifact birth time is unavailable")
+                if birth is not None:
+                    change = birth
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change)
+
+        # Unbuffered reads prevent a shrinking/growing file from making even
+        # raw prefetch extend beyond the observed size and one EOF witness.
+        with path.open("rb", buffering=0) as source:
+            opened = os.fstat(source.fileno())
+            if not stat.S_ISREG(opened.st_mode) or identity(opened, cross_source=True) != identity(before, cross_source=True):
+                raise OSError("Model artifact changed before hashing")
+            if sys.platform == "win32" and before.st_size >= 8 * 1024 * 1024:
                 from .windows_model_digest import sha256_stream
-                return sha256_stream(source)
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+                result = sha256_stream(source, expected_size=before.st_size)
+            else:
+                digest = hashlib.sha256()
+                remaining = before.st_size
+                while remaining:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk or len(chunk) > remaining:
+                        raise OSError("Incomplete model artifact read")
+                    remaining -= len(chunk)
+                    digest.update(chunk)
+                if source.read(1):
+                    raise OSError("Model artifact grew while hashing")
+                result = digest.hexdigest()
+            if identity(os.fstat(source.fileno())) != identity(opened) or identity(path.stat()) != identity(before):
+                raise OSError("Model artifact changed while hashing")
+        return result
 
     def _verify_model_asset_once(self, path: Path, expected: str, *, model_dir: Path | None = None) -> bool:
         """Verify installed GGUF bytes once per process and exact artifact identity."""
-        from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
+        from .model_file_identity import (
+            MODEL_VERIFICATION_CACHE, ModelFileChangeTimeUnavailable, model_file_stat_identity,
+        )
 
         try:
             resolved = path.resolve(strict=True)
             model_dir = (model_dir if model_dir is not None else self.model_dir).resolve(strict=True)
+            hardlink_identity: tuple[int, ...] | None = None
 
             def observe() -> tuple[int, ...]:
                 if (path.is_symlink() or path.resolve(strict=True) != resolved
                         or resolved.parent != model_dir or not path.is_file()):
                     raise ValueError("unsafe managed model asset")
-                return model_file_stat_identity(resolved)
+                identity = model_file_stat_identity(resolved)
+                if hardlink_identity is not None and identity != hardlink_identity:
+                    raise ValueError("managed hardlink identity changed")
+                return identity
+
+            key: tuple[Any, ...] = ("managed-gguf", str(resolved), expected)
+            info = resolved.stat()
+            # A second configured pathname may name the very same physical
+            # GGUF (not merely equal bytes). Share its process-local SHA
+            # verification only for a positively observed ordinary hardlink.
+            # Every caller still observes its own configured contained path.
+            if (stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+                    and type(info.st_dev) is int and info.st_dev > 0
+                    and type(info.st_ino) is int and info.st_ino > 0):
+                try:
+                    identity = observe()
+                except ModelFileChangeTimeUnavailable:
+                    # Preserve explicit uncached verification when the native
+                    # change-time evidence is unavailable; never share it.
+                    pass
+                else:
+                    if identity[:5] != (info.st_dev, info.st_ino, info.st_size,
+                                         info.st_mtime_ns, info.st_ctime_ns):
+                        raise ValueError("managed hardlink identity changed")
+                    if len(identity) == 6 and type(identity[-1]) is int and identity[-1] > 0:
+                        hardlink_identity = identity
+                        key = ("managed-gguf-hardlink", info.st_dev, info.st_ino, expected)
 
             def verify() -> bool:
                 if self._sha256(resolved) != expected:
                     raise ValueError("managed model SHA-256 mismatch")
                 return True
 
-            return MODEL_VERIFICATION_CACHE.verify(
-                ("managed-gguf", str(resolved), expected), observe=observe, verify=verify,
-            ) is True
+            if hardlink_identity is not None:
+                # A cross-path digest must never fall back to an uncached
+                # result if its strong file observation is lost mid-call.
+                result, _ = MODEL_VERIFICATION_CACHE.verify_with_observation(
+                    key, observe=observe, verify=verify, require_reliable_observation=True,
+                )
+                return result is True
+            return MODEL_VERIFICATION_CACHE.verify(key, observe=observe, verify=verify) is True
         except (OSError, ValueError, RuntimeError):
             return False
 
@@ -1236,6 +1325,273 @@ class LlamaCppManagedRuntime:
         port, _ = self._configured_routes()
         return port, f"http://127.0.0.1:{port}"
 
+    def lazy_inventory_endpoint(self, url: str, configured_names: tuple[str, ...]) -> bool:
+        """Only the fully selected local lazy CUDA endpoint can attest dormancy."""
+        try:
+            llama = self.llama_config
+            names = managed_model_names(llama)
+            if (llama.get("lazy_load_models") is not True or llama.get("mode") != "on"
+                    or llama.get("backend") != "cuda" or llama.get("managed_with_ollama") is True
+                    or llama.get("fallback_to_ollama") is not False
+                    or llama.get("allow_cpu_fallback") is not False
+                    or not llama_cpp_managed_selected(self.config)
+                    or not names or len(configured_names) != len(names)
+                    or set(configured_names) != set(names)
+                    or any(value is not None for value in (self._preprocessing_igpu,
+                                                            self._preprocessing_cuda,
+                                                            self._preprocessing_cpu))):
+                return False
+            port, pairs = self._configured_routes()
+            if (type(port) is not int or not 1 <= port <= 65535
+                    or url != f"http://127.0.0.1:{port}" or set(name for _, name in pairs) != set(names)):
+                return False
+            return all(isinstance(entry := llama["models"].get(name), dict)
+                       and isinstance(entry.get("url"), str) and entry["url"].rstrip("/") == url
+                       and isinstance(filename := entry.get("model_filename"), str)
+                       and bool(filename) and Path(filename).name == filename
+                       and filename.lower().endswith(".gguf")
+                       and isinstance(digest := entry.get("model_sha256"), str)
+                       and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                       for name in names)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
+            return False
+
+    def dormant_inventory_observed_at(
+        self, url: str, configured_names: tuple[str, ...], *,
+        deadline: float | None = None, should_stop: Any | None = None,
+    ) -> float | None:
+        return self._dormant_endpoint_observed_at(
+            url, configured_names, deadline=deadline, should_stop=should_stop,
+        )
+
+    def _terminal_stop_receipt(self, path: Path, url: str) -> tuple[Any, ...] | None:
+        """Observe a historical read-only receipt without granting process control.
+
+        For stop only, require the exact recorded provider and supervisor both
+        positively terminal. An inaccessible or reused PID is not absence.
+        Never delete, repair or adopt a receipt.
+        """
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        def regular(info):
+            return (stat.S_ISREG(info.st_mode) and info.st_ino > 0
+                    and not getattr(info, "st_file_attributes", 0) & reparse)
+
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+        def same_surface(info):
+            return (*identity(info), info.st_mode, info.st_ctime_ns,
+                    getattr(info, "st_file_attributes", 0))
+
+        def unique(pairs):
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError("duplicate receipt key")
+                obj[key] = value
+            return obj
+
+        def invalid_constant(_):
+            raise ValueError("nonfinite receipt value")
+
+        def digest(value):
+            return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+        def observed_stat(value, lengths):
+            # Current strong identity is (dev, ino, size, mtime, ctime, change);
+            # the existing lazy asset receipt uses (size, mtime, ctime, ino, dev).
+            return (type(value) is list and len(value) in lengths
+                    and all(type(item) is int and item >= 0 for item in value)
+                    and value[0 if len(value) == 5 else 2] > 0)
+
+        def asset(value):
+            return (type(value) is dict and set(value) == {"filename", "sha256", "stat"}
+                    and type(value["filename"]) is str and Path(value["filename"]).name == value["filename"]
+                    and value["filename"].lower().endswith(".gguf") and digest(value["sha256"])
+                    and observed_stat(value["stat"], (5,)))
+
+        def preset_proof(value):
+            return (type(value) is dict and set(value) == {"route", "preset_sha256", "preset_stat", "assets"}
+                    and digest(value["route"]) and digest(value["preset_sha256"])
+                    and observed_stat(value["preset_stat"], (6,))
+                    and type(value["assets"]) is dict and set(value["assets"]) == {"model_filename", "mmproj_filename"}
+                    and all(asset(item) for item in value["assets"].values()))
+
+        def artifact_proof(value):
+            return (type(value) is dict and set(value) == {"route", "preset_sha256", "executable_stat"}
+                    and digest(value["route"]) and digest(value["preset_sha256"])
+                    and observed_stat(value["executable_stat"], (5,)))
+
+        def model_proof(value):
+            return (type(value) is dict and set(value) == {"alias", "digest", "stat"}
+                    and valid_managed_alias(value["alias"]) and digest(value["digest"])
+                    and observed_stat(value["stat"], (6,)))
+
+        try:
+            before = path.lstat()
+            if not regular(before) or not 0 < before.st_size <= 65536:
+                return None
+            flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if not regular(opened) or identity(opened) != identity(before):
+                    return None
+                raw = stream.read(before.st_size + 1)
+                closed_observation = os.fstat(stream.fileno())
+            after = path.lstat()
+            if (len(raw) != before.st_size or not regular(after)
+                    or same_surface(opened) != same_surface(closed_observation)
+                    or same_surface(before) != same_surface(after)):
+                return None
+            receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_constant)
+            if type(receipt) is not dict or receipt.get("url") != url:
+                return None
+            common = {"supervisor", "native", "url", "device"}
+            if path.name == "llama.cpp.vision-owner.json":
+                if (set(receipt) not in (common | {"preset"}, common | {"preset", "explicit_model_loads"})
+                        or receipt["device"] != "CUDA0" or not preset_proof(receipt.get("preset"))
+                        or ("explicit_model_loads" in receipt and receipt["explicit_model_loads"] is not True)):
+                    return None
+            else:
+                expected = common | {"schema_version", "artifacts"}
+                if path.name == "llama.cpp.residency.json":
+                    expected |= {"models"}
+                    if (receipt.get("device") != "CUDA0" or type(receipt.get("models")) is not dict
+                            or not receipt["models"] or not all(type(name) is str and bool(name)
+                                and model_proof(item) for name, item in receipt["models"].items())):
+                        return None
+                elif path.name != "llama.cpp.inventory-owner.json":
+                    return None
+                if (set(receipt) != expected or type(receipt.get("schema_version")) is not int
+                        or receipt["schema_version"] != 1
+                        or receipt.get("device") not in {"none", "SYCL0", "CUDA0", "Vulkan0"}
+                        or not artifact_proof(receipt.get("artifacts"))):
+                    return None
+            supervisor, native = receipt["supervisor"], receipt["native"]
+            process_fields = {"pid", "executable", "creation_identity", "creation_identity_type"}
+
+            def exact_owner(record, required):
+                return (type(record) is dict and set(record) in (required, required | {"command"})
+                        and ("command" not in record or
+                             (type(record["command"]) is str and bool(record["command"]))))
+
+            if (not exact_owner(supervisor, process_fields | {"state_dir", "role"})
+                    or not exact_owner(native, process_fields)):
+                return None
+            expected_type = {"win32": "windows_creation_filetime_100ns",
+                             "linux": "linux_proc_starttime_ticks",
+                             "darwin": "darwin_proc_bsdinfo_start_time_usec"}.get(sys.platform)
+            if expected_type is None or any(
+                type(record) is not dict
+                or type(record.get("pid")) is not int or not 0 < record["pid"] <= 0xFFFFFFFF
+                or type(record.get("creation_identity")) is not int or record["creation_identity"] <= 0
+                or record.get("creation_identity_type") != expected_type
+                or type(record.get("executable")) is not str or not Path(record["executable"]).is_absolute()
+                for record in (supervisor, native)
+            ):
+                return None
+            if (supervisor.get("role") != "supervisor"
+                    or type(supervisor.get("state_dir")) is not str
+                    or Path(supervisor["state_dir"]) != self.state_dir
+                    or re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?(?:\.exe)?",
+                                    Path(supervisor["executable"]).name.lower()) is None
+                    or native["pid"] == supervisor["pid"]
+                    or native["creation_identity"] < supervisor["creation_identity"]):
+                return None
+            executable = Path(native["executable"])
+            if (executable.name.lower() not in {"llama-server", "llama-server.exe"}
+                    or ".." in executable.parts
+                    or not executable.is_relative_to(self.runtime_dir)):
+                return None
+            if (process_is_alive(supervisor["pid"]) is not False
+                    or process_is_alive(native["pid"]) is not False):
+                return None
+            # Return the exact stable observation to the caller's before/after
+            # endpoint fence. Historical model hashes are not requalified.
+            return same_surface(after), raw
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return None
+
+    def _dormant_endpoint_observed_at(
+        self, url: str, configured_names: tuple[str, ...], *,
+        deadline: float | None = None, should_stop: Any | None = None,
+        terminal_stop: bool = False,
+    ) -> float | None:
+        """Positively observe this local route not running, without connecting or launching.
+
+        A negative PID/listener lookup is ambiguous on every platform. Instead
+        require no current ownership state and a successful exclusive bind of
+        the exact configured IPv4 listener while holding the lifecycle lock.
+        The socket is never listened on, and closes before returning the
+        request-scoped observation.
+        """
+        def active() -> bool:
+            return not _runtime_stop_requested(should_stop) and (
+                deadline is None or time.monotonic() < deadline)
+
+        if not active() or not self.lazy_inventory_endpoint(url, configured_names):
+            return None
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+            def state_identity() -> tuple[Any, ...] | None:
+                if (self._managed_process is not None or self._managed_process_identity is not None
+                        or self._managed_device is not None or self._recovery_process is not None
+                        or self._owned_startup_generation is not None
+                        or (self._startup_attempted and not self._startup_cleanup_confirmed)):
+                    return None
+                info = self.state_dir.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse
+                        or self.state_dir.resolve(strict=True) != self.state_dir):
+                    return None
+                # managed-mode is informational and survives confirmed shutdown;
+                # PID and ownership receipts are not. Even malformed/linked
+                # markers prohibit a dormant attestation.
+                terminal_receipts = []
+                for path in (self.pid_path, self.state_dir / "llama.cpp.inventory-owner.json",
+                             self.state_dir / "llama.cpp.residency.json",
+                             self.state_dir / "llama.cpp.vision-owner.json"):
+                    try:
+                        path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if not terminal_stop or path == self.pid_path:
+                        return None
+                    observed = self._terminal_stop_receipt(path, url)
+                    if observed is None:
+                        return None
+                    terminal_receipts.append((path.name, observed))
+                return info.st_dev, info.st_ino, tuple(terminal_receipts)
+
+            identity = state_identity()
+            if identity is None or not active():
+                return None
+            port, _ = self._port_and_url()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if sys.platform == "win32":
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                # No SO_REUSEADDR/SO_REUSEPORT: a busy or unverified port
+                # fails closed, even when listener PID enumeration failed.
+                probe.bind(("127.0.0.1", port))
+                if (not active() or not self.lazy_inventory_endpoint(url, configured_names)
+                        or state_identity() != identity):
+                    return None
+                observed = time.monotonic()
+            # Closing the witness does not promise future port exclusivity.
+            # Recheck local generation/marker state before releasing the
+            # lifecycle lock; the timestamp is the bound-socket observation.
+            if not active() or not self.lazy_inventory_endpoint(url, configured_names) or state_identity() != identity:
+                return None
+            return observed
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+            return None
+        finally:
+            self._lock.release()
+
     def _default_alias_for_routes(self, aliases: list[tuple[str, str]]) -> str:
         if not aliases:
             raise RuntimeError("No managed llama.cpp model route is configured")
@@ -1605,6 +1961,12 @@ class LlamaCppManagedRuntime:
     def guaranteed_cpu_device(self) -> str | None:
         """Return CPU only when every managed startup/restart is CPU-only."""
         if not llama_cpp_managed_selected(self.config):
+            return None
+        # The dedicated iGPU branch has no CPU fallback: device_attempts()
+        # can only qualify a SYCL device or return no attempt. CPU capability
+        # checks must not spawn --list-devices. Startup still qualifies it.
+        if (self._preprocessing_igpu is not None
+                and self._preprocessing_cuda is None and self._preprocessing_cpu is None):
             return None
         attempts = self.device_attempts()
         if len(attempts) == 1 and attempts[0][0] == "none":
@@ -2459,6 +2821,18 @@ class LlamaCppManagedRuntime:
         try:
             try:
                 pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
+            except FileNotFoundError:
+                # A genuinely dormant, selected lazy route has no owned child
+                # to stop. Require the existing exclusive endpoint witness and,
+                # for stop only, positive terminal proof of any old receipts.
+                try:
+                    _, url = self._port_and_url()
+                    names = tuple(managed_model_names(self.llama_config))
+                    return self._dormant_endpoint_observed_at(
+                        url, names, terminal_stop=True,
+                    ) is not None
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                    return False
             except (OSError, ValueError):
                 return False
             process = self._managed_process

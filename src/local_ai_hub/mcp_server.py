@@ -114,6 +114,9 @@ from local_ai_hub.mcp_wire import (
 from local_ai_hub.json_utils import dumps as json_dumps
 from local_ai_hub.mcp_normalization import _normalize_deterministic  # noqa: F401
 from local_ai_hub.operation_contracts import (
+    ASYNC_JOB_ACTIONS,
+    _complex_review_available, _model_test_generation_available,
+    _review_diff_constraint, _template_only_constraint,
     operation_contract,
     operation_actions,
     mcp_accounting_labels,
@@ -178,6 +181,14 @@ _STATIC_SURFACE_RECEIPT: dict[str, Any] | None = None
 _STATIC_SURFACE_FEATURES: FeatureSet | None = None
 _STATIC_SURFACE_LOCK = threading.Lock()
 _STATIC_SURFACE_TASK: asyncio.Task[bool] | None = None
+# A distinct active backend config cannot be adopted into a long-lived client.
+# Retain only proven revocations; a reconnect owns new positive capability.
+_STATIC_RECONNECT_REVISION: str | None = None
+_STATIC_RECONNECT_OBSERVATION: dict[str, Any] | None = None
+_STATIC_REVOKED_ACTIONS: dict[str, tuple[str, ...]] = {}
+_STATIC_REVOKED_FIELDS: dict[str, tuple[str, ...]] = {}
+_STATIC_REVOKED_JOBS: tuple[str, ...] = ()
+_STATIC_REVOKED_REPO_VARIANTS: tuple[str, ...] = ()
 _CATALOG_SCHEMA_RECEIPT: dict[str, Any] | None = None
 _CATALOG_ACCOUNTING_ESTIMATE = 0
 AGENT_NAME = "agent" if _SHARED_HTTP_TRANSPORT else os.environ.get("LOCAL_AI_AGENT", "agent")
@@ -479,17 +490,120 @@ def _desc_task(features: FeatureSet | None = None) -> str:
     )
 
 
+def _current_catalog_actions(tool_name: str, features: FeatureSet) -> tuple[str, ...]:
+    revoked = _STATIC_REVOKED_ACTIONS.get(tool_name, ())
+    actions = tuple(action for action in operation_actions(tool_name, features) if action not in revoked)
+    if tool_name == "local_ai_task" and _STATIC_REVOKED_JOBS and "submit" in actions:
+        if not any(features.async_job_action_enabled(job) and job not in _STATIC_REVOKED_JOBS
+                   for job in ASYNC_JOB_ACTIONS):
+            actions = tuple(action for action in actions if action != "submit")
+    return actions
+
+
+def _repo_variant_revoked(arguments: dict[str, Any]) -> bool:
+    action = arguments.get("action")
+    return (
+        action == "review_diff" and action in _STATIC_REVOKED_REPO_VARIANTS and arguments.get("mode", "adaptive") != "ast"
+        or action == "generate_tests" and action in _STATIC_REVOKED_REPO_VARIANTS and arguments.get("template_only") is not True
+    )
+
+
+def _catalog_reconnect_error(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    revoked = _STATIC_REVOKED_ACTIONS.get(tool_name, ())
+    fields = _STATIC_REVOKED_FIELDS.get(tool_name, ())
+    if not (revoked or fields or tool_name == "local_ai_task" and _STATIC_REVOKED_JOBS
+            or tool_name == "local_ai_repo" and _STATIC_REVOKED_REPO_VARIANTS):
+        return None
+    contract = operation_contract(tool_name)
+    if contract is None:
+        return None
+    selector = contract["selector_field"]
+    default = contract["properties"].get(selector, {}).get("default", contract.get("default_action"))
+    action = arguments.get(selector, default)
+    blocked = (isinstance(action, str) and action in revoked) or any(field in arguments for field in fields)
+    if not blocked and tool_name == "local_ai_task" and action == "submit":
+        job = arguments.get("job_action", "reason")
+        blocked = isinstance(job, str) and job in _STATIC_REVOKED_JOBS
+    if not blocked and tool_name == "local_ai_repo":
+        blocked = _repo_variant_revoked(arguments)
+        if not blocked and action == "pipeline":
+            steps = arguments.get("steps")
+            blocked = isinstance(steps, list) and any(
+                isinstance(step, dict) and (step.get("action") in revoked
+                    or any(field in step for field in fields) or _repo_variant_revoked(step))
+                for step in steps
+            )
+    if not blocked:
+        return None
+    return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
+            "error_code": "capability_reconnect_required", "operation_not_started": True,
+            "outcome_unknown": False,
+            "error": "The active Hub configuration disabled this action; reconnect the MCP session to refresh capabilities."}
+
+
+def _catalog_condition(schema: dict[str, Any], action: str, constraint: dict[str, Any], *, compact: bool = False) -> None:
+    rule = {"if": {"properties": {"action": {"const": action}}, "required": ["action"]}, "then": constraint}
+    target = schema if not compact else schema.setdefault("then", {})
+    if compact:
+        schema.setdefault("if", {})
+    target.setdefault("allOf", []).append(rule)
+
+
+def _narrow_repo_pipeline_schema(step_schema: dict[str, Any], features: FeatureSet) -> dict[str, Any]:
+    properties = step_schema.get("properties", {})
+    for field in _STATIC_REVOKED_FIELDS.get("local_ai_repo", ()):
+        properties.pop(field, None)
+    selector = properties.get("action")
+    if isinstance(selector, dict):
+        allowed = _current_catalog_actions("local_ai_repo", features)
+        selector["enum"] = [action for action in selector.get("enum", ()) if action in allowed]
+    for variant, constraint in (
+        ("review_diff", {"required": ["mode"], "properties": {"mode": {"enum": ["ast"]}}}),
+        ("generate_tests", _template_only_constraint()),
+    ):
+        if variant in _STATIC_REVOKED_REPO_VARIANTS:
+            _catalog_condition(step_schema, variant, constraint)
+    return step_schema
+
+
 def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     schema = operation_tool_input_schema(
         tool_name, features, compact=_client_adapter.capabilities.compact_mcp_schemas,
     )
+    actions = _current_catalog_actions(tool_name, features)
+    for field in _STATIC_REVOKED_FIELDS.get(tool_name, ()):
+        schema["properties"].pop(field, None)
+    compact = _client_adapter.capabilities.compact_mcp_schemas
+    if tool_name in _STATIC_REVOKED_ACTIONS or tool_name == "local_ai_task" and _STATIC_REVOKED_JOBS:
+        selector = operation_contract(tool_name)["selector_field"]
+        schema["properties"][selector]["enum"] = list(actions)
+    if tool_name == "local_ai_repo":
+        for variant, constraint in (
+            ("review_diff", _review_diff_constraint(False)),
+            ("generate_tests", _template_only_constraint()),
+        ):
+            if variant in _STATIC_REVOKED_REPO_VARIANTS and variant in actions:
+                _catalog_condition(schema, variant, constraint, compact=compact)
+        steps = schema.get("properties", {}).get("steps", {}).get("items")
+        if isinstance(steps, dict) and (_STATIC_REVOKED_ACTIONS.get(tool_name)
+                or _STATIC_REVOKED_FIELDS.get(tool_name) or _STATIC_REVOKED_REPO_VARIANTS):
+            _narrow_repo_pipeline_schema(steps, features)
     if tool_name == "local_ai_task":
+        jobs = schema.get("properties", {}).get("job_action")
+        if _STATIC_REVOKED_JOBS and isinstance(jobs, dict):
+            if "submit" not in actions:
+                schema["properties"].pop("job_action", None)
+            else:
+                jobs["enum"] = [job for job in jobs.get("enum", ()) if job not in _STATIC_REVOKED_JOBS]
+                if "reason" in _STATIC_REVOKED_JOBS:
+                    jobs.pop("default", None)
+                    _catalog_condition(schema, "submit", {"required": ["job_action"]}, compact=compact)
         schema.setdefault("properties", {})["request_id"] = {
             "type": "string", "default": "",
             "description": "Stable async-job idempotency key and request correlation ID.",
         }
         non_async_actions = sorted(
-            set(operation_actions(tool_name, features)) - {"submit", "status", "wait", "result", "cancel"}
+            set(_current_catalog_actions(tool_name, features)) - {"submit", "status", "wait", "result", "cancel"}
         )
         if non_async_actions:
             schema.setdefault("if", {})
@@ -513,6 +627,10 @@ def _remember_catalog_schemas(fresh: FeatureSet, registered_tools: dict[str, Any
             "registered": dict(registered_tools),
             "actions": dict(actions),
             "schemas": copy.deepcopy(schemas),
+            "reconnect": _STATIC_RECONNECT_REVISION,
+            "revoked_fields": dict(_STATIC_REVOKED_FIELDS),
+            "revoked_jobs": _STATIC_REVOKED_JOBS,
+            "revoked_variants": _STATIC_REVOKED_REPO_VARIANTS,
         }
     except Exception:
         # Comparison reuse is optional, not part of feature authority.
@@ -543,8 +661,8 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
         return False
 
     registered_tools = _ALL_REGISTERED_TOOLS
-    enabled = {name for name in registered_tools if operation_enabled(fresh, name)}
-    actions = {name: operation_actions(name, fresh) for name in registered_tools}
+    actions = {name: _current_catalog_actions(name, fresh) for name in registered_tools}
+    enabled = {name for name in registered_tools if operation_enabled(fresh, name) and actions[name]}
     schema_names = {name for name in enabled if hasattr(registered_tools[name], "parameters")}
     manager = getattr(getattr(mcp, "_tool_manager", None), "_tools", None)
     membership_changed = isinstance(manager, dict) and any(
@@ -556,6 +674,10 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
             and receipt["adapter"] is _client_adapter
             and receipt["compact"] == _client_adapter.capabilities.compact_mcp_schemas
             and receipt["lean"] == LEAN_SCHEMAS
+            and receipt.get("reconnect") == _STATIC_RECONNECT_REVISION
+            and receipt.get("revoked_fields", {}) == _STATIC_REVOKED_FIELDS
+            and receipt.get("revoked_jobs", ()) == _STATIC_REVOKED_JOBS
+            and receipt.get("revoked_variants", ()) == _STATIC_REVOKED_REPO_VARIANTS
             and receipt["registered"].keys() == registered_tools.keys()
             and all(receipt["registered"][name] is registered for name, registered in registered_tools.items())
             and receipt["features"] == vars(fresh)
@@ -579,8 +701,9 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     )
     schemas_changed = any(registered_tools[name].parameters != schema for name, schema in schemas.items())
     generation_changed = old_manifest.get("generation_id") != new_manifest.get("generation_id")
+    reconnect_changed = (receipt.get("reconnect") if receipt is not None else None) != _STATIC_RECONNECT_REVISION
     FEATURES = fresh
-    if not (membership_changed or actions_changed or schemas_changed or generation_changed):
+    if not (membership_changed or actions_changed or schemas_changed or generation_changed or reconnect_changed):
         _remember_catalog_schemas(fresh, registered_tools, actions, schemas)
         return False
 
@@ -588,6 +711,35 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
     # This runs on the MCP event loop, not the passive-read worker.
     try:
         raw_descriptions = {name: _all_desc_map[name]() for name in schemas}
+        if _STATIC_RECONNECT_REVISION is not None:
+            if "local_ai_status" in raw_descriptions:
+                raw_descriptions["local_ai_status"] = (
+                    "Active Hub capability identity differs; reconnect MCP to refresh the configured catalog. "
+                    "Only verified removed actions are hidden; this is not an operating-mode pause. "
+                    + raw_descriptions["local_ai_status"]
+                )
+            for name in schemas:
+                if name in _STATIC_REVOKED_ACTIONS:
+                    raw_descriptions[name] = (
+                        "Active Hub disabled these actions until MCP reconnect: "
+                        + ", ".join(_STATIC_REVOKED_ACTIONS[name]) + ". " + raw_descriptions[name]
+                    )
+                if name in _STATIC_REVOKED_FIELDS:
+                    raw_descriptions[name] = (
+                        "Active Hub disabled these arguments until MCP reconnect: "
+                        + ", ".join(_STATIC_REVOKED_FIELDS[name]) + ". " + raw_descriptions[name]
+                    )
+            if "local_ai_task" in raw_descriptions and _STATIC_REVOKED_JOBS:
+                raw_descriptions["local_ai_task"] = (
+                    "Active Hub disabled these asynchronous job kinds: " + ", ".join(_STATIC_REVOKED_JOBS)
+                    + ". Reconnect MCP. " + raw_descriptions["local_ai_task"]
+                )
+            if "local_ai_repo" in raw_descriptions and _STATIC_REVOKED_REPO_VARIANTS:
+                raw_descriptions["local_ai_repo"] = (
+                    "Active Hub disabled model-backed variants of " + ", ".join(_STATIC_REVOKED_REPO_VARIANTS)
+                    + "; use ordinary search, AST review or deterministic templates where available. Reconnect MCP. "
+                    + raw_descriptions["local_ai_repo"]
+                )
         details = {
             name: (
                 operation_tool_output_schema(name, fresh),
@@ -623,7 +775,8 @@ def _reconcile_feature_catalog(fresh: FeatureSet) -> bool:
 
 def _validated_static_surface_active() -> bool:
     return (
-        _STATIC_SURFACE_RECEIPT is not None and FEATURES is _STATIC_SURFACE_FEATURES
+        _STATIC_RECONNECT_REVISION is None
+        and _STATIC_SURFACE_RECEIPT is not None and FEATURES is _STATIC_SURFACE_FEATURES
         and _STATIC_SURFACE_RECEIPT.get("config_revision") == CFG.get("_static_capability_config_revision")
     )
 
@@ -651,16 +804,106 @@ def _read_static_surface_once() -> dict[str, Any] | None:
             return None
 
 
-def _adopt_static_surface(response: Any) -> bool:
+def _observe_static_surface(refresh: bool) -> tuple[Any, FeatureSet | None, Any]:
+    """Read a bounded passive receipt; parse local declarations only on drift."""
+    original_revision = CFG.get("_static_capability_config_revision")
+    if refresh:
+        reader = getattr(CLIENT, "read_static_capability_surface", None)
+        try:
+            response = reader() if callable(reader) and not _SHARED_HTTP_TRANSPORT else None
+        except Exception:
+            response = None
+    else:
+        response = _read_static_surface_once()
+    from .static_capability_surface import observed_static_config_revision, apply_static_capability_surface
+
+    revision = observed_static_config_revision(response)
+    if revision is None or revision == original_revision or response == _STATIC_RECONNECT_OBSERVATION:
+        return response, None, original_revision
+    try:
+        from .config import load_config
+
+        path = CFG.get("_config_path")
+        if not isinstance(path, str) or not path:
+            return response, None, original_revision
+        current = load_config(path, probe_hardware=False, include_capability_evidence=False)
+        # Never retarget the running client or validate against another owner.
+        for field in ("_config_path", "_defaults_path", "_runtime_override_path", "server"):
+            if current.get(field) != CFG.get(field):
+                return response, None, original_revision
+        projected = apply_static_capability_surface(current, FeatureSet(current), response)
+        return response, projected, original_revision
+    except Exception:
+        return response, None, original_revision
+
+
+def _adopt_static_surface(response: Any, current_features: FeatureSet | None = None, *,
+                          observed_local_revision: Any = None) -> bool:
     """Validate and reconcile on the MCP event loop after the passive read."""
     global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES
+    global _STATIC_RECONNECT_REVISION, _STATIC_RECONNECT_OBSERVATION, _STATIC_REVOKED_ACTIONS
+    global _STATIC_REVOKED_FIELDS, _STATIC_REVOKED_JOBS, _STATIC_REVOKED_REPO_VARIANTS
     if _SHARED_HTTP_TRANSPORT or response is None:
         return False
     try:
-        from .static_capability_surface import apply_static_capability_surface
-        projected = apply_static_capability_surface(CFG, FEATURES, response)
+        from .static_capability_surface import apply_static_capability_surface, observed_static_config_revision
+        revision = observed_static_config_revision(response)
+        local_revision = CFG.get("_static_capability_config_revision")
+        if revision is None:
+            return False
+        if revision != local_revision:
+            # Cross-revision identities are never positive authorization. Only
+            # an independently matching current local config can prove removal.
+            if current_features is not None and observed_local_revision == local_revision:
+                revoked = {name: set(values) for name, values in _STATIC_REVOKED_ACTIONS.items()}
+                fields = {name: set(values) for name, values in _STATIC_REVOKED_FIELDS.items()}
+                compact = _client_adapter.capabilities.compact_mcp_schemas
+                for name in _ALL_REGISTERED_TOOLS:
+                    active = (set(operation_actions(name, current_features))
+                              if operation_enabled(current_features, name) else set())
+                    local_actions = set(operation_actions(name, FEATURES)) if operation_enabled(FEATURES, name) else set()
+                    removed = local_actions - active
+                    if removed:
+                        revoked.setdefault(name, set()).update(removed)
+                    if active & local_actions:
+                        # Only negative field membership, from the two existing
+                        # canonical schemas. No new fields or positive routes.
+                        local_properties = operation_tool_input_schema(name, FEATURES, compact=compact).get("properties", {})
+                        current_properties = operation_tool_input_schema(name, current_features, compact=compact).get("properties", {})
+                        removed_fields = set(local_properties) - set(current_properties)
+                        if removed_fields:
+                            fields.setdefault(name, set()).update(removed_fields)
+                _STATIC_REVOKED_ACTIONS = {name: tuple(sorted(values)) for name, values in revoked.items()}
+                _STATIC_REVOKED_FIELDS = {name: tuple(sorted(values)) for name, values in fields.items()}
+                if "submit" in operation_actions("local_ai_task", FEATURES):
+                    _STATIC_REVOKED_JOBS = tuple(sorted(set(_STATIC_REVOKED_JOBS) | {
+                        job for job in ASYNC_JOB_ACTIONS if FEATURES.async_job_action_enabled(job)
+                        and not current_features.async_job_action_enabled(job)
+                    }))
+                variants = set(_STATIC_REVOKED_REPO_VARIANTS)
+                if operation_enabled(FEATURES, "local_ai_repo"):
+                    if _complex_review_available(FEATURES) and not _complex_review_available(current_features):
+                        variants.add("review_diff")
+                    if _model_test_generation_available(FEATURES) and not _model_test_generation_available(current_features):
+                        variants.add("generate_tests")
+                _STATIC_REVOKED_REPO_VARIANTS = tuple(sorted(variants))
+            _STATIC_RECONNECT_REVISION = revision
+            if current_features is not None and observed_local_revision == local_revision:
+                _STATIC_RECONNECT_OBSERVATION = copy.deepcopy(response)
+            # Keep the older configured projection only as a conservative local
+            # snapshot; its positive static-authority flag is now false.
+            return _reconcile_feature_catalog(FEATURES)
+        projected = apply_static_capability_surface(CFG, FeatureSet(CFG), response)
         if projected is None:
             return False
+        # A current receipt on the original local config is the only positive
+        # proof that clears revocations without replacing this MCP process.
+        _STATIC_RECONNECT_REVISION = None
+        _STATIC_RECONNECT_OBSERVATION = None
+        _STATIC_REVOKED_ACTIONS = {}
+        _STATIC_REVOKED_FIELDS = {}
+        _STATIC_REVOKED_JOBS = ()
+        _STATIC_REVOKED_REPO_VARIANTS = ()
         changed = _reconcile_feature_catalog(projected)
         _STATIC_SURFACE_RECEIPT = copy.deepcopy(response)
         _STATIC_SURFACE_FEATURES = projected
@@ -673,25 +916,26 @@ def _adopt_static_surface(response: Any) -> bool:
         return False
 
 
-async def _bootstrap_static_surface() -> bool:
-    """Own the one passive read and its adoption on the MCP event loop."""
+async def _bootstrap_static_surface(refresh: bool = False) -> bool:
+    """Own an explicit list's passive read and adoption on the event loop."""
     try:
-        response = await asyncio.to_thread(_read_static_surface_once)
-        return _adopt_static_surface(response)
+        response, current, local_revision = await asyncio.to_thread(_observe_static_surface, refresh)
+        return _adopt_static_surface(response, current, observed_local_revision=local_revision)
     except Exception:
         return False
 
 
 async def _await_static_surface() -> bool:
-    """Join the one bounded bootstrap, independent of any individual list waiter."""
+    """Join one bounded observation per explicit list generation, never per call."""
     global _STATIC_SURFACE_TASK
     if _SHARED_HTTP_TRANSPORT:
         return False
     task = _STATIC_SURFACE_TASK
     if task is None:
-        if _STATIC_SURFACE_ATTEMPTED:
-            return False
-        task = asyncio.create_task(_bootstrap_static_surface())
+        refresh = _STATIC_SURFACE_ATTEMPTED
+        if refresh and _STATIC_SURFACE_RECEIPT is None and _STATIC_RECONNECT_REVISION is None:
+            return False  # Initial unavailable/unsupported observation remains one-shot.
+        task = asyncio.create_task(_bootstrap_static_surface(refresh))
         _STATIC_SURFACE_TASK = task
     if task.cancelled():
         if _STATIC_SURFACE_TASK is task:
@@ -903,7 +1147,7 @@ _CURRENT_ROOT_FAMILY_RESERVATION: contextvars.ContextVar[dict[str, Any] | None] 
 _STATUS_PROTECTED_KEYS = (
     "guide_cards", "guide_scope", "guide_tips", "schema_token_reduction_verified",
     "success", "status_code", "error", "warning", "version", "hub_online", "ollama_online",
-    "hardware_profile", "capabilities",
+    "hardware_profile", "capabilities", "mcp_catalog_reconnect_required", "mcp_capability_observation",
     "active_model", "queued", "inflight", "cache_hits", "coalesced_waiters",
     "net_cloud_token_delta_est", "vram_pressure", "context_budget_factor",
     "gpu_admission_state", "vram_telemetry", "endpoint_stats", "mcp_accounting",
@@ -1361,7 +1605,8 @@ def _repo_pipeline_step_contract() -> dict[str, Any]:
     repo_tool = tools.get("local_ai_repo") if isinstance(tools, dict) else None
     parameters = getattr(repo_tool, "parameters", {}) if repo_tool is not None else {}
     properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
-    return repo_pipeline_step_schema(properties, FEATURES.supported_repo_actions())
+    schema = repo_pipeline_step_schema(properties, _current_catalog_actions("local_ai_repo", FEATURES))
+    return _narrow_repo_pipeline_schema(schema, FEATURES)
 
 
 def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[str, Any]:
@@ -1572,6 +1817,11 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
         def _refresh_before_tools_list(handler: Any) -> Any:
             @functools.wraps(handler)
             async def _wrapped(request: Any) -> Any:
+                # The SDK also calls this handler with None on a tool-cache
+                # miss during call_tool. That is not explicit discovery and
+                # must never trigger a passive read or configuration refresh.
+                if request is None:
+                    return await handler(request)
                 # Concurrent initial lists share the single passive observation;
                 # a cancelled request cannot discard it for the surviving session.
                 changed = await _await_static_surface()
@@ -1620,6 +1870,8 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
     """
     global _SHARED_HTTP_TRANSPORT, AGENT_NAME, CFG, PROFILE_CATALOG, PROJECTOR
     global _STATIC_SURFACE_RECEIPT, _STATIC_SURFACE_FEATURES, _STATIC_SURFACE_ATTEMPTED, _STATIC_SURFACE_TASK
+    global _STATIC_RECONNECT_REVISION, _STATIC_RECONNECT_OBSERVATION, _STATIC_REVOKED_ACTIONS
+    global _STATIC_REVOKED_FIELDS, _STATIC_REVOKED_JOBS, _STATIC_REVOKED_REPO_VARIANTS
     if getattr(_client_adapter, "client_id", None) != "generic_mcp":
         raise RuntimeError("shared HTTP MCP cannot reuse a provider-specific stdio adapter")
     if owned_config is not None:
@@ -1634,7 +1886,7 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
                 or not revision or CFG.get("_static_capability_config_revision") != revision
                 or client_config.get("_static_capability_config_revision") != revision):
             raise RuntimeError("HTTP MCP owner configuration differs")
-        if CFG != owned_config or _STATIC_SURFACE_RECEIPT is not None:
+        if CFG != owned_config or _STATIC_SURFACE_RECEIPT is not None or _STATIC_RECONNECT_REVISION is not None:
             # Same raw owner and endpoint identity; only the full effective
             # hardware overlay replaces the deferred generic snapshot.
             CFG = copy.deepcopy(owned_config)
@@ -1643,12 +1895,24 @@ def prepare_shared_http_transport(owned_config: dict[str, Any] | None = None) ->
             PROJECTOR = AgentProjector(CFG)
             _STATIC_SURFACE_RECEIPT = None
             _STATIC_SURFACE_FEATURES = None
+            _STATIC_RECONNECT_REVISION = None
+            _STATIC_RECONNECT_OBSERVATION = None
+            _STATIC_REVOKED_ACTIONS = {}
+            _STATIC_REVOKED_FIELDS = {}
+            _STATIC_REVOKED_JOBS = ()
+            _STATIC_REVOKED_REPO_VARIANTS = ()
             _reconcile_feature_catalog(FeatureSet(CFG))
-    elif not _SHARED_HTTP_TRANSPORT and _STATIC_SURFACE_RECEIPT is not None:
+    elif not _SHARED_HTTP_TRANSPORT and (_STATIC_SURFACE_RECEIPT is not None or _STATIC_RECONNECT_REVISION is not None):
         # Standalone embedding without a supervisor-owned effective snapshot
         # must not inherit a previous stdio session's remote observation.
         _STATIC_SURFACE_RECEIPT = None
         _STATIC_SURFACE_FEATURES = None
+        _STATIC_RECONNECT_REVISION = None
+        _STATIC_RECONNECT_OBSERVATION = None
+        _STATIC_REVOKED_ACTIONS = {}
+        _STATIC_REVOKED_FIELDS = {}
+        _STATIC_REVOKED_JOBS = ()
+        _STATIC_REVOKED_REPO_VARIANTS = ()
         _reconcile_feature_catalog(FeatureSet(CFG))
     _STATIC_SURFACE_ATTEMPTED = True
     _SHARED_HTTP_TRANSPORT = True

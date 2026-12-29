@@ -48,7 +48,7 @@ def test_light_status_refreshes_when_evidence_expires(monkeypatch):
     monkeypatch.setattr(time, "time", lambda: clock[0])
     expiry = datetime.fromtimestamp(1001, timezone.utc).isoformat()
     evidence = {"qualifications": [{"valid_until": expiry}]}
-    monkeypatch.setattr(matrix, "load_capability_evidence", lambda _config: evidence)
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda _config, *, captured_bytes: evidence)
     calls = []
 
     def load(_config, *, evidence):
@@ -93,7 +93,7 @@ def test_loaded_status_tracks_evidence_changes_and_expiry(tmp_path, monkeypatch)
     owner = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)},
                                     "_execution_manifest": {"generation": 0}})
     evidence = {"qualifications": [{"valid_until": datetime.fromtimestamp(1001, timezone.utc).isoformat()}]}
-    monkeypatch.setattr(matrix, "load_capability_evidence", lambda _config: evidence)
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda _config, *, captured_bytes: evidence)
     calls = []
 
     def load(_config, *, evidence):
@@ -115,7 +115,7 @@ def test_capabilities_and_status_share_evidence_snapshot(tmp_path, monkeypatch):
     owner = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}})
     owner.external_tools = SimpleNamespace(status=lambda: {})
     calls = []
-    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config: calls.append(config) or {})
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda config, *, captured_bytes: calls.append(config) or {})
     first = AppRuntimeMixin.capabilities(owner)
     second = AppRuntimeMixin.capabilities(owner)
     assert first["capability_generation"] == second["capability_generation"]

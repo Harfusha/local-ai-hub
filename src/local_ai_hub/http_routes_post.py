@@ -1727,10 +1727,17 @@ class HTTPPostRoutesMixin:
                 self._send(200, services_module.APP.services.prune_worktrees(str(payload.get("root", ".")))); return
 
             if 'post_repo_patch_1' in post_route_ids:
+                from .operation_contracts import patch_code_argument_error
+
                 root = str(payload.get("root", "."))
                 path_val = str(payload.get("path", ""))
-                old_code = str(payload.get("old_code", ""))
-                new_code = str(payload.get("new_code", ""))
+                old_code = payload.get("old_code")
+                new_code = payload.get("new_code")
+                error = patch_code_argument_error(old_code, new_code)
+                if error:
+                    self._send(400, {"success": False, "status_code": 400, "terminal": True,
+                                     "retryable": False, "error": error})
+                    return
                 res = services_module.APP.repo_tools.apply_patch(root, path_val, old_code, new_code)
                 status = 200 if res.get("success") else res.get("status_code", 400)
                 self._send(status, res); return

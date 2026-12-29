@@ -13,6 +13,7 @@ from typing import Any
 
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
+from .agent_instruction_contracts import ASSIST_ARGUMENT_RECIPE, ASSIST_PURPOSE_HINT
 
 from .context_phases import CONTEXT_PHASES
 from .request_budget import LIMIT_FIELDS, _validated_limits
@@ -769,7 +770,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         projection="repository result", action_requirements=_REPO_CONDITIONS,
         required={
             "revert": ("path",),
-            "patch": ("path",),
+            "patch": ("path", "old_code", "new_code"),
             "call_graph": ("query",),
             "ast_outline": ("path",),
             "profile_digest": ("path",),
@@ -1073,6 +1074,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         read_only=("status", "wait", "result", "evaluation_report", "prompt_eval"),
         required={
             "assist": ("task_kind", "purpose", "text"),
+            "reason": ("problem",),
             "review": ("code",),
             "submit": ("task",),
             "retry": ("root", "job_id"),
@@ -1083,6 +1085,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         non_empty={
             "assist": ("task_kind", "purpose", "text"),
+            "reason": ("problem",),
             "review": ("code",),
             "submit": ("task",),
             "retry": ("root", "job_id"),
@@ -1162,12 +1165,17 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "verify_tests": {"type": "boolean"},
             "changed_paths": {"type": "array", "items": {"type": "string"}},
             **{name: {"type": "string", "default": ""} for name in (
-                "task", "context", "root", "conversation_id", "prompt", "model", "candidate", "code", "problem", "question", "text",
+                "task", "context", "root", "conversation_id", "prompt", "model", "candidate", "code", "question", "text",
                 "image_artifact_id", "screenshot_artifact_id", "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
                 "accessibility_artifact_id", "computed_styles_artifact_id", "runtime_artifact_id",
                 "network_artifact_id", "source", "job_id", "evaluation_task_id", "evaluation_cohort",
                 "workspace", "approver", "task_id", "language", "request_id",
             )},
+            # Match Python str.strip() at dispatch, including Unicode blanks,
+            # without a client-dependent regex whitespace class or empty default.
+            "problem": {"type": "string", "minLength": 1,
+                        "pattern": r"[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]",
+                        "description": "Supply the explicit non-blank reasoning problem; use context for concise evidence."},
             "complexity": {"type": "string", "default": "auto"},
             "job_action": {
                 "type": "string", "default": "reason",
@@ -1844,6 +1852,25 @@ def assist_purpose_error(purpose: Any) -> str | None:
         )
     if re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose) is None:
         return f"purpose has invalid format; use a {ASSIST_PURPOSE_FORMAT_HINT}"
+
+
+def _patch_code_constraint() -> dict[str, Any]:
+    return {
+        "required": ["path", "old_code", "new_code"],
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "old_code": {"type": "string", "minLength": 1},
+            "new_code": {"type": "string"},
+        },
+    }
+
+
+def patch_code_argument_error(old_code: Any, new_code: Any) -> str | None:
+    """Keep omission/null distinct from an explicitly empty replacement."""
+    if not isinstance(old_code, str) or not old_code:
+        return "patch requires explicit non-empty old_code"
+    if not isinstance(new_code, str):
+        return "patch requires explicit string new_code; use an empty string only to delete the matched text"
     return None
 
 
@@ -1860,6 +1887,9 @@ def _assist_route_constraint(features: Any) -> dict[str, Any]:
                 "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
                 "pattern": ASSIST_PURPOSE_PATTERN,
             },
+            # This action is synchronous by contract, not an async operation.
+            "delivery": False,
+            "task": False,
             "language": {"type": "string", "pattern": "^(auto|\\*|[a-z]{2,8})$", "default": "auto"},
             "model": {"type": "string", "maxLength": 128},
             # A zero sentinel is resolved to the existing action default before
@@ -2184,6 +2214,10 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         schema["properties"]["max_tokens"] = {
             "type": "integer", "minimum": 1, "maximum": 100000, "default": 4000,
         }
+    if tool == "local_ai_repo" and action == "patch":
+        # The action branch narrows these shared nullable argument properties.
+        for name in ("old_code", "new_code"):
+            schema["properties"][name].pop("default", None)
     if tool == "local_ai_repo" and action == "semantic_diff":
         for name in ("old_code", "new_code"):
             schema["properties"][name] = {
@@ -2261,9 +2295,13 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
                 "validation_note": "No executable example. Supply the actual candidate ID and complete, current signed approval receipt from the authorized reviewer. Never construct or substitute a receipt from an example."}
     example_schema = deepcopy(schema)
     example = {name: example_value(example_schema["properties"][name]) for name in example_schema.get("required", [])}
+    if tool == "local_ai_repo" and action == "patch":
+        example.update(path="example.py", old_code="before", new_code="after")
     if tool == "local_ai_repo" and action == "batch_replace":
         example["edits"] = [{"path": "example.py", "old": "before", "new": "after"}]
         example["dry_run"] = True
+    if tool == "local_ai_task" and action == "reason":
+        example["problem"] = "Explain the observed failure."
     if tool == "local_ai_task" and action == "assist":
         example.setdefault("task_kind", "classify")
         example.setdefault("purpose", "summary")
@@ -2299,11 +2337,18 @@ def operation_argument_hint(tool: str, action: str, features: Any = None) -> dic
     if contract is None or not isinstance(action, str) or action not in contract["actions"]:
         return {}
     schema = operation_input_schema(tool, action, features)
-    return {"allowed_arguments": sorted(schema.get("properties", {})),
+    hint = {"allowed_arguments": sorted(schema.get("properties", {})),
             "required_arguments": schema.get("required", [])}
+    if tool == "local_ai_task" and action in {"assist", "reason"} and action in operation_actions(tool, features):
+        hint["suggestion"] = _ACTION_ARGUMENT_RECIPES[tool][action]
+    return hint
 
 
 _ACTION_ARGUMENT_RECIPES = {
+    "local_ai_task": {
+        "assist": ASSIST_ARGUMENT_RECIPE,
+        "reason": 'reason: supply a non-blank problem, not task or prompt. Example: local_ai_task(action="reason", problem="Explain the observed failure."); optionally pass concise evidence in context.',
+    },
     "local_ai_repo": {
         "preprocess_status": "preprocess_status: root for ordinary scoped status; explicit vector_coverage measures scoped vectors; all_projects omits root, uses limit 1..100 (default 4), offset+expected_revision from the returned inventory.",
         "search": "search: query, optional single path, limit, offset, include_code; search_mode=lexical|rag|hybrid (omit for automatic selection), not mode/paths/max_results.",
@@ -2315,6 +2360,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "git_diff": "git_diff: optional single path, staged or revision fields, not paths.",
         "find_files": "find_files: pattern, limit/offset, not query. Continue with returned next_offset for the same current root/pattern; narrow the pattern if continuation_reason=page_window_limit.",
         "batch_replace": "batch_replace: edits=[{path,old,new}], dry_run=true to preview; owner and lease_id together if applicable.",
+        "patch": "patch: root, path, exact non-empty old_code and explicit string new_code; an empty new_code deletes the matched text, omission is rejected.",
         "review_diff": "review_diff: root or supplied diff; mode=ast for deterministic review, adaptive model-backed review only when this profile permits.",
         "generate_tests": "generate_tests: query and optional path; template_only=true for deterministic templates, model generation only when this profile permits.",
         "dead_code": "dead_code: root, optional limit=1..200 (default 50); not max_tokens.",
@@ -2528,6 +2574,9 @@ def operation_tool_input_schema(
             constraints.append({"if": {"required": ["execution_budget"]},
                                 "then": {"properties": {"action": {"enum": budget_actions}}}})
         if tool == "local_ai_task":
+            if "reason" in actions:
+                constraints.append({"if": {"properties": {"action": {"const": "reason"}}, "required": ["action"]},
+                                    "then": {"required": ["problem"]}})
             if "assist" in actions:
                 constraints.append({"if": {"properties": {"action": {"const": "assist"}}, "required": ["action"]},
                                     "then": _assist_route_constraint(features)})
@@ -2559,6 +2608,9 @@ def operation_tool_input_schema(
             if relation_actions:
                 constraints.append({"if": {"properties": {selector: {"enum": relation_actions}}, "required": [selector]},
                                     "then": {"required": ["query"], "properties": {"query": {"minLength": 1}}}})
+            if "patch" in actions:
+                constraints.append({"if": {"properties": {selector: {"const": "patch"}}, "required": [selector]},
+                                    "then": _patch_code_constraint()})
             if "semantic_diff" in actions:
                 constraints.append({"if": {"properties": {selector: {"const": "semantic_diff"}}, "required": [selector]},
                                     "then": {"required": ["old_code", "new_code"],
@@ -3759,6 +3811,11 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
             })
         else:
             schema["properties"].pop("execution_budget")
+    if tool == "local_ai_repo" and "patch" in available_actions:
+        schema.setdefault("allOf", []).append({
+            "if": {"properties": {"action": {"const": "patch"}}, "required": ["action"]},
+            "then": _patch_code_constraint(),
+        })
     if tool == "local_ai_repo" and "search" in available_actions:
         schema.setdefault("allOf", []).append({
             "if": {"properties": {"action": {"const": "search"}, "summarize_results": {"const": True}},
@@ -3791,6 +3848,7 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
                 "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
                 "description": ASSIST_PURPOSE_DESCRIPTION,
             })
+            properties["delivery"]["description"] = "Only for delivery-capable actions; for assist, omit delivery (always synchronous)."
             # These inputs are shared by other actions (compression, scaffold,
             # generation). Assist bounds apply only inside its selector branch.
             properties["text"]["description"] = "For assist, supply 1..8192 characters."
@@ -4093,6 +4151,10 @@ def validate_operation_arguments(
             type(arguments["max_tokens"]) is not int or not 1 <= arguments["max_tokens"] <= 100000
         ):
             return "context_budget max_tokens must be an integer from 1 to 100000"
+    if tool == "local_ai_repo" and action == "patch":
+        error = patch_code_argument_error(arguments.get("old_code"), arguments.get("new_code"))
+        if error:
+            return error
     if tool == "local_ai_repo" and action == "semantic_diff":
         if "diff" in arguments:
             return "semantic_diff diff selector is retired; use call_graph_diff for a repository diff"

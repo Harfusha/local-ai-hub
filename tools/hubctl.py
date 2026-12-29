@@ -1345,7 +1345,7 @@ def main() -> int:
         candidates = (ROOT / "bin" / "desktop" / version / name, ROOT / "desktop" / "target" / "release" / name)
         binary = next((path for path in candidates if path.is_file()), None)
         if binary is None:
-            print("Desktop binary missing. Build: cargo build --manifest-path desktop/Cargo.toml --release", file=sys.stderr)
+            print("Desktop binary missing. From the Hub checkout, build: python tools/desktop_cargo.py", file=sys.stderr)
             return 1
         env = os.environ.copy()
         env["LOCAL_AI_HUB_ROOT"] = str(ROOT)

@@ -17,7 +17,7 @@ def make_preprocessor(results):
     prep.deterministic = None
     prep._stats_lock = Lock()
     prep._stats = {"module_generations": 0}
-    prep._modules_needing_card = lambda _root, *, prefix_limit=None: [
+    prep._modules_needing_card = lambda _root, *, prefix_limit=None, needed_limit=None: [
         ("first", "r1", []), ("second", "r2", []),
     ]
     prep._derived_epistemic_class = lambda _cards: "deterministic_fact"
@@ -146,7 +146,7 @@ def test_scheduler_expired_budget_is_confirmed_before_enqueue(monkeypatch):
 def test_sequential_module_deferral_preserves_completed_prefix(terminal):
     prep, stored = make_preprocessor([])
     prep.background_gpu = None
-    prep._modules_needing_card = lambda _root, *, prefix_limit=None: [
+    prep._modules_needing_card = lambda _root, *, prefix_limit=None, needed_limit=None: [
         ("first", "r1", []), ("second", "r2", []), ("third", "r3", []),
     ]
     calls = []

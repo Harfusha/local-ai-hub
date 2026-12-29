@@ -2018,7 +2018,8 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         if all(field in value for field in status_fields) and isinstance(value.get("capabilities"), dict):
             candidate = {field: value[field] for field in status_fields}
             candidate["capabilities"] = {}
-            for field in ("hub_online", "gpu_admission_state", "vram_pressure"):
+            for field in ("hub_online", "gpu_admission_state", "vram_pressure",
+                          "mcp_catalog_reconnect_required", "mcp_capability_observation"):
                 if field in value:
                     candidate[field] = value[field]
             candidate.update(
@@ -3242,6 +3243,9 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     try:
         selector = "detail" if name == "local_ai_status" else "action"
         validation_arguments = dict(arguments)
+        reconnect = services_module._catalog_reconnect_error(name, validation_arguments)
+        if reconnect is not None:
+            return finalize(services_module._mcp_budget_payload(name, arguments, reconnect), account_unwrapped_error=True)
         validation = services_module.validate_operation_call(name, validation_arguments, features=services_module.FEATURES)
         if validation is not None:
             status_code, error = validation
@@ -3259,7 +3263,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             if hint and "allowed_arguments" in hint:
                 import difflib
                 unknown_keys = [k for k in validation_arguments if k not in hint["allowed_arguments"] and k != selector]
-                if unknown_keys:
+                if unknown_keys and "suggestion" not in hint:
                     matches = difflib.get_close_matches(unknown_keys[0], hint["allowed_arguments"], n=1, cutoff=0.55)
                     if matches:
                         hint["suggestion"] = f"Did you mean '{matches[0]}'?" 

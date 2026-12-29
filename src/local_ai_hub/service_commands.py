@@ -511,6 +511,11 @@ class ServiceCommandMixin:
                 model, cancel_event=cancel_event,
                 timeout=self._proxy_timeout_seconds(self.config, diagnostic_timeout_seconds),
             )
+        from .managed_routes import runtime_native_scope_rejection
+        if (endpoint in {"/api/generate", "/api/chat"} and ("expected_model_digest" in payload or
+                (explicit_model and not model_route_requested) or model_load)):
+            if scope_error := runtime_native_scope_rejection(self.config, self.runtime, model):
+                return scope_error
         clean = dict(payload)
         from .basalt_profiles import experimental_mini, mini_plain_request_error, mini_plain_predispatch_rejection
         from .magnitude_transport import predispatch_rejection as magnitude_predispatch_rejection
@@ -665,6 +670,8 @@ class ServiceCommandMixin:
             # Apply the same retirement policy before resource planning or dispatch.
             if rejection := retired_inference_response(endpoint, {**clean, "model": model}):
                 return rejection
+            if scope_error := runtime_native_scope_rejection(self.config, self.runtime, model):
+                return scope_error
             # An omitted or advisory-selected route may only be known now.
             if not model_load and experimental_mini(model) and mini_checked_model != model:
                 if mini_error := mini_plain_request_error(endpoint, clean):

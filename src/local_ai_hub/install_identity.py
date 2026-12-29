@@ -135,6 +135,59 @@ def _read_regular_json(path: Path) -> dict[str, object] | None:
     return _decode_manifest(path, _read_regular_bytes(path))
 
 
+
+def _windows_unprefixed_alias(value: str) -> str | None:
+    """Recognize only the standard extended DOS drive and UNC spellings."""
+    unc = "\\\\?\\UNC\\"
+    extended = "\\\\?\\"
+    if value.startswith(unc):
+        remainder = value[len(unc):]
+        parts = remainder.split("\\")
+        if (len(parts) < 2 or not parts[0] or not parts[1]
+                or parts[0] in {"?", ".", ".."} or parts[1] in {".", ".."}
+                or any(part in {".", ".."} for part in parts[2:])):
+            return None
+        return "\\\\" + remainder
+    if value.startswith(extended):
+        tail = value[len(extended):]
+        if (len(tail) >= 3 and tail[0] in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                and tail[1:3] == ":\\" and not any(part in {".", ".."} for part in tail[3:].split("\\"))):
+            return tail
+    return None
+
+
+def _windows_extended_alias_spelling(left: str, right: str) -> bool:
+    """Do not widen case, relative components, or any device namespace."""
+    return os.name == "nt" and (
+        _windows_unprefixed_alias(left) == right or _windows_unprefixed_alias(right) == left
+    )
+
+
+def _install_marker_root(root: Path, recorded: object) -> Path:
+    if recorded == str(root):
+        return root
+    # A Windows launcher may use an extended path even when the installer
+    # recorded its ordinary spelling. Only try that exact, known alias;
+    # never let a marker redirect the runtime to a different directory.
+    if not isinstance(recorded, str) or not _windows_extended_alias_spelling(str(root), recorded):
+        raise InstallIdentityError("install ownership root differs")
+    marked = _directory(recorded)
+    observed = _directory(root)
+    if str(marked) != recorded or str(observed) != str(root):
+        raise InstallIdentityError("install ownership root is not canonical")
+    try:
+        actual, expected = observed.stat(), marked.stat()
+        if (not stat.S_ISDIR(actual.st_mode) or not stat.S_ISDIR(expected.st_mode)
+                or actual.st_ino <= 0 or expected.st_ino <= 0
+                or not os.path.samestat(actual, expected)):
+            raise InstallIdentityError("install ownership alias does not identify the same directory")
+    except OSError as exc:
+        raise InstallIdentityError("install ownership alias is unavailable") from exc
+    # Keep the canonical spelling already recorded by the verified installer,
+    # including a historically recorded extended spelling.
+    return marked
+
+
 def read_install_identity(install_root: Path | str) -> InstallIdentity:
     """Read verified root and install ID from a supported install manifest."""
     root = _directory(install_root)
@@ -147,10 +200,9 @@ def read_install_identity(install_root: Path | str) -> InstallIdentity:
             or data.get("product") != "local-ai-hub"
             or not isinstance(install_id, str)
             or not install_id.strip()
-            or data.get("install_root") != str(root)
             or not isinstance(data.get("managed_paths"), list)):
         raise InstallIdentityError(f"install ownership identity is invalid: {root}")
-    return InstallIdentity(install_id=install_id, install_root=root)
+    return InstallIdentity(install_id=install_id, install_root=_install_marker_root(root, data.get("install_root")))
 
 
 def _state_owner_record(state_root: Path, owner: InstallIdentity) -> dict[str, object]:

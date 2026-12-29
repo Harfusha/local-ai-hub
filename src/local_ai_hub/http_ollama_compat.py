@@ -217,17 +217,29 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
                     and (cpu is None or (type(cpu) is int and cpu >= 0 and cpu + vram == size)))
         digest = _reported_digest(row)
         if row.get("backend") == "basalt-cuda":
-            # A worker-bound receipt is not a fresh verification of the
-            # installed artifact. Resolve both through the provider.
-            digest = None
+            # Do not stitch a new worker's verified digest onto the earlier
+            # resident row. All advertised native identity fields must agree
+            # with the fresh provider observation and the installed snapshot.
+            resident_digest, digest = digest, None
+            endpoint, served = row.get("endpoint_id"), row.get("served_model")
+            resident_context = _positive_int(row.get("context_length"))
             identity_reader = getattr(runtime, "execution_identity", None)
-            if callable(identity_reader) and time.monotonic() < deadline:
+            if (resident_digest is not None and row.get("identity_verified") is True
+                    and row.get("status") == "loaded" and row.get("model") == name.strip()
+                    and isinstance(endpoint, str) and endpoint and row.get("endpoint_url") == endpoint
+                    and isinstance(served, str) and served and resident_context is not None
+                    and callable(identity_reader) and time.monotonic() < deadline):
                 try:
                     with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
                         identity = identity_reader(name.strip(), provider="basalt-cuda")
                     if (isinstance(identity, Mapping) and identity.get("identity_verified") is True
-                            and identity.get("model") == name.strip() and identity.get("provider") == "basalt-cuda"):
-                        digest = _reported_digest({"digest": identity.get("model_digest")})
+                            and identity.get("model") == name.strip() and identity.get("provider") == "basalt-cuda"
+                            and _reported_digest({"digest": identity.get("model_digest")}) == resident_digest
+                            and identity.get("endpoint_url") == endpoint and identity.get("served_model") == served
+                            and _positive_int(identity.get("max_context_tokens")) == resident_context
+                            and _positive_int(identity.get("provider_max_context_tokens")) == resident_context
+                            and time.monotonic() < deadline):
+                        digest = resident_digest
                 except Exception:
                     pass
         if row.get("backend") == "ollama" and callable(native_reader):

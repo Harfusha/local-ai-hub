@@ -1067,9 +1067,23 @@ pub(super) fn snapshot_from_value(
     let status = &value["status"];
     let resources = &value["resources"];
     let gpu_telemetry = &value["gpu"];
-    let online = status["success"] == true;
-    let healthy = online && status["degraded"] != true;
-    let preprocessing_paused = if online {
+    // The Overview transport preserves a reachable Hub's typed degraded
+    // aggregate even when success is false. Liveness is not action readiness.
+    let outcome_known = status["outcome_unknown"].is_null() || status["outcome_unknown"] == false;
+    let status_success = status["success"] == true && outcome_known;
+    let degraded_receipt = status["success"] == false
+        && status["hub_online"] == true
+        && status["degraded"] == true
+        && status["dependency_status"].is_object()
+        && outcome_known;
+    let online = match status["hub_online"].as_bool() {
+        Some(true) => status_success || degraded_receipt,
+        Some(false) => false,
+        None => status.get("hub_online").is_none() && status_success,
+    };
+    let status_fields_available = online && status_success;
+    let healthy = status_fields_available && status["degraded"] != true;
+    let preprocessing_paused = if status_fields_available {
         status["preprocessing"]["paused"].as_bool()
     } else {
         None
@@ -1151,14 +1165,14 @@ pub(super) fn snapshot_from_value(
         }
         _ => Metric::Unavailable,
     };
-    let active_tasks = if online {
+    let active_tasks = if status_fields_available {
         status["active_tasks_count"]
             .as_u64()
             .map(|value| value as usize)
     } else {
         None
     };
-    let (preprocessing, preprocessing_tooltip, preprocessing_idle, preprocessing_error) = if online
+    let (preprocessing, preprocessing_tooltip, preprocessing_idle, preprocessing_error) = if status_fields_available
     {
         preprocessing_summary(&status["preprocessing"], locale)
     } else {
@@ -1176,7 +1190,7 @@ pub(super) fn snapshot_from_value(
         }
         .into(),
         mode: display_mode(
-            if online {
+            if status_fields_available {
                 status["mode"].as_str().unwrap_or("unknown")
             } else {
                 "unknown"
@@ -1201,7 +1215,7 @@ pub(super) fn snapshot_from_value(
         active_tasks,
         preprocessing: Some(preprocessing),
         preprocessing_tooltip: Some(preprocessing_tooltip),
-        preprocessing_source: online.then(|| status["preprocessing"].clone()),
+        preprocessing_source: status_fields_available.then(|| status["preprocessing"].clone()),
         idle,
         hub_online: online,
         hub_available: healthy,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.delivery import default_http_delivery
-from local_ai_hub.operation_contracts import REPO_PHASES, batch_replace_request_error, execution_budget_argument_error, operation_actions, review_diff_mode_argument_error
+from local_ai_hub.operation_contracts import REPO_PHASES, batch_replace_request_error, execution_budget_argument_error, operation_actions, patch_code_argument_error, review_diff_mode_argument_error
 
 
 from .preprocess_project_page import validate_preprocess_projects_page as _preprocess_projects_page
@@ -1165,12 +1165,13 @@ def _local_ai_repo_impl(
             return services_module.contract_error("revert requires path")
         return services_module._compact(_post("/api/repo/revert", {"root": root, "path": path}, timeout=services_module._timeout("quick")), "status")
     if action == "patch":
-        target_code = old_code or ""
-        replacement_code = new_code or ""
-        if not path or not target_code:
-            return services_module.contract_error("patch requires path and non-empty old_code")
+        if not path:
+            return services_module.contract_error("patch requires path")
+        error = patch_code_argument_error(old_code, new_code)
+        if error:
+            return services_module.contract_error(error)
         return services_module._compact(_post("/api/repo/patch", {
-            "root": root, "path": path, "old_code": target_code, "new_code": replacement_code,
+            "root": root, "path": path, "old_code": old_code, "new_code": new_code,
         }, timeout=services_module._timeout("quick")), "repository result")
     if action == "find_files":
         from .mcp_response_budget import FILE_PAGE_FIELDS, invalid_file_page, valid_file_page

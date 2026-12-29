@@ -442,7 +442,43 @@ def _safe_error_message(value: Any, *, error_type_override: str = "") -> str:
     return f"{safe_type}: {reason}"[:96]
 
 
+# Closed producer receipts for the batch target-mutation preflight only.
+# Keep the expected HTTP status with each code; no arbitrary response codes
+# or exception strings are admitted to error fingerprints.
+_BATCH_REPLACE_PREWRITE_ERRORS = {
+    "deterministic_engine_disabled": (503, "batch replacement deterministic engine disabled"),
+    "lease_store_unavailable": (503, "batch replacement lease store unavailable"),
+    "lease_verification_failed": (503, "batch replacement lease verification failed"),
+    "batch_replace_git_status_timeout": (504, "batch replacement Git status timed out"),
+    "batch_replace_git_status_unavailable": (503, "batch replacement Git status unavailable"),
+    "batch_replace_git_status_failed": (503, "batch replacement Git status failed"),
+    "batch_replace_git_diff_timeout": (504, "batch replacement Git diff timed out"),
+    "batch_replace_git_diff_unavailable": (503, "batch replacement Git diff unavailable"),
+    "batch_replace_git_diff_failed": (503, "batch replacement Git diff failed"),
+    "batch_replace_source_read_failed": (503, "batch replacement source read failed"),
+}
+
+
+def _batch_replace_prewrite_error(status: int, data: Any) -> tuple[str, str] | None:
+    if (
+        not isinstance(data, dict)
+        or data.get("success") is not False
+        or data.get("applied") is not False
+        or data.get("operation_not_started") is not True
+        or data.get("terminal") is not True
+        or data.get("retryable") is not False
+        or (data.get("outcome_unknown") is not None and data.get("outcome_unknown") is not False)
+    ):
+        return None
+    code = data.get("error_code")
+    receipt = _BATCH_REPLACE_PREWRITE_ERRORS.get(code) if isinstance(code, str) else None
+    if receipt is None or status != receipt[0]:
+        return None
+    return code, receipt[1]
+
+
 _SAFE_ERROR_CODE_MESSAGES = {
+    **{code: message for code, (_, message) in _BATCH_REPLACE_PREWRITE_ERRORS.items()},
     "gpu_reserved": "GPU admission unavailable",
     "gpu_outcome_unknown": "GPU inference outcome unknown",
     "local_backend_transport": "local backend transport failure",

@@ -8,7 +8,8 @@ from typing import Any, Mapping, cast
 
 from .model_policy import ModelExecutionPolicy
 from .ollama import ModelPreparationCancelled, OllamaRuntime
-from .ollama_models import ModelPreparationAdmissionRejected, ModelPreparationNotStarted
+from .ollama_models import ManagedNativeModelNotSelected, ModelPreparationAdmissionRejected, ModelPreparationNotStarted
+from .managed_routes import runtime_native_scope_rejection
 
 
 class _HandoffCancelled(Exception):
@@ -542,6 +543,8 @@ class TieredOllamaRuntime:
                 else {}
             )
             return self.fast.request(endpoint, payload, timeout, **limits, **attempt_telemetry)
+        if endpoint in {"/api/generate", "/api/chat"} and (rejection := runtime_native_scope_rejection(getattr(self, "config", {}), self, model)):
+            return rejection
         effective_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         if rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=effective_deadline):
             return {**rejection, "operation_not_started": True, "terminal": True, "retryable": False}
@@ -611,6 +614,10 @@ class TieredOllamaRuntime:
                 **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        if endpoint in {"/api/generate", "/api/chat"} and (rejection := runtime_native_scope_rejection(getattr(self, "config", {}), self, model)):
+            from .execution_admission import explicit_ollama_qualification_matches
+            if not (force_ollama and isinstance(payload, dict) and explicit_ollama_qualification_matches(endpoint, payload)):
+                return rejection
         if not force_ollama and (rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=lock_deadline)):
             return rejection
         failure = self._acquire_request_lock(should_stop, lock_deadline)
@@ -672,6 +679,8 @@ class TieredOllamaRuntime:
                                 task_strategy=task_strategy)
         model = str((payload or {}).get("model", ""))
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
+        if endpoint in {"/api/generate", "/api/chat"} and (rejection := runtime_native_scope_rejection(getattr(self, "config", {}), self, model)):
+            return rejection
         if rejection := self._magnitude_predispatch_rejection(model, endpoint, payload, should_stop=should_stop, deadline=lock_deadline):
             return rejection
         failure = self._acquire_request_lock(should_stop, lock_deadline)
@@ -740,6 +749,8 @@ class TieredOllamaRuntime:
         execution_admission: Mapping[str, Any] | None = None,
         task_strategy: str | None = None,
     ) -> list[str]:
+        if runtime_native_scope_rejection(getattr(self, "config", {}), self, model) is not None:
+            raise ManagedNativeModelNotSelected("configured native model is not selected; Ollama fallback is disabled")
         failure = self._acquire_request_lock(should_stop, deadline)
         if failure is not None:
             if failure.get("preempted"):

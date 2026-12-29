@@ -355,7 +355,8 @@ def verify_service_ready(install_dir: Path) -> None:
 
 def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT,
                            install_root: Path | None = None,
-                           allow_dirty_source: bool = False) -> str:
+                           allow_dirty_source: bool = False,
+                           generation_source_receipts: list[Any] | None = None) -> str:
     """Verify source HEAD, requiring a clean checkout unless dev mode opts in."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_revision or ""):
         raise ValueError("--expected-revision must be a 40-character commit SHA")
@@ -379,6 +380,16 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
     source_status = (status.stdout or "").strip()
     if source_status and not allow_dirty_source:
         raise RuntimeError(f"source checkout is dirty; refusing install from {source_root}")
+    captured_generation_source = None
+    if generation_source_receipts is not None and not allow_dirty_source and install_root is not None:
+        from local_ai_hub.setup_generation_receipt import capture_verified_setup_generation_source
+
+        # Capture the actual working package bytes BEFORE the existing
+        # physical-index and final HEAD/status fences. Only retain this
+        # provisional observation if all those verification gates pass.
+        captured_generation_source = capture_verified_setup_generation_source(
+            source_root, install_root, actual_revision,
+        )
     # A fresh temporary index removes assume-unchanged and skip-worktree flags.
     # Never modify the operator's index while checking the physical checkout.
     with tempfile.TemporaryDirectory(prefix="local-ai-source-check-") as temporary:
@@ -428,6 +439,8 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
                 and install_root.resolve() == source_root.resolve())
     if ignored_payload.returncode != 0 or (copied_ignored and not in_place):
         raise RuntimeError("source payload contains ignored files or could not be verified; refusing install")
+    if generation_source_receipts is not None and captured_generation_source is not None:
+        generation_source_receipts.append(captured_generation_source)
     return actual_revision
 
 
@@ -4859,13 +4872,15 @@ def write_generated_agent_manifests(
     *, installed_codex_transport: bytes | None = None,
     verified_portable_root: Path | None = None,
     recover_owned_generated_conflicts: bool = False,
-) -> None:
+) -> str | None:
+    from local_ai_hub.setup_generation_receipt import actual_setup_generation_id
+
     source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
     if source_install:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
-    _write_current_generated(
+    result = _write_current_generated(
         cfg, install_dir, hub_python, serena,
         portable_root=verified_portable_root if verified_portable_root is not None else _verified_portable_source_root(),
         installed_codex_transport=installed_codex_transport,
@@ -4876,6 +4891,7 @@ def write_generated_agent_manifests(
         # This checkout is also the effective installation. The published
         # profiled assets must not be reset to the portable checkout snapshot.
     log(f"Dynamic skill, manifests, and schemas generated: {install_dir / 'generated'}")
+    return actual_setup_generation_id(result)
 
 
 def _write_current_generated(
@@ -5534,6 +5550,7 @@ def _configure_agents_impl(
     interactive: bool = False,
     previous_codex_transport: bytes | None = None,
     recover_owned_generated_conflicts: bool = False,
+    generation_setup_ids: list[str] | None = None,
 ) -> list[str]:
     manual_actions: list[str] = []
     codex_entries = build_codex_mcp_entries(install_dir, hub_python, serena, cfg)
@@ -5570,11 +5587,13 @@ def _configure_agents_impl(
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     # Publish the final selected transport, provider marker and global
     # generation together before activating external provider snapshots.
-    write_generated_agent_manifests(
+    generation_id = write_generated_agent_manifests(
         install_dir, hub_python, serena, cfg,
         installed_codex_transport=selected_transport,
         recover_owned_generated_conflicts=recover_owned_generated_conflicts,
     )
+    if generation_setup_ids is not None and generation_id is not None:
+        generation_setup_ids.append(generation_id)
     # Cursor and Windsurf discover the shared ~/.agents/skills directory too.
     # Keep that shared tree only when every supported consumer is selected;
     # otherwise install for selected clients in their native skill directory.
@@ -5958,6 +5977,7 @@ def configure_agents(
     interactive: bool = False,
     previous_codex_transport: bytes | None = None,
     recover_owned_generated_conflicts: bool = False,
+    generation_setup_ids: list[str] | None = None,
 ) -> list[str]:
     global _ACTIVE_INSTALL_ROOT
     previous_root = _ACTIVE_INSTALL_ROOT
@@ -5973,6 +5993,7 @@ def configure_agents(
             interactive=interactive,
             previous_codex_transport=previous_codex_transport,
             recover_owned_generated_conflicts=recover_owned_generated_conflicts,
+            **({"generation_setup_ids": generation_setup_ids} if generation_setup_ids is not None else {}),
         )
     finally:
         _ACTIVE_INSTALL_ROOT = previous_root
@@ -6382,6 +6403,9 @@ def main() -> int:
     if args.expected_install_config and not re.fullmatch(r"[a-f0-9]{64}", args.expected_install_config):
         parser.error("--expected-install-config must be a SHA-256 revision")
 
+    # Only an actual clean verified setup can establish a prior generation
+    # authority; ordinary generate-only and dirty/unpinned runs cannot adopt one.
+    args._generation_source_verification = None
     if not args.generate_only and args.expected_revision:
         try:
             _, _, install_root = select_config_source(args.config)
@@ -6392,7 +6416,13 @@ def main() -> int:
                     allow_dirty_source=True,
                 )
             else:
-                verified_revision = verify_source_revision(args.expected_revision, install_root=install_root)
+                generation_source_receipts: list[Any] = []
+                verified_revision = verify_source_revision(
+                    args.expected_revision, source_root=UPDATE_SOURCE_ROOT, install_root=install_root,
+                    generation_source_receipts=generation_source_receipts,
+                )
+                if len(generation_source_receipts) == 1:
+                    args._generation_source_verification = generation_source_receipts[0]
             VERIFIED_INSTALL_ROOT = install_root
             VERIFIED_SOURCE_REVISION = verified_revision
             VERIFIED_ALLOW_DIRTY_SOURCE = bool(args.allow_dirty_source)
@@ -7354,6 +7384,8 @@ def install_managed_runtime(
     agent_config_error: str | None = None
     agent_config_manual_actions: list[str] = []
     agent_config_selected = not args.skip_agent_config and bool(setup_cfg.get("install_agent_configs", True))
+    generation_source_verification = getattr(args, "_generation_source_verification", None)
+    generation_setup_ids: list[str] = []
     try:
         if agent_config_selected:
             agent_config_manual_actions = configure_agents(
@@ -7362,12 +7394,15 @@ def install_managed_runtime(
                 agent_components=setup_choices,
                 interactive=not args.non_interactive and sys.stdin.isatty(),
                 previous_codex_transport=prior_codex_transport,
+                **({"generation_setup_ids": generation_setup_ids} if generation_source_verification is not None else {}),
             )
         else:
-            write_generated_agent_manifests(
+            generation_id = write_generated_agent_manifests(
                 install_dir, hub_python, serena, cfg,
                 installed_codex_transport=_canonical_previous_codex_transport(prior_codex_transport),
             )
+            if generation_id is not None:
+                generation_setup_ids.append(generation_id)
     except Exception as exc:
         agent_config_error = str(exc)
         log(f"WARNING: agent configuration was incomplete: {exc}")
@@ -7752,6 +7787,18 @@ def install_managed_runtime(
     install_report["desktop"] = desktop_report
     install_report["status"] = "completed_with_manual_steps" if manual_actions else "completed"
     install_report["needs_repair"] = setup_needs_repair(install_report)
+    # The existing report is written only after the ownership marker and
+    # runtime transaction. Bind to the actual returned generation, never a
+    # self-asserted manifest ID discovered after a failed/partial setup.
+    from local_ai_hub.setup_generation_receipt import build_setup_generation_receipt
+
+    install_report["agent_generation"] = build_setup_generation_receipt(
+        install_dir, source=(generation_source_verification
+                             if getattr(generation_source_verification, "source_revision", None)
+                             == install_report["source_revision"] else None),
+        actual_generation_id=generation_setup_ids[0] if len(generation_setup_ids) == 1 else None,
+        setup_generation_succeeded=agent_config_error is None and runtime_cleaned,
+    )
     try:
         report_path = write_setup_report(install_dir, install_report)
         log(f"Installer report: {report_path}")

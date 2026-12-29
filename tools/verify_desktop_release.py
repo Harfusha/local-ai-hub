@@ -37,16 +37,70 @@ def release_version(tag: str) -> str:
     return match.group(1)
 
 
+_MAX_PORTABLE_ARCHIVE = 64 * 1024 * 1024
+
+
+def _read_stage_archive(path: Path) -> tuple[bytes, os.stat_result]:
+    # Bound one descriptor read to its observed size, also during growth.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= _MAX_PORTABLE_ARCHIVE:
+            raise ValueError(f"Missing, duplicate or oversized CI desktop asset: {path.name}")
+        raw = stream.read(before.st_size + 1)
+        after = os.fstat(stream.fileno())
+        if (len(raw) != before.st_size
+                or (after.st_dev, after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                != (before.st_dev, before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns)):
+            raise ValueError(f"CI desktop asset changed while reading: {path.name}")
+    return raw, before
+
+
+def _write_admitted_archive(source: Path, destination: Path, raw: bytes, source_stat: os.stat_result) -> None:
+    if source.absolute() == destination.absolute():
+        raise shutil.SameFileError(f"{source!r} and {destination!r} are the same file")
+    try:
+        existing = destination.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise shutil.SpecialFileError(f"Non-regular desktop asset destination: {destination}")
+        try:
+            same_current = source.samefile(destination)
+        except FileNotFoundError:
+            same_current = False
+        if same_current or os.path.samestat(source_stat, existing):
+            raise shutil.SameFileError(f"{source!r} and {destination!r} are the same file")
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(destination, flags, 0o666), "wb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise shutil.SpecialFileError(f"Non-regular desktop asset destination: {destination}")
+        try:
+            current_source = source.stat()
+        except FileNotFoundError:
+            current_source = None
+        if (os.path.samestat(source_stat, opened)
+                or (current_source is not None and os.path.samestat(current_source, opened))):
+            raise shutil.SameFileError(f"{source!r} and {destination!r} are the same file")
+        stream.truncate(0)
+        if stream.write(raw) != len(raw):
+            raise OSError("Incomplete desktop archive staging write")
+
+
 def _stage_into(source: Path, destination: Path, version: str, revision: str) -> None:
     for system, arch in TARGETS:
         name = f"local-ai-hub-desktop-{system}-{arch}.zip"
         matches = list(source.rglob(name))
-        if len(matches) != 1 or matches[0].stat().st_size > 64 * 1024 * 1024:
+        if len(matches) != 1:
             raise ValueError(f"Missing, duplicate or oversized CI desktop asset: {name}")
-        receipt, _binary = verify_archive(matches[0].read_bytes(), version=version, revision=revision, system=system, arch=arch)
+        archive_bytes, archive_stat = _read_stage_archive(matches[0])
+        receipt, _binary = verify_archive(archive_bytes, version=version, revision=revision, system=system, arch=arch)
         if receipt["format"] != 2:
             raise ValueError(f"New desktop release requires license and lock evidence: {name}")
-        shutil.copyfile(matches[0], destination / name)
+        _write_admitted_archive(matches[0], destination / name, archive_bytes, archive_stat)
+        del archive_bytes
         sbom_name = f"local-ai-hub-desktop-{system}-{arch}.sbom.cdx.json"
         sboms = list(source.rglob(sbom_name))
         if len(sboms) != 1 or sboms[0].stat().st_size > 32 * 1024 * 1024:

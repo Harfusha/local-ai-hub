@@ -216,7 +216,7 @@ def test_mini_managed_policy_and_provider_transport(pinned_mini):
 def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeypatch):
     cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
-        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
                'reasoning':{'supported_efforts':['none'],'default_effort':None}},
@@ -235,6 +235,7 @@ def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeyp
         current_ready = SimpleNamespace(**{
             **vars(ready), 'context': context,
             'model': {**ready.model, 'context_length': context},
+            'health': {**ready.health, 'max_context': context},
             'plan': {**ready.plan, 'memory': {**ready.plan['memory'], 'context': context}},
         })
         current = ident.observe_basalt_identity(BasaltRoute(MINICPM_MODEL, current_cfg), current_ready, proof)
@@ -402,7 +403,7 @@ def test_model_execution_provenance_records_only_operator_caps(tmp_path):
 def test_real_inventory_identity_observation_once_and_fences_transition(pinned_mini, monkeypatch):
     cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
-        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
                'reasoning':{'supported_efforts':['none'],'default_effort':None}},
@@ -446,7 +447,7 @@ def test_real_inventory_identity_observation_once_and_fences_transition(pinned_m
 def test_real_inventory_rejects_mid_observation_worker_transition(pinned_mini, monkeypatch, transition):
     cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
-        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
                'reasoning':{'supported_efforts':['none'],'default_effort':None}},
@@ -486,7 +487,7 @@ def test_real_inventory_rejects_mid_observation_worker_transition(pinned_mini, m
 def test_router_dispatch_uses_one_final_native_proof_after_occupancy(pinned_mini, monkeypatch):
     cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
-        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False,'service':'basalt','api_key':True,'max_context':cfg.context},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
                'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
                'reasoning':{'supported_efforts':['none'],'default_effort':None}},
@@ -590,7 +591,7 @@ def test_router_dispatch_fences_selected_provider_before_and_after_proof(pinned_
         router._providers[MINICPM_MODEL]=other
     def health(*args,**kwargs):
         if stage=="health":swap()
-        return {"loaded":True,"model":cfg.alias}
+        return {"loaded":True,"model":cfg.alias,"service":"basalt","api_key":True,"max_context":cfg.context}
     runtime.request_json=health
     valid=ident.valid_basalt_artifact_proof
     def verify(*args,**kwargs):

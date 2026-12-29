@@ -1,7 +1,7 @@
 # Ollama model preparation, admission, and unloading extracted from ollama.py
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission
+from .managed_routes import managed_model_names, managed_cuda_admission, mapped_native_model_excluded
 
 import json
 import logging
@@ -43,6 +43,10 @@ class ModelPreparationNotStarted(TimeoutError):
     """Provider admission expired before model preparation began."""
 
     operation_not_started = True
+
+
+class ManagedNativeModelNotSelected(ModelPreparationNotStarted):
+    """The configured native route is excluded, before any provider preparation."""
 
 
 class OllamaModelNotFoundError(RuntimeError):
@@ -503,6 +507,8 @@ class OllamaModelsMixin:
         if is_basalt_model_id(model) and not basalt_target:
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_route_unavailable",
                                                        "operation_not_started": True, "retryable": False})
+        if not basalt_target and not magnitude_target and mapped_native_model_excluded(self.config.get("llama_cpp"), model):
+            raise ManagedNativeModelNotSelected("configured native model is not selected; Ollama fallback is disabled")
         required_device = required_inference_device()
         if basalt_target and (cpu_only or execution_admission is not None or required_device is not None):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_gpu_only", "operation_not_started": True})
@@ -652,12 +658,17 @@ class OllamaModelsMixin:
         return evicted
 
     def _basalt_inventory_rows(self, *, deadline: float | None = None,
-                               should_stop: Any | None = None) -> list[dict[str, Any]]:
-        """Only a complete, identity-bound native inventory authorizes unload."""
+                               should_stop: Any | None = None,
+                               selected_readiness_model: str | None = None) -> list[dict[str, Any]]:
+        """Strict native inventory; an explicit readiness-only read cannot authorize mutation."""
         basalt = getattr(self, "basalt", None)
         if basalt is None:
             return []
-        snapshot = basalt.inventory() if deadline is None else basalt.inventory(deadline=deadline, should_stop=should_stop)
+        if selected_readiness_model is not None:
+            snapshot = basalt.selected_readiness_inventory(selected_readiness_model,
+                                                           deadline=deadline, should_stop=should_stop)
+        else:
+            snapshot = basalt.inventory() if deadline is None else basalt.inventory(deadline=deadline, should_stop=should_stop)
         if (isinstance(snapshot, dict) and snapshot.get("complete") is False
                 and snapshot.get("models") == []
                 and snapshot.get("error") not in {"Basalt resident identity changed",
@@ -702,6 +713,8 @@ class OllamaModelsMixin:
 
         check()
         selected = basalt.supports(model)
+        native_route = None
+        requires_resident_identity = False
         if selected:
             blocker = basalt.preparation_blocker(model)
             if blocker:
@@ -715,6 +728,11 @@ class OllamaModelsMixin:
                     reject("basalt_experimental_identity_missing")
             elif model != STQ3_REFERENCE["logical_model"] and not basalt.native_admission_valid(model):
                 reject("basalt_native_identity_unverified")
+            from .basalt_provider import BasaltProvider
+            native_route = basalt.route_for_model(model)
+            if native_route is None or native_route.logical_model != model:
+                reject("basalt_native_identity_unverified")
+            requires_resident_identity = experimental_mini(model) or BasaltProvider._native_proof_required(native_route)
         if selected and not callable(post_unload_admission):
             reject("basalt_post_unload_admission_required")
         # Before any mutation, wait briefly for a fresh authoritative inventory.
@@ -734,7 +752,11 @@ class OllamaModelsMixin:
         while True:
             check()
             try:
-                own_rows = self._basalt_inventory_rows(deadline=inventory_limit, should_stop=should_stop)
+                # This first selected-route observation only bounds startup
+                # readiness; only the full mixed inventory below can authorize
+                # action. Preserve the full read for the non-selected unload.
+                own_rows = self._basalt_inventory_rows(deadline=inventory_limit, should_stop=should_stop,
+                                                       selected_readiness_model=model if selected else None)
                 check()
                 if time.monotonic() >= inventory_limit:
                     reject("basalt_inventory_incomplete")
@@ -779,10 +801,40 @@ class OllamaModelsMixin:
             wait_for_inventory()
         def is_selected(row: Any) -> bool:
             return isinstance(row, dict) and row.get("backend") == "basalt-cuda" and row.get("name") == model
+
+        def route_current() -> bool:
+            return (native_route is not None and getattr(self, "basalt", None) is basalt
+                    and basalt.route_for_model(model) is native_route)
+
+        def required_identity_verified(rows: list[Any]) -> bool:
+            if not requires_resident_identity:
+                return True
+            if len(rows) != 1 or not route_current():
+                return False
+            row = rows[0]
+            digest = row.get("digest")
+            return (row.get("identity_verified") is True
+                    and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+                    and (model != STQ3_REFERENCE["logical_model"] or digest == STQ3_REFERENCE["sha256"])
+                    and row.get("served_model") == native_route.native.alias
+                    and type(row.get("context_length")) is int
+                    and row["context_length"] == native_route.native.context)
+
+        def reject_residency() -> None:
+            # No generation was dispatched. Only a wholly non-mutating warm
+            # refusal can also prove that preparation did not start.
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_residency_unverified",
+                "operation_not_started": not evicted}, evicted)
+
+        selected_rows = [row for row in snapshot["models"] if is_selected(row)]
+        if not route_current() or (selected_rows and not required_identity_verified(selected_rows)):
+            reject_residency()
         for row in snapshot["models"]:
             check()
             if is_selected(row):
                 continue
+            if not route_current():
+                reject_residency()
             if not unload_others:
                 reject("basalt_other_model_loaded")
             if not self.unload_inventory_model(row, should_stop=should_stop, deadline=limit):
@@ -793,12 +845,18 @@ class OllamaModelsMixin:
         if (not isinstance(verified, dict) or verified.get("complete") is not True or not isinstance(verified.get("models"), list)
                 or any(not is_selected(row) for row in verified["models"])):
             reject("basalt_unload_unconfirmed")
+        if not route_current():
+            reject_residency()
         if verified["models"]:
-            return evicted  # Already resident and identity confirmed; no second load or eviction.
+            if not required_identity_verified(verified["models"]):
+                reject_residency()
+            return evicted  # Already resident; mandatory bound identity confirmed.
         admitted = False
         def admit() -> dict[str, Any]:
             nonlocal admitted
             check()
+            if not route_current():
+                reject_residency()
             if admitted:
                 reject("basalt_duplicate_admission")
             try:
@@ -810,13 +868,24 @@ class OllamaModelsMixin:
                 rejected = dict(decision) if isinstance(decision, dict) else {}
                 rejected.update(state="rejected", reason=rejected.get("reason", "post_unload_admission_rejected"))
                 raise ModelPreparationAdmissionRejected(rejected, evicted)
+            if not route_current():
+                reject_residency()
             admitted = True
             return decision
-        basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
+        from .basalt_provider import BasaltPreStartRefusal
+        try:
+            basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
+        except BasaltPreStartRefusal as exc:
+            # The selected native worker did not start, but the mixed-route
+            # preparation may already have evicted other models. Preserve
+            # those receipts and do not claim a wholly unstarted operation.
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": exc.reason,
+                "operation_not_started": not evicted}, evicted) from exc
         self._invalidate_loaded_cache()
         loaded = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
         if (not admitted or not isinstance(loaded, dict) or loaded.get("complete") is not True or not isinstance(loaded.get("models"), list)
-                or len(loaded["models"]) != 1 or not is_selected(loaded["models"][0])):
+                or len(loaded["models"]) != 1 or not is_selected(loaded["models"][0])
+                or not route_current() or not required_identity_verified(loaded["models"])):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_residency_unverified"}, evicted)
         return evicted
 
@@ -1312,9 +1381,14 @@ class OllamaModelsMixin:
         llama_settings = self.config.get("llama_cpp", {})
         llama_models = llama_settings.get("models", {}) if isinstance(llama_settings, dict) else {}
         llama_mode = str(llama_settings.get("mode", "auto")).strip().lower() if isinstance(llama_settings, dict) else "off"
-        if include_llama and llama_mode in {"auto", "on"} and isinstance(llama_models, dict) and llama_models:
+        include_llama_inventory = bool(include_llama and llama_mode in {"auto", "on"}
+                                       and isinstance(llama_models, dict) and llama_models)
+        lazy_llama_inventory = include_llama_inventory and llama_settings.get("lazy_load_models") is True
+
+        def collect_llama_inventory() -> None:
             endpoint_status: dict[str, str] = {}
             endpoint_rows: list[dict[str, Any]] = []
+            dormant_endpoints: dict[str, float] = {}
             try:
                 snapshot = self.llama_cpp.loaded_model_inventory(
                     should_stop=should_stop, deadline=deadline, force_refresh=force_refresh,
@@ -1325,6 +1399,14 @@ class OllamaModelsMixin:
                 if not isinstance(raw_endpoints, dict) or any(value != "complete" for value in raw_endpoints.values()):
                     raise RuntimeError("llama.cpp endpoint inventory incomplete")
                 endpoint_status = {str(key): str(value) for key, value in raw_endpoints.items()}
+                raw_dormant = snapshot.get("dormant_endpoints", {})
+                if (not isinstance(raw_dormant, dict)
+                        or any(endpoint_status.get(url) != "complete"
+                               or type(observed) not in (int, float) or not math.isfinite(observed)
+                               or observed < 0 or observed > time.monotonic()
+                               for url, observed in raw_dormant.items())):
+                    raise RuntimeError("llama.cpp dormant inventory receipt is malformed")
+                dormant_endpoints = dict(raw_dormant)
                 for index, row in enumerate(snapshot["models"]):
                     if not isinstance(row, dict):
                         raise ValueError(f"llama.cpp model row {index} is not an object")
@@ -1333,7 +1415,8 @@ class OllamaModelsMixin:
                         "",
                     )
                     endpoint_id = str(row.get("endpoint_url", "")).strip()
-                    if not name or not endpoint_id or endpoint_status.get(endpoint_id) != "complete":
+                    if (not name or not endpoint_id or endpoint_status.get(endpoint_id) != "complete"
+                            or endpoint_id in dormant_endpoints):
                         raise ValueError(f"llama.cpp model row {index} has incomplete identity")
                     endpoint_rows.append({**row, "name": name, "model": str(row.get("model") or name), "backend": str(row.get("backend") or "llama.cpp-sycl"), "endpoint_id": endpoint_id})
                 rows.extend(endpoint_rows)
@@ -1345,7 +1428,11 @@ class OllamaModelsMixin:
                 "complete": not any(value != "complete" for value in endpoint_status.values()) and "llama.cpp" not in errors,
                 "endpoints": endpoint_status,
                 "models": endpoint_rows,
+                **({"dormant_endpoints": dormant_endpoints} if dormant_endpoints and "llama.cpp" not in errors else {}),
             }
+
+        if include_llama_inventory and not lazy_llama_inventory:
+            collect_llama_inventory()
 
         if include_basalt and getattr(self, "basalt", None) is not None:
             try:
@@ -1373,6 +1460,12 @@ class OllamaModelsMixin:
             except Exception:
                 errors["magnitude"] = "Magnitude resident inventory incomplete or identity unverified"
                 backends["magnitude"] = {"complete": False, "models": [], "endpoints": {"magnitude": "unknown"}}
+
+        # A dormant local socket witness is request-local, not a standing
+        # empty inventory. Observe lazy native last, after ordinary/other
+        # native provider reads, so no unrelated wait ages the receipt.
+        if lazy_llama_inventory:
+            collect_llama_inventory()
 
         return {
             "complete": all(item["complete"] for item in backends.values()),

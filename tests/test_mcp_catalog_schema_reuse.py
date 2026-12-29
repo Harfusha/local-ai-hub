@@ -132,12 +132,17 @@ async def main():
             assert code == 200 and receipt["text_capability_profile"] == "low"
             assert m._adopt_static_surface(receipt)
             narrow = await listing()
-            assert "reason" not in actions(narrow, "local_ai_task")
+            assert "reason" in actions(narrow, "local_ai_task")
+            assert actions(narrow, "local_ai_task") == receipt["tool_actions"]["local_ai_task"]
+            assert actions(narrow, "local_ai_work") == receipt["tool_actions"]["local_ai_work"]
+            assert set(actions(narrow, "local_ai_work")) == {"status", "wait", "get", "cancel"}
+            assert {"submit", "continue"} <= set(actions(initial, "local_ai_work"))
             await unchanged(narrow)
             m.CFG["_static_capability_config_revision"] = "b" * 64
             restored = await changed()
             assert m._STATIC_SURFACE_RECEIPT is None
             assert "reason" in actions(restored, "local_ai_task")
+            assert actions(restored, "local_ai_work") == actions(initial, "local_ai_work")
             await unchanged(restored)
     print("catalog witness passed")
 

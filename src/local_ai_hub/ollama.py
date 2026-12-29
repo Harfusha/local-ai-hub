@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission
+from .managed_routes import (managed_model_names, managed_cuda_admission,
+                             mapped_native_model_excluded, managed_model_scope_rejection)
 
 import json
 import hashlib
@@ -601,6 +602,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     return {"error": "Conflicting Basalt model identity"}
                 result = basalt.model_capability_metadata(str(model))
                 return result if isinstance(result, dict) else {"error": "Basalt model metadata unavailable"}
+            if mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), model):
+                return managed_model_scope_rejection()
             installed = self._lazy_installed_model(str(model))
             if installed is not None:
                 return {"model": model, "digest": installed["digest"],
@@ -1232,6 +1235,22 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if acquired:
                 self._mixed_provider_lock.release()
 
+    def _excluded_native_request(self, endpoint: str, payload: dict[str, Any] | None, *,
+                                 force_ollama: bool, exact_unload: tuple[str, str] | None) -> dict[str, Any] | None:
+        if (endpoint not in {"/api/generate", "/api/chat"} or not isinstance(payload, dict)
+                or not mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), payload.get("model"))):
+            return None
+        if force_ollama:
+            # Keep the existing, independently verified exact inventory unload
+            # path. This exception is not authority to load or generate.
+            from .model_retirement import is_model_unload
+            if exact_unload is not None and is_model_unload(endpoint, payload):
+                return None
+            from .execution_admission import explicit_ollama_qualification_matches
+            if explicit_ollama_qualification_matches(endpoint, payload):
+                return None
+        return managed_model_scope_rejection()
+
     def _request_stream_tracked(
         self, endpoint: str, payload: dict[str, Any] | None, on_chunk: Any,
         timeout: float | None = None, *, on_thinking: Any | None = None,
@@ -1282,6 +1301,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if binding is None or (magnitude is binding[0] and model == binding[1].route.model):
                 if rejection := predispatch_rejection(self, model, endpoint, payload):
                     return rejection
+        if not basalt_selected and not magnitude_selected:
+            rejection = OllamaRuntime._excluded_native_request(self, endpoint, payload, force_ollama=force_ollama,
+                                                                    exact_unload=exact_unload)
+            if rejection is not None:
+                return rejection
         if not mixed or force_ollama or basalt_selected or magnitude_selected:
             native = not magnitude_selected and (force_ollama or (isinstance(config, dict)
                 and config.get("ollama", {}).get("enabled") is True and not basalt_selected))
@@ -1502,6 +1526,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 on_dispatch=dispatches.append, effort=effort)
             LlamaCppRouter._report_request_attempts(on_request_attempt, dispatches, result)
             return result
+        rejection = OllamaRuntime._excluded_native_request(self, endpoint, payload, force_ollama=force_ollama,
+                                                            exact_unload=exact_unload)
+        if rejection is not None:
+            return rejection
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         lazy_selected = llama_selected and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True
@@ -2090,7 +2118,18 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                             on_request_attempt=on_request_attempt,
                                             task_strategy=task_strategy)
 
+    def _separate_managed_ollama(self) -> bool:
+        """The selected managed native routes do not replace enabled Ollama."""
+        return (llama_cpp_managed_selected(self.config)
+                and bool(self.config.get("ollama", {}).get("enabled", False)))
+
+    def _invalidate_separate_backend_readiness(self) -> None:
+        self._meta_cache.pop("separate_backend_version", None)
+        self._meta_cache_at.pop("separate_backend_version", None)
+
     def is_online(self) -> bool:
+        if self._separate_managed_ollama():
+            return self.version() is not None
         now = time.monotonic()
         cache_seconds = 1.0 if self._meta_cache.get("online") else 0.25
         if now - self._meta_cache_at.get("online", 0) < cache_seconds:
@@ -2269,6 +2308,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
         if stopped():
             return False
+        separate = self._separate_managed_ollama()
+        if separate:
+            self._invalidate_separate_backend_readiness()
+        native_ready = True
         if llama_cpp_managed_selected(self.config):
             ready = self.llama_cpp_managed.ensure_running(should_stop=stopped)
             refresh = getattr(self.llama_cpp, "refresh_owned_startup_cache", None)
@@ -2276,7 +2319,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 for key in ("online", "version", "loaded_details"):
                     self._meta_cache.pop(key, None)
                     self._meta_cache_at.pop(key, None)
-            return ready
+            if not separate:
+                return ready
+            native_ready = ready
+            if stopped():
+                return False
         if not bool(self.config.get("ollama", {}).get("enabled", False)):
             if self.llama_cpp.is_online():
                 return True
@@ -2286,10 +2333,25 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             # load; a configured or merely present file is not native readiness.
             return bool(row is not None and row.get("digest") == magnitude.route.sha256)
         llama = self.config.get("llama_cpp", {})
-        if (str(llama.get("mode", "auto")).strip().lower() != "off"
+        if (not separate and str(llama.get("mode", "auto")).strip().lower() != "off"
                 and llama.get("managed_with_ollama") is not True
                 and not bool(llama.get("fallback_to_ollama", True))):
             return False
+        ollama_ready = self._ensure_ollama_running(stopped=stopped, deadline=deadline)
+        return native_ready and ollama_ready
+
+    def ensure_independent_ollama(self, *, should_stop=None, deadline: float | None = None) -> bool:
+        """Keep the explicit ordinary Ollama listener available without starting lazy native routes."""
+        def stopped() -> bool:
+            return bool((should_stop is not None and should_stop()) or
+                        (deadline is not None and time.monotonic() >= deadline))
+
+        if not self._separate_managed_ollama() or stopped():
+            return False
+        self._invalidate_separate_backend_readiness()
+        return self._ensure_ollama_running(stopped=stopped, deadline=deadline)
+
+    def _ensure_ollama_running(self, *, stopped, deadline: float | None = None) -> bool:
         # An already-running endpoint is borrowed. PID/name/port discovery
         # never grants permission to stop it or apply a different profile.
         if self._startup_online(should_stop=stopped, deadline=deadline):
@@ -2432,6 +2494,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         return device if isinstance(device, str) and device.startswith("SYCL") else None
 
     def stop_managed_server(self) -> bool:
+        separate = self._separate_managed_ollama()
+        if separate:
+            self._invalidate_separate_backend_readiness()
         magnitude = getattr(self, "magnitude", None)
         if magnitude is not None:
             try:
@@ -2444,15 +2509,19 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 basalt.close()
             except RuntimeError:
                 return False
+        native_stopped = True
         if llama_cpp_managed_selected(self.config):
-            return self.llama_cpp_managed.stop()
+            native_stopped = self.llama_cpp_managed.stop()
+            if not separate:
+                return native_stopped
         try:
             with self._ensure_lock:
                 if (self._managed_process is None and not self.managed_owner_path.exists()
                         and not self.managed_pid_path.exists() and not self.managed_lock_path.exists()):
-                    return True
+                    return native_stopped
                 with managed_process_lock(self.managed_lock_path) as acquired:
-                    return self._stop_managed_server_locked() if acquired else False
+                    ollama_stopped = self._stop_managed_server_locked() if acquired else False
+                    return native_stopped and ollama_stopped
         except OSError:
             return False
 
@@ -2501,6 +2570,22 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
     def version(self) -> str | None:
         now = time.monotonic()
+        if self._separate_managed_ollama():
+            # A ready native listener or an Ollama startup/version cache alone
+            # cannot certify the two independently configured backends.
+            key = "separate_backend_version"
+            cached = self._meta_cache.get(key)
+            if key in self._meta_cache and now - self._meta_cache_at.get(key, 0) < (1.0 if cached else 0.25):
+                return cached
+            version = None
+            if self.llama_cpp_managed.is_online():
+                result = self.request("/api/version", timeout=1.0)
+                value = result.get("version") if isinstance(result, dict) and "error" not in result else None
+                if isinstance(value, str) and value:
+                    version = value
+            self._meta_cache[key] = version
+            self._meta_cache_at[key] = now
+            return version
         if now - self._meta_cache_at.get("version", 0) < 5.0 and self._meta_cache.get("version"):
             return self._meta_cache.get("version")
         v = None
@@ -2788,6 +2873,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             basalt = getattr(self, "basalt", None)
             if basalt is not None and basalt.supports(model):
                 return basalt.model_digest(model)
+            if mapped_native_model_excluded(getattr(self, "config", {}).get("llama_cpp"), model):
+                return None
             installed = self._lazy_installed_model(model)
             if installed is not None:
                 return installed["digest"]

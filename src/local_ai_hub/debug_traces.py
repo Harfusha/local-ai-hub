@@ -11,7 +11,7 @@ import time
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, retry_busy, write_transaction
 
@@ -711,8 +711,15 @@ class DebugTraceStore:
             return False
 
     def finish(self, trace_id: str, *, state: str, response: Any = None, error: str = "") -> bool:
+        """Compatibility boolean: only a retained terminal trace is success."""
+        return self.finish_receipt(trace_id, state=state, response=response, error=error) == "retained"
+
+    def finish_receipt(
+        self, trace_id: str, *, state: str, response: Any = None, error: str = "",
+    ) -> Literal["retained", "absent_or_evicted", "unavailable"]:
+        """Distinguish a definite missing trace from a retryable write failure."""
         if not self.enabled or not trace_id:
-            return False
+            return "unavailable"
         state = str(state)
         error = str(error)
         now = time.time()
@@ -740,20 +747,29 @@ class DebugTraceStore:
                         fields.append("error=?"); values.append(str(error)[:4000])
                     values.append(trace_id)
                     cur = con.execute(f"UPDATE traces SET {', '.join(fields)} WHERE trace_id=?", values)
-                    if cur.rowcount:
-                        self._append_event(con, trace_id, state if state in self.TERMINAL_STATES else "state", {"state": state, "error": str(error)[:1000] if error else ""})
-                        terminal_at = time.time()
-                        con.execute(
-                            "UPDATE traces SET updated_at=?,finished_at=?,expires_at=? WHERE trace_id=?",
-                            (terminal_at, terminal_at, terminal_at + self.terminal_ttl_seconds, trace_id),
-                        )
-                    return cur.rowcount > 0
+                    if not cur.rowcount:
+                        return "absent_or_evicted"
+                    if self._append_event(
+                        con, trace_id, state if state in self.TERMINAL_STATES else "state",
+                        {"state": state, "error": str(error)[:1000] if error else ""},
+                    ) is None:
+                        # The append may evict the trace at its storage cap.
+                        # The earlier UPDATE rowcount is not a retained receipt.
+                        return "absent_or_evicted"
+                    terminal_at = time.time()
+                    con.execute(
+                        "UPDATE traces SET updated_at=?,finished_at=?,expires_at=? WHERE trace_id=?",
+                        (terminal_at, terminal_at, terminal_at + self.terminal_ttl_seconds, trace_id),
+                    )
+                    return "retained"
             except sqlite3.Error as exc:
                 if is_busy_error(exc) and attempt < 3:
                     time.sleep(0.02 * (attempt + 1))
                     continue
-                return False
-        return False
+                return "unavailable"
+            except TimeoutError:
+                return "unavailable"
+        return "unavailable"
 
     def reconcile_terminal(self, trace_id: str, *, state: str, response: Any = None, error: str = "") -> bool:
         """Mirror a terminal recovery-journal result into a trace row.

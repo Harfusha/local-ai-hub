@@ -69,6 +69,26 @@ def _pure_model_load(endpoint: str, payload: Mapping[str, Any]) -> bool:
             and type(options.get("num_predict")) is int and options["num_predict"] == 0)
 
 
+def explicit_ollama_qualification_matches(endpoint: str, payload: Mapping[str, Any]) -> bool:
+    """Recognize only a server-owned, already-reserved explicit Ollama evaluation.
+
+    This is not transport admission: the existing admit_transport check still
+    validates the exact provider, budget, payload, and optional owner authority.
+    Pure model-load requests never have this exception.
+    """
+    evaluation = _QUALIFICATION_TRANSPORT.get()
+    budget = current_execution_budget()
+    if evaluation is None or budget is None or _pure_model_load(endpoint, payload):
+        return False
+    expected_endpoint, provider, expected_payload, budget_id, _authority = evaluation
+    if endpoint != expected_endpoint or provider != "ollama" or budget.budget_id != budget_id:
+        return False
+    try:
+        return _qualification_payload_identity(payload) == expected_payload
+    except (TypeError, ValueError):
+        return False
+
+
 def explicit_evaluation_request(
     runtime: Any,
     payload: Mapping[str, Any],

@@ -391,6 +391,7 @@ class Job:
     resident_vision_context: int | None = None
     request_dependent_resident_relevance: bool = False
     request_dependent_resident_general: bool = False
+    owned_preprocessing_drain_sample: tuple[float, str, int | None] | None = None
 
 
 class QueueFullError(RuntimeError):
@@ -1307,6 +1308,7 @@ class AffinityScheduler:
         cpu_memory_estimate: Mapping[str, Any] | None = None, wait_for_sample: bool = True,
         resource: dict[str, Any] | None = None, request_context_tokens: int | None = None,
         task_strategy: str | None = None, resident_basalt_context: int | None = None,
+        queue_for_owned_preprocessing_drain: bool = False,
     ) -> dict[str, Any]:
         resource = self._resource_status() if resource is None else resource
         if not background and wait_for_sample:
@@ -1378,6 +1380,7 @@ class AffinityScheduler:
             }
         vram_fields: dict[str, Any] = {}
         shared_capacity_enforced = False
+        owned_preprocessing_drain_available = False
         # Skip GPU-specific telemetry only when the runtime's selected managed
         # route guarantees CPU for this model across startup and reconnect.
         freshness_reason = None if cpu_route else _gpu_telemetry_freshness_reason(resource)
@@ -1433,6 +1436,34 @@ class AffinityScheduler:
                     }
                 reservation = snapshot["reservation"]
                 shared_capacity_enforced = bool(reservation is not None or snapshot["leases"])
+                if (queue_for_owned_preprocessing_drain is True and not background
+                        and vram_fields["vram_available_bytes"] == 0 and reservation is None
+                        and len(snapshot["leases"]) == 1
+                        and callable(getattr(self, "_foreground_preempt_hook", None))):
+                    # No physical credit: only the current, already observed
+                    # local preprocessing residency can justify queueing a drain.
+                    local = getattr(self, "_shared_preprocessing_gpu_lease", None)
+                    row = snapshot["leases"][0]
+                    device = vram_fields.get("capacity_gpu_identity")
+                    sampled_at = vram_fields.get("vram_sample_timestamp")
+                    observed_at = row.get("resident_observed_at")
+                    resident_bytes = row.get("resident_bytes")
+                    owned_preprocessing_drain_available = (
+                        isinstance(local, dict) and local.get("state") == "admitted"
+                        and isinstance(local.get("owner"), str)
+                        and local["owner"].startswith("preprocess-runtime:")
+                        and isinstance(device, str) and re.fullmatch(r"[a-f0-9]{64}", device) is not None
+                        and vram_fields.get("capacity_gpu_index", -1) >= 0
+                        and local.get("capacity_gpu_identity") == device
+                        and type(sampled_at) in (int, float)
+                        and 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+                        and type(observed_at) in (int, float) and math.isfinite(observed_at)
+                        and observed_at <= sampled_at
+                        and type(resident_bytes) is int and 0 < resident_bytes <= vram_fields["vram_budget_bytes"]
+                        and all(local.get(key) == row.get(key) for key in (
+                            "lease_id", "owner", "generation", "reservation_generation",
+                            "requested_bytes", "capacity_gpu_identity", "resident_bytes", "resident_observed_at"))
+                    )
                 lease_total = sum(item["requested_bytes"] for item in snapshot["leases"])
                 shared_capacity = max(0, vram_fields["vram_budget_bytes"] - lease_total)
                 vram_fields["vram_admission_budget_bytes"] = min(
@@ -1548,12 +1579,21 @@ class AffinityScheduler:
         )
         battery_rejected = background and battery_saver
         pressure_rejected = background and throttled and pressure in {"high", "critical"} and not verified_warm
+        queue_owned_preprocessing_drain = (
+            owned_preprocessing_drain_available and not can_defer_switch
+            and (incremental_required is None or incremental_required > 0)
+        )
+        if queue_owned_preprocessing_drain:
+            # This admits only a queue entry so the existing foreground hook
+            # can ask its owned worker to drain. The dispatch-time admission
+            # never opts in and still requires fresh physical capacity.
+            vram_admission_state = "deferred"
         budget_rejected = bool(vram_fields) and (
             vram_admission_state == "rejected"
             or (
                 vram_fields["vram_available_bytes"] <= 0
                 and (incremental_required is None or incremental_required > 0)
-                and not can_defer_switch
+                and not can_defer_switch and not queue_owned_preprocessing_drain
             )
         )
         if battery_rejected or pressure_rejected or budget_rejected:
@@ -1579,6 +1619,8 @@ class AffinityScheduler:
             }
             result["vram_admission"] = "deferred"
             result["vram_estimate_source"] = vram_estimate_source
+            if queue_owned_preprocessing_drain:
+                result["_owned_preprocessing_drain_pending"] = True
             return result
         degraded = pressure in {"moderate", "high", "critical"} or factor < 1.0
         result = {
@@ -2099,6 +2141,7 @@ class AffinityScheduler:
         stale_resource: dict[str, Any] | None = None,
         resident_basalt_context: int | None = None,
         resident_vision_context: int | None = None,
+        queue_for_owned_preprocessing_drain: bool = False,
     ) -> Job:
         def check_caller() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -2142,6 +2185,8 @@ class AffinityScheduler:
                          request_context_tokens=request_context_tokens, task_strategy=task_strategy,
                          wait_for_sample=False,
                          resource=stale_resource, resident_basalt_context=resident_basalt_context,
+                         **({"queue_for_owned_preprocessing_drain": True}
+                            if queue_for_owned_preprocessing_drain is True else {}),
                      ))
         # Admission can take time. Recheck before displacing any queued work.
         check_caller()
@@ -2182,6 +2227,8 @@ class AffinityScheduler:
         self._job_id += 1
         trace_observer = observer()
         trace_id = str(getattr(trace_observer, "trace_id", "") or "")
+        owned_drain_sample = ((admission["vram_sample_timestamp"], admission["capacity_gpu_identity"], request_context_tokens)
+                              if admission.pop("_owned_preprocessing_drain_pending", False) is True else None)
         job = Job(
             id=self._job_id, model=model, source=source, priority=priority, execute=execute,
             background=background, trace_id=trace_id, admission=admission,
@@ -2191,6 +2238,7 @@ class AffinityScheduler:
             cpu_memory_estimate=cpu_memory_estimate,
             task_strategy=task_strategy, resident_basalt_context=resident_basalt_context,
             resident_vision_context=resident_vision_context,
+            owned_preprocessing_drain_sample=owned_drain_sample,
             request_dependent_resident_relevance=(background and resident_basalt_context is not None
                 and source == "context-relevance" and current_resident_relevance_deadline() is not None),
             request_dependent_resident_general=(background and resident_basalt_context is not None
@@ -2357,6 +2405,10 @@ class AffinityScheduler:
                     resident_basalt_context=resident_basalt_context,
                     resident_vision_context=resident_vision_context,
                     stale_resource=stale_resource,
+                    **({"queue_for_owned_preprocessing_drain": True}
+                       if not background and execution_resource is None
+                       and resident_basalt_context is None and resident_vision_context is None
+                       and getattr(self, "_shared_preprocessing_gpu_lease", None) else {}),
                 )
                 job.queue_deadline = (min(request_deadline, job.created_at + queue_timeout_seconds)
                                       if queue_timeout_seconds is not None else request_deadline)
@@ -3294,6 +3346,10 @@ class AffinityScheduler:
     def _claim_job_capacity(self, job: Job) -> bool:
         if job.done.is_set():
             return False
+        # A queue-only drain must also pass the ordinary capacity claim at
+        # the owning dispatch/prepare selection, not just at eligibility.
+        if not self._owned_preprocessing_drain_ready_locked(job, time.monotonic()):
+            return False
         if job.execution_resource is not None:
             admission = self._claim_cpu_execution(job.execution_resource, preprocessing=job.source.startswith("preprocess:"))
             job.admission = {key: value for key, value in admission.items() if key != "payload"}
@@ -3322,6 +3378,10 @@ class AffinityScheduler:
             return self._defer_or_reject_capacity_locked(job, {
                 "state": "rejected", "reason": "native_capacity_store_unavailable", "retryable": False})
         if store is None or (native_cfg is None and not self._capacity_sharing_active()):
+            if (getattr(job, "owned_preprocessing_drain_sample", None) is not None
+                    and not self._owned_preprocessing_drain_store_ready_locked(job)):
+                job.capacity_retry_at = time.monotonic() + 1.0
+                return False
             job.capacity_retry_at = 0.0
             job.capacity_estimate_required = False
             return True
@@ -3376,6 +3436,23 @@ class AffinityScheduler:
         if not isinstance(total, int) or not isinstance(available, int):
             job.capacity_retry_at = now + 1.0
             return False
+        sampled_at = admission.get("vram_sample_timestamp")
+        gpu_identity = admission.get("capacity_gpu_identity")
+        gpu_index = admission.get("capacity_gpu_index")
+        if sampled_at is not None and (
+            type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
+            or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+        ):
+            job.capacity_retry_at = now + 1.0
+            return False
+        bound_sample = (
+            sampled_at is not None and type(gpu_index) is int and gpu_index >= 0
+            and isinstance(gpu_identity, str) and re.fullmatch(r"[a-f0-9]{64}", gpu_identity) is not None
+        )
+        if not bound_sample:
+            # Without an exact device/time binding, no outstanding lease can
+            # be credited as already allocated. Bound their sum by measured free.
+            total = min(total, available)
         internal = self._owned_internal_gpu_digest()
         snapshot = store.capacity_snapshot(expected_internal_digest=internal) if internal else store.capacity_snapshot()
         if snapshot is None:
@@ -3392,6 +3469,10 @@ class AffinityScheduler:
                     reservation["generation"] if reservation is not None else None
                 ),
                 expected_internal_digest=internal,
+                # The atomic store distinguishes pending claims from verified
+                # residency credit on this exact sample. Do not spend one
+                # measured free pool twice across concurrent owners.
+                **({"free_sample_timestamp": sampled_at, "capacity_gpu_identity": gpu_identity} if bound_sample else {}),
             )
         except (OSError, ValueError):
             job.capacity_retry_at = now + 1.0
@@ -4364,6 +4445,85 @@ class AffinityScheduler:
         with self._cond:
             self._stats["background_yields"] += 1
 
+    def _owned_preprocessing_drain_ready_locked(self, job: Job, now: float) -> bool:
+        pending = getattr(job, "owned_preprocessing_drain_sample", None)
+        if pending is None:
+            return True
+        if (job.done.is_set() or (job.cancel_event is not None and job.cancel_event.is_set())
+                or (job.deadline is not None and now >= job.deadline)
+                or self._background_gpu_lease or self._foreground_preempting
+                or getattr(self, "_shared_preprocessing_gpu_lease", None)
+                or getattr(self, "_internal_gpu_uncertain", False)
+                or getattr(self, "_external_gpu_store", None) is None):
+            return False
+        # A normal nonshared dispatch may skip capacity-lease admission. The
+        # special queue entry must first obtain a newer, exact positive device
+        # sample and pass ordinary admission after the owned drain succeeds.
+        previous_sample, device, request_context_tokens = pending
+        admission = self._admission(background=False, model=job.model,
+            cpu_memory_estimate=job.cpu_memory_estimate, request_context_tokens=request_context_tokens,
+            task_strategy=job.task_strategy, wait_for_sample=False)
+        sampled_at = admission.get("vram_sample_timestamp")
+        available = admission.get("vram_available_bytes")
+        budget = admission.get("vram_admission_budget_bytes")
+        lease = job.gpu_capacity_lease
+        # The ordinary claim already reserved the complete owner bound,
+        # including a native reserve. Its own lease is not a competing
+        # allocation; validate its full bound against measured free instead.
+        exact_claim = (lease is not None and type(lease.get("requested_bytes")) is int
+                       and type(available) is int and 0 < lease["requested_bytes"] <= available
+                       and lease.get("capacity_gpu_identity") == device
+                       and self._owned_preprocessing_drain_store_ready_locked(job))
+        if (admission.get("state") not in {"accepted", "degraded"}
+                or admission.get("vram_admission") not in {"admitted", "adaptive", "deferred"}
+                or admission.get("capacity_gpu_identity") != device
+                or type(admission.get("capacity_gpu_index")) is not int or admission["capacity_gpu_index"] < 0
+                or type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
+                or not previous_sample < sampled_at or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
+                or type(available) is not int or available <= 0
+                or (not exact_claim if lease is not None else (type(budget) is not int or budget <= 0))):
+            job.capacity_retry_at = now + 1.0
+            return False
+        # Eligibility is only a hint. Inventory, replan and contention waits
+        # may retire this sample before a model is actually prepared/dispatched.
+        # Do not overwrite an existing bound planning/capacity receipt.
+        if job.gpu_capacity_lease is None:
+            job.admission = admission
+        return True
+
+    def _owned_preprocessing_drain_store_ready_locked(self, job: Job) -> bool:
+        # A foreign or unknown lease must not silently authorize preparing
+        # after a nonshared selection. Preserve exact existing owner claims.
+        store = self._external_gpu_store
+        expected_internal = getattr(self, "_internal_gpu_digest", None)
+        internal = self._owned_internal_gpu_digest()
+        if expected_internal is not None and internal != expected_internal:
+            return False
+        try:
+            snapshot = store.capacity_snapshot(expected_internal_digest=internal)
+        except (OSError, ValueError):
+            return False
+        expected_leases = [job.gpu_capacity_lease] if job.gpu_capacity_lease is not None else []
+        return bool(snapshot is not None and snapshot["reservation"] is None
+                    and snapshot["leases"] == expected_leases)
+
+    def _require_owned_preprocessing_prepare_ready_locked(self, job: Job, target: str) -> None:
+        if getattr(job, "owned_preprocessing_drain_sample", None) is None:
+            return
+        if (job.model != target or not any(item is job for item in self._pending)
+                or not self._owned_preprocessing_drain_ready_locked(job, time.monotonic())
+                or self._external_gpu_blocks_scheduler()
+                or not self._owned_preprocessing_drain_store_ready_locked(job)):
+            # This final check is before any provider preparation. A new
+            # sharing/ownership change cannot turn a nonshared selection into
+            # authority to prepare without its ordinary capacity claim.
+            raise QueueFullError("owned preprocessing drain admission changed",
+                reason="gpu_capacity_unknown", admission={
+                    "state": "rejected", "reason": "gpu_capacity_unknown",
+                    "operation_not_started": True, "retryable": False,
+                    "vram_admission": "unknown", "vram_estimate_source": "unknown",
+                })
+
     def _eligible_jobs(self, now: float) -> list[Job]:
         # Remove stale resident-only jobs before they can reach any initial load
         # or affinity switch selection. The caller may safely try a dedicated lane.
@@ -4380,9 +4540,14 @@ class AffinityScheduler:
                 job.done.set()
                 self._cond.notify_all()
         ready = [job for job in self._pending if job.capacity_retry_at <= now
-                 and (job.deadline is None or now < job.deadline)]
+                 and (job.deadline is None or now < job.deadline)
+                 and self._owned_preprocessing_drain_ready_locked(job, now)]
         foreground = [job for job in ready if not job.background]
-        if foreground:
+        if foreground or any(getattr(job, "owned_preprocessing_drain_sample", None) is not None
+                             and not job.done.is_set()
+                             and not (job.cancel_event is not None and job.cancel_event.is_set())
+                             and (job.deadline is None or now < job.deadline)
+                             for job in self._pending):
             return foreground
         if now - self._last_foreground_activity < self.background_idle_grace:
             # This exact warm-only dependency belongs to the current request,
@@ -4548,6 +4713,10 @@ class AffinityScheduler:
 
     def _activate_job_locked(self, job: Job) -> None:
         self._pending.remove(job)
+        # Both dispatcher activation branches just obtained the capacity
+        # claim under this condition; only this exact job consumes its gate.
+        if getattr(job, "owned_preprocessing_drain_sample", None) is not None:
+            job.owned_preprocessing_drain_sample = None
         job.dispatched_at = time.monotonic()
         self._inflight += 1
         self._inflight_jobs[job.id] = job
@@ -5326,6 +5495,9 @@ class AffinityScheduler:
                     def prepare_model_with_route() -> Any:
                         from .basalt_capacity import scoped_native_capacity_grant
                         preparing = getattr(self, "_preparing_gpu_job", None)
+                        if preparing is not None and getattr(preparing, "owned_preprocessing_drain_sample", None) is not None:
+                            with self._cond:
+                                self._require_owned_preprocessing_prepare_ready_locked(preparing, target)
                         grant = self._native_capacity_grant(preparing)
                         if grant is not None and grant.model != target:
                             raise RuntimeError("native shared capacity route changed")
@@ -5384,7 +5556,10 @@ class AffinityScheduler:
                 # of letting an adapter quirk kill the dispatcher thread.
                 evicted = list(prepared) if isinstance(prepared, (list, tuple, set)) else []
             except Exception as exc:
-                from .ollama_models import ModelPreparationNotStarted
+                from .ollama_models import (
+                    ManagedNativeModelNotSelected, ModelPreparationNotStarted, OllamaModelNotFoundError,
+                )
+                from .managed_routes import MANAGED_MODEL_NOT_SELECTED
                 admission = getattr(exc, "admission", None)
                 if isinstance(admission, dict) and admission.get("state") == "rejected":
                     admission_rejected = True
@@ -5407,12 +5582,14 @@ class AffinityScheduler:
                         else:
                             uncertain_preparation()
                 elif isinstance(exc, ModelPreparationNotStarted):
+                    reason = (MANAGED_MODEL_NOT_SELECTED if isinstance(exc, ManagedNativeModelNotSelected)
+                              else "preparation_not_started")
                     preparation_failure = {
                         "model": target, "stage": "model_preparation",
-                        "reason": "preparation_not_started", "generation_dispatched": False,
+                        "reason": reason, "generation_dispatched": False,
                         "operation_not_started": True,
                     }
-                    error = "model_preparation: preparation_not_started"
+                    error = f"model_preparation: {reason}"
                     with self._cond:
                         self._switch_not_started = True
                 else:
@@ -5425,8 +5602,12 @@ class AffinityScheduler:
                     valid_reasons = {*_PREPARATION_REASONS.values(), *_RESOURCE_REASONS,
                                      "cancelled", "deadline_expired", "os_error", "invalid_configuration",
                                      "unclassified_failure"}
-                    if not (isinstance(stage, str) and stage in valid_stages
-                            and isinstance(reason, str) and reason in valid_reasons):
+                    if type(exc) is OllamaModelNotFoundError:
+                        # The provider already verified the missing-model response.
+                        # Do not expose its original response body or classify text guesses.
+                        stage, reason = "model_preparation", "ollama_model_not_found"
+                    elif not (isinstance(stage, str) and stage in valid_stages
+                              and isinstance(reason, str) and reason in valid_reasons):
                         stage, reason = "model_preparation", "unclassified_failure"
                     preparation_failure = {
                         "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
@@ -5590,6 +5771,13 @@ class AffinityScheduler:
                     )
                 self._model_blocked_until.pop(target, None)
                 self._model_last_error.pop(target, None)
+                # A confirmed preparation may retire only its exact owning
+                # queue gate (never another same-model job). Failed or
+                # cancelled preparations do not consume it.
+                preparing = getattr(self, "_preparing_gpu_job", None)
+                if (preparing is not None and preparing.model == target
+                        and getattr(preparing, "owned_preprocessing_drain_sample", None) is not None):
+                    preparing.owned_preprocessing_drain_sample = None
                 self._active_model = target
                 self._active_task_strategy = task_strategy if self._task_strategy_routing() else None
                 self._verified_resident_model = target

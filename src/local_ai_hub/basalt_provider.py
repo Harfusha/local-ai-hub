@@ -13,7 +13,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
-from .basalt_identity import observe_basalt_identity, valid_basalt_artifact_proof
+from .basalt_identity import observe_basalt_identity, read_basalt_execution_proof, valid_basalt_artifact_proof
 from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, native_tool_result_names, parse_chat_stream
@@ -98,6 +98,16 @@ def _native_request_failure(result: dict[str, Any], *, sent: bool, guard: dict[s
     return result
 
 
+class BasaltPreStartRefusal(RuntimeError):
+    """Scheduler admission completed but no native start was attempted."""
+
+    operation_not_started = True
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
 class BasaltProvider:
     """One logical model and one owned process. Scheduler owns all load permission."""
     def __init__(self, route: BasaltRoute, *, runtime: BasaltRuntime | None = None):
@@ -123,15 +133,7 @@ class BasaltProvider:
         path = self.route.identity_proof
         if path is None:
             return None
-        try:
-            if not path.is_file() or path.stat().st_size > 256 * 1024:
-                return None
-            proof = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(proof, dict) or proof.get("schema") != "basalt-execution-proof/1":
-                return None
-            return proof
-        except (OSError, ValueError, TypeError):
-            return None
+        return read_basalt_execution_proof(path)
 
     def _identity_proof(self) -> dict[str, Any] | None:
         proof = self._read_identity_proof()
@@ -207,28 +209,90 @@ class BasaltProvider:
 
     def prepare(self, model: str, *, deadline: float, should_stop: Callable[[], bool] | None,
                 admit: Callable[[], dict[str, Any]]) -> None:
-        if not self.supports(model):
+        route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
+        if route.logical_model != model:
             raise ValueError("Basalt model identity mismatch")
-        if not self.native_admission_valid():
+        native_config = getattr(runtime, "config", None)
+        ready_before = runtime.ready
+
+        def route_current() -> bool:
+            return (self.route is route and self.runtime is runtime
+                    and self._loaded_proof_binding is binding
+                    and getattr(runtime, "config", None) is native_config
+                    and (native_config is None or native_config == route.native))
+
+        def owner_current() -> bool:
+            return (route_current() and runtime.ready is ready_before
+                    and getattr(runtime, "_process", None) is process
+                    and getattr(runtime, "_process_created_at", None) == created
+                    and getattr(runtime, "_port", None) == port)
+
+        process = getattr(runtime, "_process", None)
+        created = getattr(runtime, "_process_created_at", None)
+        port = getattr(runtime, "_port", None)
+        required = self._native_proof_required(route)
+        initial = self._identity_proof() if required else None
+        if not owner_current() or not self._verified_native_proof_allowed(route, initial):
             raise ValueError("Basalt native identity proof invalid")
-        if self.runtime.ready is not None:
+        if ready_before is not None:
             return
         if should_stop and should_stop():
             raise InterruptedError("Basalt admission was cancelled")
         if deadline <= time.monotonic():
             raise TimeoutError("Basalt admission deadline expired")
+        initial_digest = self._proof_identity(initial) if initial is not None else None
         decision = admit()
         if not isinstance(decision, dict) or decision.get("state") != "admitted":
             raise RuntimeError("Basalt requires fresh scheduler resource admission")
+
+        def check_pre_start() -> None:
+            if should_stop and should_stop():
+                raise BasaltPreStartRefusal("basalt_preparation_cancelled")
+            if time.monotonic() >= deadline:
+                raise BasaltPreStartRefusal("basalt_preparation_deadline_expired")
+            if not owner_current():
+                raise BasaltPreStartRefusal("basalt_native_identity_unverified")
+
+        check_pre_start()
+        # Admission can wait or invoke a resource callback. Reuse the existing
+        # raw pre-start reread, but require the same verified artifact receipt
+        # again before the native plan/launch boundary. Never reopen weights.
         before = self._read_identity_proof()
+        before_digest = self._proof_identity(before) if before is not None else None
+        if required and (before is None or before_digest != initial_digest
+                         or not valid_basalt_artifact_proof(route.native, before)
+                         or not self._verified_native_proof_allowed(route, before)):
+            raise BasaltPreStartRefusal("basalt_native_identity_unverified")
+        check_pre_start()
         from .basalt_capacity import current_native_capacity_grant
         grant = current_native_capacity_grant(model)
-        self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()),
-                           **({"capacity_grant": grant} if grant is not None else {}))
-        ready = self.runtime.ready
+        check_pre_start()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BasaltPreStartRefusal("basalt_preparation_deadline_expired")
+        start_options = {"capacity_grant": grant} if grant is not None else {}
+        if required and before is not None and before.get("metadata", {}).get("architecture") == "inkling2":
+            # 'before' has already passed the same current stat-bound proof
+            # and digest fence above; the exact published MX8 receipt is the
+            # architecture authority, not a route name or a native plan label.
+            from .basalt_identity import _inkling_mx8_receipt_matches
+            if _inkling_mx8_receipt_matches(before):
+                start_options["verified_inkling2_pinned_spill"] = True
+        runtime.start(cancelled=should_stop, timeout=remaining, **start_options)
+        if not route_current():
+            raise RuntimeError("Basalt resident identity changed during preparation")
+        ready = runtime.ready
+        owner_after = (getattr(runtime, "_process", None), getattr(runtime, "_process_created_at", None),
+                       getattr(runtime, "_port", None))
         after = self._read_identity_proof() if before is not None and ready is not None else None
+        after_digest = self._proof_identity(after) if after is not None else None
+        if (not route_current() or runtime.ready is not ready
+                or getattr(runtime, "_process", None) is not owner_after[0]
+                or getattr(runtime, "_process_created_at", None) != owner_after[1]
+                or getattr(runtime, "_port", None) != owner_after[2]):
+            raise RuntimeError("Basalt resident identity changed during preparation")
         self._loaded_proof_binding = (
-            (ready, self._proof_identity(before)) if after is not None and before == after else None
+            (ready, before_digest) if before_digest is not None and before_digest == after_digest else None
         )
 
     def inventory(self, *, deadline: float | None = None,
@@ -292,7 +356,13 @@ class BasaltProvider:
                 return unavailable("Basalt resident identity changed")
             if health.get("loaded") is not True:
                 return unavailable()
-            if health.get("model") != ready.alias:
+            # Managed native startup already requires this exact health
+            # contract, including unpinned routes. A fresh contradictory or
+            # incomplete receipt cannot authorize the old readiness object.
+            if (health.get("service") != "basalt" or health.get("api_key") is not True
+                    or health.get("model") != ready.alias or ready.alias != route.native.alias
+                    or type(health.get("max_context")) is not int
+                    or health["max_context"] != ready.context or ready.context != route.native.context):
                 return unavailable("Basalt resident identity changed")
             if route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
                 return unavailable("Basalt native image capability changed")
@@ -538,6 +608,12 @@ class BasaltProviderRouter:
     def resident_role_inventory(self, model: str) -> dict[str, Any]:
         """One read-only verified inventory with a final selected-owner fence."""
         return self._inventory_snapshot(authority_model=model)
+
+    def selected_readiness_inventory(self, model: str, *, deadline: float | None = None,
+                                     should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Observe exclusive occupancy for the preparatory wait only; no artifact authority."""
+        return self._inventory_snapshot(deadline=deadline, should_stop=should_stop,
+                                        authority_model=model, verify_identity=False)
 
     @resident_relevance_stage("router_inventory")
     def _inventory_snapshot(self, *, deadline: float | None = None,

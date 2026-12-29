@@ -155,14 +155,19 @@ def _isolated_cuda_config(config: dict[str, Any], model: str,
         return None
     root, entries = artifacts
     endpoint = f"http://127.0.0.1:{port}"
-    qualified_qwen4 = model == "qwen3.5:4b-q4_K_M" and len(entries) == 1
-    context = 65536 if qualified_qwen4 else _native_preprocessing_context(config)
+    # The measured target remains qualified for its own preset when separately
+    # registered optional stages are present; never transfer its settings to
+    # another asset or to the optional models themselves.
+    qualified_qwen4 = (model == "qwen3.5:4b-q4_K_M"
+                       and entries.get(model) == MANAGED_MODEL_ASSETS[model][2:])
+    context = _native_preprocessing_context(config)
     return {"_preprocessing_cuda": {"name": nvidia[0]["name"], "model_dir": str(root)}, "llama_cpp": {
         "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1,
         "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
         "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name), "model_filename": entry[0],
-                         "model_sha256": entry[2], "context_length": context,
+                         "model_sha256": entry[2],
+                         "context_length": 65536 if qualified_qwen4 and name == model else context,
                          **({"gpu_layers": 99, "cache_type_k": "q4_0", "cache_type_v": "q4_0"}
                             if qualified_qwen4 and name == model else {})}
                    for name, entry in entries.items()},

@@ -866,6 +866,13 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         isinstance(gpus_list, list) and unified_mb == 0
         and all(isinstance(gpu, dict) and gpu.get("integrated") is True for gpu in gpus_list)
     )
+    # A forced foreground tier must not inflate the default exclusive CPU
+    # workload on a proven shared-memory-only notebook. Leave explicit later
+    # configuration overrides and the independent model slot policy untouched.
+    if auxiliary_only_topology and gpus and ram_gb >= 16:
+        exclusive = result["preprocessing"]["exclusive"]
+        for key in ("max_projects", "cpu_workers"):
+            exclusive[key] = min(exclusive[key], EXCLUSIVE_PREPROCESSING_LIMITS["integrated"][key])
     models = result["models"]
     if observed:
         affordable = _QWEN_2 if ram_gb >= 8 else ""

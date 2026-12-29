@@ -150,7 +150,8 @@ class FeatureSet:
         llama_enabled = llama_mode in {"on", "auto"}
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
-        from local_ai_hub.managed_routes import loopback_url, managed_cuda_admission, managed_model_names, managed_model_scope
+        from local_ai_hub.managed_routes import (loopback_url, managed_cuda_admission, managed_model_names,
+                                                 managed_model_scope, mapped_native_model_excluded)
         from local_ai_hub.basalt_routes import configured_basalt_routes, is_basalt_model_id
         llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
         # Dispatch reserves these identities for Basalt even if a stale
@@ -184,7 +185,8 @@ class FeatureSet:
         configured_text = {
             role: model for role, model in resolved_text.items()
             if model and (model in basalt_routes or (valid_model(magnitude_model) and model == magnitude_model)
-                          or (not is_basalt_model_id(model) and (self.ollama or model in llama_routes)))
+                          or (not is_basalt_model_id(model) and (model in llama_routes or (
+                              self.ollama and not mapped_native_model_excluded(llama, model)))))
         }
         self._text_route_configured = bool(configured_text)
         self._configured_text_models = tuple(dict.fromkeys(configured_text.values()))
@@ -224,8 +226,10 @@ class FeatureSet:
             route = basalt_models.get(vision_model, {}) if isinstance(basalt_models, dict) else {}
             basalt_vision = route.get("allow_images", basalt_cfg.get("allow_images")) is True
         native_vision = vision_model_is_valid and vision_model in llama_routes
-        if (native_vision and llama.get("lazy_load_models") is True
-                and managed_cuda_admission(llama)):
+        managed_lazy_vision = (vision_model_is_valid and llama.get("lazy_load_models") is True
+                               and managed_cuda_admission(llama)
+                               and vision_model in managed_model_names(llama))
+        if native_vision and managed_lazy_vision:
             # The exclusive managed CUDA runtime requires a pinned local model
             # and projector. External routes still establish capability at use;
             # this declaration check deliberately does not read or load assets.
@@ -241,11 +245,14 @@ class FeatureSet:
                 len(route[key]) == 64 and all(ch in "0123456789abcdef" for ch in route[key])
                 for key in ("model_sha256", "mmproj_sha256")
             )
-        vision_route = (
-            basalt_vision
-            if vision_model_is_valid and (is_basalt_model_id(vision_model) or vision_model in basalt_routes)
-            else (self.ollama or native_vision)
-        )
+        if vision_model_is_valid and (is_basalt_model_id(vision_model) or vision_model in basalt_routes):
+            vision_route = basalt_vision
+        elif managed_lazy_vision:
+            # This exact alias is owned by the lazy native route, with no
+            # Ollama fallback. A separate Ollama provider cannot supply its projector.
+            vision_route = native_vision
+        else:
+            vision_route = native_vision or (self.ollama and not mapped_native_model_excluded(llama, vision_model))
         self.vision: bool = (
             self.task_tools_enabled and feat.get("vision", True) is True
             and (vision_route if vision_model_is_valid else

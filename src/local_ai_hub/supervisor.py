@@ -801,6 +801,27 @@ class Supervisor:
         self._remove_stale_owner(self.hub_pid_path, self.hub_owner_path, "hub")
         return True
 
+    def _ensure_configured_backends(self) -> bool | None:
+        manage_ollama = bool(self.cfg.get("manage_ollama", True))
+        manage_llama_cpp = llama_cpp_managed_selected(self.config)
+        llama = self.config.get("llama_cpp", {})
+        managed_with_ollama = isinstance(llama, dict) and llama.get("managed_with_ollama") is True
+        if manage_llama_cpp or managed_with_ollama:
+            # Keep Hub HTTP available for eager native startup; lazy routes
+            # remain scheduler-owned and this method never starts them.
+            self._start_managed_llama_cpp()
+        if not manage_ollama:
+            return None
+        if not manage_llama_cpp:
+            return self.runtime.ensure_running()
+        ollama = self.config.get("ollama", {})
+        if isinstance(ollama, dict) and bool(ollama.get("enabled", False)):
+            # This status field is the ordinary Ollama endpoint, not aggregate
+            # inference readiness or a claim that lazy native is loaded.
+            return self.runtime.ensure_independent_ollama(
+                should_stop=lambda: self.stopping or self._stop_event.is_set())
+        return None
+
     def run(self) -> int:
         if bool(self.cfg.get("respect_disabled_marker", True)) and self.disabled_path.exists():
             return 0
@@ -855,15 +876,7 @@ class Supervisor:
                             self._wait_interruptibly(interval)
                             continue
                 now = time.monotonic()
-                manage_ollama = bool(self.cfg.get("manage_ollama", True))
-                manage_llama_cpp = llama_cpp_managed_selected(self.config)
-                llama = self.config.get("llama_cpp", {})
-                managed_with_ollama = isinstance(llama, dict) and llama.get("managed_with_ollama") is True
-                if manage_llama_cpp or managed_with_ollama:
-                    # Model loading can take minutes; keep the Hub HTTP process
-                    # available while the managed llama.cpp backend warms up.
-                    self._start_managed_llama_cpp()
-                ollama_online = self.runtime.ensure_running() if manage_ollama and not manage_llama_cpp else None
+                ollama_online = self._ensure_configured_backends()
                 if self.child_ready and self.hub_online():
                     unhealthy_since = 0.0
                     backoff = initial_backoff

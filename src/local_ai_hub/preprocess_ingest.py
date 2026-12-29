@@ -175,20 +175,22 @@ class SinglePassIngestCache:
                     if evicted is not None:
                         self._total_bytes = max(0, self._total_bytes - evicted.size_bytes)
 
-    def put(self, ingested: IngestedFile | str, text: str | None = None, content_hash: str | None = None, root: str | None = None) -> None:
+    def put(self, ingested: IngestedFile | str, text: str | None = None, content_hash: str | None = None,
+            root: str | None = None, *, parse_ast: bool = True) -> None:
         if isinstance(ingested, str):
             rel = ingested
             text_val = text or ""
+            size_b = len(text_val.encode("utf-8", errors="replace"))
+            if size_b > self.max_bytes:
+                return
             chash = content_hash or hashlib.sha256(text_val.encode("utf-8", errors="replace")).hexdigest()
             tree = None
-            if rel.endswith(".py"):
+            is_python = rel.endswith(".py")
+            if is_python and parse_ast:
                 try:
                     tree = ast.parse(text_val)
                 except Exception:
                     tree = None
-            size_b = len(text_val.encode("utf-8", errors="replace"))
-            if size_b > self.max_bytes:
-                return
             item = IngestedFile(
                 path=rel,
                 content_hash=chash,
@@ -197,6 +199,7 @@ class SinglePassIngestCache:
                 lines=tuple(text_val.splitlines()),
                 ast_tree=tree,
                 timestamp=time.time(),
+                ast_attempted=parse_ast or not is_python,
             )
         else:
             item = ingested

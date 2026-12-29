@@ -48,6 +48,55 @@ def _source_newlines(text: str) -> str:
     return "\r" if "\r" in text else "\n"
 
 
+def _splice_collapses_newline(source: str, raw_start: int, raw_end: int, raw_replacement: str) -> bool:
+    """Detect a new CRLF formed across a splice of complete logical units."""
+    prefix_cr = raw_start > 0 and source[raw_start - 1] == "\r"
+    suffix_lf = raw_end < len(source) and source[raw_end] == "\n"
+    return (
+        prefix_cr and (raw_replacement.startswith("\n") if raw_replacement else suffix_lf)
+        or raw_replacement.endswith("\r") and suffix_lf
+    )
+
+
+def _normalized_git_hunk_ranges(
+    source: str, hunks: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Project Git LF-delimited line ranges onto universal-newline source."""
+    full_file = [(1, 2**31 - 1)]
+    if not hunks or hunks == full_file:
+        return hunks
+    git_line_count = max(1, source.count("\n") + int(bool(source) and not source.endswith("\n")))
+    if any(start < 1 or end < start or end > git_line_count for start, end in hunks):
+        return full_file
+    if "\r" not in source or source.count("\r") == source.count("\r\n"):
+        return hunks
+
+    # A lone CR splits one physical Git line into multiple normalized lines.
+    # Capture only requested endpoints, walking the existing source once.
+    endpoints = {line for interval in hunks for line in interval}
+    bounds: dict[int, tuple[int, int]] = {}
+    git_line = normalized_start = 1
+    segment_start = 0
+    while endpoints:
+        lf = source.find("\n", segment_start)
+        segment_end = lf if lf >= 0 else len(source)
+        bare_cr = source.count("\r", segment_start, segment_end)
+        if lf >= 0 and segment_end > segment_start and source[segment_end - 1] == "\r":
+            bare_cr -= 1
+        normalized_end = normalized_start + bare_cr
+        if git_line in endpoints:
+            bounds[git_line] = (normalized_start, normalized_end)
+            endpoints.remove(git_line)
+        if lf < 0:
+            break
+        segment_start = lf + 1
+        git_line += 1
+        normalized_start = normalized_end + 1
+    if endpoints:
+        return full_file
+    return [(bounds[start][0], bounds[end][1]) for start, end in hunks]
+
+
 def _mutated_importlib(tree: ast.AST, names: set[str]) -> bool:
     """Literal imports cannot establish identity after an importlib mutation."""
     for node in ast.walk(tree):
@@ -999,6 +1048,22 @@ class DeterministicSearchMixin:
                     continue
             return False
 
+        def prewrite_failure(
+            status_code: int, code: str, message: str, path: str,
+            *, inspection_error: BaseException | None = None,
+        ) -> dict[str, Any]:
+            # Git and source observations may have run; no replacement has been
+            # dispatched. A new reviewed request, not an ambiguous journal retry,
+            # is required after correcting the condition.
+            result = {"success": False, "status_code": status_code, "applied": False,
+                      "operation_not_started": True, "error_code": code, "error": message,
+                      "terminal": True, "retryable": False, "path": path}
+            # No target edit does not imply the inspection subprocess is gone.
+            for flag in ("cleanup_unconfirmed", "output_capture_unconfirmed"):
+                if getattr(inspection_error, flag, None) is True:
+                    result[flag] = True
+            return result
+
         # 1. Validate edit structures, resolve target files, and capture dirty hunks.
         resolved_files: dict[str, Path] = {}
         dirty_hunks: dict[Path, list[tuple[int, int]] | None] = {}
@@ -1027,31 +1092,43 @@ class DeterministicSearchMixin:
                     capture_output=True, check=False, timeout=5, max_output_bytes=8_000,
                     **hidden_run_kwargs(),
                 )
+            except subprocess.TimeoutExpired as exc:
+                return prewrite_failure(504, "batch_replace_git_status_timeout",
+                                        "Git status timed out before replacement", p_str, inspection_error=exc)
             except (OSError, subprocess.SubprocessError) as exc:
-                return {"success": False, "applied": False, "error": f"unable to inspect Git status for {p_str}: {exc}", "path": p_str}
+                return prewrite_failure(503, "batch_replace_git_status_unavailable",
+                                        "Unable to inspect Git status before replacement", p_str, inspection_error=exc)
             if getattr(status, "stdout_truncated", False) or getattr(status, "stderr_truncated", False):
-                return {"success": False, "applied": False, "error": f"Git status output was incomplete for {p_str}", "path": p_str}
+                return prewrite_failure(422, "batch_replace_git_status_incomplete",
+                                        "Git status output was incomplete; replacement was not started", p_str)
             if status.returncode == 0 and status.stdout.strip():
                 if status.stdout.lstrip().startswith(b"??"):
                     dirty_hunks[p_candidate] = [(1, 2**31 - 1)]
                 else:
                     try:
                         diff = run_hidden(
-                            ["git", "-C", str(p_root), "diff", "--no-ext-diff", "--unified=0", "HEAD", "--", rel_candidate],
+                            ["git", "-C", str(p_root), "diff", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD", "--", rel_candidate],
                             capture_output=True, check=False, timeout=5, max_output_bytes=1_000_000,
                             **hidden_run_kwargs(),
                         )
+                    except subprocess.TimeoutExpired as exc:
+                        return prewrite_failure(504, "batch_replace_git_diff_timeout",
+                                                "Git diff timed out before replacement", p_str, inspection_error=exc)
                     except (OSError, subprocess.SubprocessError) as exc:
-                        return {"success": False, "applied": False, "error": f"unable to inspect Git diff for {p_str}: {exc}", "path": p_str}
+                        return prewrite_failure(503, "batch_replace_git_diff_unavailable",
+                                                "Unable to inspect Git diff before replacement", p_str, inspection_error=exc)
                     if diff.returncode != 0:
-                        return {"success": False, "applied": False, "error": f"Git diff failed for {p_str}: {diff.stderr.decode('utf-8', errors='replace')[:300]}", "path": p_str}
+                        return prewrite_failure(503, "batch_replace_git_diff_failed",
+                                                "Git diff failed before replacement", p_str)
                     if getattr(diff, "stdout_truncated", False) or getattr(diff, "stderr_truncated", False):
-                        return {"success": False, "applied": False, "error": f"Git diff output was incomplete for {p_str}", "path": p_str}
+                        return prewrite_failure(422, "batch_replace_git_diff_incomplete",
+                                                "Git diff output was incomplete; replacement was not started", p_str)
                     dirty_hunks[p_candidate] = parse_dirty_hunks(diff.stdout)
             elif status.returncode != 0:
                 stderr = status.stderr.decode("utf-8", errors="replace")
                 if "not a git repository" not in stderr.lower():
-                    return {"success": False, "applied": False, "error": f"Git status failed for {p_str}: {stderr[:300]}", "path": p_str}
+                    return prewrite_failure(503, "batch_replace_git_status_failed",
+                                            "Git status failed before replacement", p_str)
             resolved_files[p_str] = p_candidate
             inspected.add(p_candidate)
 
@@ -1065,8 +1142,21 @@ class DeterministicSearchMixin:
                     raw = fpath.read_bytes()
                     source = raw.decode("utf-8")
                     content = source.replace("\r\n", "\n").replace("\r", "\n")
-                except (OSError, UnicodeError) as exc:
-                    return {"success": False, "applied": False, "error": f"Unable to read {rel_path}: {exc}"}
+                except FileNotFoundError:
+                    return prewrite_failure(409, "batch_replace_source_disappeared",
+                                            "Source disappeared before replacement", rel_path)
+                except PermissionError:
+                    return prewrite_failure(403, "batch_replace_source_read_denied",
+                                            "Source read was denied before replacement", rel_path)
+                except UnicodeError:
+                    return prewrite_failure(422, "batch_replace_source_encoding_invalid",
+                                            "Source is not valid UTF-8; replacement was not started", rel_path)
+                except OSError:
+                    return prewrite_failure(503, "batch_replace_source_read_failed",
+                                            "Unable to read source before replacement", rel_path)
+                file_hunks = dirty_hunks.get(fpath)
+                if file_hunks is not None:
+                    dirty_hunks[fpath] = _normalized_git_hunk_ranges(source, file_hunks)
                 original_bytes[fpath] = raw
                 source_texts[fpath] = source
                 file_contents[fpath] = content
@@ -1117,6 +1207,7 @@ class DeterministicSearchMixin:
                     "retryable": False,
                     "path": p_str,
                 }
+            replacement = new_str.replace("\r\n", "\n").replace("\r", "\n")
             hunks = dirty_hunks.get(fpath)
             if hunks is not None:
                 first_line = current_text.count("\n", 0, current_text.find(old_str)) + 1
@@ -1134,12 +1225,32 @@ class DeterministicSearchMixin:
                             "retryable": False,
                             "path": p_str,
                         }
+                else:
+                    # An accepted disjoint edit can move later protected
+                    # intervals. Keep their original-line provenance in the
+                    # new coordinates for subsequent edits to this same file.
+                    delta = replacement.count("\n") - old_str.count("\n")
+                    if delta:
+                        dirty_hunks[fpath] = [
+                            (dirty_start + delta, dirty_end + delta)
+                            if dirty_start > last_line else (dirty_start, dirty_end)
+                            for dirty_start, dirty_end in hunks
+                        ]
             start = current_text.index(old_str)
             source = source_texts[fpath]
             raw_start = _source_offset(source, start)
             raw_end = _source_offset(source, start + len(old_str))
-            replacement = new_str.replace("\r\n", "\n").replace("\r", "\n")
-            source_texts[fpath] = source[:raw_start] + replacement.replace("\n", _source_newlines(source)) + source[raw_end:]
+            raw_replacement = replacement.replace("\n", _source_newlines(source))
+            # The captured source normalizes to current_text. Raw offsets do
+            # not split an existing CRLF, and raw_replacement normalizes to
+            # replacement. Only a new CRLF across a splice can break this
+            # invariant; reject it before any later edit uses raw offsets.
+            if _splice_collapses_newline(source, raw_start, raw_end, raw_replacement):
+                return prewrite_failure(
+                    422, "batch_replace_source_newline_conflict",
+                    "Replacement would change source newline structure outside the reviewed edit", p_str,
+                )
+            source_texts[fpath] = source[:raw_start] + raw_replacement + source[raw_end:]
             file_contents[fpath] = current_text[:start] + replacement + current_text[start + len(old_str):]
 
         # 4. Syntax preflight on modified Python files
@@ -1203,6 +1314,7 @@ class DeterministicSearchMixin:
                     "error_code": "batch_replace_concurrent_modification" if isinstance(exc, ValueError) else "batch_replace_write_failed",
                     "terminal": True, "retryable": False,
                     "rollback_unconfirmed": unresolved,
+                    **({"outcome_unknown": True} if unresolved else {}),
                     "error": f"Replacement stopped during disk write: {exc}"}
 
         new_hashes = {

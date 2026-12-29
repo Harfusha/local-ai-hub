@@ -96,6 +96,11 @@ def is_busy_error(exc: BaseException) -> bool:
     """
     if not isinstance(exc, sqlite3.OperationalError):
         return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return type(code) is int and code > 0 and (code & 0xFF) in (
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+        )
     text = str(exc).lower()
     return "locked" in text or "busy" in text
 

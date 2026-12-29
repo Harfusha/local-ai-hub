@@ -2031,14 +2031,28 @@ class Reranker:
         # Low-level/windowed reranking must never write content itself.
         collector = getattr(self, "training_collector", None)
         scoring_top_k = clean_top_k
-        request_key = stable_hash({
-            "execution": self._execution_identity(),
-            "query": clean_query,
-            "documents": clean_docs,
-            "top_k": scoring_top_k,
-            "allow_cpu_fallback": allow_cpu_fallback,
-        })
+        def request_key() -> str:
+            return stable_hash({
+                "execution": self._execution_identity(),
+                "query": clean_query,
+                "documents": clean_docs,
+                "top_k": scoring_top_k,
+                "allow_cpu_fallback": allow_cpu_fallback,
+            })
+
         if deadline is not None or cancel_event is not None:
+            # This path does not enter the inner single-flight group. Preserve
+            # its previous strict UTF-8 input check without serializing and
+            # hashing the entire ranking request.
+            try:
+                for text in (clean_query, *clean_docs):
+                    if not text.isascii():
+                        text.encode("utf-8")
+            except UnicodeEncodeError:
+                # The canonical key reproduces the previous malformed-input
+                # exception (including its serialized field position).
+                request_key()
+                raise
             result = self._rerank_uncached(
                     clean_query,
                     clean_docs,
@@ -2050,9 +2064,10 @@ class Reranker:
                     deadline=deadline,
                 )
         else:
+            key = request_key()
             try:
                 result, _coalesced = self.flight_group.do(
-                    request_key,
+                    key,
                     lambda: self._rerank_uncached(
                         clean_query,
                         clean_docs,

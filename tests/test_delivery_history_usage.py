@@ -22,7 +22,7 @@ def test_invalid_delivery_budget_rejected(monkeypatch, field, value):
     monkeypatch.setattr(http_server, "APP", app)
     handler = object.__new__(http_server.Handler)
     status, result = handler._async_delivery(
-        "/api/reason", {"delivery": "auto", "latency_budget_ms": 100, field: value}
+        "/api/reason", {"problem": "Synthetic reason", "delivery": "auto", "latency_budget_ms": 100, field: value}
     )
     assert status == 400
     assert result["terminal"] is True and result["retryable"] is False
@@ -83,7 +83,7 @@ def test_delivery_without_automatic_latency_budget_does_not_read_history(monkeyp
     )
     monkeypatch.setattr(http_server, "APP", app)
     handler = object.__new__(http_server.Handler)
-    result = handler._async_delivery("/api/reason", payload)
+    result = handler._async_delivery("/api/reason", {"problem": "Synthetic reason", **payload})
     assert (result[0] if result is not None else None) == expected_status
 
 

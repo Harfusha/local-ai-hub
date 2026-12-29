@@ -436,6 +436,21 @@ def _serialize_embedding(vector: Any) -> bytes | str | None:
         return None
 
 
+def _rag_source_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _read_observed_file_size(source: Any, opened: os.stat_result, limit: int) -> bytes | None:
+    # A stable regular file can return its observed size, not the whole
+    # configured allowance. A single extra byte detects growth; a short
+    # read is also not a complete snapshot of the captured descriptor.
+    size = opened.st_size
+    if not stat.S_ISREG(opened.st_mode) or not 0 <= size <= limit:
+        return None
+    raw = source.read(size + 1)
+    return raw if len(raw) == size else None
+
+
 def _read_bounded_file(
     path: Path, max_bytes: int, *, root: Path | None = None,
 ) -> bytes | None:
@@ -479,18 +494,16 @@ def _read_bounded_file(
         descriptor = os.open(path, flags)
         with os.fdopen(descriptor, "rb") as source:
             opened = os.fstat(source.fileno())
-            raw = source.read(limit + 1)
+            if _rag_source_identity(before) != _rag_source_identity(opened):
+                return None
+            raw = _read_observed_file_size(source, opened, limit)
+            if raw is None:
+                return None
             finished = os.fstat(source.fileno())
         after = path.stat(follow_symlinks=False)
-        identity = lambda info: (
-            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-        )
         if (
-            not stat.S_ISREG(opened.st_mode)
-            or len(raw) > limit
-            or identity(before) != identity(opened)
-            or identity(opened) != identity(finished)
-            or identity(finished) != identity(after)
+            _rag_source_identity(opened) != _rag_source_identity(finished)
+            or _rag_source_identity(finished) != _rag_source_identity(after)
             or not safe_components()
         ):
             return None
@@ -534,13 +547,15 @@ def _rag_source_still_current(
         fd = os.open(candidate, flags)
         with os.fdopen(fd, "rb") as stream:
             opened = os.fstat(stream.fileno())
-            raw = stream.read(max_bytes + 1)
+            if _rag_source_identity(before) != _rag_source_identity(opened):
+                return False
+            raw = _read_observed_file_size(stream, opened, max_bytes)
+            if raw is None:
+                return False
             closed = os.fstat(stream.fileno())
         after = candidate.stat(follow_symlinks=False)
-        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
         return bool(
-            len(raw) <= max_bytes
-            and identity(before) == identity(opened) == identity(closed) == identity(after)
+            _rag_source_identity(opened) == _rag_source_identity(closed) == _rag_source_identity(after)
             and not candidate.is_symlink()
             and candidate.resolve(strict=True) == candidate
             and (hashlib.sha256(raw).hexdigest() == expected_sha256 if expected_sha256 is not None

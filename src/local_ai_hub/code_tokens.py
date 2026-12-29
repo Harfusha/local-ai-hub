@@ -92,20 +92,20 @@ def count_code_tokens(text: str, *, encoding: str = "o200k_base") -> dict[str, A
 
             # Token IDs depend on the encoding as well as the source text.
             cache_text = f"{encoding}\0{text}"
-            cached_tokens = _GLOBAL_FAST_TOKENIZER_CACHE.get_tokens(cache_text)
-            if cached_tokens is not None:
+            cached_count = _GLOBAL_FAST_TOKENIZER_CACHE.get_token_count(cache_text)
+            if cached_count is not None:
                 return {
-                    "tokens": len(cached_tokens),
+                    "tokens": cached_count,
                     "encoding": encoding,
                     "exact": True,
                     "method": "fast_tokenizer_cache_hit",
                     "reference_sha256": _ENCODINGS[encoding][0],
                 }
 
-            token_ids = tokenizer.encode(text, disallowed_special=())
-            _GLOBAL_FAST_TOKENIZER_CACHE.store_tokens(cache_text, token_ids)
+            token_count = len(tokenizer.encode(text, disallowed_special=()))
+            _GLOBAL_FAST_TOKENIZER_CACHE.store_token_count(cache_text, token_count)
             return {
-                "tokens": len(token_ids),
+                "tokens": token_count,
                 "encoding": encoding,
                 "exact": True,
                 "method": "offline_verified_bpe",

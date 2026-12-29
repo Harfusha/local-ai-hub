@@ -651,7 +651,10 @@ class PreprocessRegistryMixin:
         new_hash = hashlib.sha256(raw_content).hexdigest()
 
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
-            self.ingest_cache.put(clean_rel, text, new_hash, root=resolved)
+            # Fast-path downstream indexing owns its own source analysis.
+            # The ingest AST is only needed if code-index demand later asks
+            # for it; text-only consumers need no additional parse.
+            self.ingest_cache.put(clean_rel, text, new_hash, root=resolved, parse_ast=False)
 
         now = services_module.time.time()
         def _update_db(con: sqlite3.Connection) -> None:

@@ -153,6 +153,13 @@ def _recovery_claim_failure_response(
     else:
         error_code = "request_journal_error"
         detail = "request was not dispatched because recovery journal failed"
+        # A failed claim never dispatches work. Preserve the existing generic
+        # terminal error and report only a verified SQLite storage reason.
+        sqlite_code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(error, sqlite3.Error) and type(sqlite_code) is int and (sqlite_code & 0xFF) in (
+            sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_READONLY,
+        ):
+            base["journal_reason_code"] = "storage_unavailable"
     if error is not None:
         # Keep payloads, paths and exception messages out of the service log.
         logging.getLogger(__name__).warning(
@@ -1107,19 +1114,18 @@ def _perform_deferred_gaming_release(
     try:
         runtime = getattr(app, "runtime", None)
         unload = getattr(runtime, "unload_configured_models", None)
-        unload_res = unload(timeout_seconds=5.0) if callable(unload) else {}
+        unload_res = unload(timeout_seconds=5.0) if callable(unload) else {
+            "success": False, "state": "failed", "reason": "unload_unavailable",
+            "unloaded": [], "remaining": None,
+        }
         preprocessor = getattr(app, "preprocessor", None)
         prep_running = False
         if preprocessor is not None:
             try:
-                prep_status = preprocessor.status()
-                is_paused = bool(prep_status.get("paused")) or bool(getattr(preprocessor, "_paused", None) and preprocessor._paused.is_set())
-                prep_running = (not is_paused) and (
-                    not isinstance(prep_status, dict) or prep_status.get("success") is not True or any(
-                        isinstance(project, dict) and project.get("status") == "running"
-                        for project in prep_status.get("projects", [])
-                    )
-                )
+                # Match the immediate gaming transition: a durable pause or
+                # project status does not establish that its step owner drained.
+                active_step = getattr(preprocessor, "has_active_project_step", None)
+                prep_running = not callable(active_step) or active_step() is not False
             except Exception:
                 prep_running = True
         if not prep_running:
@@ -1141,15 +1147,20 @@ def _perform_deferred_gaming_release(
                     api._empty_torch_cuda_cache(3.0)
                 except Exception:
                     pass
-        final_status = unload_res if isinstance(unload_res, dict) and unload_res.get("success") else {
-            "success": True,
-            "state": "complete",
-            "unloaded": unload_res.get("unloaded", []) if isinstance(unload_res, dict) else [],
-            "remaining": unload_res.get("remaining") if isinstance(unload_res, dict) else [],
-        }
+        # Deferred completion of the callback is not successful model release.
+        # Preserve the backend's failed, partial or pending observation, including
+        # unknown remaining inventory; never fabricate a verified empty result.
+        if isinstance(unload_res, dict) and type(unload_res.get("success")) is bool:
+            final_status = dict(unload_res)
+            if final_status.get("state") is None:
+                final_status["state"] = "complete" if final_status["success"] else "failed"
+        else:
+            final_status = {"success": False, "state": "failed", "reason": "invalid_unload_result",
+                            "unloaded": [], "remaining": None}
         _store_mode_unload_status(app, revision, final_status)
     except Exception as exc:
-        _store_mode_unload_status(app, revision, {"success": False, "state": "failed", "reason": type(exc).__name__})
+        _store_mode_unload_status(app, revision, {"success": False, "state": "failed", "reason": type(exc).__name__,
+                                                  "unloaded": [], "remaining": None})
     finally:
         if manager_token is not None and async_jobs is not None:
             end_release = getattr(async_jobs, "end_resource_release", None)

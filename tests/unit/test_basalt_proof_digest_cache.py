@@ -15,8 +15,8 @@ def test_resident_proof_digest_is_reused_and_changed_proof_is_rejected(tmp_path,
     path.write_text(json.dumps(proof), encoding="utf-8")
     ready = SimpleNamespace(alias="native", context=32768, plan={})
     runtime = SimpleNamespace(ready=ready, base_url="http://127.0.0.1:1234",
-                              request_json=lambda *_a, **_k: {"loaded": True, "model": ready.alias})
-    route = BasaltRoute("basalt:test", SimpleNamespace(), identity_proof=path)
+                              request_json=lambda *_a, **_k: {"loaded": True, "model": ready.alias, "service": "basalt", "api_key": True, "max_context": ready.context})
+    route = BasaltRoute("basalt:test", SimpleNamespace(alias=ready.alias, context=ready.context), identity_proof=path)
     provider = BasaltProvider(route, runtime=runtime)
     calls = []
 

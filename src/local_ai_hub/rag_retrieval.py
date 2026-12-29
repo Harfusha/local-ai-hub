@@ -771,6 +771,9 @@ class RAGRetrievalMixin:
             score = float(score)
             if not math.isfinite(score):
                 score = 0.0
+            # Only a strictly lower score cannot win, regardless of ties.
+            if len(best) >= candidate_limit and score < best[0][0]:
+                return
             item = {
                 "path": row[0], "chunk_no": row[1], "content_hash": row[3],
                 "embedding_score": score,
@@ -883,10 +886,20 @@ class RAGRetrievalMixin:
                                     or not np.all(np.isclose(np.einsum("ij,ij->i",matrix,matrix), 1.0, rtol=0.01))):
                         return {"success":False,"workspace":workspace,"results":[],"degraded":True,
                                 "fully_indexed":False,"error_code":"structural_vector_invalid"}
-                    scores = _fine_cosine_scores(matrix, q)
                     if alternate_vec is not None:
-                        # Two scores per row in the same bounded keyset scan.
-                        scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q))
+                        # Both exact scores use the same immutable matrix.
+                        # Each scoring call owns its output norm array.
+                        row_norms = np.linalg.norm(matrix, axis=1)
+                        scores = _fine_cosine_scores(matrix, q, row_norms.copy())
+                        scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q, row_norms))
+                        del row_norms
+                    else:
+                        scores = _fine_cosine_scores(matrix, q)
+                    # The complete batch has already been scored and validated.
+                    # Equal (or unordered) maxima must still use the existing
+                    # deterministic path/chunk/hash tie selection.
+                    if len(best) >= candidate_limit and float(np.max(scores)) < best[0][0]:
+                        continue
                     local_count = min(candidate_limit, len(batch))
                     if local_count < len(batch):
                         kth = len(batch) - local_count
@@ -1337,6 +1350,11 @@ class RAGRetrievalMixin:
                                 matched_rels.append({
                                     "source": r_row[0], "relation": r_row[1], "target": r_row[2], "weight": float(r_row[3]),
                                 })
+                            # The response exposes only this ordered prefix.
+                            # Keep the existing per-word scoped query and row
+                            # validation, but do not fetch later discarded rows.
+                            if len(matched_rels) >= 5:
+                                break
                         if matched_rels:
                             c["graph_relations"] = matched_rels[:5]
                             graphrag_enriched = True

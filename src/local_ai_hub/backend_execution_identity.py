@@ -12,6 +12,7 @@ from collections.abc import Mapping
 import configparser
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import math
 import os
@@ -84,16 +85,33 @@ def _path_descriptor_key(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change_time)
 
 
+class _AdmittedArtifactRaw(io.FileIO):
+    """Keep even buffered prefetch within the admitted file extent."""
+
+    def __init__(self, descriptor: int, extent: int):
+        super().__init__(descriptor, "rb", closefd=True)
+        self._extent = extent
+
+    def readinto(self, buffer: Any) -> int | None:
+        view = memoryview(buffer).cast("B")
+        remaining = max(0, self._extent - self.tell())
+        if not remaining:
+            return 0
+        return super().readinto(view[:remaining])
+
+
 class _GGUFReader:
-    def __init__(self, handle: Any, deadline: MonotonicDeadline, *, hash_metadata: bool = True):
+    def __init__(self, handle: Any, deadline: MonotonicDeadline, *, hash_metadata: bool = True,
+                 max_bytes: int = _MAX_METADATA_BYTES):
         self.handle, self.deadline = handle, deadline
         self.digest, self.tokenizer = hashlib.sha256(), hashlib.sha256()
         self.hash_metadata = hash_metadata
+        self.max_bytes = min(_MAX_METADATA_BYTES, max_bytes)
         self.position = 0
         self.capture_tokenizer = False
 
     def read(self, size: int, *, keep: bool = True) -> bytes:
-        if size < 0 or self.position + size > _MAX_METADATA_BYTES:
+        if size < 0 or self.position + size > self.max_bytes:
             raise ValueError("GGUF metadata exceeds the bounded reader")
         chunks = []
         while size:
@@ -130,7 +148,7 @@ class _GGUFReader:
             nonlocal buffer
             while len(buffer) - cursor < size:
                 self.deadline.check("native model identity")
-                remaining = _MAX_METADATA_BYTES - self.position - len(buffer)
+                remaining = self.max_bytes - self.position - len(buffer)
                 if remaining <= 0:
                     raise ValueError("GGUF metadata exceeds the bounded reader")
                 chunk = self.handle.read(min(64 * 1024, remaining))
@@ -232,15 +250,18 @@ def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool, 
         cached = _HASH_CACHE.get(cache_key)
         if cached is not None:
             return dict(cached)
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(descriptor, "rb") as handle:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    # Retain buffered GGUF metadata reads, but never let raw prefetch consume
+    # a growing tail beyond the initial file size and one EOF witness byte.
+    extent = info.st_size + (1 if trusted_digest is None else 0)
+    with io.BufferedReader(_AdmittedArtifactRaw(descriptor, extent)) as handle:
         opened_info = os.fstat(handle.fileno())
         if _path_descriptor_key(opened_info) != _path_descriptor_key(info):
             raise ValueError("native artifact changed before reading")
         details: dict[str, Any] = {}
         digest = hashlib.sha256()
         if gguf:
-            reader = _GGUFReader(handle, deadline)
+            reader = _GGUFReader(handle, deadline, max_bytes=info.st_size)
             if reader.read(4) != b"GGUF" or reader.integer() not in (2, 3):
                 raise ValueError("only little-endian GGUF v2/v3 is supported")
             tensors, count = reader.integer(8), reader.integer(8)
@@ -272,16 +293,21 @@ def _read_file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool, 
                        "model_context_tokens": context}
             digest = reader.digest
         total = handle.tell()
+        if not 0 <= total <= info.st_size:
+            raise ValueError("native artifact changed while hashing")
         if trusted_digest is None:
-            while True:
+            remaining = info.st_size - total
+            while remaining:
                 deadline.check("native artifact hashing")
-                chunk = handle.read(1024 * 1024)
-                if not chunk:
-                    break
+                chunk = handle.read(min(1024 * 1024, remaining))
+                if not chunk or len(chunk) > remaining:
+                    raise ValueError("native artifact changed while hashing")
                 total += len(chunk)
-                if total > maximum:
-                    raise ValueError("native artifact grew beyond the byte bound")
+                remaining -= len(chunk)
                 digest.update(chunk)
+            deadline.check("native artifact hashing")
+            if handle.read(1):
+                raise ValueError("native artifact grew beyond the byte bound")
         else:
             total = info.st_size
             if verified_digest is None or verified_digest(path, change_identity) != trusted_digest:

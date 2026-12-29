@@ -4,12 +4,14 @@ from .managed_routes import managed_model_names, valid_managed_alias
 
 import base64
 import copy
+from dataclasses import dataclass, field
 import hashlib
 import ipaddress
 import json
 import math
 import os
 import re
+import stat
 import tempfile
 import tomllib
 from pathlib import Path
@@ -66,16 +68,25 @@ def get_feature(data: Any, feature: str, default: bool = True) -> bool:
     return default
 
 
-def _read_toml(path: Path, *, required: bool = False) -> dict[str, Any]:
+def _read_toml(path: Path, *, required: bool = False,
+               capture_digest: list[str | None] | None = None) -> dict[str, Any]:
     if not path.exists():
         if required:
             raise ConfigError(f"configuration file does not exist: {path}")
+        if capture_digest is not None:
+            capture_digest.append(None)
         return {}
     if not path.is_file():
         raise ConfigError(f"configuration path is not a file: {path}")
     try:
         with path.open("rb") as fh:
-            value = tomllib.load(fh)
+            if capture_digest is None:
+                value = tomllib.load(fh)
+            else:
+                # The receipt binds the exact same bytes consumed by TOML.
+                raw = fh.read()
+                value = tomllib.loads(raw.decode("utf-8"))
+                capture_digest.append(hashlib.sha256(raw).hexdigest())
     except (tomllib.TOMLDecodeError, OSError) as exc:
         raise ConfigError(f"cannot read TOML configuration {path}: {exc}") from exc
     if not isinstance(value, dict):
@@ -176,7 +187,7 @@ def validate_config(data: dict[str, Any]) -> None:
 
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):
-        from .basalt_profiles import experimental_mini, valid_prefill_chunk
+        from .basalt_profiles import experimental_mini, mini_kv_valid, valid_prefill_chunk
         if "model" in basalt:
             raise ConfigError("basalt.model is retired; run the Local AI Hub updater to migrate to basalt.models")
         if "prefill_chunk_tokens" in basalt:
@@ -194,6 +205,12 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("basalt model enabled must be a boolean")
             if entry.get("model", name) != name:
                 raise ConfigError("basalt model identity must match its table name")
+            # The experimental MiniCPM route has a model-local FP16 KV rule.
+            # Its NVFP4 pack name denotes weights, not the cache precision.
+            # Common Qwen settings and disabled experiments are not Mini KV.
+            if (basalt.get("enabled") is True and entry.get("enabled", True) is True
+                    and experimental_mini(name) and "kv" in entry and not mini_kv_valid(entry["kv"])):
+                raise ConfigError("Experimental MiniCPM Basalt KV must be fp16 in its basalt.models entry; NVFP4 names the weights")
         prefill_routes = [(name, entry.get("prefill_chunk_tokens"),
                            entry.get("context_tokens", basalt.get("context_tokens", 32768)))
                           for name, entry in entries.items() if isinstance(entry, dict)
@@ -963,17 +980,147 @@ def _static_capability_config_revision(*layers: dict[str, Any]) -> str | None:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class GenerationConfigSourceReceipt:
+    """Private startup proof; never put full config digests in public config views."""
+
+    paths: tuple[Path, Path, Path] = field(repr=False)
+    layer_digests: tuple[str | None, str | None, str | None] = field(repr=False)
+    semantic_revision: str = field(repr=False)
+
+    @property
+    def override_revision(self) -> str:
+        # Preserve the existing runtime override persistence revision convention.
+        return self.layer_digests[2] or hashlib.sha256(b"").hexdigest()
+
+
+class GenerationConfigReceiptError(ConfigError):
+    """Typed refusal; no raw values, source paths or digest values in the error."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _expand_generation_value(value: Any, observed_strings: dict[str, str]) -> Any:
+    """Reuse the actual expansion of each literal for one opted-in config load."""
+    if isinstance(value, str):
+        if value not in observed_strings:
+            observed_strings[value] = _expand(value)
+        return observed_strings[value]
+    if isinstance(value, list):
+        return [_expand_generation_value(item, observed_strings) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand_generation_value(item, observed_strings) for key, item in value.items()}
+    return value
+
+
+def _generation_config_semantic_revision(*layers: dict[str, Any],
+                                         observed_strings: dict[str, str] | None = None) -> str | None:
+    # Unlike the static MCP capability revision this covers ALL declaration
+    # tables, including those only used by generators. Keep it app-private.
+    try:
+        expanded = ([_expand(layer) for layer in layers] if observed_strings is None else
+                    [_expand_generation_value(layer, observed_strings) for layer in layers])
+        payload = json.dumps(expanded, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError):
+        return None
+
+
+_GENERATION_CONFIG_LAYER_LIMIT = 4 * 1024 * 1024
+
+
+def _read_generation_config_layer(path: Path) -> tuple[dict[str, Any], str | None]:
+    from .install_identity import _has_reparse_component
+
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns)
+
+    try:
+        if not path.is_absolute() or path != Path(os.path.abspath(path)):
+            raise GenerationConfigReceiptError("generation_config_source_invalid")
+        if _has_reparse_component(path):
+            raise GenerationConfigReceiptError("generation_config_source_linked")
+        try:
+            before = path.lstat()
+        except FileNotFoundError:
+            return {}, None
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > _GENERATION_CONFIG_LAYER_LIMIT:
+            raise GenerationConfigReceiptError("generation_config_source_invalid")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(descriptor, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if identity(opened) != identity(before):
+                raise GenerationConfigReceiptError("generation_config_source_changed")
+            raw = stream.read(_GENERATION_CONFIG_LAYER_LIMIT + 1)
+            final_open = os.fstat(stream.fileno())
+        if _has_reparse_component(path):
+            raise GenerationConfigReceiptError("generation_config_source_linked")
+        final_path = path.lstat()
+        # Windows path/descriptor ctime can differ. Check ctime within each
+        # observation surface and exact identity across both.
+        if (len(raw) != before.st_size or len(raw) > _GENERATION_CONFIG_LAYER_LIMIT
+                or identity(opened) != identity(final_open) or opened.st_ctime_ns != final_open.st_ctime_ns
+                or identity(before) != identity(final_path) or before.st_ctime_ns != final_path.st_ctime_ns):
+            raise GenerationConfigReceiptError("generation_config_source_changed")
+        value = tomllib.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise GenerationConfigReceiptError("generation_config_source_invalid")
+        return value, hashlib.sha256(raw).hexdigest()
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, RecursionError):
+        raise GenerationConfigReceiptError("generation_config_source_unavailable") from None
+
+
+def verify_generation_config_source(receipt: GenerationConfigSourceReceipt | None, *,
+                                    expected_revision: str) -> None:
+    """Read-only preflight of the exact active config declaration layers.
+
+    The caller must hold the existing runtime override lock for the entire
+    subsequent operation. This does not acquire install/generation locks or
+    authorize rendering. It never loads hardware, model evidence or user data.
+    """
+    if not isinstance(receipt, GenerationConfigSourceReceipt):
+        raise GenerationConfigReceiptError("generation_config_source_unavailable")
+    if expected_revision != receipt.override_revision:
+        raise GenerationConfigReceiptError("generation_config_not_active")
+    observed = [_read_generation_config_layer(path) for path in receipt.paths]
+    if (tuple(digest for _, digest in observed) != receipt.layer_digests
+            or _generation_config_semantic_revision(*(layer for layer, _ in observed)) != receipt.semantic_revision):
+        raise GenerationConfigReceiptError("generation_config_source_changed")
+
+
 def load_config(
     path: str | os.PathLike[str] | None = None, *, probe_hardware: bool = True,
     include_capability_evidence: bool = True, include_runtime_overrides: bool = True,
+    generation_source_receipt: list[GenerationConfigSourceReceipt] | None = None,
 ) -> dict[str, Any]:
     config_path, defaults_path, runtime_path, explicit_path = _configuration_paths(path)
-    defaults = _read_toml(defaults_path, required=True)
+    capture: list[str | None] | None = [] if generation_source_receipt is not None else None
+
+    def read_layer(source: Path, *, required: bool = False) -> dict[str, Any]:
+        # Keep the ordinary client/hot-path parser and signature unchanged.
+        if capture is None:
+            return _read_toml(source, required=required)
+        return _read_toml(source, required=required, capture_digest=capture)
+
+    defaults = read_layer(defaults_path, required=True)
     shipped_models = defaults.get("models", {})
     shipped_models = dict(shipped_models) if isinstance(shipped_models, dict) else {}
     hardware_overlay: dict[str, Any] = {}
-    user = _read_toml(config_path, required=explicit_path)
-    runtime = _read_toml(runtime_path) if include_runtime_overrides else {}
+    user = read_layer(config_path, required=explicit_path)
+    runtime = read_layer(runtime_path) if include_runtime_overrides else {}
+    generation_layers = (defaults, user, runtime) if capture is not None else None
+    # Startup-only temporary memo. Bind the receipt to the same expansions
+    # used by the effective config, not separate before/after environment reads.
+    observed_strings: dict[str, str] | None = {} if capture is not None else None
+
+    def expand_active(value: Any) -> Any:
+        if observed_strings is None:
+            return _expand(value)
+        return _expand_generation_value(value, observed_strings)
 
     for source_path, source, exists in (
         (config_path, user, config_path.is_file()),
@@ -1079,7 +1226,7 @@ def load_config(
     except Exception as exc:
         detected = {"profile": requested_profile, "detection_error": type(exc).__name__}
 
-    data: dict[str, Any] = _expand(deep_merge(deep_merge(defaults, user), runtime))
+    data: dict[str, Any] = expand_active(deep_merge(deep_merge(defaults, user), runtime))
     # Checkpoint manifests describe one selected snapshot. Merging their keys
     # would retain hashes from a different source and prevents clearing them.
     for override in (user, runtime):
@@ -1090,7 +1237,7 @@ def load_config(
         if isinstance(checkpoint, dict) and isinstance(effective_runtime, dict):
             for key in ("expected_sha256", "hf_sha256"):
                 if key in checkpoint:
-                    effective_runtime[key] = _expand(checkpoint[key])
+                    effective_runtime[key] = expand_active(checkpoint[key])
     # Default artifact pins describe the default model. Do not silently apply
     # them to a different model selected by the operator.
     default_models = shipped_models
@@ -1165,6 +1312,17 @@ def load_config(
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
     data["_runtime_override_path"] = str(runtime_path)
+    if (generation_source_receipt is not None and capture is not None and len(capture) == 3
+            and generation_layers is not None and observed_strings is not None):
+        semantic_revision = _generation_config_semantic_revision(
+            *generation_layers, observed_strings=observed_strings,
+        )
+        if semantic_revision is not None:
+            generation_source_receipt.append(GenerationConfigSourceReceipt(
+                paths=(defaults_path.absolute(), config_path.absolute(), runtime_path.absolute()),
+                layer_digests=(capture[0], capture[1], capture[2]),
+                semantic_revision=semantic_revision,
+            ))
     return data
 
 

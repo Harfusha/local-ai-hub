@@ -17,16 +17,36 @@ from local_ai_hub import registered_plan_catalog as plans
 from tests.test_registered_operation_inventory import _app, _fixture, _snapshot
 
 
+_CATALOG_LIBRARY_PACKAGES = ("itoa", "memchr", "ryu", "serde", "serde_core", "serde_json", "zmij")
+
+
+def _cached_catalog_libraries(build_cache: pathlib.Path, *, canonical_project_cache: bool) -> dict[str, list[pathlib.Path]]:
+    libraries: dict[str, list[pathlib.Path]] = {}
+    # Cargo 1.100 stores a build unit in build/<package-name>/<unit-hash>/out.
+    # The canonical Hub lock's serde-family packages have matching package
+    # and library names. Avoid walking every unrelated desktop dependency.
+    # Explicit alternate cache roots retain the original generic discovery.
+    searches = (
+        ((package, "*/out/lib*.rlib") for package in build_cache.glob("*")
+         if package.name.casefold() in _CATALOG_LIBRARY_PACKAGES)
+        if canonical_project_cache else ((build_cache, "*/*/out/lib*.rlib"),)
+    )
+    for directory, pattern in searches:
+        for path in directory.glob(pattern):
+            name = path.name.split("-")[0][3:]
+            if name in _CATALOG_LIBRARY_PACKAGES:
+                libraries.setdefault(name, []).append(path.resolve())
+    return libraries
+
+
 def main() -> None:
     root = pathlib.Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-cache", type=pathlib.Path, default=root / "desktop/target/debug/build")
+    parser.add_argument("--build-cache", type=pathlib.Path)
     args = parser.parse_args()
-    libraries = {}
-    for path in args.build_cache.glob("*/*/out/lib*.rlib"):
-        name = path.name.split("-")[0][3:]
-        if name in {"serde_json", "serde_core", "serde", "itoa", "memchr", "zmij", "ryu"}:
-            libraries.setdefault(name, []).append(path.resolve())
+    canonical_project_cache = args.build_cache is None
+    build_cache = root / "desktop/target/debug/build" if canonical_project_cache else args.build_cache
+    libraries = _cached_catalog_libraries(build_cache, canonical_project_cache=canonical_project_cache)
     if not libraries.get("serde_json"):
         parser.error("Cached serde_json not found; supply the matching debug build cache")
     with tempfile.TemporaryDirectory() as temporary:

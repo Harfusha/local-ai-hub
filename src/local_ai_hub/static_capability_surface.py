@@ -134,6 +134,34 @@ def build_static_capability_surface(config: dict[str, Any]) -> tuple[int, dict[s
         return _unavailable()
 
 
+def observed_static_config_revision(surface: Any) -> str | None:
+    """Recognize a bounded catalog identity, not authorization across revisions."""
+    if (type(surface) is not dict or set(surface) != _KEYS
+            or surface["success"] is not True or surface["surface"] != "static"
+            or type(surface["surface_version"]) is not int
+            or surface["surface_version"] != STATIC_SURFACE_VERSION
+            or surface["hub_version"] != __version__
+            or surface["registry_revision"] != static_registry_revision()
+            or not _revision(surface["config_revision"])):
+        return None
+    flags, actions, jobs = surface["feature_flags"], surface["tool_actions"], surface["async_job_actions"]
+    if (type(flags) is not dict or set(flags) != set(_FLAGS)
+            or any(type(value) is not bool for value in flags.values())
+            or type(actions) is not dict or set(actions) != set(OPERATION_CONTRACTS)
+            or any(type(rows) is not list or any(type(row) is not str for row in rows)
+                   or len(rows) != len(set(rows))
+                   or not set(rows) <= set(OPERATION_CONTRACTS[tool]["action_order"])
+                   for tool, rows in actions.items())
+            or type(jobs) is not list or any(type(row) is not str for row in jobs)
+            or len(jobs) != len(set(jobs)) or not set(jobs) <= set(ASYNC_JOB_ACTIONS)
+            or type(surface["hardware_profile"]) is not str
+            or type(surface["text_capability_profile"]) is not str
+            or surface["hardware_profile"] not in HARDWARE_PROFILE_ORDER
+            or surface["text_capability_profile"] not in HARDWARE_PROFILE_ORDER):
+        return None
+    return surface["config_revision"]
+
+
 def apply_static_capability_surface(
     config: dict[str, Any], features: FeatureSet, surface: Any,
 ) -> FeatureSet | None:

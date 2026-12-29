@@ -12,6 +12,10 @@ class FakeBasalt:
         self.resident = False
         self.complete = True
         self.stuck = False
+        self.route = SimpleNamespace(logical_model="basalt-model", identity_proof=None,
+                                     native=SimpleNamespace(native_profile="stable"))
+    def route_for_model(self, model):
+        return self.route if self.supports(model) else None
     def supports(self, model):
         return model == "basalt-model"
     def preparation_blocker(self, model):
@@ -23,6 +27,9 @@ class FakeBasalt:
                  "endpoint_id": "http://127.0.0.1:9988", "endpoint_url": "http://127.0.0.1:9988",
                  "placement_observed": False, "native_plan": {"vram_bytes": 200}}] if self.resident else []
         return {"complete": self.complete, "models": rows}
+    def selected_readiness_inventory(self, model, **kwargs):
+        assert self.supports(model)
+        return self.inventory(**kwargs)
     def prepare(self, model, *, deadline, should_stop, admit):
         self.events.append("prepare")
         assert admit()["state"] == "admitted"
@@ -45,8 +52,12 @@ class Runtime(OllamaModelsMixin):
         self.other = True
     def request(self, endpoint, **kwargs):
         assert endpoint == "/api/ps"
-        return {"models": [{"name": "old"}]} if self.other else {"models": []}
+        return {"models": [{"name": "old", "digest": "e" * 64}]} if self.other else {"models": []}
     def _request_stream_tracked(self, *args, **kwargs):
+        assert args[0] == "/api/generate"
+        assert args[1] == {"model": "old", "prompt": "", "keep_alive": 0, "options": {"num_predict": 0}}
+        assert kwargs["force_ollama"] is True
+        assert kwargs["exact_unload"] == (self.base_url, "e" * 64)
         self.events.append("other unload")
         self.other = False
         return {"done_reason": "unload"}

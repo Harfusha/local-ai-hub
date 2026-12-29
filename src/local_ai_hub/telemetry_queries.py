@@ -18,6 +18,19 @@ def _unicode_casefold(value: str | None) -> str:
     return value.casefold() if isinstance(value, str) else ""
 
 
+# Tool-call accounting stores a signed net separately from the legacy inference
+# avoidance counter. A legacy-only tool row with no modern accounting receipt
+# cannot establish a net result; preserve the historical non-tool projection.
+_EVENT_TOKEN_DELTA_SQL = """CASE
+    WHEN event_type='tool_accounting' AND avoided_cloud_tokens<>0
+         AND net_cloud_token_delta=0 AND gross_avoided_cloud_tokens=0
+         AND gross_input_tokens_avoided=0 AND gross_output_tokens_avoided=0
+         AND agent_protocol_tokens=0 AND tool_request_tokens=0 AND tool_response_tokens=0
+        THEN NULL
+    WHEN event_type='tool_accounting' THEN net_cloud_token_delta
+    ELSE avoided_cloud_tokens END"""
+
+
 class TelemetryQueryMixin:
     def tail(self, limit: int = 20) -> list[dict[str, Any]]:
         return self.tail_page(limit)["events"]
@@ -33,8 +46,8 @@ class TelemetryQueryMixin:
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT id,created_at,event_type,agent,request_id,action,stage,model,cache_hit,coalesced,input_tokens,cache_read_tokens,output_tokens,
-                              avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured,cache_read_tokens_measured
+                    f"""SELECT id,created_at,event_type,agent,request_id,action,stage,model,cache_hit,coalesced,input_tokens,cache_read_tokens,output_tokens,
+                              {_EVENT_TOKEN_DELTA_SQL},duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured,cache_read_tokens_measured
                        FROM events ORDER BY id DESC LIMIT ?""", (limit + 1,)
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -251,8 +264,8 @@ class TelemetryQueryMixin:
             with closing(self._connect()) as con:
                 if normalized_search:
                     con.create_function("unicode_casefold", 1, _unicode_casefold, deterministic=True)
-                sql = """SELECT id, created_at, event_type, request_id, agent, root, action,
-                              duration_ms, success, avoided_cloud_tokens, error_type, route,
+                sql = f"""SELECT id, created_at, event_type, request_id, agent, root, action,
+                              duration_ms, success, {_EVENT_TOKEN_DELTA_SQL}, error_type, route,
                               stage, status_code, trace_id, model, cache_hit, coalesced,
                               cache_layer, bypass_reason, task_type, cache_hit_measured, coalesced_measured, success_measured, duration_measured
                        FROM events"""
@@ -307,7 +320,7 @@ class TelemetryQueryMixin:
                     else None if is_inference_attempt
                     else bool(row[8]) if row[23] == 1 else None
                 ),
-                "net_tokens_saved": int(row[9] or 0),
+                "net_tokens_saved": int(row[9]) if row[9] is not None else None,
                 "error_type": str(row[10] or ""),
                 "route": str(row[11] or ""),
                 "stage": str(row[12] or ""),

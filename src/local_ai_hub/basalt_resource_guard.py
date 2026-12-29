@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import os
 import shutil
 import time
@@ -11,6 +12,7 @@ import psutil
 from .hardware import _run, _windows_commit_available_bytes
 
 MIB = 1024**2
+FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS = 3.0
 
 
 class ResourceTelemetryError(RuntimeError):
@@ -31,7 +33,28 @@ class ResourceSample:
     owned_rss_bytes: int
     physical_available_bytes: int
     commit_available_bytes: int | None
-    sampled_at: float
+    sampled_at: float  # Lower bound of GPU observation, for GPU-only leases.
+    oldest_observation_at: float | None = None  # Whole resource acquisition lower bound.
+
+
+def full_resource_sample_age(sample: ResourceSample, *, now: float | None = None) -> float | None:
+    """Age of the oldest host/process/GPU observation, never inferred from GPU freshness."""
+    def timestamp(value: object) -> float | None:
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    oldest = timestamp(getattr(sample, "oldest_observation_at", None))
+    gpu = timestamp(getattr(sample, "sampled_at", None))
+    current = timestamp(time.monotonic() if now is None else now)
+    if oldest is None or gpu is None or current is None or not oldest <= gpu <= current:
+        return None
+    age = current - oldest
+    return age if math.isfinite(age) else None
 
 
 def _nvidia_memory(index: int) -> tuple[str, int, int, int]:
@@ -100,13 +123,16 @@ def _owned_rss(owner: tuple[int, float] | None) -> int:
 def sample_resources(gpu_index: int, owner: tuple[int, float] | None = None) -> ResourceSample:
     """Measure resident bytes in this process tree and actual device/system reserves."""
     try:
+        oldest = time.monotonic()
         rss = _owned_rss(owner)
         physical = int(psutil.virtual_memory().available)
         commit = _windows_commit_available_bytes()
         if physical < 0 or (os.name == "nt" and (type(commit) is not int or commit < 0)):
             raise ResourceTelemetryError("physical or commit memory measurement unavailable")
+        gpu_started = time.monotonic()
         uuid, used, free, total = _nvidia_memory(gpu_index)
-        return ResourceSample(gpu_index, uuid, used, free, total, rss, physical, commit, time.monotonic())
+        return ResourceSample(gpu_index, uuid, used, free, total, rss, physical, commit,
+                              gpu_started, oldest_observation_at=oldest)
     except ResourceTelemetryError:
         raise
     except (psutil.Error, OSError, ValueError, TypeError) as exc:
@@ -151,6 +177,12 @@ class ResourceGuard:
     def check(self, owner: tuple[int, float] | None) -> str | None:
         try:
             sample = sample_resources(self.baseline.gpu_index, owner)
+            reason = self.violation(sample)
+            age = full_resource_sample_age(sample)
+            # Never turn an observed hard limit or identity change into grace.
+            # Only a measurement otherwise eligible for admission needs freshness.
+            if reason is None and (age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS):
+                raise ResourceTelemetryError("Basalt full resource measurement expired")
         except ResourceIdentityError as exc:
             self.last_error = str(exc)
             return "resource_identity_changed"
@@ -163,4 +195,4 @@ class ResourceGuard:
         self.last_sample = sample
         self._unavailable_since = None
         self.last_error = None
-        return self.violation(sample)
+        return reason

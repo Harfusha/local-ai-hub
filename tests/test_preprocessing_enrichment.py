@@ -1083,7 +1083,7 @@ def test_module_preprocessing_uses_deterministic_card_without_model_qualificatio
     })
     prep._stats_lock = threading.Lock()
     prep._stats = {"deterministic_module_hits": 0}
-    prep._modules_needing_card = lambda _root, *, prefix_limit=None: [("docs", "revision", [{
+    prep._modules_needing_card = lambda _root, *, prefix_limit=None, needed_limit=None: [("docs", "revision", [{
         "path": "README.md", "card": {"purpose": "project overview", "epistemic_class": "deterministic_fact"},
     }])]
     prep._derived_epistemic_class = lambda _cards: "deterministic_fact"

@@ -60,7 +60,21 @@ def test_invalid_project_root_has_client_error_contract(tmp_path):
 
 
 def _service_with_rag_candidates(tmp_path, candidates):
+    import threading
+    from local_ai_hub.scheduler import AffinityScheduler
+
     services = _search_service(tmp_path, None)
+    # This bare fixture has no app runtime. Use real foreground admission
+    # without starting workers or loading any model.
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = threading.Condition()
+    scheduler._auxiliary_foreground_count = 0
+    scheduler._foreground_generation = 0
+    scheduler._foreground_preempt_hook = None
+    scheduler._foreground_preempting = False
+    scheduler._background_gpu_lease = False
+    scheduler._last_foreground_activity = 0.
+    services.scheduler = scheduler
     services.config["features"] = {"rag": True, "reranker": False}
     services.config["resilience"] = {
         "repository_search_source_validation_timeout_seconds": 1.5,
@@ -121,11 +135,15 @@ def test_rag_source_validation_stops_at_aggregate_byte_limit(tmp_path):
     assert meta["degraded"] is True
     assert meta["candidate_freshness"] == "partially_verified"
     assert meta["degradation_reason"] == "source_validation_byte_limit"
+    assert services.scheduler._auxiliary_foreground_count == 0
+    assert services.scheduler._foreground_generation == 1
 
     response = services.repo_search(str(tmp_path), "needle workflow", search_mode="hybrid")
     assert response["source_validation"]["complete"] is False
     assert response["candidate_freshness"] == "partially_verified"
     assert response["degradation_reason"] == "source_validation_byte_limit"
+    assert services.scheduler._auxiliary_foreground_count == 0
+    assert services.scheduler._foreground_generation == 2
 
 
 def test_rag_source_validation_stops_at_deadline(tmp_path, monkeypatch):
@@ -146,6 +164,41 @@ def test_rag_source_validation_stops_at_deadline(tmp_path, monkeypatch):
     assert meta["source_validation"]["reason"] == "time_limit"
     assert meta["candidate_freshness"] == "partially_verified"
     assert meta["degradation_reason"] == "source_validation_time_limit"
+    assert services.scheduler._auxiliary_foreground_count == 0
+    assert services.scheduler._foreground_generation == 1
+
+
+def test_rag_source_validation_does_not_dispatch_while_background_gpu_lease_is_held(tmp_path, monkeypatch):
+    (tmp_path / "source.py").write_text("needle", encoding="utf-8")
+    services = _service_with_rag_candidates(
+        tmp_path, [{"path": "source.py", "text": "needle", "chunk_no": 0}],
+    )
+    calls = []
+    original = services.rag.search
+
+    def observed(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(services.rag, "search", observed)
+    services.scheduler._background_gpu_lease = True
+    rows, meta = services._repo_rag_search(str(tmp_path), "needle", 1)
+    assert rows == []
+    assert meta["success"] is False
+    assert meta["error_code"] == "gpu_preemption_unconfirmed"
+    assert meta["operation_not_started"] is True
+    assert calls == []
+    assert services.scheduler._background_gpu_lease is True
+    assert services.scheduler._auxiliary_foreground_count == 0
+    assert services.scheduler._foreground_generation == 1
+
+    services.scheduler._background_gpu_lease = False
+    rows, meta = services._repo_rag_search(str(tmp_path), "needle", 1)
+    assert [row["path"] for row in rows] == ["source.py"]
+    assert meta["source_validation"]["complete"] is True
+    assert len(calls) == 1
+    assert services.scheduler._auxiliary_foreground_count == 0
+    assert services.scheduler._foreground_generation == 2
 
 
 def test_search_cache_must_notice_edit_before_fingerprint_ttl(tmp_path):

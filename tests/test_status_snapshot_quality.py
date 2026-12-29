@@ -34,7 +34,7 @@ def test_light_status_reuses_loaded_capability_evidence(monkeypatch):
     app.config["_execution_manifest"] = snapshot
     calls = []
     evidence = {}
-    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config: evidence)
+    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config, *, captured_bytes: evidence)
     def projections(_config, *, evidence):
         calls.append(evidence)
         return snapshot, {}

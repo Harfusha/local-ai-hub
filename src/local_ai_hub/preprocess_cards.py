@@ -856,9 +856,15 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
                                "business_logic_evidence": [],
                                "business_logic_coverage": coverage}
 
-    def fits() -> bool:
-        return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= limit
+    def encoded_length(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
+    # Compact JSON has no surrounding whitespace. Replacing an empty object
+    # or appending complete array members changes only their own encoded
+    # character lengths and the exact comma separators. Keep the existing
+    # character budget, not the UTF-8 byte length, and render the final JSON
+    # once instead of repeatedly serializing every accepted earlier item.
+    used = encoded_length(payload)
     ids: set[str] = set()
     for group in groups:
         if len(group) > _MAX_BUSINESS_CITATIONS:
@@ -868,22 +874,25 @@ def _project_generation_prompt(profile: Any, repo_map: Any, modules: list[Any],
         # Short request-local citations are mapped back to source identities
         # during validation. Models need not reproduce long hashes.
         start = len(payload["business_logic_evidence"])
-        for item in group:
-            alias = f"E{len(payload['business_logic_evidence']) + 1}"
-            payload["business_logic_evidence"].append({**item, "id": alias})
-        if not fits():
-            del payload["business_logic_evidence"][start:]
+        aliased = [{**item, "id": f"E{start + index}"}
+                   for index, item in enumerate(group, start=1)]
+        added = sum(map(encoded_length, aliased)) + len(aliased) - int(start == 0)
+        if not used + added <= limit:
             continue
+        payload["business_logic_evidence"].extend(aliased)
+        used += added
         ids.update(item["id"] for item in group)
     for key, value in (("profile", profile), ("repo_map", repo_map)):
-        payload[key] = value
-        if not fits():
-            payload[key] = {}
+        added = encoded_length(value) - 2  # replaces the existing empty object
+        if used + added <= limit:
+            payload[key] = value
+            used += added
     for module in modules:
-        payload["modules"].append(module)
-        if not fits():
-            payload["modules"].pop()
+        added = encoded_length(module) + int(bool(payload["modules"]))
+        if not used + added <= limit:
             break
+        payload["modules"].append(module)
+        used += added
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ids
 
 
@@ -2335,62 +2344,62 @@ class PreprocessCardsMixin:
 
             item_model = background_model
 
-            # Diff-based update: if old card exists and fewer than 15% lines changed, use diff prompt
-            old_card_text: str | None = None
-            is_minor_diff = False
-            diff_section = ""
-            with self._db_lock, services_module.closing(self._connect()) as con:
-                old_src_row = con.execute(
-                    "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? ORDER BY updated_at DESC LIMIT 1",
-                    (root, str(item["path"]), content_hash),
-                ).fetchone()
-                if old_src_row:
-                    old_hash = str(old_src_row[0])
-                    old_src_text = str(old_src_row[1])
-                    prev_rows = con.execute(
-                        "SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards WHERE content_hash=? AND analyzer_version=?",
-                        (old_hash, services_module.PREPROCESS_ANALYZER_VERSION),
-                    ).fetchall()
-                    prev = next((candidate for candidate in prev_rows if self._reusable_file_card(
-                        candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
-                    )), None)
-                    if prev:
-                        old_card_text = str(prev["card_json"])
-                        import difflib
-                        import re
-                        old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]
-                        new_lines = [re.sub(r"^\d+:\s*", "", l) for l in file_text.splitlines()]
-                        if old_lines and new_lines:
-                            matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-                            if matcher.ratio() >= 0.85:
-                                is_minor_diff = True
-                                diff_lines = [
-                                    line for line in difflib.unified_diff(old_lines, new_lines, lineterm="")
-                                    if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-                                ]
-                                diff_section = "\n".join(diff_lines[:40])
-
-            neighborhood_section = ""
-            try:
-                from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
-                with self._db_lock, services_module.closing(self._connect()) as con:
-                    neighbors = find_file_neighbors(con, root, str(item["path"]))
-                    if neighbors:
-                        neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
-            except Exception as exc:
-                services_module.logger.debug("Neighborhood resolution failed for %s: %s", item.get("path"), exc)
-
-            if old_card_text and is_minor_diff:
-                prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
-            else:
-                prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
-                                   if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
-                prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
-
             if compact:
                 # The parser baseline remains authoritative at the host; do not
                 # spend model tokens reproducing it. Preserve numbered source.
                 prompt_text = f"FILE: {item['path']}\n\nCURRENT SOURCE (authority):\n{file_text}"
+            else:
+                # Diff-based update: if old card exists and fewer than 15% lines changed, use diff prompt
+                old_card_text: str | None = None
+                is_minor_diff = False
+                diff_section = ""
+                with self._db_lock, services_module.closing(self._connect()) as con:
+                    old_src_row = con.execute(
+                        "SELECT content_hash, text FROM source_index WHERE root=? AND path=? AND content_hash<>? ORDER BY updated_at DESC LIMIT 1",
+                        (root, str(item["path"]), content_hash),
+                    ).fetchone()
+                    if old_src_row:
+                        old_hash = str(old_src_row[0])
+                        old_src_text = str(old_src_row[1])
+                        prev_rows = con.execute(
+                            "SELECT content_hash,card_key,card_json,model,analyzer_version FROM content_cards WHERE content_hash=? AND analyzer_version=?",
+                            (old_hash, services_module.PREPROCESS_ANALYZER_VERSION),
+                        ).fetchall()
+                        prev = next((candidate for candidate in prev_rows if self._reusable_file_card(
+                            candidate, accepted_models, allow_deterministic=True, root=root, path=str(item["path"]),
+                        )), None)
+                        if prev:
+                            old_card_text = str(prev["card_json"])
+                            import difflib
+                            import re
+                            old_lines = [re.sub(r"^\d+:\s*", "", l) for l in old_src_text.splitlines()]
+                            new_lines = [re.sub(r"^\d+:\s*", "", l) for l in file_text.splitlines()]
+                            if old_lines and new_lines:
+                                matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+                                if matcher.ratio() >= 0.85:
+                                    is_minor_diff = True
+                                    diff_lines = [
+                                        line for line in difflib.unified_diff(old_lines, new_lines, lineterm="")
+                                        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+                                    ]
+                                    diff_section = "\n".join(diff_lines[:40])
+
+                neighborhood_section = ""
+                try:
+                    from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
+                    with self._db_lock, services_module.closing(self._connect()) as con:
+                        neighbors = find_file_neighbors(con, root, str(item["path"]))
+                        if neighbors:
+                            neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
+                except Exception as exc:
+                    services_module.logger.debug("Neighborhood resolution failed for %s: %s", item.get("path"), exc)
+
+                if old_card_text and is_minor_diff:
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
+                else:
+                    prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
+                                       if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
+                    prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
             pending_tasks.append({
                 "prompt": prompt_text,
                 "_compact_semantic": compact,
@@ -3031,15 +3040,29 @@ class PreprocessCardsMixin:
         root = str(row["root"])
         # Pin the exact revision/synthesis prefix for this microstep.
         card_limit = int(self.cfg.get("module_max_files", 80))
-        needed = self._modules_needing_card(root, prefix_limit=card_limit)
+
+        def configured_batch_size() -> int:
+            bg_cfg = self.config.get("background_gpu", {})
+            return max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
+
+        try:
+            needed_limit = configured_batch_size()
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            # Historically invalid batch configuration mattered only if there
+            # was work. Preserve the empty-project phase transition and let the
+            # existing post-selection conversion report an invalid active cap.
+            needed_limit = None
+        needed = self._modules_needing_card(root, prefix_limit=card_limit, needed_limit=needed_limit)
         if not needed:
             if row.get("phase") == "file_card_enrichment":
                 return self._step_project(row)
             self._set_project(root, phase="project")
             return True
 
-        bg_cfg = self.config.get("background_gpu", {})
-        batch_size = max(1, int(bg_cfg.get("module_batch_size", bg_cfg.get("parallel", 4))))
+        # Respect a reduced current cap if settings changed during selection.
+        # An increased cap applies to the next fresh batch; it cannot expand
+        # the already selected snapshot or require a second database read.
+        batch_size = configured_batch_size()
         background_model = self._configured_preprocessing_model()
         module_system = (
             "Synthesize a compact module card. Only deterministic_fact and source_verified_fact inputs are verified; "

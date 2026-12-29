@@ -18,8 +18,10 @@ def test_guard_failure_snapshot_is_same_owner_only_and_survives_owned_cleanup():
     runtime=BasaltRuntime(config()); owned=Mock(pid=77); owned.poll.return_value=None
     runtime._process=owned; runtime._process_created_at=100.0; runtime._port=12345
     owner=runtime._stream_owner()
-    initial=ResourceSample(0,'GPU-hidden-id',GIB,15*GIB,16*GIB,0,20*GIB,30*GIB,time.monotonic())
-    over=ResourceSample(0,'GPU-hidden-id',12*GIB,4*GIB,16*GIB,11*GIB,11*GIB,20*GIB,time.monotonic())
+    stamp=time.monotonic()
+    initial=ResourceSample(0,'GPU-hidden-id',GIB,15*GIB,16*GIB,0,20*GIB,30*GIB,stamp,oldest_observation_at=stamp)
+    stamp=time.monotonic()
+    over=ResourceSample(0,'GPU-hidden-id',12*GIB,4*GIB,16*GIB,11*GIB,11*GIB,20*GIB,stamp,oldest_observation_at=stamp)
     guard=ResourceGuard(initial,ram_cap_bytes=10*GIB,vram_cap_bytes=13*GIB,ram_reserve_bytes=6*GIB,vram_reserve_bytes=2*GIB)
     runtime._resource_guard=guard
     with patch('local_ai_hub.basalt_resource_guard.sample_resources',return_value=over),patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
@@ -45,7 +47,8 @@ def test_guard_failure_snapshot_is_same_owner_only_and_survives_owned_cleanup():
 def test_guard_telemetry_error_last_sample_is_not_trigger():
     runtime=BasaltRuntime(config()); owned=Mock(pid=77); owned.poll.return_value=None
     runtime._process=owned; runtime._process_created_at=100.0; runtime._port=12345; owner=runtime._stream_owner()
-    initial=ResourceSample(0,'GPU-hidden-id',GIB,15*GIB,16*GIB,0,20*GIB,30*GIB,time.monotonic())
+    stamp=time.monotonic()
+    initial=ResourceSample(0,'GPU-hidden-id',GIB,15*GIB,16*GIB,0,20*GIB,30*GIB,stamp,oldest_observation_at=stamp)
     guard=ResourceGuard(initial,ram_cap_bytes=10*GIB,vram_cap_bytes=13*GIB,ram_reserve_bytes=6*GIB,vram_reserve_bytes=2*GIB,failure_grace_seconds=0)
     runtime._resource_guard=guard
     with patch('local_ai_hub.basalt_resource_guard.sample_resources',side_effect=ResourceTelemetryError('private diagnostic')),patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):

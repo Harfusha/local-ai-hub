@@ -2,10 +2,32 @@
 from __future__ import annotations
 
 import ctypes
-from typing import BinaryIO
+from typing import Any, BinaryIO, Iterator
 
 
-def sha256_stream(source: BinaryIO) -> str:
+def _hash_blocks(source: BinaryIO, block: Any, expected_size: int | None) -> Iterator[int]:
+    """Yield the existing buffer's admitted bytes, with a single EOF witness."""
+    if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
+        raise ValueError("Invalid model artifact size")
+    remaining = expected_size
+    while remaining is None or remaining > 0:
+        requested = len(block) if remaining is None else min(len(block), remaining)
+        buffer = block if requested == len(block) else memoryview(block).cast("B")[:requested]
+        count = source.readinto(buffer)
+        if count == 0:
+            if remaining is None:
+                break
+            raise OSError("Incomplete model file read")
+        if type(count) is not int or not 0 < count <= requested:
+            raise OSError("Incomplete model file read")
+        if remaining is not None:
+            remaining -= count
+        yield count
+    if remaining is not None and source.read(1):
+        raise OSError("Model file grew while hashing")
+
+
+def sha256_stream(source: BinaryIO, *, expected_size: int | None = None) -> str:
     # Use the system DLL only. Handles are pointer-sized on 64-bit Windows.
     dll = ctypes.WinDLL("bcrypt.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
     handle = ctypes.c_void_p
@@ -34,12 +56,7 @@ def sha256_stream(source: BinaryIO) -> str:
         check(create(provider, ctypes.byref(digest), None, 0, None, 0, 0))
         try:
             block = ctypes.create_string_buffer(1024 * 1024)
-            while True:
-                count = source.readinto(block)
-                if count == 0:
-                    break
-                if type(count) is not int or not 0 < count <= len(block):
-                    raise OSError("Incomplete model file read")
+            for count in _hash_blocks(source, block, expected_size):
                 check(update(digest, block, count, 0))
             result = ctypes.create_string_buffer(32)
             check(finish(digest, result, len(result), 0))

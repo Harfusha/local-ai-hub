@@ -25,7 +25,8 @@ import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
-from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceSample, ResourceTelemetryError, sample_resources
+from .basalt_resource_guard import (FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS, ResourceGuard, ResourceIdentityError,
+                                    ResourceSample, ResourceTelemetryError, full_resource_sample_age, sample_resources)
 from .basalt_transport import native_chat_request_id
 from .basalt_profiles import MINICPM_CONTEXTS, mini_native_reserve_mib, MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
 
@@ -84,7 +85,19 @@ def _nonnegative(obj: dict[str, Any], key: str) -> int:
     return value
 
 
-def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: int) -> None:
+def _inkling2_pinned_ram_bytes(memory: dict[str, Any]) -> int:
+    """Inkling2's plan reports the actual page-locked expert spill, not a file-backed complement."""
+    host = memory["host"]
+    if not isinstance(host, dict):
+        raise RuntimeError("Basalt Inkling2 host memory plan mismatch")
+    ram = sum(_nonnegative(host, key) for key in ("expert_bytes", "pinned", "ple", "pageable"))
+    if _nonnegative(host, "total") != ram:
+        raise RuntimeError("Basalt Inkling2 host memory plan mismatch")
+    return ram
+
+
+def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: int, *,
+                  verified_inkling2_pinned_spill: bool = False) -> None:
     """Reject native refusal, bad device identity and over-budget planned residency."""
     try:
         memory = plan['memory']; cards = memory['cards']; host = memory['host']; devices = plan['cards']
@@ -98,6 +111,13 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             raise RuntimeError('Basalt plan device/context mismatch')
         if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
             raise RuntimeError('Basalt model identity missing')
+        # The provider bound this specific architecture to the canonical
+        # artifact receipt before starting the dry-run process. Never infer
+        # a pinned-spill budget from an unverified architecture label alone.
+        if (type(verified_inkling2_pinned_spill) is not bool
+                or (plan['arch'] == 'inkling2') != verified_inkling2_pinned_spill
+                or (verified_inkling2_pinned_spill and cfg.native_profile != 'stable')):
+            raise RuntimeError('Basalt Inkling2 native plan identity unverified')
         advertised_kv = plan.get('kv')
         if cfg.kv == 'nvfp4':
             # v0.11 native plans publish the adapter's supported/default/
@@ -123,11 +143,14 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         reserve = (mini_native_reserve_mib(cfg.context) if cfg.native_profile == MINICPM_PROFILE else cfg.vram_reserve_mib)
         if used > cfg.vram_cap_bytes or free - used < reserve * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
-        # expert_bytes is full complement, not actual resident RAM; cap only that term.
-        ram = _nonnegative(host, 'expert_bytes')
-        if cfg.resident_budget_gib is not None:
-            ram = min(ram, cfg.resident_budget_gib * GIB)
-        ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
+        if verified_inkling2_pinned_spill:
+            ram = _inkling2_pinned_ram_bytes(memory)
+        else:
+            # Legacy resident-budget mode caps the expert complement only.
+            ram = _nonnegative(host, 'expert_bytes')
+            if cfg.resident_budget_gib is not None:
+                ram = min(ram, cfg.resident_budget_gib * GIB)
+            ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
         available = min(physical_available, _nonnegative(host, 'available'))
         if ram > cfg.ram_cap_bytes:
             raise RuntimeError('Basalt RAM cap exceeded')
@@ -158,6 +181,8 @@ _PREPARATION_REASONS = {
     "Basalt RAM budget/reserve exceeded": "native_plan_ram_budget_exceeded",
     "Basalt RAM cap exceeded": "native_plan_ram_cap_exceeded",
     "Basalt RAM reserve low": "native_plan_ram_reserve_low",
+    "Basalt Inkling2 native plan identity unverified": "native_plan_identity_mismatch",
+    "Basalt Inkling2 host memory plan mismatch": "native_plan_invalid",
     "Basalt launcher exited before identity capture": "launcher_exited",
     "Basalt native readiness identity mismatch": "native_identity_mismatch",
     "Basalt native image capability unverified": "native_image_capability_unverified",
@@ -198,7 +223,7 @@ def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
     elif isinstance(exc, ResourceTelemetryError):
         reason = "resource_telemetry_unavailable"
     elif detail in {f"Invalid Basalt plan field: {field}" for field in
-                    ("used", "free", "expert_bytes", "pinned", "ple", "pageable", "available")}:
+                    ("used", "free", "expert_bytes", "pinned", "ple", "pageable", "available", "total")}:
         reason = "native_plan_invalid"
     if reason is None:
         for prefix in ("Basalt resource admission: ", "Basalt resource guard: "):
@@ -343,29 +368,47 @@ class BasaltRuntime:
     def resident_capacity_diagnostic(self, context_tokens: int) -> dict[str, Any]:
         """Recent exact owned monitor measurement, never cold baseline or grace."""
         ready = self.ready
-        guard = self._resource_guard
+        guard, stop = self._resource_guard, self._guard_stop
+        owner = self._stream_owner()
         if ready is None or ready.context < context_tokens:
             return {"reason": "native_context_unavailable"}
-        if guard is None or self._guard_stop is None or self._process_created_at is None:
+        if guard is None or stop is None or stop.is_set() or owner[1] is None:
             return {"reason": "native_guard_unavailable"}
         if guard.last_error is not None:
             return {"reason": "native_guard_telemetry_unavailable"}
         sample = guard.last_sample
-        age = time.monotonic() - sample.sampled_at
-        data = {"native_sample_age_ms": int(age * 1000), "native_vram_free_bytes": sample.vram_free_bytes,
+
+        def observation_current() -> bool:
+            return (self.ready is ready and self._resource_guard is guard
+                    and self._guard_stop is stop and not stop.is_set()
+                    and self._process is owner[0] and self._process_created_at == owner[1]
+                    and self._port == owner[2] and guard.last_error is None
+                    and guard.last_sample is sample)
+        now = time.monotonic()
+        age = full_resource_sample_age(sample, now=now)
+        baseline_age = full_resource_sample_age(guard.baseline, now=now)
+        data = {"native_vram_free_bytes": sample.vram_free_bytes,
                 "native_ram_free_bytes": sample.physical_available_bytes,
                 "native_commit_free_bytes": sample.commit_available_bytes,
                 "native_owned_rss_bytes": sample.owned_rss_bytes,
                 "native_vram_reserve_bytes": guard.vram_reserve_bytes,
                 "native_ram_reserve_bytes": guard.ram_reserve_bytes}
-        if sample.sampled_at <= guard.baseline.sampled_at or not 0 <= age <= 3.0:
+        if age is not None and math.isfinite(age * 1000):
+            data["native_sample_age_ms"] = int(age * 1000)
+        if (age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS or baseline_age is None
+                or sample.oldest_observation_at is None or sample.oldest_observation_at <= guard.baseline.sampled_at):
             reason = "native_guard_sample_stale"
         elif os.name == "nt" and sample.commit_available_bytes is None:
             reason = "native_commit_unavailable"
-        elif self.ready is not ready or self._resource_guard is not guard or guard.last_error is not None:
+        elif not observation_current():
             reason = "native_guard_changed"
         else:
             reason = guard.violation(sample) or "native_capacity_available"
+            # The monitor may publish a newer immutable measurement, lose
+            # telemetry, or retire the owner while we evaluate this sample.
+            # Do not positively admit capacity from that superseded snapshot.
+            if reason == "native_capacity_available" and not observation_current():
+                reason = "native_guard_changed"
         return {"reason": reason, **data}
 
     def resident_capacity_available(self, context_tokens: int) -> bool:
@@ -377,6 +420,9 @@ class BasaltRuntime:
             self._guard_failure_owner = None
             self._guard_failure_data = None
         baseline = sample_resources(cfg.gpu_index)
+        age = full_resource_sample_age(baseline)
+        if age is None or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS:
+            raise ResourceTelemetryError("Basalt full resource measurement expired")
         guard = ResourceGuard(baseline, ram_cap_bytes=cfg.ram_cap_bytes, vram_cap_bytes=cfg.vram_cap_bytes,
                               ram_reserve_bytes=cfg.ram_reserve_mib * MIB,
                               vram_reserve_bytes=cfg.vram_reserve_mib * MIB)
@@ -414,13 +460,16 @@ class BasaltRuntime:
                             measured = isinstance(sample, ResourceSample)
                             fields = ("owned_rss_bytes", "physical_available_bytes", "commit_available_bytes",
                                       "vram_used_bytes", "vram_free_bytes", "vram_total_bytes")
+                            sample_data = {key: getattr(sample, key) for key in fields} if measured else None
+                            if sample_data is not None:
+                                age = full_resource_sample_age(sample)
+                                if age is not None and math.isfinite(age * 1000):
+                                    sample_data["age_ms_at_failure"] = int(age * 1000)
                             self._guard_failure_owner = stream_owner
                             self._guard_failure_data = {
                                 "reason": reason, "owned_generation_verified": True, "cleanup_confirmed": False,
                                 "sample_is_trigger": bool(measured and guard.last_error is None and guard.violation(sample) == reason),
-                                "sample": ({key: getattr(sample, key) for key in fields} | {
-                                    "age_ms_at_failure": max(0, int((time.monotonic() - sample.sampled_at) * 1000)),
-                                }) if measured else None,
+                                "sample": sample_data,
                             }
                         self._guard_failed.set()
                 if reason:
@@ -539,7 +588,9 @@ class BasaltRuntime:
 
     def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None, *,
               reserve_mib: int | None = None, shared_model_budget: int | None = None,
-              elastic: bool = False) -> dict[str, Any]:
+              elastic: bool = False, verified_inkling2_pinned_spill: bool = False) -> dict[str, Any]:
+        if type(verified_inkling2_pinned_spill) is not bool:
+            raise RuntimeError("Basalt Inkling2 native plan identity unverified")
         e = self._entry(reserve_mib=reserve_mib, elastic=elastic)
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
         flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
@@ -573,7 +624,8 @@ class BasaltRuntime:
         checked_cfg = (replace(self.config, vram_reserve_mib=reserve_mib,
             vram_cap_bytes=min(self.config.vram_cap_bytes, shared_model_budget))
             if reserve_mib is not None and shared_model_budget is not None else self.config)
-        validate_plan(plan, checked_cfg, psutil.virtual_memory().available)
+        validate_plan(plan, checked_cfg, psutil.virtual_memory().available,
+                      **({"verified_inkling2_pinned_spill": True} if verified_inkling2_pinned_spill else {}))
         if self.config.native_profile == MINICPM_PROFILE and (plan.get('arch') != 'minicpm5' or plan.get('spec') != 8):
             raise RuntimeError('Basalt native readiness identity mismatch')
         return plan
@@ -864,7 +916,9 @@ class BasaltRuntime:
         return result
 
     def start(self, cancelled: Callable[[], bool] | None = None, timeout: float = 300, *,
-              capacity_grant: Any | None = None) -> BasaltReadiness:
+              capacity_grant: Any | None = None, verified_inkling2_pinned_spill: bool = False) -> BasaltReadiness:
+        if type(verified_inkling2_pinned_spill) is not bool:
+            raise RuntimeError("Basalt Inkling2 native plan identity unverified")
         with self._lock:
             if self.ready is not None:
                 return self.ready
@@ -883,7 +937,9 @@ class BasaltRuntime:
             stage = "native_plan"
             startup_output = None
             try:
-                plan_options: dict[str, Any] = {}
+                plan_options: dict[str, Any] = (
+                    {"verified_inkling2_pinned_spill": True} if verified_inkling2_pinned_spill else {}
+                )
                 before = None
                 if capacity_grant is not None:
                     from .basalt_capacity import NativeCapacityGrant, NATIVE_ELASTIC_STARTUP_HEADROOM_BYTES
@@ -907,15 +963,21 @@ class BasaltRuntime:
                         raise RuntimeError('Basalt shared capacity changed before launch')
                     reserve = max(self.config.vram_reserve_mib,
                         (before.vram_free_bytes - plan_budget + MIB - 1) // MIB)
-                    plan_options = {"reserve_mib": reserve, "shared_model_budget": plan_budget,
-                                    "elastic": True}
+                    plan_options.update(reserve_mib=reserve, shared_model_budget=plan_budget, elastic=True)
                 plan = self._plan(directory, min(deadline, started + 90), cancelled, **plan_options)
                 self._check(deadline, cancelled)
                 stage = "resource_admission"
                 guard = self._prepare_resource_guard()
+                admitted_baseline = guard.baseline
+                # A pinned spill cannot use the page file. Recheck the same
+                # full plan against the existing fresh pre-launch RAM sample.
+                if (verified_inkling2_pinned_spill
+                        and admitted_baseline.physical_available_bytes - _inkling2_pinned_ram_bytes(plan["memory"])
+                        < self.config.ram_reserve_mib * MIB):
+                    raise RuntimeError("Basalt RAM reserve low")
                 entry_options: dict[str, Any] = {}
                 if capacity_grant is not None:
-                    current = guard.baseline
+                    current = admitted_baseline
                     card = plan['memory']['cards'][0]
                     required = _nonnegative(card, 'used')
                     try:
@@ -954,6 +1016,18 @@ class BasaltRuntime:
                 config_file = directory / 'config.json'
                 config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan, **entry_options)], 'server': {
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
+                # Config preparation can wait. At the physical serve boundary,
+                # reuse the same admitted sample, not a new unbound observation.
+                self._check(deadline, cancelled)
+                now = time.monotonic()
+                age = full_resource_sample_age(admitted_baseline, now=now)
+                if (guard.baseline is not admitted_baseline or age is None
+                        or age > FULL_RESOURCE_SAMPLE_MAX_AGE_SECONDS):
+                    raise ResourceTelemetryError("Basalt full resource measurement expired")
+                # The scheduler's existing shared native bind accepts GPU
+                # observations for at most two seconds; retain that bound.
+                if capacity_grant is not None and not 0 <= now - admitted_baseline.sampled_at <= 2.0:
+                    raise ResourceTelemetryError("Basalt GPU resource measurement expired")
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)],
                                              subprocess.PIPE if capacity_grant is not None else subprocess.DEVNULL)

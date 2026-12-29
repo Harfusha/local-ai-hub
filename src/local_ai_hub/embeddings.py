@@ -899,24 +899,20 @@ class EmbeddingModel:
             return False
         return None
 
-    def _embedding_cache_key(
-        self,
-        identity: str,
-        query: bool,
-        text: str,
-        *,
-        dimension: int | None = None,
-    ) -> str:
+    def _embedding_cache_space(
+        self, identity: str, *, dimension: int | None = None,
+    ) -> tuple[str, int | None]:
         provider, _, remainder = identity.partition(":")
         model_name = remainder.partition(":")[2] if provider in {"sentence-transformers", "openvino"} else remainder
         provenance, instance_epoch = self._embedding_cache_provenance(identity)
+        resolved_dimension = dimension if dimension is not None else self._dimension_for_identity(identity)
         space = {
             "identity": identity,
             "provider": identity.split(":", 1)[0],
             "model": model_name,
             "digest": provenance.get("digest"),
             "revision": provenance.get("revision"),
-            "dimension": dimension if dimension is not None else self._dimension_for_identity(identity),
+            "dimension": resolved_dimension,
             "normalized": self._embedding_normalized(identity),
         }
         protocol = self._embedding_input_protocol(identity)
@@ -930,15 +926,31 @@ class EmbeddingModel:
             space["npu_static_sequence_protocol"] = BUCKET_PROTOCOL
         if instance_epoch is not None:
             space["instance_epoch"] = instance_epoch
+        return stable_hash(space), resolved_dimension
+
+    def _embedding_key_for_space(self, space_hash: str, query: bool, text: str,
+                                 *, qualification: str | None = None) -> str:
         return stable_hash({
-            "space": stable_hash(space),
+            "space": space_hash,
             "query": query,
             "text": text,
             # Empty input is also used to identify an embedding space. Its
             # identity remains artifact-based while vector reuse follows the
             # current task qualification generation.
-            "qualification": getattr(self._execution_local, "qualification_id", "") if text else "",
+            "qualification": (qualification if qualification is not None
+                              else getattr(self._execution_local, "qualification_id", "")) if text else "",
         })
+
+    def _embedding_cache_key(
+        self,
+        identity: str,
+        query: bool,
+        text: str,
+        *,
+        dimension: int | None = None,
+    ) -> str:
+        space_hash, _ = self._embedding_cache_space(identity, dimension=dimension)
+        return self._embedding_key_for_space(space_hash, query, text)
 
     def embedding_space_id(self, identity: str | None = None, *, dimension: int | None = None) -> str:
         for _ in range(2):
@@ -2742,10 +2754,68 @@ class EmbeddingModel:
         cache_generation = self._embedding_load_generation(cache_identity) if cache_identity_usable else None
 
         batch_keys: list[str] = []
+        read_space: tuple[str, int | None] | None = None
+
+        def ordinary_read_scope() -> bool:
+            # Qualified and pinned calls keep their existing per-item keys;
+            # only the ordinary empty qualification namespace is frozen here.
+            qualification = getattr(self._execution_local, "qualification_id", "")
+            return (
+                type(qualification) is str and qualification == ""
+                and not getattr(self._execution_local, "qualified_pin_digest", None)
+                and getattr(self, "_snapshot_pin", None) is None
+            )
+
+        def read_space_current() -> bool:
+            if read_space is None:
+                return True
+            return (
+                ordinary_read_scope()
+                and self._embedding_load_generation(cache_identity) == cache_generation
+                and self._embedding_cache_space(cache_identity) == read_space
+                and self._embedding_load_generation(cache_identity) == cache_generation
+                and ordinary_read_scope()
+            )
+
+        def changed_read_space() -> dict[str, Any]:
+            return {"success": False, "error_code": "embedding_model_changed",
+                    "error": "embedding model changed during cache lookup", "retryable": True}
+
         if cache_identity_usable:
+            # One request-local space and dimension receipt is enough for all
+            # read keys when the dimension is known. Recheck the full space and
+            # load generation around lookup and before publishing its vectors.
+            # Do not freeze any metadata across requests or change write keys.
+            if cache_read_usable and len(texts) > 1 and ordinary_read_scope():
+                observed_space = self._embedding_cache_space(cache_identity)
+                if observed_space[1] is not None:
+                    read_space = observed_space
+            read_keys: dict[int, tuple[str, str]] = {}
             for text in texts:
                 clean_text = str(text).replace("\r\n", "\n")
-                batch_keys.append(self._embedding_cache_key(cache_identity, query, clean_text))
+                if read_space is None:
+                    batch_keys.append(self._embedding_cache_key(cache_identity, query, clean_text))
+                elif type(text) is str:
+                    # Equal normalized text in this verified read space has
+                    # the same exact key. Retain the original string reference,
+                    # not a second potentially large normalized copy. A hash
+                    # collision cannot authorize reuse without full equality.
+                    text_hash = hash(clean_text)
+                    previous = read_keys.get(text_hash)
+                    if previous is not None and (
+                        previous[0] == text or previous[0].replace("\r\n", "\n") == clean_text
+                    ):
+                        key = previous[1]
+                    else:
+                        key = self._embedding_key_for_space(read_space[0], query, clean_text, qualification="")
+                        if previous is None:
+                            read_keys[text_hash] = (text, key)
+                    batch_keys.append(key)
+                else:
+                    batch_keys.append(self._embedding_key_for_space(read_space[0], query, clean_text, qualification=""))
+            read_keys.clear()
+            if not read_space_current():
+                return changed_read_space()
             get_many = getattr(self.cache, "get_many", None)
             if not cache_read_usable:
                 cached_map = {}
@@ -2753,6 +2823,8 @@ class EmbeddingModel:
                 cached_map = get_many(batch_keys)
             else:
                 cached_map = {k: v for k in batch_keys if (v := self.cache.get(k)) is not None}
+            if not read_space_current():
+                return changed_read_space()
         else:
             cached_map = {}
 
@@ -2766,7 +2838,8 @@ class EmbeddingModel:
             # Runtime dimension is shared mutable state. Concurrent requests may
             # finish on different backends, so use dimensions learned for this
             # exact cache identity rather than a process-wide last result.
-            expected_dimension = self._dimension_for_identity(cache_identity) if cached is not None else None
+            expected_dimension = (read_space[1] if read_space is not None
+                                  else self._dimension_for_identity(cache_identity)) if cached is not None else None
             cached_vector = self._valid_cached_vector(cached, cache_identity, expected_dimension) if cache_identity else None
             if cached_vector is not None:
                 vectors[i] = cached_vector
@@ -3019,6 +3092,8 @@ class EmbeddingModel:
         if expected_generation is not None and self._embedding_load_generation(response_cache_identity) != expected_generation:
             return {"success": False, "error_code": "embedding_model_changed",
                     "error": "embedding model changed while resolving output identity", "retryable": True}
+        if cached_items and cache_identity == response_cache_identity and not read_space_current():
+            return changed_read_space()
         if pending_cache_writes:
             batch_writer = getattr(self.cache, "set_many", None)
             if not callable(batch_writer):
@@ -3108,7 +3183,7 @@ class EmbeddingModel:
                 used_backend != self.backend
                 or str(result_device).lower() != str(self.device).lower()
             )
-        return {
+        result = {
             "success": True,
             "model": self.model_name,
             "backend": used_backend,
@@ -3127,6 +3202,9 @@ class EmbeddingModel:
             "unique_computed": len(missing_texts) + recomputed_cached,
             "batch_deduplicated": batch_deduplicated,
         }
+        if cached_items and cache_identity == response_cache_identity and not read_space_current():
+            return changed_read_space()
+        return result
 
     def status(self) -> dict[str, Any]:
         return {

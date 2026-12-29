@@ -55,6 +55,7 @@ def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, di
     from time import time
     from .model_capability_matrix import (
         capability_evidence_path, load_capability_evidence, load_capability_projections,
+        read_capability_evidence_bytes,
     )
 
     config = owner.config
@@ -71,38 +72,55 @@ def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, di
     from hashlib import sha256
     from .model_file_identity import model_file_stat_identity
     cacheable = True
-    try:
-        if path is None:
-            stamp = (None, None)
-        else:
+    content = None
+    stamp = None
+    if path is None:
+        stamp = (None, None)
+    else:
+        identity = None
+        observed_missing = False
+        try:
             identity = model_file_stat_identity(path)
-            # Evidence is capped at 4 MiB by its loader. Hash its bounded bytes
-            # because NTFS ChangeTime can stay unchanged for rapid same-size writes.
-            max_evidence_bytes = 4 * 1024 * 1024
-            if identity[2] > max_evidence_bytes:
-                stamp = None
+        except FileNotFoundError:
+            observed_missing = True
+        except OSError:
+            # Without reliable change identity, parse but never cache.
+            cacheable = False
+        try:
+            content = read_capability_evidence_bytes(path)
+        except FileNotFoundError:
+            if observed_missing:
+                stamp = (str(path), "missing")
+            else:
+                cacheable = False
+        except (OSError, ValueError):
+            cacheable = False
+        else:
+            if identity is None:
                 cacheable = False
             else:
-                with path.open("rb") as stream:
-                    content = stream.read(max_evidence_bytes + 1)
-                if len(content) > max_evidence_bytes:
-                    stamp = None
+                try:
+                    after = model_file_stat_identity(path)
+                except FileNotFoundError:
+                    content = None
+                    cacheable = False
+                except OSError:
                     cacheable = False
                 else:
-                    stamp = (str(path), identity, sha256(content).digest())
-    except FileNotFoundError:
-        stamp = (str(path), "missing")
-    except OSError:
-        # Without a reliable change identity, refresh rather than reuse stale evidence.
-        stamp = None
-        cacheable = False
+                    if identity != after:
+                        content = None
+                        cacheable = False
+                    else:
+                        # NTFS ChangeTime can stay unchanged on rapid same-size
+                        # writes. Hash the exact bytes that the parser will use.
+                        stamp = (str(path), identity, sha256(content).digest())
     cached = getattr(owner, "_status_capability_projections_cache", None)
     now = time()
     if (cacheable and cached is not None and cached[0] == stamp and cached[1] == projection_config
             and cached[4] <= now < cached[5]):
         return cached[2], cached[3], "loaded_snapshot"
 
-    evidence = load_capability_evidence(config)
+    evidence = load_capability_evidence(config, captured_bytes=content)
     manifest, assist = load_capability_projections(config, evidence=evidence)
     # A record may expire without a file change. Never reuse past its deadline.
     expires = float("inf")

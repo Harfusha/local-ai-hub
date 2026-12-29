@@ -11,7 +11,8 @@ GIB = 1024**3
 
 
 def baseline():
-    return rg.ResourceSample(1, "GPU-exact", 2 * GIB, 14 * GIB, 16 * GIB, 0, 20 * GIB, 30 * GIB, 0.0)
+    return rg.ResourceSample(1, "GPU-exact", 2 * GIB, 14 * GIB, 16 * GIB, 0, 20 * GIB, 30 * GIB,
+                             0.0, oldest_observation_at=0.0)
 
 
 def guard(b=None):
@@ -107,7 +108,9 @@ def test_brief_telemetry_failure_recovers_then_persistent_fails(monkeypatch):
     assert g.check((7, 1.0)) is None
     now[0] = 4.9
     assert g.check((7, 1.0)) is None
-    sample.side_effect = None; sample.return_value = replace(baseline(), owned_rss_bytes=8 * GIB)
+    sample.side_effect = None
+    sample.return_value = replace(baseline(), owned_rss_bytes=8 * GIB,
+                                  sampled_at=now[0], oldest_observation_at=now[0])
     assert g.check((7, 1.0)) is None and g.last_error is None
     assert g.last_sample.owned_rss_bytes == 8 * GIB
     sample.side_effect = rg.ResourceTelemetryError("unavailable")

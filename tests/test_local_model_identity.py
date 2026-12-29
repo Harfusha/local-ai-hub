@@ -49,7 +49,26 @@ def test_local_embedding_without_hf_revision_gets_actual_identity(tmp_path, monk
     assert encoder._load_candidate(0), encoder._load_error
     identity = f"{encoder.active_backend}:{encoder.active_device}:{encoder._loaded_model_name}"
     assert encoder._model_provenance(identity)["digest"] == snapshot_digest_info(model)[0]
+    # The synthetic import has no installed distribution metadata. Exercise the
+    # actual admission boundary both with that unavailable receipt and with the
+    # positive version observation corresponding to the fake runtime.
+    from local_ai_hub import auxiliary_execution
+    lookup = auxiliary_execution.importlib.metadata.version
+    version_calls = []
+    def version(package):
+        if package != "sentence-transformers":
+            return lookup(package)
+        version_calls.append(package)
+        if len(version_calls) == 1:
+            raise auxiliary_execution.importlib.metadata.PackageNotFoundError(package)
+        return "synthetic-runtime-1"
+    monkeypatch.setattr(auxiliary_execution.importlib.metadata, "version", version)
+    with pytest.raises(auxiliary_execution.AuxiliaryAdmissionError) as error:
+        encoder._admit_embedding_batch(["hello"], query=False, input_tokens=1)
+    assert error.value.result()["error_code"] == "auxiliary_identity_unavailable"
+    assert error.value.result()["operation_not_started"] is True
     assert encoder._admit_embedding_batch(["hello"], query=False, input_tokens=1)["success"]
+    assert version_calls == ["sentence-transformers", "sentence-transformers"]
 
 
 def test_changed_local_files_during_load_do_not_claim_identity(tmp_path, monkeypatch):
@@ -398,20 +417,35 @@ def test_local_snapshot_cache_hit_still_checks_cancellation_without_rehash(tmp_p
 def test_local_snapshot_without_change_time_preserves_existing_verification(tmp_path, monkeypatch):
     from local_ai_hub import model_file_identity
 
-    (tmp_path / "weights.bin").write_bytes(b"synthetic")
+    weights = tmp_path / "weights.bin"
+    weights.write_bytes(b"synthetic")
     raw = model_file_identity.snapshot_digest_info
-    expected = raw(tmp_path)[0]
+    expected = raw(tmp_path)
     calls = []
+    cache = model_file_identity.ProcessModelVerificationCache()
+    monkeypatch.setattr(model_file_identity, "MODEL_VERIFICATION_CACHE", cache)
 
     def unavailable(*a, **kw):
         raise model_file_identity.ModelFileChangeTimeUnavailable("unsupported filesystem")
 
     monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unavailable)
     monkeypatch.setattr(model_file_identity, "snapshot_digest_info", lambda *a, **kw: calls.append(1) or raw(*a, **kw))
+    # Optional persistent vector-space identity requires reliable change time.
+    # Without it, hashing cannot create an allowed receipt or cache entry.
+    assert model_file_identity.snapshot_digest_for_load(tmp_path) is None
+    assert calls == [] and not cache._verified
+    # Explicit qualified physical loads retain both complete verification
+    # passes when the cheap observation is unavailable.
     for _ in range(2):
-        result = model_file_identity.snapshot_digest_for_load(tmp_path)
+        result = model_file_identity.snapshot_digest_info_for_load(
+            tmp_path, full_postcheck_if_unavailable=True)
         assert result is not None and result[0] == expected and result[1]()
-    assert calls == [1, 1]
+    assert calls == [1, 1, 1, 1] and not cache._verified
+    import os
+    stamp = weights.stat()
+    weights.write_bytes(b"synthetiX")
+    os.utime(weights, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert result is not None and not result[1]() and calls == [1, 1, 1, 1, 1]
 
 
 def test_model_verification_waiter_cancellation_does_not_cancel_owner():
