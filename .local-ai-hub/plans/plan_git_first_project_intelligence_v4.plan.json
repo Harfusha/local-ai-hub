@@ -31,7 +31,7 @@
         "No runtime MCP, HTTP, client, CLI, or repository-plan action reads or imports archived legacy data; automatic update-time migration is the only legacy reader."
       ],
       "accountable_role": "primary",
-      "blocker": "General semantic accuracy and independent installed acceptance remain unverified. Dynamic dispatch and wildcard imports are outside the static call scan.",
+      "blocker": "General semantic accuracy and independent installed acceptance remain unverified. Dynamic dispatch and wildcard imports are outside the static call scan. Source tools/hubctl.py knowledge query and same tool beside candidate wheel passed matching/unrelated/stale (6 CLI runs). Wheel alone omits hubctl. Local sdist 932f0abdc4ed includes exact hubctl bytes. Unpacked CLI outside checkout passed matching/unrelated/stale against clean wheel venv dependencies. Hosted artifact not verified. Shared 8.2.1 still returns unrelated .py matches. Source 65/65 tests across seven graphs. Restored-mtime edits after parsing reproduced stale edges in Python, JS, Go, Rust, C#, PHP and SQL. Shared path, handle and SHA-256 verification before publication now rejects changed inputs. Includes extra bounded read per file. Installed SQL still returned stale edge in isolated comparison. Verify rollout and workload latency.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -57,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Knowledge ranking, business generation, guard and sequence suites 149 passed. Git and search cache 11 passed including same-time same-size edits to ignored and tracked content. No installed model assessment. 2026-12-29. Python graph isolated regression 5/5. Knowledge ranking 7/7 targeted after named-file and freshness fix; bounded additional 32 identities and four freshness alternatives. Validate actual checkout evidence, semantic labels, remaining unavailable graph inputs and installed arbitrary project. Retain uncertainty when catalog incomplete.",
+      "next_action": "Knowledge ranking, business generation, guard and sequence suites 149 passed. Git and search cache 11 passed including same-time same-size edits to ignored and tracked content. No installed model assessment. 2026-12-29. Python graph isolated regression 5/5. Knowledge ranking 7/7 targeted after named-file and freshness fix; bounded additional 32 identities and four freshness alternatives. 82284c80 + local edits. Real Hub req_902e16b2e2cf 5/5 citations and digests exact. Isolated installed 8.2.1 kiln.py 40 -> 50 -> deleted showed stale abstention, new claim, unknown abstention. Source removes extension noise on same checkout (51 -> 0 unrelated, 63 -> 1 for two exact files). MCP omitted limits 8/4 req_191fcbcb1259 and req_799d336fa2c1. Isolated wheel ebd463ff9ca5 from 82284c80 + local fixes repeated 0/1/1 against checkout. Actual stdio MCP child to HTTP verified exact name, unrelated file, other project, scope denial and same-size stale edit. Verify shared rollout, semantic labels and remaining graph inputs. Retain uncertainty when catalog incomplete.",
       "order": 2,
       "spec_refs": [
         {
@@ -239,7 +239,7 @@
         "Preserve worktree changes and runtime files. Current master-only instructions supersede cross-branch commits, unverified merges and PR operations from plan_764751f56a60. Verify integrated changes and document the exact revision and actual publication status; publish only with authorization."
       ],
       "accountable_role": "primary",
-      "blocker": "Models unknown-versus-zero and queued fallback now has a passing targeted native test, but the full desktop suite, installed UI/runtime and candidate-wide acceptance remain open. The root is extensively dirty, so no publication is implied.",
+      "blocker": "Full native desktop suite pending RAM admission. Installed UI/runtime and candidate-wide checks remain open. Local work since 82284c80 is outside that publication.",
       "clarifications": [],
       "depends_on": [
         {
@@ -249,7 +249,7 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "The targeted Models metric test passes 1/1. Keep unrelated dirty work preserved; schedule the next coordinated full desktop suite and installed UI acceptance, then resume candidate-wide gates. Validation is not publication.",
+      "next_action": "2026-12-29. P1 pushed master 82284c80e1f36c8bf26061b4f44b255c86dd3569. ls-remote and origin/master match, 0/0. GitHub PR #9 merged, spec 72323812 ancestor, no open PRs. All 3 local heads, 6 origin heads and two audit tracking refs included in HEAD. Worktrees master and detached hub-merge-candidate 85694e40 retained, stash empty. New local V4/assist work after sync remains unpublished. Models metric 1/1. Schedule coordinated desktop and installed UI acceptance then verify final candidate.",
       "order": 4,
       "spec_refs": [
         {
