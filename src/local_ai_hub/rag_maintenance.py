@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable
 
 from .cache import stable_hash
+from .rag_index import RAGIndexMixin
 from .rag_chunking import (
     _check_rag_publish_budget,
     _fragment_hash,
@@ -51,7 +52,7 @@ class _RAGDeletionOwnershipConflict(RuntimeError):
     pass
 
 
-class RAGMaintenanceMixin:
+class RAGMaintenanceMixin(RAGIndexMixin):
     def prune_missing(
         self, root: str, workspace: str, current_paths: list[str], *,
         inventory_path_excluded: Callable[[str, bool], bool] | None = None,
@@ -575,7 +576,7 @@ class RAGMaintenanceMixin:
                     extensions = {str(ext).lower() for ext in cfg.get("extensions", [])}
                     if extensions and path.suffix.lower() not in extensions:
                         api = self.project_config_api() if project_context is not None else None
-                        if api is None or api.custom_extension_kind(path.name, project_context.settings) != "text":
+                        if project_context is None or api is None or api.custom_extension_kind(path.name, project_context.settings) != "text":
                             policy_deleted.add(rel)
                             continue
                     max_bytes = max(0, int(cfg.get("max_file_bytes", 2_000_000)))
@@ -611,7 +612,7 @@ class RAGMaintenanceMixin:
                     # preprocessor source read; use these exact bounded bytes.
                     inventory_sha = (hashlib.sha256(raw).hexdigest()
                                      if expected_source_sha256 is not None else None)
-                    if (inventory_sha is not None and inventory_sha != expected_source_sha256.get(rel)):
+                    if expected_source_sha256 is not None and inventory_sha != expected_source_sha256.get(rel):
                         inventory_stale_paths.add(rel)
                         read_uncertain_paths.add(rel)
                         continue
@@ -639,7 +640,7 @@ class RAGMaintenanceMixin:
                     language, route = self._embedding_document_route(language)
                     route_id = self._document_route_id(route)
                     structural_fields = {}
-                    if structural:
+                    if structural_identity is not None:
                         if route_id is None:
                             return {"success": False, "workspace": workspace, "error_code": "embedding_route_unavailable",
                                     "processed_paths": [], "retryable": False, "terminal": True}
@@ -762,7 +763,7 @@ class RAGMaintenanceMixin:
                     for r in rows:
                         row_space = str(r[4] or "").strip()
                         if (embedding_space and row_space == embedding_space
-                                and (not structural or structural_blob_valid(r[3], structural_identity["dimension"]))):
+                                and (structural_identity is None or structural_blob_valid(r[3], structural_identity["dimension"]))):
                             old_chunks[(str(r[0]), int(r[1]), str(r[2]))] = (r[3], row_space)
 
             # A cold non-BGE sentence-transformers route has no trustworthy
@@ -803,7 +804,7 @@ class RAGMaintenanceMixin:
             ):
                 route_gate = getattr(type(self.services), "_run_embedding_route", None)
                 prepared = (self.services._run_embedding_route(runtime, prepare_contract)
-                            if callable(route_gate) else prepare_contract())
+                            if self.services is not None and callable(route_gate) else prepare_contract())
                 if not isinstance(prepared, dict) or prepared.get("success") is not True:
                     failure = dict(prepared) if isinstance(prepared, dict) else {}
                     failure.update({"workspace": workspace, "processed_paths": []})
@@ -848,7 +849,7 @@ class RAGMaintenanceMixin:
                 rel = item["rel"]
                 records: list[dict[str, Any]] = []
                 for chunk_no, chunk in enumerate(item["chunks"]):
-                    if structural:
+                    if structural_identity is not None:
                         chash = managed_chunk_hash(structural_identity, rel, item["language"], item["route_id"],
                                                    item["embedding_input_shas"][chunk_no])
                         embedding_text = item["embedding_inputs"][chunk_no]
@@ -916,7 +917,7 @@ class RAGMaintenanceMixin:
                         record = item["records"][rec_idx]
                         cached = cached_chunks.get((item["cache_hash"], record["chunk_no"]))
                         if (cached and cached[0] == text and cached[1]
-                                and (not structural or structural_blob_valid(cached[1], structural_identity["dimension"]))):
+                                and (structural_identity is None or structural_blob_valid(cached[1], structural_identity["dimension"]))):
                             record["embedding"] = cached[1]
                             record["embedding_space"] = embedding_space
                             reused_chunks += 1
@@ -943,12 +944,12 @@ class RAGMaintenanceMixin:
                         ).fetchall()
                         for r in rows:
                             if (r[0] and r[1] and str(r[0]) not in global_chunks
-                                    and (not structural or structural_blob_valid(r[1], structural_identity["dimension"]))):
+                                    and (structural_identity is None or structural_blob_valid(r[1], structural_identity["dimension"]))):
                                 global_chunks[str(r[0])] = r[1]
 
                 if global_chunks:
-                    still_missing_texts: list[str] = []
-                    still_missing_pointers: list[tuple[int, int]] = []
+                    still_missing_texts = []
+                    still_missing_pointers = []
                     for (f_idx, rec_idx), text in zip(missing_pointers, all_missing_texts):
                         chash = file_data[f_idx]["records"][rec_idx]["hash"]
                         if chash in global_chunks:
@@ -990,7 +991,10 @@ class RAGMaintenanceMixin:
                         batch_texts = [row[0] for row in batch]
                         batch_pointers = [row[1] for row in batch]
                         try:
-                            vectors_result = self.services.embed(
+                            services = self.services
+                            if services is None:
+                                raise AttributeError("Embedding service unavailable")
+                            vectors_result = services.embed(
                                 batch_texts, priority=0 if callable(should_yield) else 2,
                                 query=False, background=callable(should_yield),
                                 _embedding_operation="document", language=language,
@@ -1087,7 +1091,7 @@ class RAGMaintenanceMixin:
                             embedding_space_resolved = True
                         for (f_idx, rec_idx), vector in zip(batch_pointers, vectors):
                             embedding = (pack_structural_vector(vector, structural_identity["dimension"])
-                                         if structural else _serialize_embedding(vector))
+                                         if structural_identity is not None else _serialize_embedding(vector))
                             if embedding is None:
                                 return {
                                     "success": False, "error_code": "invalid_embedding_vector",

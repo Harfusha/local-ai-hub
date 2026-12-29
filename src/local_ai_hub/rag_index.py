@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import errno
 import hashlib
@@ -16,6 +16,7 @@ from typing import Any
 import uuid
 
 from .cache import stable_hash
+from .rag_state import RAGState
 from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer
 from .process_utils import canonical_root
 from .project_config import validate_document_language
@@ -72,7 +73,7 @@ def _decode_workspace_read_uncertainty(raw: Any) -> set[str]:
     return {path.replace("\\", "/") for path in values}
 
 
-class RAGIndexMixin:
+class RAGIndexMixin(RAGState):
     @staticmethod
     def _document_language(value: Any) -> str | None:
         return validate_document_language(value)
@@ -336,13 +337,17 @@ class RAGIndexMixin:
         try:
             from tree_sitter import Language
             if language in ("python",):
-                import tree_sitter_python as m; return Language(m.language())
+                import tree_sitter_python
+                return Language(tree_sitter_python.language())
             elif language in ("c_sharp",):
-                import tree_sitter_c_sharp as m; return Language(m.language())
+                import tree_sitter_c_sharp
+                return Language(tree_sitter_c_sharp.language())
             elif language in ("typescript",):
-                import tree_sitter_typescript as m; return Language(m.language_typescript())
+                import tree_sitter_typescript
+                return Language(tree_sitter_typescript.language_typescript())
             elif language in ("javascript",):
-                import tree_sitter_javascript as m; return Language(m.language())
+                import tree_sitter_javascript
+                return Language(tree_sitter_javascript.language())
         except Exception:
             pass
         return None
@@ -497,6 +502,7 @@ class RAGIndexMixin:
 
         expected_identity = self._project_root_identity(resolved)
         root_key = self._workspace_root_identity_key(workspace)
+        connection_context: AbstractContextManager[sqlite3.Connection]
         if connection is not None:
             if not metadata_only:
                 raise ValueError("shared root binding snapshot is metadata-only")
@@ -655,7 +661,7 @@ class RAGIndexMixin:
             )
         key = self._workspace_project_config_key(workspace, root_identity)
         root_key = self._workspace_root_identity_key(workspace)
-        if not isinstance(digest, str) or not digest:
+        if project_context is None or not isinstance(digest, str) or not digest:
             with closing(self._connect()) as con, write_transaction(
                 con, max_duration_seconds=5.0, rollback_label="RAG project policy identity"
             ):
@@ -1071,9 +1077,7 @@ class RAGIndexMixin:
                 flight["event"].wait(min(0.05, max(0.0, waits.until - time.monotonic())))
             shared_result = flight.get("result")
             if isinstance(shared_result, dict):
-                result = dict(shared_result)
-                result["coalesced"] = True
-                return result
+                return {**shared_result, "coalesced": True}
             return {
                 "success": False,
                 "error": "identical RAG indexing work ended without a result",
@@ -1138,7 +1142,7 @@ class RAGIndexMixin:
         project_context = self.project_context(root_path)
         workspace = workspace or self.workspace_id(str(root_path))
         if not self._project_phase_allowed(project_context, "rag"):
-            removed = self.prune_missing(root_path, workspace, [])
+            removed = self.prune_missing(str(root_path), workspace, [])
             return {
                 "success": True, "workspace": workspace,
                 "skipped": True, "reason": "project phase disabled",
@@ -1370,9 +1374,9 @@ class RAGIndexMixin:
                     15.0 + 20.0 * file_index / total_metadata_files,
                     f"checking file metadata ({file_index}/{len(current_meta)})",
                 )
-            old = old_files.get(rel)
+            previous = old_files.get(rel)
             if (
-                old and old["mtime_ns"] == mtime_ns and old["size"] == size
+                previous and previous["mtime_ns"] == mtime_ns and previous["size"] == size
                 and rel not in uncertain_retry_paths and not embedding_space_changed
                 and rel not in provenance_changed_paths
             ):
@@ -1392,7 +1396,7 @@ class RAGIndexMixin:
                     read_uncertain_paths.add(rel)
                     unchanged_paths.append(rel)
                     continue
-                if file_hash == old.get("source_hash"):
+                if file_hash == previous.get("source_hash"):
                     needs_chunk_check = rel not in paths_with_chunks
                     text = decode_rag_text(raw) if needs_chunk_check else None
                     if needs_chunk_check and text is None:
@@ -1400,7 +1404,7 @@ class RAGIndexMixin:
                         read_uncertain_paths.add(rel)
                         unchanged_paths.append(rel)
                         continue
-                    if needs_chunk_check and self._chunks(text, path=rel):
+                    if text is not None and self._chunks(text, path=rel):
                         # Lost-chunk recovery: an unchanged nonblank document
                         # with no persisted chunks is not a complete index.
                         changed_paths.append(rel)
@@ -1529,10 +1533,10 @@ class RAGIndexMixin:
             pending = {}
             paths = iter(changed_paths)
             for _ in range(worker_count * 2):
-                rel = next(paths, None)
-                if rel is None:
+                initial_rel = next(paths, None)
+                if initial_rel is None:
                     break
-                pending[pool.submit(prepare_changed_file, rel)] = rel
+                pending[pool.submit(prepare_changed_file, initial_rel)] = initial_rel
             file_index = 0
             while pending:
                 if current_job_should_stop():
@@ -1717,7 +1721,7 @@ class RAGIndexMixin:
             ):
                 route_gate = getattr(type(self.services), "_run_embedding_route", None)
                 prepared = (self.services._run_embedding_route(runtime, prepare_contract)
-                            if callable(route_gate) else prepare_contract())
+                            if self.services is not None and callable(route_gate) else prepare_contract())
                 if not isinstance(prepared, dict) or prepared.get("success") is not True:
                     failure = dict(prepared) if isinstance(prepared, dict) else {}
                     failure.update({"workspace": workspace, "processed_paths": []})
@@ -1753,8 +1757,8 @@ class RAGIndexMixin:
                 expanded_records: list[dict[str, Any]] = []
                 chunk_counts: dict[str, int] = {}
                 for record in changed_records:
-                    path = str(record["path"])
-                    route = route_by_path.get(path)
+                    record_path = str(record["path"])
+                    route = route_by_path.get(record_path)
                     parts = (
                         self._embedding_safe_chunks([str(record["text"])], route)
                         if record["embedding"] is None and route is not None
@@ -1762,13 +1766,13 @@ class RAGIndexMixin:
                     )
                     for part in parts:
                         expanded = dict(record)
-                        expanded["chunk_no"] = chunk_counts.get(path, 0)
-                        chunk_counts[path] = expanded["chunk_no"] + 1
+                        expanded["chunk_no"] = chunk_counts.get(record_path, 0)
+                        chunk_counts[record_path] = expanded["chunk_no"] + 1
                         if part != record["text"]:
                             expanded["text"] = part
                             source_chunk_hash = _fragment_hash(part)
                             language = expanded["language"]
-                            route_id = route_id_by_path[path]
+                            route_id = route_id_by_path[record_path]
                             expanded["hash"] = (
                                 stable_hash({"chunk_hash": source_chunk_hash,
                                              "language": language, "route_id": route_id})
@@ -1838,6 +1842,8 @@ class RAGIndexMixin:
                     while True:
                         if current_job_should_stop():
                             return cancelled_result()
+                        if self.services is None:
+                            raise RuntimeError("Embedding service unavailable")
                         vectors_result = self.services.embed(
                             batch_texts, priority=0 if callable(should_yield) else 2,
                             background=callable(should_yield), query=False,

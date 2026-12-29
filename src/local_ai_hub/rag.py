@@ -91,7 +91,6 @@ from .rag_workspaces import RAGWorkspaceMixin
 
 class RAGStore(
     RAGStorageMixin,
-    RAGIndexMixin,
     RAGMaintenanceMixin,
     RAGSearchMixin,
     RAGRetrievalMixin,
@@ -113,7 +112,7 @@ for _rag_module in (
     _rag_retrieval,
     _rag_workspaces,
 ):
-    _rag_module.RAGStore = RAGStore
+    setattr(_rag_module, "RAGStore", RAGStore)
 
 
 class _RAGModuleProxy(types.ModuleType):

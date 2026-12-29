@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Any
+from threading import Event
+from typing import Any, TypedDict
 
 from .auxiliary_execution import AuxiliaryAdmissionError
 from .cache import stable_hash
+from .rag_index import RAGIndexMixin
 from .rag_centroids import (
     _decode_centroid_vector,
     _fine_cosine_scores,
@@ -60,7 +62,15 @@ def _observe_capture_skip(collector: Any, reason: str) -> None:
         pass  # An optional diagnostic must not affect retrieval.
 
 
-class RAGRetrievalMixin:
+class _RerankOptions(TypedDict, total=False):
+    top_k: int
+    priority: int
+    allow_cpu_fallback: bool
+    cancel_event: Event
+    deadline: float
+
+
+class RAGRetrievalMixin(RAGIndexMixin):
     @staticmethod
     def _document_route_sql(
         con: sqlite3.Connection, alias: str, route_pairs: tuple[tuple[str, str], ...],
@@ -113,14 +123,16 @@ class RAGRetrievalMixin:
             finally:
                 con.set_progress_handler(None, 0)
         if len(rows) > _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS:
-            evidence = stable_hash({
+            overflow_evidence = stable_hash({
                 "overflow": True,
                 "limit": _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS,
                 "sample": [(str(language), str(route_id)) for language, route_id in rows],
             })
-            return (), evidence, True
+            return (), overflow_evidence, True
         query_identity = self._document_vector_identity(query_route)
-        observed_runtime = query_route.get("_observed_runtime") is True
+        observed_route = (
+            query_route if query_route is not None and query_route.get("_observed_runtime") is True else None
+        )
         valid: set[tuple[str, str]] = set()
         evidence = []
         route_cache: dict[str, tuple[dict[str, Any] | None, str | None]] = {}
@@ -128,17 +140,18 @@ class RAGRetrievalMixin:
             if index % 16 == 0 and _search_limit_reached(deadline, cancel_event):
                 raise TimeoutError("RAG document route qualification exceeded its budget")
             language, route_id = str(language_value), str(route_id_value)
-            if observed_runtime and language not in route_cache:
+            route: dict[str, Any] | None
+            if observed_route is not None and language not in route_cache:
                 # The embedding result has already established the actual
                 # model/backend/device/digest. Rebuild only the persisted
                 # language-scoped row identity; no quality receipt is needed.
                 route = {
                     "language": language,
-                    "model": query_route.get("model"),
-                    "backend": query_route.get("backend"),
-                    "device": query_route.get("device"),
-                    "model_digest": query_route.get("model_digest"),
-                    "model_revision": query_route.get("model_revision"),
+                    "model": observed_route.get("model"),
+                    "backend": observed_route.get("backend"),
+                    "device": observed_route.get("device"),
+                    "model_digest": observed_route.get("model_digest"),
+                    "model_revision": observed_route.get("model_revision"),
                 }
                 route_cache[language] = (route, stable_hash(route))
             elif language not in route_cache:
@@ -161,7 +174,11 @@ class RAGRetrievalMixin:
         backend = result.get("backend")
         device = result.get("device")
         digest = result.get("model_digest")
-        if not all(isinstance(value, str) and value.strip() for value in (model, backend, device)):
+        if (
+            not isinstance(model, str) or not model.strip()
+            or not isinstance(backend, str) or not backend.strip()
+            or not isinstance(device, str) or not device.strip()
+        ):
             return None
         route = {
             "model": model.strip(), "backend": backend.strip(), "device": device.strip(),
@@ -286,7 +303,7 @@ class RAGRetrievalMixin:
                     batch = cursor.fetchmany(256)
                     if not batch:
                         break
-                    vectors = []
+                    vectors: list[object] = []
                     for _, _, raw in batch:
                         if len(vectors) % 64 == 0:
                             check_budget()
@@ -312,7 +329,7 @@ class RAGRetrievalMixin:
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
     def _capture_retrieval_bindings(self, collector: Any, root: str, workspace: str,
-                                    candidates: list[dict[str, Any]]) -> tuple[tuple, tuple[int, ...]]:
+                                    candidates: list[dict[str, Any]]) -> tuple[tuple[tuple[object, ...], ...], tuple[int, ...]]:
         """Bind only individually authorized, current ordinary source chunks."""
         paths = list(dict.fromkeys(c.get("path") for c in candidates))
         if (not 2 <= len(candidates) <= 128 or not paths
@@ -479,6 +496,7 @@ class RAGRetrievalMixin:
         if (remaining is not None and remaining <= 0) or (cancel_event is not None and cancel_event.is_set()):
             return deadline_result("preflight")
 
+        query_result: dict[str, Any]
         if lexical_only:
             query_result = {"success": False, "error_code": "embedding_disabled", "retryable": False}
         elif query_route is None and self._embedding_route_disabled():
@@ -495,10 +513,11 @@ class RAGRetrievalMixin:
                     embed_options["cancel_event"] = cancel_event
                 if embedding_language is not None:
                     embed_options["language"] = embedding_language
-                operation_options = {"_embedding_operation": "query"} if query_route is not None else {}
+                if query_route is not None:
+                    embed_options["_embedding_operation"] = "query"
                 query_result = self.services.embed(
                     embedding_inputs,
-                    priority=priority, query=True, **embed_options, **operation_options,
+                    priority=priority, query=True, **embed_options,
                 )
             except AuxiliaryAdmissionError as exc:
                 # Preserve worker ownership and cancellation evidence before
@@ -508,11 +527,12 @@ class RAGRetrievalMixin:
                 reason = getattr(exc, "reason", None)
                 if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", reason):
                     reason = "embedding_request_failed"
+                retryable = getattr(exc, "retryable", None)
                 query_result = {
                     "success": False,
                     "error_code": reason,
                     "failure_kind": type(exc).__name__,
-                    **({"retryable": exc.retryable} if type(getattr(exc, "retryable", None)) is bool else {}),
+                    **({"retryable": retryable} if type(retryable) is bool else {}),
                 }
             unconfirmed = unconfirmed_embedding_result(query_result)
             if unconfirmed is not None:
@@ -584,7 +604,7 @@ class RAGRetrievalMixin:
             from .rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL, managed_variant_vectors
 
             variant_protocol = SEMANTIC_VARIANT_PROTOCOL
-            if query_result.get("success") is True:
+            if query_result.get("success") is True and self._managed_structural_identity is not None:
                 variant_vectors = managed_variant_vectors(query_result.get("embeddings"),
                                                            self._managed_structural_identity["dimension"])
             if variant_vectors is None:
@@ -729,9 +749,11 @@ class RAGRetrievalMixin:
         best: list[tuple[float, tuple[int, ...], int, tuple[int, ...], dict[str, Any]]] = []
         rows_seen = 0
         try:
-            import numpy as np
+            import numpy
         except Exception:
             np = None
+        else:
+            np = numpy
 
         centroid_index = None
         # Workspace-wide centroids cannot guarantee coverage after a path
@@ -1152,7 +1174,7 @@ class RAGRetrievalMixin:
                 ).strip().lower()
                 if reranker_device and reranker_device not in {"unknown", "none"} and (not managed or rr_route is not None):
                     try:
-                        rerank_options = {
+                        rerank_options: _RerankOptions = {
                             "top_k": top_k,
                             "priority": priority,
                             "allow_cpu_fallback": allow_cpu_fallback,
@@ -1165,7 +1187,8 @@ class RAGRetrievalMixin:
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
                         documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
-                        code_rows, verified_indices = (), ()
+                        code_rows: tuple[tuple[object, ...], ...] = ()
+                        verified_indices: tuple[int, ...] = ()
                         if capture_root is not None:
                             try:
                                 code_rows, verified_indices = self._capture_retrieval_bindings(
@@ -1218,8 +1241,8 @@ class RAGRetrievalMixin:
                             }
                         if rr.get("success"):
                             returned = rr.get("results")
-                            expected = min(max(1, rerank_options["top_k"]), len(candidates))
-                            if (not isinstance(returned, list) or len(returned) != expected
+                            expected_count = min(max(1, rerank_options["top_k"]), len(candidates))
+                            if (not isinstance(returned, list) or len(returned) != expected_count
                                     or any(not isinstance(row, dict) or type(row.get("index")) is not int
                                            or not 0 <= row["index"] < len(candidates)
                                            or type(row.get("score")) not in (int, float)
@@ -1229,7 +1252,7 @@ class RAGRetrievalMixin:
                         if managed and rr.get("success"):
                             from .reranker_contracts import BGE_RERANKER
                             returned=rr.get("results")
-                            if (rr.get("model")!=BGE_RERANKER or str(rr.get("backend","")).casefold()!=rr_route[0]
+                            if (rr_route is None or rr.get("model")!=BGE_RERANKER or str(rr.get("backend","")).casefold()!=rr_route[0]
                                     or str(rr.get("device","")).casefold()!=rr_route[1]
                                     or not isinstance(returned,list) or len(returned)!=min(rerank_options["top_k"],len(candidates))
                                     or any(type(r.get("index")) is not int or not 0<=r["index"]<len(candidates)
@@ -1237,7 +1260,8 @@ class RAGRetrievalMixin:
                                     or len({r["index"] for r in returned})!=len(returned)):
                                 rr={"success":False,"error_code":"structural_reranker_identity_mismatch"}
                         if rr.get("success"):
-                            if stage_retrieval and not _search_limit_reached(deadline, cancel_event):
+                            if (stage_retrieval and capture_root is not None and collector is not None
+                                    and not _search_limit_reached(deadline, cancel_event)):
                                 try:
                                     # The indexed root is still authoritative after
                                     # scoring. A changed binding rejects the entire sample.

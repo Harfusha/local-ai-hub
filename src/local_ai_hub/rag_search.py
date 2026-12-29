@@ -9,9 +9,10 @@ import re
 import sqlite3
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 
 from .cache import stable_hash
+from .rag_index import RAGIndexMixin
 from .normalizer import normalize_query
 from .rag_centroids import (
     _CENTROID_BUILD_LOCK,
@@ -30,10 +31,21 @@ from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
 
 
-RAGStore = None
+# Bound by rag.py after composing the store from its mixins.
+RAGStore: type[RAGSearchMixin] | None = None
 
 
-class RAGSearchMixin:
+class _RetrievalOptions(TypedDict, total=False):
+    lexical_only: bool
+    semantic_only: bool
+    embedding_query: str
+    embedding_query_variants: tuple[str, str]
+    embedding_language: str
+    deadline: float | None
+    cancel_event: Any | None
+
+
+class RAGSearchMixin(RAGIndexMixin):
     def index_step(
         self,
         root: str,
@@ -191,9 +203,10 @@ class RAGSearchMixin:
             return 0.0
         if not all(math.isfinite(value) for value in (*a, *b)):
             return 0.0
-        dot = RAGStore._dot(a, b)
-        na = math.sqrt(RAGStore._dot(a, a))
-        nb = math.sqrt(RAGStore._dot(b, b))
+        dot_product = (RAGStore or RAGSearchMixin)._dot
+        dot = dot_product(a, b)
+        na = math.sqrt(dot_product(a, a))
+        nb = math.sqrt(dot_product(b, b))
         score = dot / (na * nb) if na and nb else 0.0
         return score if math.isfinite(score) else 0.0
 
@@ -326,7 +339,7 @@ class RAGSearchMixin:
         effective_lexical_only = lexical_only
         embedding_route_identity = stable_hash(embedding_route) if isinstance(embedding_route, dict) else None
         embedding_query = _semantic_embedding_query(clean_query) if semantic_only else clean_query
-        retrieval_options = {"lexical_only": True} if lexical_only else (
+        retrieval_options: _RetrievalOptions = {"lexical_only": True} if lexical_only else (
             {"semantic_only": True, "embedding_query": embedding_query} if semantic_only else {}
         )
         variant_identity = {}
@@ -429,9 +442,10 @@ class RAGSearchMixin:
             nonlocal uncached_computations
             with execution_lock:
                 uncached_computations += 1
-            options = dict(retrieval_options)
+            options = retrieval_options.copy()
             if deadline is not None or cancel_event is not None:
-                options.update(deadline=deadline, cancel_event=cancel_event)
+                options["deadline"] = deadline
+                options["cancel_event"] = cancel_event
             return self._search_uncached(
                 clean_query, workspace, top_k, use_reranker, priority, scope_path,
                 allow_cpu_fallback=allow_cpu_fallback, **options,
@@ -905,7 +919,7 @@ class RAGSearchMixin:
                         if len(best) == limit and best[0][0] == len(terms):
                             break
 
-                chunks = {}
+                chunks: dict[int, tuple[str, int, str, str]] = {}
                 for batch in sqlite_batches([entry[2] for entry in best]):
                     placeholders = ",".join("?" for _ in batch)
                     chunks.update(

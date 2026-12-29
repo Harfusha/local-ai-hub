@@ -4,6 +4,7 @@ from contextlib import closing
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import time
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from .cache import stable_hash
 from .json_utils import dumps as json_dumps
 from .rag_outcomes import unconfirmed_embedding_result
-from .rag_index import RAGWorkspaceBindingConflict, _decode_workspace_read_uncertainty
+from .rag_index import RAGIndexMixin, RAGWorkspaceBindingConflict, _decode_workspace_read_uncertainty
 from .rag_chunking import _fragment_hash, _serialize_embedding
 from .rag_constants import _INDEX_EMBED_BATCH_SIZE
 from .scheduler import QueueFullError
@@ -29,7 +30,7 @@ class _RAGDocumentProvenanceChanged(RuntimeError):
     pass
 
 
-class RAGWorkspaceMixin:
+class RAGWorkspaceMixin(RAGIndexMixin):
     def workspace_names(self, query: str = "") -> list[str]:
         """List workspace identities without reading document or vector payloads."""
         query = query.strip().casefold()
@@ -48,7 +49,7 @@ class RAGWorkspaceMixin:
             return self._workspace_listing(con, names)
 
     @staticmethod
-    def _workspace_listing(con, names: list[str]) -> list[dict[str, Any]]:
+    def _workspace_listing(con: sqlite3.Connection, names: list[str]) -> list[dict[str, Any]]:
         result = []
         has_counts = any(row[1] == "chunk_count" for row in con.execute("PRAGMA table_info(files)"))
         for start in range(0, len(names), 400):
@@ -114,7 +115,7 @@ class RAGWorkspaceMixin:
     def _workspace_stats_snapshot(
         self, con: Any, selected: list[str], include_vector_coverage: bool,
     ) -> dict[str, dict[str, Any]]:
-        counts: dict[str, dict[str, int]] = {}
+        counts: dict[str, dict[str, int | None]] = {}
         # Inventory counts can use covering indexes without reading embedding payloads.
         vector_counts = (
             "SUM(CASE WHEN embedding IS NOT NULL AND length(embedding)>0 AND trim(embedding) NOT IN ('','[]') "
@@ -154,12 +155,13 @@ class RAGWorkspaceMixin:
                 if row[1] == "files":
                     stats["files"] = int(row[2])
                 else:
-                    stats["chunks"] = int(row[2])
+                    chunks = int(row[2])
+                    stats["chunks"] = chunks
                     stats["chunked_files"] = int(row[3])
                     if include_vector_coverage:
                         stats["vector_chunks"] = int(row[4] or 0)
                         stats["empty_chunks"] = int(row[5] or 0)
-                        stats["fully_indexed"] = bool(stats["chunks"] > 0 and stats["empty_chunks"] == 0)
+                        stats["fully_indexed"] = chunks > 0 and stats["empty_chunks"] == 0
             metadata = {str(row[0]): row[1] for row in metadata_rows}
             for workspace in batch:
                 stats = counts.setdefault(workspace, {})
@@ -278,18 +280,22 @@ class RAGWorkspaceMixin:
             # opened handle before reading; a path-based recheck can race again.
             fd = os.open(path, flags)
         else:
-            if (not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY")
-                    or not hasattr(os, "O_NONBLOCK") or os.open not in os.supports_dir_fd):
+            nofollow = getattr(os, "O_NOFOLLOW", None)
+            directory = getattr(os, "O_DIRECTORY", None)
+            nonblock = getattr(os, "O_NONBLOCK", None)
+            if (nofollow is None or directory is None or nonblock is None
+                    or os.open not in os.supports_dir_fd):
                 raise ValueError("secure diagram path traversal is unavailable")
-            directory_fd = os.open(root, flags | os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory_flags = flags | directory | nofollow
+            directory_fd = os.open(root, directory_flags)
             try:
                 for part in parts[:-1]:
-                    next_fd = os.open(part, flags | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+                    next_fd = os.open(part, directory_flags, dir_fd=directory_fd)
                     os.close(directory_fd)
                     directory_fd = next_fd
                 # An attacker can replace the checked regular file with a FIFO;
                 # do not block waiting for its writer before fstat rejects it.
-                fd = os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+                fd = os.open(parts[-1], flags | nofollow | nonblock, dir_fd=directory_fd)
             finally:
                 os.close(directory_fd)
         try:
@@ -566,6 +572,8 @@ class RAGWorkspaceMixin:
         preserved_index_complete = False
 
         def complete_existing_vectors(con: Any) -> bool:
+            if expected_provenance is None:
+                return False
             return con.execute("""
                 SELECT 1 FROM files f JOIN rag_documents d
                   ON d.workspace=f.workspace AND d.path=f.path
@@ -589,7 +597,7 @@ class RAGWorkspaceMixin:
             ).fetchone() is not None
 
         def matching_existing_vectors(con: Any) -> bool:
-            if not preserve_matching_vectors:
+            if expected_provenance is None or not preserve_matching_vectors:
                 return False
             # The fast no-op read and the write transaction use the same exact
             # document provenance predicate. No stale pre-embedding observation
