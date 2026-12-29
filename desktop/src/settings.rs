@@ -198,6 +198,7 @@ pub struct Draft {
     edited: Map<String, Value>,
     provenance: Vec<(String, String, String, String)>,
     saved_telemetry: Option<String>,
+    last_pending_agent_assets_revision: Option<String>,
     revision: String,
 }
 
@@ -244,6 +245,21 @@ pub(super) fn save_notice(response: &Value) -> Option<&'static str> {
     } else {
         Some("Application status not reported; reload configuration.")
     }
+}
+
+// A write receipt can establish that a specific saved revision needs refresh.
+// It cannot establish that the generated files are current after a restart.
+fn pending_agent_assets_revision(response: &Value) -> Option<&str> {
+    let revision = settings_revision(&response["revision"])?;
+    let assets = &response["agent_assets"];
+    (response["success"] == true
+        && response.get("outcome_unknown").is_none_or(|value| value == false)
+        && response["restart_required"] == true
+        && response.get("applied_live").is_none_or(|value| value == false)
+        && assets["status"] == "pending_restart_and_refresh"
+        && settings_revision(&assets["settings_revision"]) == Some(revision)
+        && assets["published"] == false)
+        .then_some(revision)
 }
 
 impl Draft {
@@ -334,6 +350,7 @@ impl Draft {
             original,
             provenance,
             saved_telemetry,
+            last_pending_agent_assets_revision: None,
             revision,
         }
     }
@@ -357,6 +374,26 @@ impl Draft {
         self.revision.clear();
     }
 
+    fn remember_pending_agent_assets(&mut self, response: &Value) {
+        if let Some(revision) = pending_agent_assets_revision(response) {
+            self.last_pending_agent_assets_revision = Some(revision.to_owned());
+        }
+    }
+
+    pub(super) fn observe_reset_agent_assets(&mut self, response: &Value) {
+        if response["reset"] == true && response.get("settings").is_none() {
+            self.remember_pending_agent_assets(response);
+        }
+    }
+
+    pub(super) fn agent_assets_notice(&self) -> &'static str {
+        if self.last_pending_agent_assets_revision.is_some() {
+            "A confirmed settings change required a Hub restart and agent-file refresh. Current generated files are not verified."
+        } else {
+            "Current generated agent files are not verified."
+        }
+    }
+
     pub(super) fn acknowledge_save(
         &mut self,
         patch: &Map<String, Value>,
@@ -376,13 +413,16 @@ impl Draft {
             self.original.extend(patch.clone());
             // Text or switches edited while saving stay in the working draft.
             self.revision = revision.to_owned();
+            self.remember_pending_agent_assets(response);
         } else {
             self.invalidate();
         }
     }
 
-    pub(super) fn merge_observed(mut current: Self, observed: Self) -> Self {
+    pub(super) fn merge_observed(mut current: Self, mut observed: Self) -> Self {
         if current.patch().is_empty() {
+            // A generic settings read carries no generation/publication proof.
+            observed.last_pending_agent_assets_revision = current.last_pending_agent_assets_revision;
             return observed;
         }
         current.detected_profile = observed.detected_profile;
@@ -408,6 +448,12 @@ impl Draft {
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui, locale: Locale) -> bool {
+        let notice = translations::text(locale, self.agent_assets_notice());
+        if self.last_pending_agent_assets_revision.is_some() {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        } else {
+            ui.small(notice);
+        }
         if self.original.is_empty() {
             ui.label(translations::text(
                 locale,
@@ -419,6 +465,16 @@ impl Draft {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 translations::text(locale, "Saved overrides differ from active values."),
+            );
+        }
+        if self.provenance.iter().any(|(key, _, _, source)| {
+            source == "file changed since Hub load"
+                && self.original.contains_key(key)
+                && self.original.get(key) == self.active.get(key)
+        }) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(locale, "Configuration files differ from loaded settings. Next active values are not verified."),
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -862,6 +918,165 @@ mod tests {
                 }
                 assert!(labels.iter().all(|label| !label.contains("features.repo")));
                 assert_eq!(draft.patch()["features.repo"], false);
+            }
+        }
+    }
+
+    fn asset_pending_receipt(revision: &str) -> Value {
+        json!({
+            "success": true, "restart_required": true, "revision": revision,
+            "agent_assets": {
+                "status": "pending_restart_and_refresh", "settings_revision": revision,
+                "published": false
+            }
+        })
+    }
+
+    #[test]
+    fn pending_agent_assets_requires_an_exact_typed_write_receipt() {
+        let revision = "a".repeat(64);
+        let receipt = asset_pending_receipt(&revision);
+        assert_eq!(pending_agent_assets_revision(&receipt), Some(revision.as_str()));
+        for (key, malformed) in [
+            ("success", json!(false)),
+            ("success", json!(1)),
+            ("restart_required", json!(false)),
+            ("restart_required", json!("true")),
+            ("revision", json!("A".repeat(64))),
+            ("revision", json!("a")),
+            ("outcome_unknown", json!(true)),
+            ("outcome_unknown", json!(null)),
+            ("outcome_unknown", json!("false")),
+            ("applied_live", json!(true)),
+            ("applied_live", json!(null)),
+        ] {
+            let mut bad = receipt.clone();
+            bad[key] = malformed;
+            assert_eq!(pending_agent_assets_revision(&bad), None, "{key}");
+        }
+        for (key, malformed) in [
+            ("status", json!("not_required_for_this_update")),
+            ("status", json!("published")),
+            ("status", Value::Null),
+            ("settings_revision", json!("b".repeat(64))),
+            ("settings_revision", Value::Null),
+            ("published", json!(true)),
+            ("published", json!("false")),
+            ("published", Value::Null),
+        ] {
+            let mut bad = receipt.clone();
+            bad["agent_assets"][key] = malformed;
+            assert_eq!(pending_agent_assets_revision(&bad), None, "{key}");
+        }
+        let mut missing = receipt.clone();
+        missing["agent_assets"].as_object_mut().unwrap().remove("published");
+        assert_eq!(pending_agent_assets_revision(&missing), None);
+        missing.as_object_mut().unwrap().remove("agent_assets");
+        assert_eq!(pending_agent_assets_revision(&missing), None);
+        let live_false = json!({
+            "success":true, "restart_required":true, "revision":revision,
+            "applied_live":false, "outcome_unknown":false,
+            "agent_assets":receipt["agent_assets"]
+        });
+        assert_eq!(pending_agent_assets_revision(&live_false), Some(revision.as_str()));
+    }
+
+    #[test]
+    fn last_pending_agent_assets_survives_generic_reads_without_claiming_publication() {
+        let old_rev = "a".repeat(64);
+        let new_rev = "b".repeat(64);
+        let response = |revision: &str, profile: &str| json!({
+            "success":true,"config":{"hardware":{"profile":profile},"features":{"repo":true}},
+            "settings_provenance":{"revision":revision,"entries":[]}
+        });
+        let mut draft = Draft::from_response(&response(&old_rev, "high"));
+        assert!(draft.last_pending_agent_assets_revision.is_none());
+        draft.edited.insert("hardware.profile".into(), json!("cpu"));
+        let patch = draft.patch();
+        let mut receipt = asset_pending_receipt(&new_rev);
+        receipt["settings"] = Value::Object(patch.clone());
+
+        let mut wrong = receipt.clone();
+        wrong["settings"]["hardware.profile"] = json!("low");
+        let mut refused = draft.clone();
+        refused.acknowledge_save(&patch, &old_rev, &wrong);
+        assert!(refused.last_pending_agent_assets_revision.is_none());
+
+        draft.acknowledge_save(&patch, &old_rev, &receipt);
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(new_rev.as_str()));
+        assert_eq!(draft.active["hardware.profile"], "high");
+        assert_eq!(draft.original["hardware.profile"], "cpu");
+        assert!(draft.patch().is_empty());
+
+        // Reconnecting and observing the newly loaded profile is NOT evidence
+        // that any generated agent files were refreshed or published.
+        let observed = Draft::from_response(&response(&new_rev, "cpu"));
+        let mut draft = Draft::merge_observed(draft, observed);
+        assert_eq!(draft.active["hardware.profile"], "cpu");
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(new_rev.as_str()));
+        assert!(draft.agent_assets_notice().contains("not verified"));
+
+        draft.edited.insert("features.repo".into(), json!(false));
+        let other_rev = "c".repeat(64);
+        let observed = Draft::from_response(&response(&other_rev, "high"));
+        let mut draft = Draft::merge_observed(draft, observed);
+        assert!(draft.revision().is_empty());
+        assert_eq!(draft.patch()["features.repo"], false);
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(new_rev.as_str()));
+
+        // Reset receipts are separate from save patches and retain exact
+        // revision authority without changing the displayed active fields.
+        let mut reset = asset_pending_receipt(&other_rev);
+        draft.observe_reset_agent_assets(&reset);
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(new_rev.as_str()));
+        reset["reset"] = json!(true);
+        draft.observe_reset_agent_assets(&reset);
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(other_rev.as_str()));
+        assert_eq!(draft.active["hardware.profile"], "cpu");
+        reset["agent_assets"]["published"] = json!(true);
+        draft.observe_reset_agent_assets(&reset);
+        assert_eq!(draft.last_pending_agent_assets_revision.as_deref(), Some(other_rev.as_str()));
+    }
+
+    #[test]
+    fn agent_asset_notice_and_unknown_saved_values_are_accessible_in_both_languages() {
+        for locale in [Locale::English, Locale::Czech] {
+            for known in [false, true] {
+                let revision = "a".repeat(64);
+                let mut draft = Draft::from_response(&json!({
+                    "success":true,"config":{"hardware":{"profile":"high"}},
+                    "settings_provenance":{"revision":revision,"entries":[
+                        {"key":"hardware.profile","default":"auto","effective":"high",
+                         "source":"file changed since Hub load"}
+                    ]}
+                }));
+                if known {
+                    let mut reset = asset_pending_receipt(&revision);
+                    reset["reset"] = json!(true);
+                    draft.observe_reset_agent_assets(&reset);
+                }
+                let notice = translations::text(locale, draft.agent_assets_notice());
+                let unknown_setting = translations::text(locale,
+                    "Configuration files differ from loaded settings. Next active values are not verified.");
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(980.0, 1000.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| assert!(!draft.render(ui, locale)),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                for label in [notice, unknown_setting] {
+                    assert!(nodes.iter().any(|(_, node)| {
+                        node.label() == Some(label) || node.value() == Some(label)
+                    }), "Missing status label: {label}");
+                }
+                assert!(draft.patch().is_empty());
             }
         }
     }

@@ -2272,6 +2272,22 @@ impl Desktop {
                 done.result.as_ref().unwrap_or(&json!({"success":false})),
             );
         }
+        if !done.probe && settings_reset
+            && settings_outcome == Some(settings::WriteDisposition::Applied)
+        {
+            if let Ok(value) = &done.result {
+                if self.current() == "Settings" {
+                    self.settings_draft.observe_reset_agent_assets(value);
+                }
+                // A reset may finish after navigation. Record only the same Hub
+                // scope's Settings draft, not unrelated views or a later scope.
+                for (scope, view, cached) in &mut self.view_cache {
+                    if *scope == self.scope_id && view.as_str() == "Settings" {
+                        cached.settings_draft.observe_reset_agent_assets(value);
+                    }
+                }
+            }
+        }
         if !done.probe && (done.view_id != self.view_id || plan_selection == Some(false)) {
             let outcome = match &done.result {
                 result if result_outcome_unknown(result) => "has unknown outcome",
@@ -4181,6 +4197,66 @@ mod async_status_tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn reset_agent_assets_receipt_is_visible_only_in_its_own_settings_scope() {
+        for mode in ["current", "background", "other_scope", "malformed"] {
+            let mut app = Desktop::ready_for_test();
+            let (page, settings_view) = view_destination("Settings").unwrap();
+            assert!(app.navigate(page, settings_view));
+            let scope = app.scope_id;
+            let issued_view = app.view_id;
+            app.settings_draft = settings::Draft::from_response(&json!({
+                "success":true,"config":{"hardware":{"profile":"high"}},
+                "settings_provenance":{"revision":"a".repeat(64),"entries":[]}
+            }));
+            if matches!(mode, "background" | "other_scope") {
+                let (page, view) = view_destination("Overview").unwrap();
+                assert!(app.navigate(page, view));
+            }
+            if mode == "other_scope" {
+                app.scope_id = scope.wrapping_add(1);
+            }
+            let payload = request("config_reset", json!({
+                "expected_revision":"a".repeat(64),"confirmed":true
+            }));
+            let (key, mutating) = request_operation_key(&payload);
+            let (sender, receiver) = mpsc::channel();
+            app.next_request_id = 2;
+            app.operation_views.insert(1, issued_view);
+            app.operations.push(RunningOperation {
+                request_id: 1, scope_id: scope, key, conflict_scope: String::new(),
+                label: "Reset configuration overrides".into(), mutating,
+                lifecycle_restart: false, receiver,
+            });
+            sender.send(Completed {
+                request_id: 1, scope_id: scope, view_id: issued_view,
+                label: "Reset configuration overrides".into(),
+                result: Ok(json!({
+                    "success":true,"reset":true,"restart_required":true,
+                    "revision":"b".repeat(64),
+                    "agent_assets":{
+                        "status":"pending_restart_and_refresh",
+                        "settings_revision":"b".repeat(64),
+                        "published":mode == "malformed"
+                    }
+                })),
+                probe:false, live:false,
+            }).unwrap();
+            app.receive();
+            let has_receipt = |draft: &settings::Draft| {
+                draft.agent_assets_notice().contains("required a Hub restart")
+            };
+            assert_eq!(has_receipt(&app.settings_draft), mode == "current", "{mode}");
+            if let Some((_, _, cached)) = app.view_cache.iter().find(|(owner, name, _)| {
+                *owner == scope && name == "Settings"
+            }) {
+                assert_eq!(has_receipt(&cached.settings_draft), mode == "background", "{mode}");
+            } else {
+                assert!(!matches!(mode, "background" | "other_scope"));
+            }
+        }
     }
 
     #[test]

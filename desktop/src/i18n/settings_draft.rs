@@ -23,6 +23,18 @@ const CATALOG: &[(&str, &str)] = &[
     ("Active profile:", "Aktivní profil:"),
     ("Saved override:", "Uložená hodnota:"),
     ("Saved overrides differ from active values.", "Uložené hodnoty se liší od aktivních."),
+    (
+        "A confirmed settings change required a Hub restart and agent-file refresh. Current generated files are not verified.",
+        "Potvrzená změna nastavení vyžadovala restart Hubu a aktualizaci souborů agentů. Aktuální vygenerované soubory nejsou ověřeny.",
+    ),
+    (
+        "Current generated agent files are not verified.",
+        "Aktuální vygenerované soubory agentů nejsou ověřeny.",
+    ),
+    (
+        "Configuration files differ from loaded settings. Next active values are not verified.",
+        "Konfigurační soubory se liší od načteného nastavení. Příští aktivní hodnoty nejsou ověřeny.",
+    ),
     ("Hardware profile: unavailable", "Hardwarový profil: není dostupný"),
     ("Indexing & retrieval", "Indexování a vyhledávání"),
     ("Tools & integrations", "Nástroje a integrace"),
