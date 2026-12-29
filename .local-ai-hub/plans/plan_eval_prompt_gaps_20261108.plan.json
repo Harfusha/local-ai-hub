@@ -9,8 +9,8 @@
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+        "kind": "working"
       }
     }
   ],
@@ -26,25 +26,25 @@
         "Full pytest remains unrun."
       ],
       "accountable_role": "primary",
-      "blocker": "CASE132 corrected full-run protocol now passes, but raw Hub payloads are absent from host transcript and Windows LF transport remains NOT_VERIFIED; diagnose reported UnknownError and route was blocked by disabled diagnostics. CASE131/135 semantic evidence remains partial. R1-R5 audit reconciliation and stable-snapshot gates remain open. CASE132 disposable fixture cleanup was rejected by host policy and remains untouched.",
+      "blocker": "CASE136 15/16 isolated action integrations; audit_dependencies not exercised. Independent chat protocol, enum and transcript evidence remain distinct. CASE135 compact envelope diagnostics NOT_RETURNED. Original Luna payloads unavailable. Prior diagnose UnknownError, disabled diagnostics and original disposable fixture cleanup restriction remain. Shared service unchanged.",
       "clarifications": [],
       "depends_on": [],
-      "description": "CASE132 prompt action contracts are corrected and the latest isolated GPT-6 Luna Low run completed the required 14 calls in order. Focused prompt guard passes. Protocol is verified from host markers; endpoint payloads, content and Windows LF transport remain NOT_VERIFIED. Continue full six-round audit and practical eval reconciliation; preserve Laya/Stability ownership and do not run broad checks on the dirty shared checkout.",
+      "description": "Catalog count 123 unique, legacy merged entries and shared key ranges reconciled. Preserve original CASE132 isolated chat protocol evidence (14 markers). Track the separate Windows transport tests and practical chat evidence independently.",
       "kind": "documentation",
-      "next_action": "Fresh current dirty HEAD cc741b54dc04830900df81b5034e7f993140b3c5 check: catalog reconciliation verified read-only. docs/agent-evaluation/prompts.md has 123 unique numeric prompts; cases 114–136 are all present. README.md line 7 confirms the 123 count and lists merged legacy cases. evaluation-key.md lines 823–831 cover 114–128 and 134 under shared acceptance criteria; CASE129–133 and CASE135–136 have dedicated criteria. mcp-action-coverage.md maps the action cases and README names mcp-action-contracts.md. The apparent missing-key gap is resolved by the shared range section; no catalog edit warranted. Host output was bounded read/regex plus file hashes; no practical chat, payload, fixture, transport, or runtime claims. Continue the independent six-round audit and safe fixes; retain open live-evaluation gates and do not touch the disposable fixture.",
+      "next_action": "2026-12-29. CASE135 installed req_49cfd812959a and isolated checkout MCP count 15=4+7+4; limit 1 retained post_task line 4 and ambiguous checkpoint_task line 9. Complete false and internal truncated true. Compact intentionally omits envelope diagnostics. 27 tests. CASE136 first six branches exercised via isolated SDK: impact (both staged flags), call_graph_diff and semantic_diff (two real Git revisions), cross_project_graph, cross_project_symbols and cross_project_impact (two enrolled roots and indexes). Fixed missing symbol repo attribution; identical shared.py:1 hits now distinct. 11 federation/contract and 34 projection tests passed. Nine more fixture actions verified over real MCP. resolve_imports found load_project, affected_tests identified test_consumer and retained the uncertain full matrix fallback, env_compat now parses build metadata and reports invalid manifests, hotspots ranked churn 3 vs 1, circular_dependencies and dependency_slice matched AST, cross_repo_contract distinguished HTTP method and missing endpoints, semantic and intelligence used real local Serena without fallback (req_e60b1ba1d97c, req_6c1ace5c6c6e, separate Alpha symbol smoke). Fixture coverage 15/16, audit_dependencies untested. 14 serial checks plus optional Serena E2E passed. 2026-12-29 Windows. CASE130 schema and indexed SELECT via loopback HTTP and real MCP stdio req_ac8557f14dd6 / req_ded3bc8a8da9, database unchanged. CASE131 installed .venv HTTP backend returned 0 callers despite known load_project site. Fixed index query using same-root and same-file import candidates, explicit partial coverage. Source MCP req_d6ff27b97aaf / req_55aff7c92b62 both locate consumer.py:4. 60 related tests passed plus collision/pagination check. CASE132 valid LF, malformed and inapplicable patches preserved byte-for-byte to validation through stdio and HTTP, checked against git apply --check without applying. 22 focused checks passed. All four new fixture tests passed from isolated wheel ab6133c2a079dd08a402b25ff1ae38330d98ef3bbe38a8652c89cb46dfd25c6b. ",
       "order": 1,
-      "title": "Audit and stress-test prompt catalog",
-      "work_phase": "verification",
-      "work_status": "in_progress",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Audit and stress-test prompt catalog",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     }
   },
   "title": "Close missing evaluation prompt scenarios"

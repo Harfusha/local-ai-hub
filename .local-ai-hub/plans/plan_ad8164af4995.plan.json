@@ -29,12 +29,12 @@
         "Provider installation remains opt-in; no model/provider downloads occur during acceptance."
       ],
       "accountable_role": "primary",
-      "blocker": "Host provider inventory: torch 2.15.0+cu134, CUDA/RTX 5070 Ti, ONNX Runtime only Azure+CPU providers, OpenVINO CPU+GPU, no NPU. Current Hub readiness is active_model=null, GPU admission=background_lease, VRAM sample_pending/stale. Live CUDA inference and scheduler-conflict acceptance are deferred until a fresh safe admission state.",
+      "blocker": "NPU and integrated hardware not detected. OpenVINO/ONNX Runtime absent from local venv. No current-source inference or physical fallback under load proven. Historical mixed-device priority requirement conflicts with newer committed behavior.",
       "clarifications": [],
       "depends_on": [],
       "description": "Close the empty-task tracking gap for the approved provider order NPU > dedicated GPU > integrated GPU > CPU. Verify deterministic route choice, explicit operator route behavior, cache identity, reservation-denial fallback, opt-in installation, and available-device runtime behavior without installing providers or pulling models.",
       "kind": "code",
-      "next_action": "After a fresh independent readiness event shows safe GPU admission, run cached reranker inference offline on CUDA and forced-reservation-denial CPU fallback; test OpenVINO GPU only if compatible model artifacts already exist. Do not poll, download, or install. Continue unrelated audit remediation meanwhile.",
+      "next_action": "2026-12-29. Commit 86868436 deliberately changed auxiliary auto priority to NPU > integrated > discrete > unknown > CPU. Preserve later routing over original November criterion. ONNX status and reranker now share provider selection, pinned DML index preserved, conflicting input rejected. 122 tests passed. Actual Windows hardware probe and accelerator_status observed RTX 5070 Ti, Torch CUDA then CPU for both routes. December 24 Semantic64 stored CUDA measurements recomputed separately under plan_951fb1e76b30/task_embeddings.",
       "order": 1,
       "spec_refs": [
         {

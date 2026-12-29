@@ -8,8 +8,8 @@
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+        "kind": "working"
       }
     }
   ],
@@ -21,23 +21,23 @@
         "Adopce úloh funguje přes lineární evidenci předchozích autorizovaných vlastníků"
       ],
       "accountable_role": "Laya",
-      "blocker": "Current Laya lease owns TaskStore implementation/tests. C05 T6-05 only hashes a manually written JSON payload and never exercises the production writer/reader or adoption. C01 T6-01 has a production-path fixture but no fresh run in this audit.",
+      "blocker": null,
       "clarifications": [],
       "depends_on": [],
       "description": "Proof immutability a adopce úloh bez mutace existujících artefaktů, oprava hashování execution recordů (C01, C05, T6-03, T6-04)",
       "kind": "code",
-      "next_action": "Laya reviews C01/C05 in its existing task; close only with current production-path evidence for artifact identity, immutable execution record hash/readback and adoption. Audit does not edit or run Laya-owned tests.",
-      "title": "P0-B: Proof immutability a adopce úloh (C01, C05)",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29. agent_verification.py follows linear persisted task.created/claimed owners instead of trusting checkpoint fields. 9/9 real broker/lineage cases incl two transfers, art_ identity and immutable execution digest readback. Broader 189/190 passed before fixing stale fixture times. Both edited cases and expiration control passed 3/3 after fix. No live task data.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P0-B: Proof immutability a adopce úloh (C01, C05)",
+      "work_status": "completed"
     },
     "task_c02_c03_pipeline_contracts": {
       "acceptance_criteria": [
@@ -50,17 +50,17 @@
       "description": "Critic stage result contracts a deterministické ověřování confidence pro worker skip (C02, C03, T6-05, T6-06)",
       "kind": "code",
       "next_action": "Fresh scoped verification on current master HEAD b439f75690e581ff75ea32894d5fed450374712d: `python -m pytest -q tests/test_audit_round6_regressions.py::test_t6_02_critic_failure_in_quality_mode tests/test_audit_round6_regressions.py::test_t6_03_explorer_high_confidence_without_evidence_cannot_skip_worker --tb=short` passed 2 tests in 1.04s. Pipeline source SHA-256 84247e70207c125b8511f8a66356dbdce1d533a9dd85e06c646e2b20c68ebfbf; regression test SHA-256 05a2692f1bb5d3d5460f1135561b95ed2df13e0857576dd0fde13eb720d158db. This is focused contract evidence only; broad suite/release gates remain separate.",
-      "title": "P1-A: Pipeline stage contracts a confidence gate (C02, C03)",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-A: Pipeline stage contracts a confidence gate (C02, C03)",
+      "work_status": "done"
     },
     "task_c04_gpu_lease_lifecycle": {
       "acceptance_criteria": [
@@ -70,24 +70,24 @@
         "Confirmed terminal external requests release reservation immediately",
         "No unrelated repository worktree changes are overwritten"
       ],
-      "blocker": "Current source SHA-256 4172572fb08160c2d3fc5dd74f159ef01330868e9be1462ea4b8904570b9649a. Fresh local regression validation on HEAD b439f75690e581ff75ea32894d5fed450374712d: `python -m pytest --no-cache -q tests/test_external_gpu_reservation_lifecycle.py` passed 48 tests in 1.80s. This is local lifecycle coverage only; it does not prove live external inference fencing, TTL heartbeats, expiry recovery, idle OpenCode bridge behavior, or terminal release. C12's separately authorized admission sample was rejected with vram_budget; no retry/release/restart. Current 2026-11-19 preflight reports Hub/Ollama online, active qwen2.5-coder:14b, nominal telemetry/admission available and reservation free, but does not establish loaded code revision or reservation owner. Runtime/async/GPU diagnostics remain Stability-owned.",
+      "blocker": "Synthetic backend and real temp file locks establish process behavior only. No live lease changed. Current service revision and inference owner acceptance outstanding.",
       "clarifications": [],
       "depends_on": [],
       "description": "Fix all GPU outcome-unknown and stale reservation causes. Keep active inference fenced with TTL-aware heartbeats; recover inactive expired uncertainty; avoid reserving GPU before external inference begins and release after confirmed terminal completion.",
       "kind": "code",
-      "next_action": "Stability confirms runtime task ownership, loaded code revision, model/PID/VRAM/reservation state and provides a bounded focused runtime window for C04 lifecycle acceptance. Keep C04 in progress; no further GPU/runtime action or lease release here.",
-      "title": "P0-A: GPU lease lifecycle, unnecessary reservations, and stale outcome recovery",
-      "work_phase": "verification",
-      "work_status": "in_progress",
+      "next_action": "Reranker exclusive drain reproduced release=False with the real temporary reservation store. Moved release outside the keepalive lock. Exact-generation cleanup, embedding cache, uncertain signals, scheduling and admission 269 passed. CPU and cross-provider routing 67 passed. Exclusive embedding drain and failed-load cleanup now release after leaving the operation lock with original identity and generation. 94 tests passed including identity and reservation renewal. Isolated preprocessing CUDA and resume tests 57 passed. No live reservation touched. 2026-12-29. scheduler.py and external_gpu_reservation.py protect active work by process lock and allow recovery only by matching drained owner after TTL with generation check and no bound capacity. 98 tests passed including two-process protection/release, idle OpenCode, timeout and terminal completion. Verify under supported live deployment separately.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P0-A: GPU lease lifecycle, unnecessary reservations, and stale outcome recovery",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_c06_c07_preprocess_retry_schema": {
       "acceptance_criteria": [
@@ -95,23 +95,23 @@
         "BackgroundGPUWorker validuje výstup proti JSON schema a nevrací nepravdivé success=True"
       ],
       "accountable_role": "Stability",
-      "blocker": "C07 exercises the background GPU worker and C06 is coupled to background generation; Stability owns GPU/async validation. Current audit has no fresh owner-approved run.",
+      "blocker": null,
       "clarifications": [],
       "depends_on": [],
       "description": "Preprocessing fallback retry logika a validace schématu v background GPU (C06, C07, T6-07, T6-08)",
       "kind": "code",
-      "next_action": "Stability confirms current source revision/window and provides fresh focused C06/C07 evidence; keep current source claims separate from live GPU/runtime proof.",
-      "title": "P1-B: Preprocessing retry a schema validace (C06, C07)",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29. 39 focused tests passed. SQLite recovery proved interim card survives temporary failure and later retry completes file and module. background_gpu.py now rejects four invalid schema outputs reproduced before fix. Synthetic provider; physical GPU remains separate C12 acceptance.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-B: Preprocessing retry a schema validace (C06, C07)",
+      "work_status": "completed"
     },
     "task_c08_c09_c10_c11_c13_c14_p2_fixes": {
       "acceptance_criteria": [
@@ -122,71 +122,71 @@
         "Task search backfill kontroluje digest před rekurzivním trigram parse",
         "Benchmark persist_record je atomický pod zámkem souboru"
       ],
-      "blocker": "C08 live backend/model proof; C09/C13 Stability-owner acceptance; cross-platform and release gates. Current focused Round 6 regression file passes; no live inference/runtime proof.",
+      "blocker": "C13 persisted startup and selective repair passed. Remaining evidence is real C08 backend/model behavior and candidate-wide integration/CI.",
       "clarifications": [],
       "depends_on": [],
       "description": "P2 covers C08/C09/C10/C11/C13/C14; acceptance criteria below remain authoritative. Current dirty master HEAD cc741b54dc04830900df81b5034e7f993140b3c5: C13 agent_tasks.py SHA-256 a02fe9cbd538181cb4618da9b9c8c3aa7907dd4b9fd4869d2d741ab8c36fe019 checks source, stored-field and trigram digests before JSON decoding and trigram rebuild. Its regression test SHA-256 5ec9f085c3f87d4a5fc76d14b5f1bf3f7acaaab31833a6847280b13272dfd6c2 instruments both parsing helpers; focused test passed 1 in 0.83s. Stability owner review/startup integration remains pending; digest validation still scans stored grams. C14 current benchmark.py SHA-256 6f5fe56b6f6714aa7dda26498317996e63afd83b64ed51c7d3468ef6fd07ffe0 wraps read/append/temp-write/replace in exclusive_file_update. Current T6-14 regression test SHA-256 5ec9f085c3f87d4a5fc76d14b5f1bf3f7acaaab31833a6847280b13272dfd6c2: all 17 tests in the complete Round 6 regression file passed on this current HEAD; additionally, the T6-14 subset passed 3 tests and cross-process case passed five additional consecutive runs. Earlier 32/33 loss predates this current source evidence and did not recur. Historical focused evidence: C10 FTS tests passed; C11 static export tests passed 11; C08/C09 synthetic tests passed on earlier HEADs. Remaining gates: live C08 backend/model proof, C09 owner integration, C13 Stability review/startup acceptance, plus broader Round 6 and release acceptance.",
       "kind": "code",
-      "next_action": "Fresh `python -m pytest tests/test_audit_round6_regressions.py -q`: 17 passed in 6.31s on HEAD cc741b54dc04830900df81b5034e7f993140b3c5. Current file SHA-256 df7d23299fdb2a524233d281d8645ec1604e96db5869314878f0c4c1e2dc02a9. Current sources: agent_incidents.py 8ebd82fb74ac732da0b5c7dcc4f5135d91fba8acf693f4e5f3e46fc94eede2c5; agent_tasks.py 4c7d85ba565afbdeDE5c5d0552c8cff399cf6cb0fe2abfebc32451518f543943; benchmark.py 6f5fe56b6f6714aa7dda26498317996e63afd83b64ed51c7d3468ef6fd07ffe0. This supersedes stored test/source hashes for the changed files. Keep group open for C08 live backend/model proof and C09/C13 Stability owner acceptance; broad Round 6, cross-platform and release acceptance remain outstanding.",
-      "title": "P2: Optimalizace a opravy stability (C08-C11, C13-C14)",
-      "work_phase": "verification",
-      "work_status": "in_progress",
+      "next_action": "C13 startup verified with two persisted tasks, a damaged trigram index and two reopens. Only the damaged document reparsed once, gram count restored, both results found. 3 focused startup checks passed. Broader pagination/leases/qualification/reliability 152 passed and 1 POSIX skip. 2026-12-29. 20 Round6 tests passed within serial 164-test generation cohort. C08 now uses production ModelExecutionPolicy with isolated provider, failed response skipped and successful observed once. C09 also covered by 90 automation checks incl five real isolated Chrome cases. C10 FTS ranking, C11 static export, C13 no reparse and C14 cross-process atomicity passed. Keep separate real provider and final integration proof.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P2: Optimalizace a opravy stability (C08-C11, C13-C14)",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_c12_gpu_offload_admission": {
       "acceptance_criteria": [
         "Chybějící měření modelu v loaded_model_details nevede k automatickému schválení admission"
       ],
       "accountable_role": "Stability",
-      "blocker": "Authorized one-shot GPU admission test ran with qwen2.5-coder:7b and max_tokens=8 after preflight reported admission available, nominal VRAM pressure, and free reservation. Request req_db72edb6ca24 was rejected: 503, admission_state=rejected, vram_admission=rejected, error_code=vram_budget, 'insufficient VRAM for model admission'. No residency/offload result returned. Follow-up reservation status req_0cbfc639637d reports reservation_present=true, state=internal, manual_intervention_required=false; follow-up Hub status req_3cfe627dc401 reports qwen2.5-coder:14b loaded, admission available, nominal VRAM pressure. Reservation owner is not exposed in this evidence. No retries, pulls, restarts, or lease releases.",
+      "blocker": "Synthetic admission tests do not establish physical placement. Historical req_db72edb6ca24 rejected for VRAM; do not replay.",
       "clarifications": [],
       "depends_on": [],
       "description": "Vyžadovat potvrzenou residency/offload telemetrii pro background GPU admission (C12, T6-09)",
       "kind": "code",
-      "next_action": "Stop GPU actions. Stability confirms the internal reservation owner and reconciles the qwen2.5-coder:14b residency/admission telemetry with request req_db72edb6ca24. Then review the VRAM admission rejection and supply an owner-approved bounded run that returns actual loaded_model_details residency/offload evidence. Keep C12 open; do not infer that the loaded model or free VRAM status establishes safe admission.",
-      "title": "P1-C: Background GPU admission offload kontrola (C12)",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29. Warm shared and dedicated sessions now require matching observed residency. 145 tests passed incl 8 admission regressions and T6-12, unknown/missing/wrong model rejected, verified partial offload retained. Verify live placement when a safe operation is actually authorized.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-C: Background GPU admission offload kontrola (C12)",
+      "work_status": "in_progress"
     },
     "task_regression_test_suite_round6": {
       "acceptance_criteria": [
         "Všech 14 testů T6-01 až T6-14 v test_audit_round6_regressions.py prochází",
         "Existující testovací sada nevykazuje žádné regrese"
       ],
-      "blocker": "Fresh Round 6 test file passes, but broader tests and release gates on a stable shared snapshot remain NOT RUN. The earlier C14 cross-process loss (32/33) remains an unresolved intermittent risk; do not infer suite-wide acceptance from focused tests.",
+      "blocker": "Focused suite green including cross-process C14. Candidate-wide verification not established on changing shared source.",
       "clarifications": [],
       "depends_on": [],
       "description": "The targeted T6-01 through T6-14 regression matrix exists and focused fixes have scoped passing evidence. Full-suite regression acceptance remains open; no stable shared snapshot/window yet.",
       "kind": "code",
-      "next_action": "Fresh validation on current HEAD b439f75690e581ff75ea32894d5fed450374712d: `python -m pytest --no-cache -q tests/test_audit_round6_regressions.py` passed 16 tests in 8.38s. `python tools/release_check.py --allow-installed` passed; default release_check rejected managed/runtime files as expected. Separately, `tests/test_external_gpu_reservation_lifecycle.py` passed 48 tests in 1.80s (local lifecycle only). These results do not establish broad regression, clean-SHA, installed, platform or hardware acceptance. Keep task open; run final required gates only after checkout stabilizes.",
-      "title": "Regresní testovací matice T6-01 až T6-14",
-      "work_phase": "verification",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29. Round 6 initial 19 passed/1 stale ModelPolicy fixture failure. Replaced with real model policy and isolated provider. 164/164 passed serially across tests/test_audit_round6_regressions.py, test_generation_execution_policy.py and test_generation_output_integrity.py including all 20 Round 6 cases. Confirm unchanged candidate in broader supported CI.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Regresní testovací matice T6-01 až T6-14",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     }
   },
   "title": "Audit Round 6: fixes and regression tests (commit 2176b0e)"

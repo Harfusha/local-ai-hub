@@ -15,8 +15,8 @@
     {
       "path": "docs/superpowers/plans/2026-11-19-managed-autoupdates.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd"
+        "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd",
+        "kind": "working"
       }
     }
   ],
@@ -31,8 +31,6 @@
       "description": "",
       "kind": "code",
       "next_action": "",
-      "title": "Apply consecutive offline migrations and recover",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-19-managed-autoupdates-design.md",
@@ -44,11 +42,13 @@
         {
           "path": "docs/superpowers/plans/2026-11-19-managed-autoupdates.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd"
+            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Apply consecutive offline migrations and recover",
+      "work_status": "completed"
     },
     "task_updater": {
       "acceptance_criteria": [
@@ -60,8 +60,6 @@
       "description": "",
       "kind": "code",
       "next_action": "",
-      "title": "Update managed installs in a service window",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-19-managed-autoupdates-design.md",
@@ -73,11 +71,13 @@
         {
           "path": "docs/superpowers/plans/2026-11-19-managed-autoupdates.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd"
+            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Update managed installs in a service window",
+      "work_status": "completed"
     },
     "task_verify": {
       "acceptance_criteria": [
@@ -88,7 +88,7 @@
         "Dashboard offers the verified update, requires explicit confirmation, launches the pinned update outside the service, and shows its result after restart.",
         "Verify the isolated release/update/migration chain and report precisely which real GitHub Actions steps were exercised without a new repository."
       ],
-      "blocker": null,
+      "blocker": "GitHub returned 422 for local HEAD 72512ef1df539ed1a5478b8a10372414b9f99438 and no push workflow runs. No publication. Temporary payload layout, offline wheelhouse, detached process forced in temporary service script with Windows task and CIM dispatch disabled. No production provider refresh, installed dashboard wizard, production state, scheduled task or operator installation tested. Rust admission HOLD (5.2 GiB physical / 15.2 GiB commit headroom). No new binary. Standalone OpenCode only, isolated profile. Exact owned refresh and repeat verified, 61 focused Python checks passed. Real generated assets stable 1a91f559145f75fafe644a94603175c48e0a0b573b9382d4303397c12e07cefd, MCP SDK 7 tools and status hub_online=true, degraded=false. OpenCode 2.2.5 standalone debug config saw local-ai, server log mcp connected tools=7 but CLI said No MCP servers configured. User profile and host-wide activation remain unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -109,10 +109,7 @@
       "depends_on": [],
       "description": "",
       "kind": "code",
-      "next_action": "Master dabdc1d4 passed CI 44554148803 including package and installed-wheel MCP. Continue monitoring verification draft run 44534282414 attempt 2 and candidate run 44554239377. Their code and migrations are identical; git diff between tags contains only the telemetry and lock fixture tests. On the first verified draft, authenticate and hash the actual release assets and run both Windows installations.\n\nLocal migration-report verification 2026-11-19: a typed migration failure carries the verified original backup into update backups and setup migration.backups. Early failures and partial backups report an empty list. Focused Windows and offline Debian each passed 89 tests with one skip. A real offline Debian updater run applied a synthetic 6.1.1 wheel, failed its second migration as injected, and reported the exact verified backup while restoring ready 6.1.0 with schema 6, original records and byte-identical config. Local evidence is in docs/FINAL_COMPLETION_PLAN.md and %TEMP%\\lah-migration-backup-report-q5bek_g4. This verification covers the local source patch and leaves hosted candidate and live dashboard gates open.\n\nManaged-update observer verification 2026-11-19: the CLI bounds observation at 45 minutes while preserving an installer still at work. Atomic attempt staging blocks replay and retains its log and any late report. Invalid or missing reports also leave the attempt recoverable. Windows 71 passed/1 symlink skip, offline Debian 72 passed with checksum-verified Node. Standalone native CLI probes shortened observation to 0.1 s, returned before fixture completion, then verified the late success report, blocked replay and byte-identical dashboard status report. Prelaunch digest failure removed staging. Local release, dashboard syntax and 708 API operations passed. Evidence: docs/FINAL_COMPLETION_PLAN.md and %TEMP%\\lah-update-observer-proof-0c10gfyu.\n\nLocal update publication verification 2026-11-19. The updater holds the attempt guard through final status publication, retains the installer's result on report-write failure and removes read-only Git objects on Windows before releasing staging. The focused suite passed 73 tests on Windows with one symlink privilege skip and 74 on offline Debian. Two-process CLI probes used a real local Git checkout on both platforms and confirmed that a competitor leaves the installed report byte-identical and staging is released. Working-checkout release validation passed. Evidence is in docs/FINAL_COMPLETION_PLAN.md and %TEMP%\\lah-update-publication-proof-5c0l0u_1.\n\nFresh GitHub Actions recheck 2026-11-19 16:56 UTC: master run 44554148803 is completed/success at dabdc1d49f955b4cf20c30f96b2603bd8eda772a. Older master run 44534232796 failed only its full integration suite at Python 3.14 on 745f913c; older draft run 44534282414 failed only full Windows/Python 3.11 integration on e1f26dee. Newer candidate run 44554239377 remains in_progress at 9cbb811e; all reported jobs have passed except Windows/Python 3.11 integration still running. No workflow was started. Keep this task in progress until that candidate is terminal and candidate-specific artifact/install checks are done.\n\nFresh terminal recheck 2026-11-19 17:12 UTC: candidate run 44554239377 at 9cbb811e531f0b52dcf8e27293a20d857fabe296 completed FAILURE. Only failing step: full integration suite on Windows/Python 3.11; package/publication skipped. The JUnit artifact exists but unauthenticated GitHub REST download returned 401, so failing test names are unknown. Do not infer cases or launch the full suite locally; inspect authenticated artifact or an explicitly scoped repro when available. Latest master run 44554148803 remains success at dabdc1d49f955b4cf20c30f96b2603bd8eda772a. Keep task in progress; no workflow or release was started.\nFresh current-working-checkout targeted tests 2026-11-19: `python -m pytest --no-cache -q tests/test_update_install.py tests/test_auto_update.py tests/test_dashboard_updates.py tests/test_prepare_release.py` → 40 passed in 3.22 s. These are local/source tests only; no real installation, publication, restart, or client/dashboard acceptance.\nFresh public CI recheck 2026-11-19 ~17:40 UTC: master run 44571634051 at a65d870e59f3646b0c7cb092bb4a856439862114 concluded failure; its Jobs API listed successful jobs except macOS/Python 3.12 integration and platform-smoke cancelled, with package/publish skipped and no failed step shown. Cause remains unknown. Newer master run 44575429814 at 2a8fb26f8bf66e4f015bd7591355155bc4cbed67 is queued. Earlier candidate run 44554239377 remains failed Windows/Python 3.11 integration with JUnit artifact unavailable unauthenticated (401). Local 40 targeted tests do not clear hosted candidate/install/dashboard gates.",
-      "title": "Verify and document operational workflow",
-      "work_phase": "verification",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29 Windows Python 3.13 clean venv. Snapshot 70e7578f879b2dc6b09fc87034a597365c450bee384c710880dcca86180d6f77. Offline wheel f0a7700e515085162d6a57886ce50a39d1fb70eaccd9ca9b1ba4c0b250206e21 resolved dependencies independently (47 distributions, no shared site packages). pip check and smoke before pytest, then 13 integration checks passed. Fixed both offline install commands ignoring release constraints. New snapshot 4fe8bdf7babe3046eb55376ce373d6115828c1ba27cc9647a948d5374d5edb08 stable, 4881 files. Built real wheels from current sources with synthetic version change 8.2.1 to 8.2.2. 50 pinned dependencies. Temporary install_candidate injected failure after real candidate pip check. Verified rollback 8.2.1 with prior certifi 2026.11.20 then successful 8.2.2 with pinned 2026.10.19, v24 backup, ownership and marker intact, wheel smoke aa17576a894055a2e19c2f0fb68b39957ee46b41dd629c0fd8a914e4d8982bf2 passed. 79 updater and 3 constraints tests passed. Windows detached rehearsal, stable 4882-file snapshot f1d4b868853616b3b5244e9451bf4a2740985188a6696228d6f3c24e82a572ea. Real Hub/supervisor /ready 8.2.1 → synthetic 8.2.2 → injected rejection after readiness → restored 8.2.1 → successful 8.2.2 retry. Hub PIDs 88456/107900/84620/69612. Verified matching source fingerprints, install ID, v24 state owner, operator marker, certifi drift reversal, pip check, backup, final stop and closed port. Two additional source swap tests + three constraints checks passed. Native update bridge → HubClient → loopback Handler → DesktopUpdates confirmed rejection without consent, stale pin rejection, one exact pinned command and partial component report after controller recreation. External release lookup, scheduler and report simulated. 46 Python checks passed. Desktop now shows transaction and restore messages, warns on failed desktop or pending providers. Rust syntax parsed. Run both new Rust UI report tests and installed wizard, verify hosted release.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-19-managed-autoupdates-design.md",
@@ -124,11 +121,14 @@
         {
           "path": "docs/superpowers/plans/2026-11-19-managed-autoupdates.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd"
+            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Verify and document operational workflow",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_versioning": {
       "acceptance_criteria": [
@@ -140,8 +140,6 @@
       "description": "",
       "kind": "code",
       "next_action": "",
-      "title": "Automate release versioning",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-19-managed-autoupdates-design.md",
@@ -153,11 +151,13 @@
         {
           "path": "docs/superpowers/plans/2026-11-19-managed-autoupdates.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd"
+            "content_sha256": "3ba309bb5fed144d3e2548521c72b73b02ef42e9716f978b777250664320d8bd",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Automate release versioning",
+      "work_status": "completed"
     }
   },
   "title": "Local AI Hub automatic releases and updates"

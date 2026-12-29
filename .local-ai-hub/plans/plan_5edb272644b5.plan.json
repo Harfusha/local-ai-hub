@@ -155,9 +155,10 @@
         "Natural capture targets thousands of useful unique candidates; report actual counts, duplicates, skips, queue states and failures.",
         "Registered task identity is preserved; only an actual session may create an adhoc identity; foreign-root tasks fail closed.",
         "Every admitted capture has a durable captured, skipped or failed terminal state; retries are bounded and idempotent; raw request content stays out of telemetry.",
-        "Laya remains shadow-only and cannot change routing, retrieval, permissions, task state, receipts or tool execution; review labels and export remain separate.",
+        "Capture and shadow comparison never change routing, retrieval, permissions, task state, receipts or tool execution. Eligible low-risk recommendations are governed separately by task_laya_advisory. Keep review labels and export separate.",
         "Verified completion pass/reject captures a typed next-step shadow decision with bounded acceptance and validation context; waiver skips inference; raw command output is excluded.",
-        "No synthetic inference, model installation, training, benchmark, advisory activation or data export."
+        "Capture only existing natural requests. This task initiates no synthetic inference, model installation, training, benchmark, activation or data export.",
+        "Useful natural examples capture minimum necessary request/context, baseline, Laya result, outcomes, provenance, runtime metrics and failures; storage remains local, bounded, redacted, scoped, revalidatable and deletable."
       ],
       "blocker": "Runtime is online at v8.2.1 but active_model is null; semantic routes remain unqualified and Laya quality is NOT_EVALUATED. Historical capture counts were not refreshed, so recurrence of the 113 ValueError cases cannot be confirmed until a real eligible inference is available.",
       "clarifications": [],
@@ -210,7 +211,7 @@
       ],
       "description": "Maintain scoped candidate review and export from naturally collected Laya runtime outcomes. The list remains metadata-only; get exposes one candidate under the authorized repository root while hiding Laya output and existing human labels. Per-example consent receipts are not required. Training export accepts current verified local-operator labels with group-safe provenance; any model review remains separately attributed and cannot become a human-confirmed label. Keep ordinary ZIP and diagnostics metadata-only.",
       "kind": "code",
-      "next_action": "Fresh metadata-only inventory through the root-authorized candidate list confirmed 5 pending candidates and no additional pages. Candidate payloads, labels, runtime outputs, and training export were not read or changed. Continue only with authorized local review and provenance/label verification; export remains unrun.\n\n2026-12-10: current root-authorized metadata list for C:\\Users\\Adam\\.local-ai-hub (req_63fcc4cc547a) returned count=0 and has_more=false. The earlier five recorded candidates are historical evidence and their relationship to the current list is unreconciled. Preserve existing candidate state and do not infer deletion or transfer between scopes. No candidate payloads, label values, review output or training export were accessed.",
+      "next_action": "Loopback HTTP test passed with two temporary projects and three tasks. Repository totals 3 and 1, task total 2 across both pages, cross-root cursor HTTP 400. 2026-12-29. Source list now distinguishes page count from total_count with repository/task/status filters in one SQLite snapshot. 124 synthetic tests passed. No live export or review performed. Historical observations follow. Fresh metadata-only inventory through the root-authorized candidate list confirmed 5 pending candidates and no additional pages. Candidate payloads, labels, runtime outputs, and training export were not read or changed. Continue only with authorized local review and provenance/label verification; export remains unrun.\n\n2026-12-10: current root-authorized metadata list for C:\\Users\\Adam\\.local-ai-hub (req_63fcc4cc547a) returned count=0 and has_more=false. The earlier five recorded candidates are historical evidence and their relationship to the current list is unreconciled. Preserve existing candidate state and do not infer deletion or transfer between scopes. No candidate payloads, label values, review output or training export were accessed.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",
@@ -255,7 +256,7 @@
       "depends_on": [],
       "description": "Hub Laya API/service remains available for the lifetime of the Hub process, independent of whether a Laya model is resident. Do not preload at Hub startup. On the first Laya request, lazily load the explicitly pinned local checkpoint; retain the provider session while work is in flight and until 600 seconds after the most recently completed Laya request, resetting the idle deadline after every completion. Another model identity or external GPU reservation alone must not reject Laya, prevent its load, or prevent idle close. Stability source audit confirms dGPU admission uses an atomic capacity lease against fresh measured free VRAM; a valid external reservation alone is not a rejection, while unknown telemetry, invalid/foreign fence, stale reservation generation, and insufficient capacity fail closed. Stability reports 34 focused capacity/co-admission tests passed, including legacy reservation, owned scheduler digest, and fail-closed cases. Never evict, preempt, unload, or reconfigure another model; preserve reservation owner identity, limits, hardware profile, and CPU fallback.",
       "kind": "code",
-      "next_action": "Idle unload now defaults to 600s, accepts 0 to disable and matches packaged/repository defaults; 64 focused lifecycle/config/defaults tests pass. Verify lifecycle only after a natural Laya decision, without synthetic inference.",
+      "next_action": "Consent, mutable input, lifecycle and runtime suites 147 passed with isolated fixtures. Natural inference, idle residency and external memory remain unverified. Idle unload now defaults to 600s, accepts 0 to disable and matches packaged/repository defaults; 64 focused lifecycle/config/defaults tests pass. Verify lifecycle only after a natural Laya decision, without synthetic inference.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",
@@ -286,15 +287,10 @@
     "task_laya_shadow": {
       "acceptance_criteria": [
         "One typed Laya decision service is callable through MCP and root-authorized HTTP with server-bound identity, mode and evidence validation.",
-        "Valid Laya output affects applicable low-risk retrieval, context, model-tier and task-guidance Hub decisions during ordinary use; it is not limited to passive logging.",
-        "Each active category has deterministic baseline, strict option/scope validation, confidence/abstention handling and fallback; unsupported results do not change Hub behavior.",
         "The service can be used by every connected enabled provider through the shared Hub surface; host identity and permissions remain provider/session scoped.",
-        "Useful natural examples capture minimum necessary request/context, baseline, Laya result, outcomes, provenance, runtime metrics and failures; storage remains local, bounded, redacted, scoped, revalidatable and deletable.",
-        "Operator-confirmed labels and local-model reviews retain distinct provenance; no cloud fallback and no model review silently becomes a human gold label.",
-        "Human-label export and group-safe train/validation/test splits remain gated; user request for active integration does not authorize model training, benchmark generation, model download or publication.",
-        "Lazy load and idle-unload behavior preserves other models and reservations; runtime evidence distinguishes configured, available, loaded and successfully inferred states."
+        "Record configured, available, loaded and successfully inferred states separately for each provider. Never infer a live connection from a manifest or simulated result. Verify that no provider silently falls back to cloud inference."
       ],
-      "blocker": "Latest recorded live evidence is one shadow decision with execution_verification=NOT_VERIFIED and quality_status=NOT_EVALUATED; runtime_status now says service_available=true and model_resident=false. No provider-wide active route or real handshakes are yet verified.",
+      "blocker": "Synthetic contracts and scoped observations do not establish natural live operation or independent category quality.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -320,9 +316,9 @@
         }
       ],
       "depends_on": [],
-      "description": "Complete the local-only Laya decision service and move eligible Hub decisions into ordinary active operation per explicit user steering. Keep typed MCP/root-authorized API contracts, verified task/session scope, local review provenance, bounded/redacted capture, blind candidate review, and group-safe export. Active Laya may influence low-risk central routing; it must not grant permissions, execute tools, approve completion, or mutate task/receipt state.",
+      "description": "Verify provider access to the shared typed decision service and record actual provider/session identity. Active low-risk behavior belongs to task_laya_advisory. Capture belongs to task_laya_evidence, blind review to task_laya_evaluation, authorized export to task_laya_export and lazy unload to task_laya_foundation. Preserve the active-integration clarification. No cloud fallback, model training, download or publication.",
       "kind": "code",
-      "next_action": "Trace capture and decision call sites, connect one eligible central route to active Laya, then proceed provider by provider with verified identity and status.",
+      "next_action": "2026-12-29. 126/126 passed across test_laya_mcp_contract.py, test_laya_observation_provider_telemetry.py, test_laya_service_integration.py and test_laya_lifecycle.py. Verify each authorized host independently; distinguish surface visibility from actual provider and inferred state.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -339,7 +335,7 @@
           }
         }
       ],
-      "title": "Activate Laya across Hub decisions and capture natural outcomes",
+      "title": "Verify shared Laya MCP and HTTP contracts across providers",
       "work_phase": "implementation",
       "work_status": "in_progress"
     }

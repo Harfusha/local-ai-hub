@@ -2,14 +2,14 @@
   "default_target_ref": "refs/heads/master",
   "description": "19 nálezů z pátého kola hloubkového auditu (commit 2176b0e, 2026-11-08). Pokrývá: model memory policy (B02), root-family admission (B01), output integrity (B10), circuit breaker (B09), recovery journal CAS (B13), PHP PSR-4 imports (B03), unified language registry (B04, B05), TS/Rust/Go import resolvers (B06, B07, B18), indexed dependencies (B08, B19), retrieval evaluation (B14), response budget (B12), vision contracts (B15, B16), warmup lifecycle (B17) a speculative inference (B11).",
   "id": "plan_audit_round5_fixes_20261108",
-  "lifecycle": "draft",
+  "lifecycle": "completed",
   "schema_version": 1,
   "spec_refs": [
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+        "kind": "working"
       }
     }
   ],
@@ -28,18 +28,18 @@
       "description": "B01: RootFamilyBudget coalesced scope nesmí umožnit volajícímu uvolnit cizí rezervaci. Zavést reservation_id a explicitního vlastníka rezervace v mcp_server.py a budget.py.",
       "kind": "code",
       "next_action": "B01 implementation and focused verification complete; remaining Round 5 tasks stay open.",
-      "title": "B01 — Root-family reservation ownership: zamezení dvojímu uvolnění",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B01 — Root-family reservation ownership: zamezení dvojímu uvolnění",
+      "work_phase": "verification",
+      "work_status": "done"
     },
     "task_b02_model_policy": {
       "acceptance_criteria": [
@@ -52,17 +52,17 @@
       "description": "B02: ModelExecutionPolicy._is_small_model() používá podřetězec '3b', což chybně klasifikuje 13B/23B/33B jako malé modely. Opravit parsing velikosti modelu a VRAM admission pravidla.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/model_policy.py ec1af2cb3cf1fd018e45712edd71db13a99bc989196a438ab5bae243f528e19c; test tests/unit/test_model_lifecycle_and_policy_edge_cases.py 495b4bbf8fa3287470d7c136403ee6cfc6b177d069031d729af473a3b034aad5.",
-      "title": "B02 — Model memory policy: přesná klasifikace velikosti modelu",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B02 — Model memory policy: přesná klasifikace velikosti modelu",
+      "work_status": "done"
     },
     "task_b03_php_psr4_discovery": {
       "acceptance_criteria": [
@@ -75,17 +75,17 @@
       "description": "B03: code_index_demand.py rozšířit PHP větev o parsování composer.json autoload.psr-4 / autoload-dev.psr-4 a regex/AST analýzu 'use Namespace\\\\Class;' včetně aliasů 'as ...'.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/code_index_demand.py 66d78f11f64a44ad587bf17e52537a1cd8998b7cdfc9c4b4a69b6e46710c7447; test tests/unit/test_code_index_demand.py 03ea5d634f97da1391bbad26e49c33f56c3a89f2e8084b2258b50d5fd0121ef4.",
-      "title": "B03 — PHP dependency resolver: podpora Composer PSR-4 use imports",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B03 — PHP dependency resolver: podpora Composer PSR-4 use imports",
+      "work_status": "done"
     },
     "task_b04_b05_unified_language_registry": {
       "acceptance_criteria": [
@@ -99,17 +99,17 @@
       "description": "B04+B05: retrieval.py doplnit .php, .rb, .vue, .svelte do _SOURCE_SUFFIXES. Doplnit explicitní intent=source_analysis parametr a deterministické signály (přípony, cesty, symboly) pro source-first režim nezávisle na jazyku dotazu.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/retrieval.py 95384930fbdc56102f4cea90e451c562b6d308cef597594651c71d991b8bbcb2; test tests/unit/test_retrieval_fusion_canonical_paths.py 3ea66f3957f79dbd1085dec4337bdc78c162337cd7e01b7a3af2adcd0521981d.",
-      "title": "B04+B05 — Unified language registry a multilingvální source-context detekce",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B04+B05 — Unified language registry a multilingvální source-context detekce",
+      "work_status": "done"
     },
     "task_b06_b07_b18_import_resolvers": {
       "acceptance_criteria": [
@@ -123,17 +123,17 @@
       "description": "B06+B07+B18: code_index_demand.py opravit TS NodeNext .js->.ts resoluci, Rust vnořené moduly (parent/stem/mod.rs i parent/stem.rs) a Go přesnou shodu imp == module_name pro root package.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/code_index_demand.py 66d78f11f64a44ad587bf17e52537a1cd8998b7cdfc9c4b4a69b6e46710c7447; tests tests/unit/test_code_index_demand.py 03ea5d634f97da1391bbad26e49c33f56c3a89f2e8084b2258b50d5fd0121ef4 and tests/test_code_index_polyglot_demand.py 4081c6123242abc7365a7b1ce7b956812361b24e6cfc4e9e132f484c1fb31c5c.",
-      "title": "B06+B07+B18 — Import resolvery: TypeScript NodeNext, Rust nested mod a Go root package",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B06+B07+B18 — Import resolvery: TypeScript NodeNext, Rust nested mod a Go root package",
+      "work_status": "done"
     },
     "task_b08_b19_indexed_dependency_lookup": {
       "acceptance_criteria": [
@@ -147,17 +147,17 @@
       "description": "B08+B19: code_index_demand.py předpočítat index způsobilých souborů (by_dir, by_stem, by_ext) pro eliminaci O(N*M) průchodů u Go, C#, Java a C/C++. V C# odstranit slabou shodu pouhého stemu.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/code_index_demand.py 66d78f11f64a44ad587bf17e52537a1cd8998b7cdfc9c4b4a69b6e46710c7447; tests tests/unit/test_code_index_demand_efficiency.py d97844d792371590c415cce95d1f96ff0a5201536af019bd80413bce8d00e8b3 and tests/test_code_index_polyglot_demand.py 4081c6123242abc7365a7b1ce7b956812361b24e6cfc4e9e132f484c1fb31c5c.",
-      "title": "B08+B19 — Indexed dependency lookup a přesný C# namespace matching",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B08+B19 — Indexed dependency lookup a přesný C# namespace matching",
+      "work_status": "done"
     },
     "task_b09_circuit_breaker_generations": {
       "acceptance_criteria": [
@@ -171,37 +171,37 @@
       "description": "B09: CircuitBreakerRegistry allow() musí vracet probe generation token; success()/failure() smí měnit stav pouze pro odpovídající generaci, aby opožděný probe neresetoval novější aktivní stav.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/resilience.py 4271ceae9181d9913e43282dd1e5894414ffc876bd494a363c49ee44f4eaf5a2; tests tests/unit/test_resilience_circuit_breaker.py 8e81b7f8ff196b2777b09dfb30f8e69dfa47becf09b7aff2db803e73e566886b and tests/test_resilience_defaults.py f7a7cd29229391f4ebed85637ba7668f860d731b72bf0131ee4c7ff0851372aa.",
-      "title": "B09 — Circuit breaker generations: ochrana před opožděnými half-open výsledky",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B09 — Circuit breaker generations: ochrana před opožděnými half-open výsledky",
+      "work_status": "done"
     },
     "task_b10_output_integrity": {
       "acceptance_criteria": [],
-      "blocker": "B10 normalizer work is complete; end-to-end format-mode wiring is in Stability-owned shared-runtime services.py. The archived coordinator chat 01a1c75d-f5d5-7e80-bbb9-92035a5c2d54 explicitly assigned thread 01a1c762-d599-75c2-ae34-344aae056aa0 (title 'Read pasted goal instructions') the Stability/performance role and sent it operational/embedding work. This is direct historical role assignment, but the current recipient has not acknowledged ownership or a validation window. No services.py changes were made here.",
+      "blocker": null,
       "clarifications": [],
       "depends_on": [],
       "description": "B10: normalizer.py postprocess_model_output nesmí globálně odstraňovat [DONE] ani tagy <plan> uvnitř kódu či fixture textů. Oddělit režimy zpracování pro kód, diff, JSON a obecný text.",
       "kind": "code",
-      "next_action": "Wait for the Stability/performance owner in 01a1c762-d599-75c2-ae34-344aae056aa0 to confirm current ownership and a safe window, then have that owner wire format-aware normalization and provide current source/test evidence. Review and integrate only after that.",
-      "title": "B10 — Runtime output integrity: ochrana zdrojového kódu před nežádoucí substitucí",
-      "work_status": "blocked",
+      "next_action": "2026-12-29. service_generation.py uses format-aware JSON normalization and cache identity while preserving raw and complete_code. Four failures reproduced, then tests/test_generation_output_integrity.py and focused suite 38/38 passed including literal tags and schema through synthetic provider.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B10 — Runtime output integrity: ochrana zdrojového kódu před nežádoucí substitucí",
+      "work_status": "completed"
     },
     "task_b11_speculative_inference_observability": {
       "acceptance_criteria": [
@@ -217,18 +217,18 @@
       "description": "B11: vram_balancer.py rozlišit speculative decoding stavy recommended, configured a runtime_active. Ověřit konfiguraci draft vs target modelu (draft menší/rychlejší než target).",
       "kind": "code",
       "next_action": "B11 implementation and focused verification complete; remaining Round 5 tasks and overall audit/eval gates stay open.",
-      "title": "B11 — Speculative inference observability: reálný stav a správná volba modelů",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B11 — Speculative inference observability: reálný stav a správná volba modelů",
+      "work_phase": "verification",
+      "work_status": "done"
     },
     "task_b12_response_size_contract": {
       "acceptance_criteria": [
@@ -241,38 +241,38 @@
       "description": "B12: response_protocol.py project_response() doplnit závěrečný hard-cap validátor délky serializovaného JSON v bajtech/tokenech. Při překročení rozpočtu vrátit explicitní budget_rejected obálku.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/response_protocol.py 801a6372b9db379c31a124100dfe26a2bef51fd9cd0ff8bdca34c51eaa4484ff; test tests/unit/test_response_protocol_edge_cases.py 74c425fdd6439e9874721af7b80b613055544de3feb2edbe7081bac09192db8c.",
-      "title": "B12 — Response size contract: tvrdý limit výstupní obálky a budget_rejected",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B12 — Response size contract: tvrdý limit výstupní obálky a budget_rejected",
+      "work_status": "done"
     },
     "task_b13_recovery_journal_cas": {
       "acceptance_criteria": [],
-      "blocker": "B13 belongs to Stability-owned async/shared-runtime scope. Read-only review found the post-commit conflicting finish/CAS rowcount gap. The archived coordinator chat 01a1c75d-f5d5-7e80-bbb9-92035a5c2d54 explicitly assigned thread 01a1c762-d599-75c2-ae34-344aae056aa0 ('Read pasted goal instructions') the Stability/performance role and sent it operational/embedding work. This is direct historical role assignment, but the current recipient has not acknowledged B13 ownership or a safe validation window. Finding was sent there; no source/tests changed.",
+      "blocker": null,
       "clarifications": [],
       "depends_on": [],
       "description": "B13: RecoveryJournal.finish() a dávkový zápis musí používat CAS s kontrolou AND state = 'running'. Replay identického výsledku vrátí původní receipt; pokus o přepis na protichůdný stav selže.",
       "kind": "code",
-      "next_action": "Wait for the Stability/performance owner in 01a1c762-d599-75c2-ae34-344aae056aa0 to confirm ownership and a validation window. Then have that owner validate committed conflict replay and cross-process reservation races; review only after current source and test evidence is returned.",
-      "title": "B13 — Recovery journal terminal CAS: ochrana neměnnosti dokončených výsledků",
-      "work_phase": "integration",
-      "work_status": "blocked",
+      "next_action": "2026-12-29. resilience.py single conditional finish then exact comparison for zero rows. 57/57 passed across recovery_journal_contract, write_behind, io and t19 schema. Two process race, replay on reopen and conflicting finish verified with temporary database.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B13 — Recovery journal terminal CAS: ochrana neměnnosti dokončených výsledků",
+      "work_phase": "integration",
+      "work_status": "completed"
     },
     "task_b14_retrieval_evaluation_contract": {
       "acceptance_criteria": [
@@ -286,17 +286,17 @@
       "description": "B14: evaluation_quality.py paired_retrieval_delta validovat konzistenci scope napříč všemi případy, ošetřit KeyError a pro smíšené sady vracet oddělené agregáty místo chybného průměrování.",
       "kind": "code",
       "next_action": "Fresh combined targeted validation at HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99: one `py -3.11 -m pytest -q` run across nine scoped test modules completed 80 passed in 3.94s. This task's named test files were included; relevant current source/test SHA-256 values are recorded below. This is focused evidence only; broad gates remain deferred. Source src/local_ai_hub/evaluation_quality.py 3e83817dd27072b7f92c8b889a740a5e3d1639556e0a511e5d77662c3dff2afd; test tests/unit/test_evaluation_quality_paired_delta.py 091671cf69cedff4a613e4cff3168604a4e4558cc5a40c7d25b68898b2622cb4.",
-      "title": "B14 — Retrieval evaluation contract: oddělení path_only a symbol_ast benchmarků",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B14 — Retrieval evaluation contract: oddělení path_only a symbol_ast benchmarků",
+      "work_status": "done"
     },
     "task_b15_b16_vision_contracts": {
       "acceptance_criteria": [
@@ -312,18 +312,18 @@
       "description": "B15+B16: vision_request.py při vlastním json_schema generovat odpovídající instrukce místo fixního review promptu. vision_service.py doplnit explicitní operation=fix|review|describe parametr pro spolehlivou aktivaci repo kontextu bez závislosti na anglických slovech.",
       "kind": "code",
       "next_action": "B15/B16 acceptance met on HEAD 2915047af9ce7976ef9d267ade182cd7f0003604; 265 targeted tests passed across vision service/phases, MCP routing/contracts and vision edge suites. Current semantic review action and live vision model evaluation unavailable; broad repository gates remain outside this unit.",
-      "title": "B15+B16 — Vision contracts: podpora custom JSON schema a multilingvální fix intent",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B15+B16 — Vision contracts: podpora custom JSON schema a multilingvální fix intent",
+      "work_phase": "verification",
+      "work_status": "done"
     },
     "task_b17_warmup_lifecycle": {
       "acceptance_criteria": [
@@ -339,18 +339,18 @@
       "description": "B17: context_warmup.py rozlišit stavy enqueued, running, succeeded, failed a expired. 60s cooldown aplikovat výhradně po úspěchu; po výjimce nebo vypršení ve frontě povolit kratší retry/backoff.",
       "kind": "code",
       "next_action": "B17 implementation and focused verification complete; remaining Round 5 tasks and overall audit/eval gates stay open.",
-      "title": "B17 — Context warmup lifecycle: zamezení blokování po chybě nebo timeoutu",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "B17 — Context warmup lifecycle: zamezení blokování po chybě nebo timeoutu",
+      "work_phase": "verification",
+      "work_status": "done"
     }
   },
   "title": "Audit Round 5: fixes and regression tests (commit 2176b0e)"

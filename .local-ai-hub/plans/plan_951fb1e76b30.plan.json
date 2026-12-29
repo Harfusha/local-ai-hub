@@ -8,15 +8,15 @@
     {
       "path": "docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8"
+        "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8",
+        "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f"
+        "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f",
+        "kind": "working"
       }
     }
   ],
@@ -27,30 +27,30 @@
         "DOM selection is relevant, bounded, stable per revision, and reports incompleteness.",
         "Privacy modes, redaction metadata, retention, extension permissions, and navigation/network policy are explicit and tested."
       ],
-      "blocker": "BLOCKED_EXTERNAL: Action-time confirmation for live Chrome extension permissions remains pending; LOCAL_AI_AUTOMATION_MCP_CLI unset and Playwright MCP CLI absent; Linux engine/Hyper-V absent.",
+      "blocker": "Owned headless fixtures do not establish installed extension permissions or live user profile behavior.",
       "clarifications": [],
       "depends_on": [],
       "description": "Align capture with vision projection; improve DOM selection and identity; add privacy controls, narrow extension grants, and truthful automation egress guarantees.",
       "kind": "code",
-      "next_action": "Do not launch or interact with live Chrome until required action-time confirmation. Run owned headless fixtures only when the configured Playwright MCP CLI exists. Keep strict egress requests refused until an actual enforcement backend exists. Recheck Linux/browser environment only after an external change.",
-      "title": "HUB-036–042 Browser evidence, privacy, and permission contracts",
-      "work_status": "blocked",
+      "next_action": "2026-12-29. Owned Chrome loopback fixture passed 5/5, integrated serial 90/90 with HTTP. Profile cleanup errors no longer mask uncertain results. Verify worker isolation and user-facing installed extension only with action-time permissions.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8"
+            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f"
+            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "HUB-036–042 Browser evidence, privacy, and permission contracts",
+      "work_status": "blocked"
     },
     "task_embeddings": {
       "acceptance_criteria": [
@@ -58,31 +58,31 @@
         "Default changes only after repeated measured evaluation with no English regression and acceptable resource use.",
         "Acceptance suite covers implemented findings and documents unrun runtime/platform evidence."
       ],
-      "blocker": "BLOCKED_BILINGUAL_MODEL_ABSENT: Current 2026-11-18 `ollama list` shows no embedding model. Exact HF cache checks find BAAI/bge-small-en-v1.5 and BAAI/bge-reranker-v2-m3; bge-m3, nomic-embed-text-v1.5 and multilingual-e5-base are absent. No model pull authorized.",
+      "blocker": "E5-small present. English synthetic code MRR regressed from 0.86875 to 0.84306 despite equal Hit@1. Existing measurements are exploratory and not independent qualification. No default change.",
       "clarifications": [],
       "depends_on": [],
       "description": "Add bilingual source-anchored retrieval evaluation without downloads; qualify supported defaults from evidence and add targeted acceptance coverage.",
       "kind": "code",
-      "next_action": "Do not download. When an approved multilingual embedding model is already present or the user authorizes a pull, run the bilingual source-anchored gold set with explicit model identity and compare English regression. Current installed Ollama and HF cache check does not qualify bilingual retrieval.",
-      "title": "HUB-046, 048 Embedding qualification and second-round acceptance",
-      "work_phase": "verification",
-      "work_status": "blocked",
+      "next_action": "Recomputed 104 matched queries/model from C:/AI/benchmarks/retrieval-unified-20261224. Both dataset and weight hashes matched. BGE 5c38ec7c vs E5-small 614241f6, synthetic code MRR cs .50581/.80506 en .86875/.84306, public cs .73919/.85012 en .89974/.93333. Separate Semantic64 CUDA run (20261224-072629) confirmed 32 full-pool bilingual families and known MRR .50606 stock vs .46328 trained BGE. Require independent explicit judgments and repeat on unseen source-anchored data before changing defaults.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8"
+            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f"
+            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "HUB-046, 048 Embedding qualification and second-round acceptance",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_installer": {
       "acceptance_criteria": [
@@ -96,25 +96,25 @@
       "description": "Reconcile uninstall path guards and verified stop; add installation ownership, symmetric cleanup, and separate technical integration from style policy.",
       "kind": "code",
       "next_action": "Acceptance now covers root/home/source/source-parent/unowned-marker denials, timeout/stale PID/nonzero exit/still-running stop failures, and absent vs verified-stopped process states; 385-test cross-workstream matrix passes with two Windows symlink-privilege skips. Cross-platform confirmation remains not run.",
-      "title": "HUB-031–035 Installer safety and reversible agent ownership",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8"
+            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f"
+            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "HUB-031–035 Installer safety and reversible agent ownership",
+      "work_phase": "verification",
+      "work_status": "done"
     },
     "task_retrieval": {
       "acceptance_criteria": [
@@ -129,24 +129,24 @@
       "description": "Make path identity deterministic across hosts; retain typed evidence through fusion; expose FTS failure/degraded states; test end-to-end evidence projection.",
       "kind": "code",
       "next_action": "Acceptance now verifies deterministic Git-relative path identity and case policy, lexical/semantic chunk retention and deduplication, primary/alternative matches, truncation metadata, FTS_UNAVAILABLE distinction, and explicit degraded hybrid coverage. Linux/macOS run remains not done; model-specific retrieval qualification stays in HUB-046.",
-      "title": "HUB-043–045, 047 Search evidence and FTS failure semantics",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-11-c10-negative-knowledge-fts-ranking.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8"
+            "content_sha256": "1079de6af92bdaa0f1783425cbe36d7dd0586bf06f6e6788aad526d24372b9d8",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-13-second-audit-hub031-048.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f"
+            "content_sha256": "9d3b8c35b2da9ded9ac4fd3414cd18d03d4ef710917d14f4710ed7a98ea53d7f",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "HUB-043–045, 047 Search evidence and FTS failure semantics",
+      "work_status": "done"
     }
   },
   "title": "Implement 2026-11-12 second audit HUB-031–048"

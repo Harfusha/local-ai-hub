@@ -8,8 +8,8 @@
     {
       "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+        "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+        "kind": "working"
       }
     }
   ],
@@ -25,18 +25,18 @@
       "depends_on": [],
       "description": "Prověřit uživatelovo podezření, že preprocessing nepreferuje aktuálně používané repozitáře. Zjistit skutečný výběr projektů a signály aktivity, případný problém opravit a ověřit bez přerušení běžícího preprocessingu.",
       "kind": "code",
-      "next_action": "Source and focused tests verified; activate through normal restart only after the existing preprocessing run can stop safely.",
-      "title": "Priorita aktuálně používaných repozitářů",
-      "work_status": "in_progress",
+      "next_action": "2026-12-29. 54 priority/watcher tests passed, one Windows symlink skip. Independent active preprocessing status passed 1/1. SQLite checks both force_refresh cases and later generation. Hot RAG demand reserves regular work with current source_index schema. No interruption of live preprocessing. Installed GUI pending in task_dashboard_progress.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Priorita aktuálně používaných repozitářů",
+      "work_status": "completed"
     },
     "task_dashboard_progress": {
       "acceptance_criteria": [
@@ -51,17 +51,17 @@
       "description": "Dokončit přestavbu GUI, ověřit běžící dashboard v prohlížeči. Uživatel následně výslovně povolil restart Hubu i při běžícím preprocessingu; ověřit obnovení zpracování.",
       "kind": "code",
       "next_action": "Restartovat Hub, ověřit živé GUI a obnovení preprocessingu.",
-      "title": "Přestavět přehled preprocessingu",
-      "work_status": "in_progress",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Přestavět přehled preprocessingu",
+      "work_status": "in_progress"
     },
     "task_receipt_bridge": {
       "acceptance_criteria": [
@@ -75,17 +75,17 @@
       "description": "Uživatel výslovně zvolil zachovat nativní testy a opravit ověřitelnou integraci. Nelze je převést na spuštění přes broker; zachovat autentický původ, identitu task/root/owner a odmítání syntetických záznamů.",
       "kind": "code",
       "next_action": "Získat dostupný důvěryhodný hostitelský kanál a jeho bezpečnostní kontrakt; pak implementovat ověření bez vytvoření nepravého brokerového záznamu.",
-      "title": "Opravit cestu k ověřovacím záznamům",
-      "work_status": "blocked",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-07-smart-polyglot-preprocessing-design.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748"
+            "content_sha256": "2d2b0b6c9aa1ae33a320961b0b449beba79f47d966d40cf68d5871781eda9748",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Opravit cestu k ověřovacím záznamům",
+      "work_status": "blocked"
     }
   },
   "title": "Preprocessing progress overview"

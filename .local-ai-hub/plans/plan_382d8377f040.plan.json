@@ -23,12 +23,12 @@
         "Use only approved model downloads/conversions; user authorized all required FP4 assets and conversions for this evaluation.",
         "Record all model IDs, sources, digests, runtimes, prompts, scores, measurements, unsupported cases and recommendations in a reviewable evaluation artifact and catalog."
       ],
-      "blocker": "The remaining strict model comparisons require model source/download approval; no exact candidates were authorized. MiniCPM-V also requires consent to share contact information. Do not pull models or contact sources without that approval.",
+      "blocker": "No validated same-revision/same-runtime comparison or capacity for safe live measurement. Existing mixed backend artifacts alone do not prove an FP4 comparison.",
       "clarifications": [],
       "depends_on": [],
       "description": "Evaluate configured Q4 model artifacts against same-source NVFP4 across every tier model-role pair. Use identical prompts and generation settings. Distinguish measured quality from cross-runtime speed; NF4 is only an optional CUDA diagnostic, not the product Q4 comparator or proof of native FP4 acceleration.",
       "kind": "code",
-      "next_action": "Resume only after the operator approves exact model sources and downloads; pin both Q4 and NVFP4 to one upstream revision, rerun the same-runtime evaluation, and separately resolve MiniCPM contact-sharing and conditional 32B VRAM eligibility.",
+      "next_action": "2026-12-29 local inventory. MiniCPM5 15B Q4_K_M GGUF and DSpark NVFP4 Basalt are different runtime formats. Qwen3.5 9B NVFP4 GGUF and projector found, Q4_K_M manifest blob sha256 02d45dc1cf451ba2475ac33b301c2dd8f985abe4c182ce04a1f2f5bf0260278d present. Confirm identical upstream revisions, common backend, settings and context before A/B. No new weights or conversions.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-installer-fp4-model-audit.md",

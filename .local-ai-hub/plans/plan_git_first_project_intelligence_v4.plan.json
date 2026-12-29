@@ -57,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Cross-file direct Python calls now appear in Knowledge and Markdown with verified citations. Three Python tests and one bilingual native test passed. Wheel staging rejected concurrent mcp_instrumentation.py changes.",
+      "next_action": "Knowledge ranking, business generation, guard and sequence suites 149 passed. Git and search cache 11 passed including same-time same-size edits to ignored and tracked content. No installed model assessment. 2026-12-29. Python graph isolated regression 5/5. Knowledge ranking 7/7 targeted after named-file and freshness fix; bounded additional 32 identities and four freshness alternatives. Validate actual checkout evidence, semantic labels, remaining unavailable graph inputs and installed arbitrary project. Retain uncertainty when catalog incomplete.",
       "order": 2,
       "spec_refs": [
         {
@@ -84,10 +84,22 @@
         "Every durable state store and consumer is classified with verified evidence; no unowned durable local-only state remains.",
         "Canonical records have stable identity, provenance, scope, atomic revisions, conflict-safe merge, crash recovery, and safe Git publication.",
         "Agent OS migrations are reviewable, idempotent, restartable, rollback-safe, and avoid dual authority or private state leakage.",
-        "Two independent clones and linked worktrees demonstrate safe freshness, divergence, revalidation, and recovery."
+        "Two independent clones and linked worktrees demonstrate safe freshness, divergence, revalidation, and recovery.",
+        "Same project identity and canonical records work across moved clones and linked worktrees without checkout path becoming durable identity.",
+        "Repeated checkout and branch changes refresh the local projection and fence stale writers.",
+        "Same-checkout concurrent writes use revision checks, atomic publication, and explicit conflicts; independent records remain isolated.",
+        "Offline clone claims remain advisory; synchronized competing attempts trigger conflict handling and re-review; private leases and receipts never enter Git.",
+        "Updater performs bounded, restartable, idempotent, snapshot-validated one-time migration with recoverable cutover.",
+        "After cutover, no legacy runtime readers/writers, fallbacks, dual writes, manual batch operations, or compatibility shims remain.",
+        "Two project roots preserve distinct task, memory, and incident records; duplicate IDs across roots fail closed without overwriting existing records.",
+        "Task checkpoints and attempt ancestry survive canonical write/read; malformed or stale ancestry is rejected.",
+        "Shared memory supports reusable rules while session, credential, and private receipt data cannot be published.",
+        "Incident signatures remain stable; resolved records require a concrete verified fix.",
+        "A clean clone without an existing SQLite database can rebuild; repeated rebuild is idempotent; Git updates and deletions reconcile per project scope.",
+        "Offline legacy migration preview is bounded, read-only, snapshot-bound, and publishes only an explicitly reviewed record."
       ],
       "accountable_role": "primary",
-      "blocker": "tools/setup.py::verify_source_revision refuses dirty sources; current checkout is dirty with 5,235 changed paths. Local Hub is 8.2.1, while the official GitHub Releases page currently shows 5.1.4, so no compatible prior-release fixture has been staged. Desktop window is running but Computer Use screenshot capture failed twice (0x80070057). Actual installed update and visual UI acceptance are unverified.",
+      "blocker": "Local temp clones, worktrees, restart and backup exercised. No installed candidate, independent host or actual disk-full proof.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -151,9 +163,9 @@
         }
       ],
       "depends_on": [],
-      "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
+      "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4. Includes storage and migration requirements transferred from plan_764751f56a60/task_pr9_complete. Historical evidence remains in that plan.",
       "kind": "code",
-      "next_action": "Find or build an exact previous-version fixture for local 8.2.1 and a clean, verified release checkout before attempting isolated update. The active root is dirty and must not be used by update_install; keep the active desktop untouched. Retry visual UI validation only when monitor capture works.",
+      "next_action": "2026-12-29. tools/agent_state_migration.py preserves incident ownership across process exit after bootstrap. 131 distinct tests passed across 6 files, incl two successful isolated reruns after Git contention. Real repository update hook excluded. Verify independent hosts, physical filesystem interruption and installed migration/cutover separately.",
       "order": 1,
       "spec_refs": [
         {
@@ -180,7 +192,10 @@
         "All required V4 E2E scenarios pass with real files, clones, local state, and available UI/adapters.",
         "Focused regressions, full pytest suite, release checks, selftest, compilation, security, and CI gates pass or have evidence-backed external blockers.",
         "Performance, churn, privacy, and migration/rollback requirements meet specification limits.",
-        "Definition of Done and backlog state match actual receipts; no partial evidence is called complete."
+        "Definition of Done and backlog state match actual receipts; no partial evidence is called complete.",
+        "Real Git tests cover moved checkouts, linked worktrees, independent clones, stale/disjoint concurrent writes, branch-switch fencing, migration resume/rollback, and rejection of legacy runtime paths.",
+        "Projection rebuild CLI works on a clean project; HTTP/MCP acceptance and authorization boundaries pass, including non-critical MCP routing contract checks.",
+        "Verify independent signed semantic labels and installed arbitrary-project acceptance under docs/superpowers/specs/2026-11-26-pr9-practical-business-acceptance.md. Earlier business_flow_review 64/64 at 89fec51cfd627e66ee343b70f2f469cbb1155292fd4e00ed64e020dfea70e509 does not close live acceptance."
       ],
       "accountable_role": "primary",
       "blocker": "Whole-root security coverage remains incomplete under current 60s/64MiB/8MiB scanner limits despite 38 focused tests. Targeted Models metric test passes, but full desktop suite and installed UI acceptance remain open; current root is extensively dirty.",
@@ -193,7 +208,7 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Security inventory/API suites pass 38/38; root audit remains partial at 1,670/448. The targeted Models metric desktop test now passes 1/1; continue non-overlapping source work and keep full desktop suite, installed UI/update, root security and broader E2E gates open.",
+      "next_action": "CASE136 two real project IDs, code and deterministic indexes. Shared name, path and line now retain distinct repo fields in compact MCP. Graph reports incomplete observation. Cross-project impact reaches actual client. Temporary wheel and source passed. 2026-12-29 CASE131 Python qualified caller now identified as an import candidate, partial coverage preserved. Verified source MCP req_55aff7c92b62, HTTP and temporary wheel. Existing .venv package gave zero callers. Shared installation not replaced. Code index 28, reachability/search fusion and structural limits 112, learning and retrieval 55 passed with 2 symlink skips. Both Windows junction cases passed. Tests used temporary projects only. Security inventory/API suites pass 38/38; root audit remains partial at 1,670/448. The targeted Models metric desktop test now passes 1/1; continue non-overlapping source work and keep full desktop suite, installed UI/update, root security and broader E2E gates open.",
       "order": 3,
       "spec_refs": [
         {
@@ -219,7 +234,9 @@
       "acceptance_criteria": [
         "All required PR changes are integrated on master with existing dirty work preserved and classified.",
         "Master passes required final verification at integrated revision.",
-        "PR completion status is reported accurately; remote merge only if available and authorized."
+        "PR completion status is reported accurately; remote merge only if available and authorized.",
+        "Inventory every local and remote branch, registered worktree, stash, and currently open GitHub PR.",
+        "Preserve worktree changes and runtime files. Current master-only instructions supersede cross-branch commits, unverified merges and PR operations from plan_764751f56a60. Verify integrated changes and document the exact revision and actual publication status; publish only with authorization."
       ],
       "accountable_role": "primary",
       "blocker": "Models unknown-versus-zero and queued fallback now has a passing targeted native test, but the full desktop suite, installed UI/runtime and candidate-wide acceptance remain open. The root is extensively dirty, so no publication is implied.",

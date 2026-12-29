@@ -2,7 +2,7 @@
   "default_target_ref": "refs/heads/master",
   "description": "Complete all 28 requirements in the attached goal. No backward compatibility or persistent legacy behavior; one-time migration during update only.",
   "id": "plan_git_change_intelligence",
-  "lifecycle": "active",
+  "lifecycle": "archived",
   "schema_version": 1,
   "spec_refs": [
     {

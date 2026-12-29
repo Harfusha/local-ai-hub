@@ -2,7 +2,7 @@
   "default_target_ref": "refs/heads/master",
   "description": "Complete and audit GCI §§6–28 against the current user-approved master-only/local delivery contract. Preserve the no-legacy rule except the one-time update migration. Work only in the existing master checkout; create no branches, worktrees, stashes or PRs. Commit and push only an exact reviewed safe fast-forward. Install and verify the resulting local candidate only after required build/CI gates; record exact external or host blockers.",
   "id": "plan_git_change_intelligence_completion",
-  "lifecycle": "active",
+  "lifecycle": "archived",
   "schema_version": 1,
   "spec_refs": [
     {

@@ -228,7 +228,7 @@
         "The installed-model catalog distinguishes installed from currently loaded models and shows on-disk size, context length, and backend only when their metadata is available. Disk size is never labeled as RAM/VRAM; unknown values remain unknown/null, not zero. Verify the catalog against the /api/models response and loaded-runtime source.",
         "Cards for four or more installed models keep available size_bytes, context_length and backend visible while retaining denser spacing. Czech and English labels identify size as on-disk/package size, never Memory, RAM or VRAM; unknown values remain unknown."
       ],
-      "blocker": "Live UI connector was interrupted by physical Escape during supported activation of the minimized Hub window; fresh live flow remains pending. Installation/restart blocked by clean-source revision gate: checkout has 1,149 modified and 459 untracked paths.",
+      "blocker": "User input interrupted dedicated Loaded models navigation. Installed binary predates current source. Earlier reference layout and suite results are historical. Current source build admission refused due to another compiler. Clean installation candidate absent.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -265,7 +265,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Complete live installed UI checks for keyboard navigation, installed model metadata, scope/draft recovery and exact-binary provenance. Source layout matrix, 67 conditional controls, all-route pointer sweep, 72-view screenshots and full desktop suite now pass; exact results in VALIDATION.md.",
+      "next_action": "2026-12-29 Windows installed 8.2.1 PID 58336, file SHA256 B3BBC16DC86CAA49588E99464464DEDB43FF061B64E1303EB80411504E6CB040. Restored minimized window and opened Models > Installed models. Native 1536x816 English screenshot shows dense cards, On disk, Context, Runtime. Compared 18 unique accessibility entries to loopback /api/models data by id, size_bytes rounded to GiB, context_length, backend. 18/18 matched. Overview None loaded agreed with /api/ps empty. Check dedicated Loaded models, unknown values, compact Czech, keyboard and draft recovery on source-matched binary.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -294,7 +294,7 @@
         "Use keyboard-accessible tables for comparison and charts for recorded trends. Charts expose period, units, and available values. Preserve missing data, scoped identities, drafts, confirmation, and reviewed writes.",
         "Capture and compare representative native Windows before/after journeys at approximately 390 px and standard desktop widths in both languages."
       ],
-      "blocker": "Current native app inventory shows the installed 8.2.1 executable. Accessibility tree inspection works, but screenshot capture mapped to Chrome so no Hub visual evidence was retained. Tray behavior unit cohort: 45 passed, 0 failed; actual tray click, minimized restore, native screenshot parity, and installation update remain unverified. Dirty checkout prevents guarded installer update.",
+      "blocker": "Real Windows restore and desktop screenshot now verified on installed 8.2.1, see task_pr10_ux_acceptance. Prior tray unit cohort 45 passed. Tray icon activation, compact and standard keyboard focus and both locales on source-matched build remain open. Dirty checkout prevents guarded installer update.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -419,7 +419,7 @@
         "Five-state inventory covers historical dashboard and current native/CLI/HTTP/MCP workflows with source and verification evidence.",
         "PR #11/#12 contributions are verified against current canonical code; no duplicate implementation."
       ],
-      "blocker": "Current serial full-suite run is terminal: 28,290 passed, 210 skipped, 98 failed, 2 errors, 80 subtests. The two reader errors were fixture contract mismatches; current focused tests pass 2/2. The remaining 98 failures are not yet grouped by root cause. Checkout remains dirty (1138 modified, 457 untracked), so install.ps1 refuses source install/update; installed desktop remains 8.2.1. Native rendered UI acceptance remains incomplete.",
+      "blocker": "Existing binary predates source. Host concurrency and low RAM/commit prevent current desktop build; previous full Python failures unresolved until rerun.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -447,7 +447,7 @@
       "depends_on": [],
       "description": "Audit canonical workflows and PR #11/#12. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Triage the 98 serial full-suite failures by root cause and fix verified product regressions; the two git-grep reader fixture errors now pass focused rerun. Then address the recoverable watcher warm-read gap and continue UI/install acceptance.",
+      "next_action": "2026-12-29. Older desktop binary reproduced 7 failures in 90 cases (82 pass, 1 ignored). Current source changed in projects.rs, global_tasks.rs and knowledge tests; rustfmt parse only. Run focused and full Cargo when memory available, then installed UI. Retain prior Python suite failure triage.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -476,7 +476,7 @@
         "Selecting a registered project switches to its exact root and preserves draft/navigation guards.",
         "Preprocessing error and waiting details are shown only for matching current states across Projects, Home and archive readiness; healthy and paused states hide historical details."
       ],
-      "blocker": "Source/API model-inventory route mapping and focused smoke tests pass. Live installed-model screens and native window interaction remain unverified. The latest security audit returned no findings among 728 scanned files but is incomplete due to time_budget (28 skipped, oversized tokenizer fixture); the shared checkout is dirty (1138 modified, 457 untracked), so install.ps1 refuses source install/update.",
+      "blocker": "Installed inventory screen verified on 8.2.1 only. Current-source executable and complete audit still unavailable. Source installation refused on dirty checkout.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -509,7 +509,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Complete safe native-window UI acceptance for installed model inventory screens, then close backend journeys and install/update only from a clean verified source.",
+      "next_action": "See task_pr10_ux_acceptance for Windows installed inventory proof. Desktop smoke now fingerprints the executable before and after the run and checks an optional expected digest. 40 tests passed with simulated windows. Verify native journey on an exact staging build and continue remaining backend, update and recovery checks.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

@@ -28,14 +28,15 @@
         "Complete traceability to implementation, tests, current documentation and authentic evidence.",
         "Required current-head CI and targeted cached validation are complete; platform/runtime evidence is recorded accurately.",
         "All approved changes are committed and pushed on the existing master via exact reviewed safe fast-forward; no branches, worktrees, stashes or PRs are created.",
-        "Install the local candidate and complete required runtime/native acceptance, or record the precise external/host blocker."
+        "Install the local candidate and complete required runtime/native acceptance, or record the precise external/host blocker.",
+        "Verify current packaging and standard update migration against docs/GIT_CHANGE_INTELLIGENCE.md. Cover every requirement in §§6–28 and the full 28-section specification. A blocked or unverified requirement remains open."
       ],
-      "blocker": "Current master HEAD 8649e5b73ab141836330957a65d64410159c2baa is absent from GitHub (fetch_commit returned 422 No commit found); GitHub has zero workflow runs and combined statuses for this exact SHA. Required current-head CI/native desktop evidence and safe master publication are unavailable. External provider measurement is explicitly not authorized by this plan and remains NOT_VERIFIED.",
+      "blocker": "2026-12-29 local HEAD 72512ef1df539ed1a5478b8a10372414b9f99438 not on GitHub (422, zero push runs). At req_cfb02b5e9de8 410 modified, 144 untracked, none staged. See plan_managed_autoupdates/task_verify for offline clean install and rollback evidence. No exact reviewed publication candidate, matching hosted CI, installed three-platform acceptance or paired provider usage with independent adjudication.",
       "clarifications": [],
       "depends_on": [],
-      "description": "Audit and complete all GCI requirements against current source, tests and platform contracts. Preserve local deterministic behavior and complete only the currently authorized master-only workflow.",
+      "description": "Audit and complete all GCI requirements against current source, tests and platform contracts. Preserve local deterministic behavior and complete only the currently authorized master-only workflow. Consolidates plan_git_change_intelligence/task_gci_audit_and_architecture and plan_git_change_intelligence_completion/task_gci_completion. Their history remains in archived plans. PR #11 workflow superseded by master-only instructions. External provider measurements are excluded unless separately authorized; do not infer acceptance.",
       "kind": "code",
-      "next_action": "Keep local candidate unpromoted. Resume after an exact reviewed safe fast-forward to master is authorized and published for current-head CI, and native desktop acceptance is available; collect external provider measurements only if separately authorized. Preserve all existing dirty work.",
+      "next_action": "35 benchmark tests passed serially (141.76s), including 101-file sessions. Shared HEAD observed after run 72512ef1df539ed1a5478b8a10372414b9f99438. Working-tree results only. 2026-12-29. Sections 1–28 mapped in docs/GIT_CHANGE_INTELLIGENCE.md. §14 CLI rejects ignored args, 20 checks passed. §16 two-update migration preserved user files, 3 checks with service and dependencies simulated. §§19–20 corrected transport estimates include refresh and continuation pages. Windows 80 files x 40 lines, 343120 identical patch bytes, individual median 2276.901 ms (80 calls), batched 131.070 ms (3), 2 samples each. Synthetic estimate raw 202802 vs compact 104714, 2 vs 61 requests. No provider usage. Sequence planning skipped above 16, timing null. 2026-12-29 isolated test_change_stage_execution.py::test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease passed (175.55s). Exact-tree partial stage, unrelated WIP, approved local commit, failed finalization and double reconciliation confirmed. Fixed persisted timestamp. Review remaining 28-section requirements, real installed workflow and current candidate CI.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
@@ -54,7 +55,7 @@
       ],
       "title": "Complete GCI requirements on master",
       "work_phase": "implementation",
-      "work_status": "blocked"
+      "work_status": "in_progress"
     }
   },
   "title": "Git Change Intelligence end-to-end (master-only)"

@@ -29,7 +29,7 @@
         "With models.allow_hf_downloads=true, first use provisions only the requested selected model family; verified artifacts are reused from cache on later use.",
         "Missing network, authorization, revision, or hash verification fails closed with a clear error and never silently substitutes a base model."
       ],
-      "blocker": "Fresh preprocess_status reports running but waiting for worker/model resources at 31/3625 files in the current phase, with 2,893 enrichments pending (req_45d140766d41). Hub is online but active_model=null (req_581589800276). Do not start inference while this gate remains.",
+      "blocker": "Synthetic snapshot_download covers cache behavior, not actual delivery, latency, inference or GPU placement.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -55,7 +55,7 @@
       ],
       "description": "Use exact HF commits and SHA-256, cache verified files, and keep explicit user overrides.",
       "kind": "code",
-      "next_action": "Wait for the registered preprocessing worker to reach a safe idle state before inference. Then verify clean-cache first use separately from installed-model inference; no model download is needed for current selected artifacts.",
+      "next_action": "2026-12-29. Pinned first use/cache fixtures now reject omitted weight hash, partial corrupt cache and wrong Laya family. Combined model + Laya serial suite 256 passed, 1 Windows symlink skip. Verify supported backend delivery and placement live only with appropriate resource and download authorization. Keep trained preprocessing retired; stock preprocessing only.",
       "order": 2,
       "title": "Wire pinned first-use downloads",
       "work_phase": "verification",

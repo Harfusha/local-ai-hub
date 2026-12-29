@@ -2,7 +2,7 @@
   "default_target_ref": "refs/heads/master",
   "description": "Reconcile local master with PR #9; preserve and inspect dirty overlay, restore required Git-first implementation, repair reproducible failures, validate, commit and push verified work. 2026-11-30 user steering expands the integration scope to every local and remote branch, worktree change, and open GitHub PR, including broken changes; preserve all content and commit worktree edits on source branches before merging.",
   "id": "plan_764751f56a60",
-  "lifecycle": "active",
+  "lifecycle": "archived",
   "schema_version": 1,
   "spec_refs": [],
   "tasks": {

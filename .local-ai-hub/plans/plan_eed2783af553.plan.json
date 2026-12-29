@@ -1,36 +1,36 @@
 {
   "default_target_ref": "refs/heads/master",
-  "description": "Operator direction 2026-11-10: use only existing cards in the configured Hub preprocess index for preprocessing and embedding datasets. Do not generate new teacher cards, download models, train, or run live benchmarks in this task. Export is read-only and all indexed projects are explicitly selected. Data-preparation spec: docs/superpowers/specs/2026-11-10-existing-hub-cards-data-export.md.",
+  "description": "Operator direction 2026-11-10: use only existing cards in the configured Hub preprocess index for preprocessing and embedding datasets. Do not generate new teacher cards, download models, train, or run live benchmarks in this task. Export is read-only and all indexed projects are explicitly selected. Data-preparation spec: docs/superpowers/specs/2026-11-10-existing-hub-cards-data-export.md. Reconciliation 2026-12-29: historical data preparation only. Preprocessing fine-tuning is retired. Do not mix the task snapshot (140 / 20,775) with docs/MODEL_TRAINING.md dated 2026-11-10 (742 / 20,774); the latter names its own dataset digests. No equivalence or supervised quality inferred. No rerun or training requested.",
   "id": "plan_eed2783af553",
-  "lifecycle": "draft",
+  "lifecycle": "archived",
   "schema_version": 1,
   "spec_refs": [
     {
       "path": "docs/superpowers/specs/2026-11-10-local-model-finetuning-scaffold.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "38098634ea10275e38d0d9513d9b4573e7da4e2cd4def61bc512c79ea035c04e"
+        "content_sha256": "38098634ea10275e38d0d9513d9b4573e7da4e2cd4def61bc512c79ea035c04e",
+        "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/specs/2026-11-10-existing-hub-cards-data-export.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "2da53be569338d5f1aada29841e53b6f0abf312cecf1d7471777f9562119559d"
+        "content_sha256": "2da53be569338d5f1aada29841e53b6f0abf312cecf1d7471777f9562119559d",
+        "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/specs/2026-11-10-preprocessing-card-model-evaluation.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "779795e1e223677d1c8b9a90de968178024a0057906c5b7472651556d6f2a4b7"
+        "content_sha256": "779795e1e223677d1c8b9a90de968178024a0057906c5b7472651556d6f2a4b7",
+        "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-10-local-model-finetuning-scaffold.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "6d68a62c8551592fd3bc453049611535319782217fdba8664b59798d4c6327e8"
+        "content_sha256": "6d68a62c8551592fd3bc453049611535319782217fdba8664b59798d4c6327e8",
+        "kind": "working"
       }
     }
   ],
@@ -49,39 +49,39 @@
       "description": "Exported current configured index for 19 projects: 140 existing card/source pairs split 110/30; embedding corpus 20,775 rows deduplicated to 11,348, split 9,011/2,337 by project. Both exports report zero model calls and no preprocessing. Full snapshot details are in docs/MODEL_TRAINING.md.",
       "kind": "analysis",
       "next_action": "Collect authentic query-to-card relevance pairs before supervised embedding fine-tuning.",
-      "title": "Export existing preprocessing and embedding cards",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-local-model-finetuning-scaffold.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "38098634ea10275e38d0d9513d9b4573e7da4e2cd4def61bc512c79ea035c04e"
+            "content_sha256": "38098634ea10275e38d0d9513d9b4573e7da4e2cd4def61bc512c79ea035c04e",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/specs/2026-11-10-existing-hub-cards-data-export.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "2da53be569338d5f1aada29841e53b6f0abf312cecf1d7471777f9562119559d"
+            "content_sha256": "2da53be569338d5f1aada29841e53b6f0abf312cecf1d7471777f9562119559d",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/specs/2026-11-10-preprocessing-card-model-evaluation.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "779795e1e223677d1c8b9a90de968178024a0057906c5b7472651556d6f2a4b7"
+            "content_sha256": "779795e1e223677d1c8b9a90de968178024a0057906c5b7472651556d6f2a4b7",
+            "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-10-local-model-finetuning-scaffold.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "6d68a62c8551592fd3bc453049611535319782217fdba8664b59798d4c6327e8"
+            "content_sha256": "6d68a62c8551592fd3bc453049611535319782217fdba8664b59798d4c6327e8",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "Export existing preprocessing and embedding cards",
+      "work_phase": "verification",
+      "work_status": "done"
     }
   },
   "title": "Preprocessing file-card fine-tuning pilot"
