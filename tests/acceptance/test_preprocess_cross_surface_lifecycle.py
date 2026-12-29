@@ -131,7 +131,7 @@ def test_project_lifecycle_agrees_across_http_mcp_and_desktop(running_http_hub, 
                 if any(lifecycle_state(p) != lifecycle_state(other_rows[0]) for p in other_rows):
                     return None
                 if not registered:
-                    return None
+                    return other_rows[0]
                 rows = [next(p for p in result["projects"] if p["root"] == str(root))
                         for result in (http, mcp, desktop)]
                 if len({(row["root"], lifecycle_state(row)) for row in rows}) != 1:
@@ -145,7 +145,7 @@ def test_project_lifecycle_agrees_across_http_mcp_and_desktop(running_http_hub, 
                     if delay:
                         await asyncio.sleep(delay)
                     result = await compare_once(registered=registered)
-                    if result is not None or not registered:
+                    if result is not None:
                         return result
                 raise AssertionError("HTTP, MCP and desktop projections did not converge")
 
@@ -157,9 +157,15 @@ def test_project_lifecycle_agrees_across_http_mcp_and_desktop(running_http_hub, 
             wait_for(lambda: pre._watcher_covers(str(other)), "second project watcher did not attach")
             finish(other)
             await compare()
+            # Drain notifications delivered during the initial bridge read.
+            # No background worker runs in this fixture.
+            finish(other)
+            baseline = pre._project_row(str(other))["inventory_request_generation"]
             post("pause")
             assert (await compare())["paused"] is True
-            assert pre._project_row(str(other))["status"] == "complete"
+            unaffected = pre._project_row(str(other))
+            assert unaffected["inventory_request_generation"] == baseline
+            assert unaffected["status"] == "complete"
             wait_for(lambda: not pre._watcher_covers(str(root)), "filesystem watcher did not detach")
             post("resume")
             wait_for(lambda: pre._watcher_covers(str(root)), "filesystem watcher did not reattach")
@@ -222,7 +228,7 @@ def test_project_lifecycle_agrees_across_http_mcp_and_desktop(running_http_hub, 
             assert interrupted["error_code"] == "checkpoint_outcome_unknown"
             assert interrupted["recovery_action"] == "inspect_unknown_outcome"
             post("unregister")
-            await compare(registered=False)
+            assert (await compare(registered=False))["status"] == "complete"
             with closing(pre._connect()) as con:
                 assert con.execute("SELECT COUNT(*) FROM file_refs WHERE root=?", (str(other),)).fetchone()[0] == 1
             post("unregister", other)

@@ -13,6 +13,13 @@ _INVENTORY_PROCESS = uuid4().hex
 
 
 class PreprocessInventoryMixin:
+    def _park_oversized_inventory(self, root: str, request_generation: int) -> None:
+        # No safe progress is possible with this listing. Wait for a source
+        # change or explicit request, without overwriting a newer request.
+        self._set_project(root, phase="inventory", status="waiting", retry_after=0,
+                          next_check_at=0, last_error="inventory_incomplete:oversized_file",
+                          _expected_inventory_generation=request_generation)
+
     def _publish_paged_inventory(self, row: dict[str, Any], settings: Any, context: Any,
                                  request_generation: int, recheck_pending: bool, force: bool) -> bool:
         """Publish verified metadata and ref changes in one writer transaction."""
@@ -127,9 +134,7 @@ class PreprocessInventoryMixin:
             return True
         published = self._write_retry(publish, actor_priority=0)
         if published == "size_gap_with_missing_refs":
-            retry_at = services_module.time.time() + 300
-            self._set_project(root, phase="inventory", status="waiting", retry_after=retry_at,
-                              next_check_at=retry_at, last_error="inventory_incomplete:oversized_file")
+            self._park_oversized_inventory(root, request_generation)
             return False
         if published:
             self._invalidate_status_cache()
@@ -713,9 +718,7 @@ class PreprocessInventoryMixin:
         )):
             # An omitted reference may still exist. Never infer a deletion
             # from an incomplete listing or ingest a forced oversized entry.
-            retry_at = services_module.time.time() + 300
-            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
-                              next_check_at=retry_at, last_error="inventory_incomplete:oversized_file")
+            self._park_oversized_inventory(root, request_generation)
             return False
         changed.update(deleted)
         changed_ratio = len(changed) / max(1, max(len(old), len(new_files)))

@@ -4,6 +4,10 @@
 
 Use the active installation and its Python environment for operator commands. This guide describes the source contracts; platform and deployment acceptance must be established on the revision actually running. Current candidate limitations are listed in the [main README](../README.md).
 
+## Oversized files during preprocessing
+
+If an oversized file prevents a safe inventory update, the Hub keeps the previous file references and reports `inventory_incomplete:oversized_file`. The project waits without a timed retry. Reduce the file size or adjust the project limits, then refresh the project. A filesystem notification can also trigger a new scan. When a partial scan is safe, eligible files can still be indexed.
+
 ## Everyday commands
 
 ```sh

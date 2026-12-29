@@ -216,14 +216,8 @@ def test_incomplete_inventory_waits_for_explicit_request(tmp_path, monkeypatch):
     prep.enabled = True
     prep._background_work_allowed = lambda: True
     root_key = str(root.resolve())
-    policy = SimpleNamespace(
-        root=root_key,
-        settings=SimpleNamespace(),
-        config_digest="a" * 64,
-        resolution=SimpleNamespace(error_codes=()),
-        config_is_current=lambda: True,
-    )
-    monkeypatch.setattr(prep, "_project_config_context", lambda _root: (None, policy))
+    # Use the actual project policy. Size-limited listings still evaluate
+    # force-included paths before deciding whether any files can be indexed.
     monkeypatch.setattr("local_ai_hub.preprocess_status._metadata_only_worktree_alias", lambda _root: False)
     monkeypatch.setattr(prep, "_wait_for_parent_preprocessing", lambda _root: False)
     monkeypatch.setattr(prep, "_defer_missing_project_root", lambda _root: False)

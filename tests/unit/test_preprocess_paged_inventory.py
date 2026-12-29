@@ -88,7 +88,8 @@ def test_changed_page_never_deletes_existing_refs(inventory_project):
             "SELECT needs_hash FROM file_refs WHERE root=?", (str(root),)))
 
 
-def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_project):
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_project, monkeypatch, concurrent):
     root, pre, tools = inventory_project
     for name in ("a.py", "b.py", "c.py", "d.py"):
         (root / name).write_text("x = 1\n", encoding="utf-8")
@@ -101,6 +102,15 @@ def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_proj
     pre._set_project(str(root), phase="inventory", status="running")
     partial = tools.file_inventory(str(root), include_hashes=False)
     assert {"oversized_file", "file_limit"} <= set(partial["inventory_status"]["reasons"])
+    before = pre._project_row(str(root))["inventory_request_generation"]
+    write = pre._set_project
+
+    def request_before_park(key, **values):
+        if concurrent and values.get("last_error") == "inventory_incomplete:oversized_file":
+            assert pre.request_project_inventory(key, content_recheck=True)
+        return write(key, **values)
+
+    monkeypatch.setattr(pre, "_set_project", request_before_park)
     for _ in range(12):
         progressed = step(pre, root)
         assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
@@ -108,8 +118,28 @@ def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_proj
             break
     row = pre._project_row(str(root))
     assert row["phase"] == "inventory"
+    if concurrent:
+        # A request during an active scan keeps the worker running.
+        assert row["status"] == "running"
+        assert row["inventory_request_generation"] > before
+        assert row["inventory_content_recheck_generation"] == row["inventory_request_generation"]
+        (root / "a.py").write_text("x = 2\n", encoding="utf-8")
+        for _ in range(12):
+            assert step(pre, root)
+            resumed = pre._project_row(str(root))
+            if resumed["phase"] == "hash":
+                break
+        assert resumed["phase"] == "hash"
+        assert resumed["inventory_completed_generation"] == row["inventory_request_generation"]
+        assert refs(pre, root) == {"a.py", "b.py", "c.py", "e.py"}
+        return
     assert row["last_error"] == "inventory_incomplete:oversized_file"
-    assert row["status"] != "complete"
+    assert row["status"] == "waiting"
+    assert row["retry_after"] == row["next_check_at"] == 0
+    assert pre.request_project_inventory(str(root), content_recheck=True)
+    queued = pre._project_row(str(root))
+    assert queued["status"] == "queued"
+    assert queued["inventory_request_generation"] > row["inventory_request_generation"]
 
 
 def test_new_oversized_file_keeps_project_incomplete(inventory_project):
