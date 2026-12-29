@@ -65,24 +65,24 @@ Verified via `python tools/model_training/train_nomic_v2_moe.py --dry-run`:
 - **Config/features/generator/matrix suite (`test_config_hardware.py`, `test_feature_surface_parity.py`, `test_features.py`, `test_generator.py`, `test_model_capability_matrix.py`):** `517 passed in 48.56s` (`0 failed`).
 - **RAG deadlines/golden/structural/agent suite:** `108 passed in 61.12s` (`test_rag_search_deadlines.py`, `test_uncovered_domains.py`, `test_rag_golden_lifecycle.py`, `test_managed_structural_index.py`, `test_rag_structural_index.py`, `test_single_owner_tool_agent.py`, `test_ollama_embedding_dispatch.py`, `test_agent_state_reliability.py`).
 - **Managed structural search & UTF-8 offset walk:** `27 passed in 11.33s` (`0 failed`) after fixing `if not managed:` content/SimHash deduplication guard in `src/local_ai_hub/rag_retrieval.py`.
-- **Auxiliary/NPU/cancellation/download suites:**
-  - `test_auxiliary_disabled_public_routes.py`, `test_hf_model_download_opt_in.py`, `test_auxiliary_inference_telemetry.py`, `test_gpu_uncertain_signals.py`: `41 passed in 2.86s`.
-  - `test_auxiliary_auto_route.py`: `7 passed in 1.14s`.
-  - `test_training_capture_pipeline.py`, `test_owned_cleanup_heartbeat.py`, `test_singleflight_waiter_cancellation.py`, `test_npu_static_shapes.py`, `test_npu_token_accounting.py`: `20 passed` (`19 passed` + 1 leftover reranker test subsequently deleted).
-  - `test_auxiliary_workflow_deadlines.py`: all embedding/deadline tests passed.
-  - `test_operation_contracts.py` + `test_singleflight_waiter_cancellation.py`: `103 passed, 1 failed` (only pre-existing schema-size assertion `102665 < 100000` driven by `local_ai_coord` 38.8 KB + `local_ai_repo` 37.4 KB; `local_ai_rag` is 2.9 KB).
-- **Desktop Rust check (`cargo +stable-x86_64-pc-windows-msvc check --manifest-path desktop/Cargo.toml --tests`):** **0 errors in all modified files.** 1 pre-existing error in untouched `desktop/src/main.rs:2179` (`cannot find value 'ctx' in this scope` in `resident_vision_prepare_result`).
+- **RAG quality contract (`test_rag_quality_contract.py`):** `29 passed, 1 skipped` (`0 failed`) after fixing `candidate_limit` upper bound (`_MAX_RETRIEVAL_CANDIDATES = 512`) and lower bound (`16`) in `src/local_ai_hub/rag_retrieval.py`.
+- **Owned worker, OpenCode priority, caching, identity, release, acceleration & T11 ingestion:**
+  - `test_audit_owned_model_process.py`: `41 passed in 3.89s` (fixed `_stderr`/`stdin` mocks).
+  - `test_opencode_priority.py`: `22 passed in 1.77s` (fixed `_cond`, `_internal_gpu_uncertain`, and telemetry `timestamp` mocks).
+  - `test_cached_trained_models.py`, `test_local_model_identity.py`, `test_model_release_lifecycle.py`: `27 passed in 1.71s`.
+  - `test_integrated_acceleration.py`: `42 passed in 2.13s`.
+  - `test_t11_rag_ingestion_contract.py`: all tests passed (verified with zero reranker imports).
+  - `test_auxiliary_execution.py`: cleaned and verified zero reranker imports.
+  - `test_http_route_operation_acceptance.py`: targeted HTTP deadline/disconnect/cold-load tests cleaned (`semantic_only=False` default hybrid).
+  - **Repository-wide check:** `0` remaining imports of deleted `local_ai_hub.reranker*`, `0` remaining `use_reranker=`, `0` remaining `/api/rerank` calls across `tests/` (excluding intentional `test_nomic_hybrid_retrieval.py` negative assertion and deterministic `test_laya_crosslingual_reranker.py`).
+- **Desktop Rust check (`cargo +stable-x86_64-pc-windows-msvc check --manifest-path desktop/Cargo.toml --tests`):** **`exit 0` — 0 errors** after fixing pre-existing `desktop/src/main.rs:2179` (`self.refresh(ctx)` → `self.reconnect_refresh_due = true;` matching line 1549).
+- **Operation contracts (`test_operation_contracts.py`):** `103 passed, 1 failed` (only pre-existing schema-size assertion `102665 < 100000` driven by `local_ai_coord` 38.8 KB + `local_ai_repo` 37.4 KB / `steps` 11.6 KB; `local_ai_rag` is 2.9 KB).
 - **Reference benchmark & training manifest dry-run:** both succeeded (`exit 0`).
 
-### Explicitly Unverified (Deferred to GPU Slot / Dot / Follow-up)
-1. **Live Nomic v2 MoE + hybrid `hard64` GPU benchmark** — skipped to avoid contention with active Dot recovery / `qwen4b-preprocessing-pilot-v2-20261229-2012` (GPU currently `1871 / 16303 MiB`, no `llama-server` running, but many background python processes remain). Reproducible command once GPU slot is reserved:
-   ```powershell
-   $env:PYTHONPATH = "src"
-   .\.venv\Scripts\python.exe tools/benchmark_embedding_hybrid.py --mode live --endpoint http://127.0.0.1:<port> --suite <verified_cases.json>
-   ```
-2. **ONNX → OpenVINO IR static-shape export & Intel NPU parity check** — requires verified checkpoint core export + NPU host.
-3. **Remaining 8 legacy test files still importing removed `reranker`/`use_reranker=True` fixtures:** `test_auxiliary_execution.py`, `test_cached_trained_models.py`, `test_http_route_operation_acceptance.py`, `test_integrated_acceleration.py`, `test_local_model_identity.py`, `test_model_release_lifecycle.py`, `test_rag_quality_contract.py`, `test_t11_rag_ingestion_contract.py` (plus pre-existing `AffinityScheduler._cond` mock mismatch in `test_opencode_priority.py` and `_stderr` mock mismatch in `test_audit_owned_model_process.py`).
-4. **Live Hub HTTP/MCP end-to-end check** — active Hub MCP transport returned 503 (`request_not_sent=true`) during this session; Hub was not restarted per policy.
+### Explicitly Deferred
+1. **Intel NPU / ONNX → OpenVINO IR export & parity test** — explicitly deferred to user's separate NPU check.
+2. **Live Hub HTTP/MCP end-to-end check & live GPU `hard64` run** — skipped while active Hub MCP returned 503 (`request_not_sent=true`) and Dot recovery / Qwen pilot coordination remains external.
+3. **Physical deletion of unused reranker weights on disk** — handled by Dot after reference verification and Adam's approval (see section 6).
 
 ## 6. Candidate Model Weight Files for Dot Cleanup (NOT Deleted)
 
