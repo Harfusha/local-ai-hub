@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, TypeGuard
 import sys
 
-from .file_locks import replace_with_windows_retry
+from .file_locks import exclusive_file_update, replace_with_windows_retry
 
 
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -38,6 +38,12 @@ def conservative_gpu_capacity_budget_bytes() -> int | None:
     except Exception:
         return None
     if not isinstance(telemetry, dict) or telemetry.get("available") is not True:
+        return None
+    if telemetry.get("telemetry_stale", False) is not False:
+        return None
+    timestamp = telemetry.get("timestamp")
+    if (isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+            or not math.isfinite(timestamp) or not 0 <= time.time() - timestamp <= 5.0):
         return None
     total_mb = telemetry.get("vram_total_mb")
     if isinstance(total_mb, bool) or not isinstance(total_mb, (int, float)) or not math.isfinite(total_mb) or total_mb <= 0:
@@ -256,6 +262,17 @@ class ExternalGpuReservationStore:
                     return failed("reservation_metadata_renew_os_error", attempt=attempt)
                 return failed("reservation_fence_without_owner_metadata", attempt=attempt)
             return False
+
+    def release_expired_internal(self, digest: str, generation: str) -> bool:
+        """Recover only this scheduler's expired, unrenewed and unencumbered fence."""
+        _validate_digest(digest)
+        with self._locked():
+            record = self._read_unlocked()
+            if (not self._matches(record, digest, generation)
+                    or record["owner"] != self._internal_owner() or record["state"] != "active"
+                    or record["expires_at"] > self._clock()):
+                return False
+            return self._remove_unlocked(generation)
 
     def release_internal(self, digest: str) -> bool:
         _validate_digest(digest)
@@ -929,6 +946,24 @@ class ExternalGpuReservationStore:
         if not isinstance(state, str) or state not in {"idle", "active"}:
             raise ValueError("state must be idle or active")
 
+        # A paused heartbeat (e.g. suspend/resume) must not let another
+        # process reap a live operation. The OS drops this lock on process exit.
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(self._operation_guard())
+            except OSError:
+                lost = threading.Event()
+                lost.set()
+                yield lost
+                return
+            with self._heartbeat(token_digest, generation, state) as lost:
+                yield lost
+
+    def _operation_guard(self):
+        return exclusive_file_update(self.path.with_name(self.path.name + ".operation"), timeout=0)
+
+    @contextlib.contextmanager
+    def _heartbeat(self, token_digest: str, generation: str, state: str) -> Iterator[threading.Event]:
         stopped = threading.Event()
         lost = threading.Event()
         interval = self.ttl_seconds / 3.0
@@ -980,6 +1015,15 @@ class ExternalGpuReservationStore:
                 return False
             return self._remove_unlocked(generation)
 
+    def _operation_in_progress(self) -> bool:
+        # Called under the metadata lock. A new operation cannot start its
+        # first renewal until this transaction has finished.
+        try:
+            with self._operation_guard():
+                return False
+        except OSError:
+            return True
+
     def release_with_consent(self, generation: str, *, consent: bool, audit_reason: str) -> bool:
         if type(consent) is not bool or not consent:
             return False
@@ -1002,7 +1046,7 @@ class ExternalGpuReservationStore:
                 metadata_orphan = record is not None
             if record is None or record["generation"] != generation:
                 return False
-            if self._has_capacity_lease_for_record_unlocked(record):
+            if self._has_capacity_lease_for_record_unlocked(record) or self._operation_in_progress():
                 return False
             expired = record["expires_at"] <= self._clock()
             dead_owner_release = (
@@ -1050,6 +1094,8 @@ class ExternalGpuReservationStore:
 
             record = self._read_unlocked()
             if record is not None:
+                if self._operation_in_progress():
+                    return False
                 capacity_generation = (
                     f"internal:{record['token_digest']}" if self._is_internal_record(record)
                     else record["generation"]
@@ -1410,6 +1456,8 @@ class ExternalGpuReservationStore:
                 or self._has_capacity_lease_for_record_unlocked(record)):
             return False
         if not self._is_internal_record(record):
+            if self._operation_in_progress():
+                return False
             return self._remove_noninternal_unlocked(generation)
         # Persist release intent before removing either file. A crash after
         # unlinking the fence must not strand an otherwise completed release.

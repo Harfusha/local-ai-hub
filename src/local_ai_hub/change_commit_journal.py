@@ -326,10 +326,12 @@ class CommitJournal:
             current = self.inspect(root, operation_id)
             if current.get("success") is not True or current.get("state") != "prepared" or current.get("recovery_status") != "candidate_is_branch_tip":
                 return {**current, "journal_reconciled": False}
+            reconciled_at = time.time()
             updated = db.execute(
                 "UPDATE git_commit_intents_v1 SET state='published', updated=? WHERE id=? AND root=? AND state='prepared' AND candidate=?",
-                (time.time(), operation_id, root, current["candidate"]),
+                (reconciled_at, operation_id, root, current["candidate"]),
             )
             if updated.rowcount != 1:
                 return {**self.inspect(root, operation_id), "journal_reconciled": False}
-        return {**current, "state": "published", "journal_reconciled": True, "retry_authorized": False}
+        return {**current, "state": "published", "updated": reconciled_at,
+                "journal_reconciled": True, "retry_authorized": False}

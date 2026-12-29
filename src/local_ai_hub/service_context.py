@@ -108,7 +108,7 @@ class ServiceContextMixin:
         finally:
             state["lock"].release()
         stop = threading.Event()
-        cancellation = resolve_request_cancel_event(stop) or stop
+        cancellation = resolve_request_cancel_event(threading.Event())
         done = threading.Event()
         cancellation_observed = threading.Event()
         result: dict[str, Any] = {}
@@ -171,6 +171,7 @@ class ServiceContextMixin:
                 break
         cancelled = caller_cancelled()
         stop.set()
+        cancellation.set()
         return {**_relevance_degraded("cancelled" if cancelled else "backend_timeout"),
                 **({"cancelled": True} if cancelled else {}), "relevance_timing": timings.snapshot()}
 

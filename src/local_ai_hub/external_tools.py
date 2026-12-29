@@ -967,24 +967,27 @@ class ExternalCodeIntelligence:
             elif action == "references":
                 # The optional Serena path identifies the definition. The built-in
                 # path filter restricts reference locations, so it is not equivalent.
-                res = self.code_index.find_referencing_symbols(root, query or "*")
+                res = (self.code_index.find_referencing_symbols(root, query or "*", limit=limit)
+                       if limit > 100 else self.code_index.find_referencing_symbols(root, query or "*"))
                 if not isinstance(res, dict):
                     raise ValueError("reference index returned a non-object result")
                 symbols = res.get("references", [])
                 if not isinstance(symbols, list):
                     raise ValueError("reference index returned invalid references")
-                has_more = len(symbols) > limit or len(symbols) >= 100 or res.get("has_more") is True
+                has_more = len(symbols) > limit or res.get("has_more") is True
                 symbols = symbols[:limit]
                 return {
-                    **res,
+                    **{k: v for k, v in res.items() if k not in {"next_offset", "next_limit", "offset", "limit"}},
                     "success": res.get("success") is True,
                     "backend": "code_index",
                     "action": action,
                     "fallback_used": True,
                     "degraded_reason": reason,
                     "references": symbols,
+                    "references_count": len(symbols),
                     "returned_count": len(symbols),
                     "has_more": has_more,
+                    "truncated": has_more or res.get("truncated") is True,
                     "coverage": {"complete": False, "scope": "indexed_lexical_references"},
                 }
             else:

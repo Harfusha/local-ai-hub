@@ -814,6 +814,50 @@ def _graph_history_target(query: str) -> tuple[str, str, str | None, str | None]
     return *parsed, cursor if separator else None
 
 
+def _source_names(query: str) -> set[str]:
+    """Recognize explicit source filenames, including portable relative paths."""
+    return set(re.findall(r"(?<![\w./-])[\w./-]+\.[a-z][a-z0-9]{0,11}(?![\w/-])",
+                          query.casefold().replace("\\", "/")))
+
+
+def _matches_source(record: Mapping[str, Any], names: set[str]) -> bool:
+    for ref in record.get("evidence", []):
+        path = ref["path"].replace("\\", "/").casefold()
+        if path in names or path.rsplit("/", 1)[-1] in names:
+            return True
+    return False
+
+
+def _include_named_sources(store: RepoKnowledgeStore, catalog: dict[str, Any], names: set[str]) -> None:
+    """Search one bounded continuation of an incomplete inventory, retaining its issues."""
+    import time
+
+    from .business_inventory_pages import _inventory, _INVENTORY_SECONDS
+    from .monotonic_deadline import current_deadline
+
+    parent = current_deadline()
+    deadline = min(time.monotonic() + _INVENTORY_SECONDS, parent.deadline if parent else float("inf"))
+    snapshot = _inventory(store)
+    if not snapshot:
+        return
+    seen = {(row["record"]["kind"], row["record"]["id"]) for row in catalog["records"]}
+    remaining = (identity for identity in snapshot[0] if identity not in seen)
+    for kind, record_id in islice(remaining, 32):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            # Probe only the validated record. Reopen hits through the store
+            # to enforce manifest identity and revision fences.
+            record, _ = store._read(_path_for(kind, record_id))
+            if not _matches_source(record, names):
+                continue
+            row = store.get(kind, record_id, verify_sources=False)
+        except (OSError, RepoPlanValidationError):
+            continue
+        if _matches_source(row["record"], names):
+            catalog["records"].append(row)
+
+
 def query_declared_knowledge(
     catalog: Mapping[str, Any], query: str, *, limit: int = 8,
     changed_paths: tuple[str, ...] = (),
@@ -857,6 +901,7 @@ def query_declared_knowledge(
     catalog = active_business_catalog(catalog)
     terms = set(re.findall(r"\w+", query.casefold())[:64])
     overview_intent = is_business_logic_overview_query(query)
+    names = _source_names(query)
     if overview_intent:
         expanded: set[str] = set()
     else:
@@ -883,6 +928,8 @@ def query_declared_knowledge(
             record["id"], payload["title"], payload["statement"], payload.get("claim_key", "")
         )).casefold()))
         score = 2 * len(terms & words) + len(expanded & words) + path_scores.get((record["kind"], record["id"]), 0)
+        if names and _matches_source(record, names):
+            score += 100
         if score:
             ranked.append((score, record["kind"], record["id"], item))
     ranked.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
@@ -914,11 +961,30 @@ def query_declared_knowledge(
             item for item in catalog["records"]
             if is_business_record(item.get("record", {}))
         ]
-        def overview_rank(item: Mapping[str, Any]) -> tuple[Any, ...]:
+        if names:
+            named = [item for item in overview_records if _matches_source(item["record"], names)]
+            # Never substitute unrelated declarations for an explicit source in
+            # an incomplete inventory. Dotted claim keys may still match lexically.
+            overview_records = named or [
+                item for item in overview_records if item["record"]["payload"].get("claim_key", "").casefold() in names
+            ]
+        normalized_query = query.casefold().replace("\\", "/")
+
+        def overview_tier(item: Mapping[str, Any]) -> tuple[bool, bool, bool]:
+            # Keep mixed evidence in the product tier.
             record = item["record"]
             provenance = record.get("provenance", {})
             reviewed = (provenance.get("origin_kind") == "human_review" or bool(provenance.get("review_ref")))
-            return (item.get("freshness") == "stale", not reviewed,
+            paths = [ref["path"].replace("\\", "/").casefold() for ref in record.get("evidence", [])]
+            tooling = bool(paths) and all(
+                path.startswith(".local-ai-hub-") and path.partition("/")[0] not in normalized_query
+                for path in paths
+            )
+            return item.get("freshness") == "stale", not reviewed, tooling
+
+        def overview_rank(item: Mapping[str, Any]) -> tuple[Any, ...]:
+            record = item["record"]
+            return (*overview_tier(item),
                     record["payload"].get("layer") == "interpretation",
                     -ranked_scores.get((record["kind"], record["id"]), 0), record["id"])
 
@@ -928,6 +994,9 @@ def query_declared_knowledge(
                          key=overview_rank) for kind in OVERVIEW_KINDS]
         overview_records = [group[index] for index in range(max(map(len, groups), default=0))
                             for group in groups if index < len(group)]
+        # Keep round-robin diversity within each tier, even when a whole
+        # kind consists of stale records or installed tooling.
+        overview_records.sort(key=overview_tier)
         return {
             "project_id": catalog["project_id"], "complete": catalog["complete"],
             "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
@@ -1346,7 +1415,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
         page_source_checks = {}
         if page_target is not None:
             from .business_inventory_pages import (
-                _inventory, _page_source_key, _verify_page_dependencies, paged_business_inventory,
+                _inventory, _verify_page_dependencies, paged_business_inventory,
             )
 
             snapshot = _inventory(store)
@@ -1383,7 +1452,15 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 found = paged_business_inventory(store, *page_target, limit, catalog["project_id"],
                                                  source_checks=page_source_checks)
         if found is None:
-            found = query_declared_knowledge(catalog, query, limit=limit)
+            search = page_target is None and not (graph_target or history_target or graph_history_target)
+            overview = search and is_business_logic_overview_query(query)
+            if search and any(issue.get("code") == "inventory_limit" for issue in catalog["issues"]):
+                names = _source_names(query)
+                if names and not any(_matches_source(row["record"], names) for row in catalog["records"]):
+                    _include_named_sources(store, catalog, names)
+            # Verify a small reserve so stale first choices need not consume
+            # every result slot. Graph/history/page limits remain exact.
+            found = query_declared_knowledge(catalog, query, limit=limit + 4 if overview else limit)
             if page_target is not None:
                 rows, closure_issues = _verify_page_dependencies(store, found["records"],
                                                                   source_checks=page_source_checks)
@@ -1401,15 +1478,35 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                     if page["status"] == "available":
                         page["status"] = "inventory_incomplete"
                 found["graph_issues"] = graph_issues[:128]
+        from .business_inventory_pages import _page_source_key, _verify_page_dependencies
+
+        if found.get("query_mode") in {"ranked_declarations", "business_logic_overview"}:
+            rows, closure_issues = _verify_page_dependencies(
+                store, found["records"], source_checks=page_source_checks,
+            )
+            found["records"] = rows
+            graph_issues = list(found.get("graph_issues", []))
+            for issue in closure_issues:
+                if issue not in graph_issues:
+                    graph_issues.append(issue)
+            if len(graph_issues) > 128:
+                found["complete"] = False
+                found["truncated"] = True
+                found["issues"] = [*found["issues"], {"kind": "graph", "code": "issue_limit"}]
+            found["graph_issues"] = graph_issues[:128]
         selected = []
+        fresh_count = 0
         for item in found["records"]:
+            if fresh_count >= limit:
+                found["truncated"] = True
+                break
             record = item["record"]
             current = store.get(record["kind"], record["id"], verify_sources=False)
             if current["revision"] != item["revision"]:
                 return {"success": False, "status_code": 409, "error": "Knowledge changed during query",
                         "terminal": False, "retryable": True}
             refs = record["evidence"]
-            captured = page_source_checks.get(_page_source_key(current)) if page_target is not None else None
+            captured = page_source_checks.get(_page_source_key(current))
             checked = (captured[:2] if captured is not None else
                        [EvidenceStore.portable_source_status(ref, root=root) for ref in refs[:2]])
             freshness = ("stale" if "stale" in checked else
@@ -1434,9 +1531,15 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                     inspect_verification_target(store.root, target) for target in targets[:2]
                 ]
                 current["verification_target_checks_complete"] = len(targets) <= 2
+            if freshness == "matching_sources":
+                fresh_count += 1
             selected.append({**current, "freshness": freshness, "evidence_statuses": checked,
                              "dependency_status": item.get("dependency_status", "not_applicable"),
                              "source_checks_complete": len(checked) == len(refs)})
+        if found.get("query_mode") == "business_logic_overview":
+            selected.sort(key=lambda row: {"matching_sources": 0, "unknown": 1, "stale": 2}[row["freshness"]])
+            found["truncated"] = found["truncated"] or len(selected) > limit
+            selected = selected[:limit]
         if found.get("query_mode") == "record_graph":
             from .repo_knowledge_graph import project_dependency_freshness
 

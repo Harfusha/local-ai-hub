@@ -7,11 +7,14 @@ from contextvars import ContextVar
 from functools import wraps
 import hashlib
 import json
+import time
 from typing import Any, Callable, Iterator
 
 from .budget import estimate_tokens
 from .model_capability_matrix import load_execution_manifest
-from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
+from .request_budget import (
+    BudgetExceededError, ExecutionBudget, ScopedExecutionBudget, current_execution_budget, execution_budget_scope,
+)
 from .monotonic_deadline import DeadlineExceededError
 
 _TRANSPORT_POLICY: ContextVar[tuple[Mapping[str, Any], str, Mapping[str, Any]] | None] = ContextVar(
@@ -409,6 +412,7 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
 
     @wraps(function)
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        started_monotonic, started_wall = time.monotonic(), time.time()
         # Portable source builders and isolated mixins have no resolved runtime.
         # LocalAIServices always resolves this marker during construction.
         config = getattr(self, "config", {})
@@ -491,9 +495,22 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
                              and not supplied.get("model_route_requested") else config)
             ordinary_native_direct = (function.__module__ == "local_ai_hub.service_generation"
                                       and function.__name__ == "_generate")
-            budget = budget or ExecutionBudget.from_request(
-                budget_config, payload, action=workflow, _ordinary_native_direct=ordinary_native_direct)
-            with execution_budget_scope(budget):
+            if budget is None:
+                budget = ExecutionBudget.from_request(
+                    budget_config, payload, action=workflow, _ordinary_native_direct=ordinary_native_direct)
+            elif payload.get("execution_budget") is not None:
+                # Validate nested requests against the same server policy. Apply
+                # only explicitly requested limits to the shared ledger, retaining
+                # its identity, usage, and any already stricter ceilings.
+                try:
+                    requested_budget = ExecutionBudget.from_request(
+                        budget_config, payload, action=workflow, _ordinary_native_direct=ordinary_native_direct)
+                except ValueError as error:
+                    raise ValueError(f"execution_budget: {error}") from error
+                budget = ScopedExecutionBudget(budget, {
+                    name: requested_budget.limits[name] for name in payload["execution_budget"]
+                }, started_monotonic=started_monotonic, started_wall=started_wall)
+            with execution_budget_scope(budget, independent=True):
                 budget.check(function.__name__)
                 result = function(self, *args, **kwargs)
                 if isinstance(result, dict) and report_budget:

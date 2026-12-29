@@ -299,6 +299,125 @@ class VisionService:
 
         return compare_screens(screenshots[0], screenshots[1], review=review)
 
+    def _prepare_resident_ollama(self, model: str, *, cancel_event: threading.Event | None) -> dict[str, Any]:
+        """Preload an exact local Ollama vision model without sending an image or prompt."""
+        ollama = self.config.get("ollama", {})
+        llama = self.config.get("llama_cpp", {})
+        request_stream = getattr(self.runtime, "request_stream", None)
+        if (not isinstance(ollama, dict) or ollama.get("enabled") is not True
+                or not callable(request_stream)):
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_unsupported",
+                    "error": "A local Ollama vision preload route is unavailable.",
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False}
+        managed_models = llama.get("managed_model_logicals", [])
+        managed_entries = llama.get("models", {})
+        if (model in managed_models if isinstance(managed_models, list) else False) or (
+                isinstance(managed_entries, dict) and model in managed_entries):
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_unsupported",
+                    "error": "The selected vision model is routed through managed llama.cpp, not Ollama.",
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False}
+        keep_alive = ollama.get("keep_alive", "5m")
+        if (isinstance(keep_alive, bool) or not isinstance(keep_alive, (str, int, float))
+                or not str(keep_alive).strip() or str(keep_alive).strip() == "0"):
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_timeout_invalid",
+                    "error": "Ollama keep_alive must be a positive duration for resident vision.",
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False}
+        timeout = llama.get("model_load_timeout_seconds", 60)
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or timeout <= 0):
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_timeout_invalid",
+                    "error": "The configured model-load timeout is invalid.",
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False}
+        timeout = float(timeout)
+        budget = current_execution_budget()
+        wait_timeout = budget.deadline.remaining_seconds if budget is not None else 900.0
+        caller_cap = getattr(self.scheduler, "max_caller_wait_timeout", None)
+        if caller_cap is not None:
+            if (isinstance(caller_cap, bool) or not isinstance(caller_cap, (int, float))
+                    or not math.isfinite(caller_cap) or caller_cap <= 0):
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": "resident_vision_timeout_invalid",
+                        "error": "The scheduler caller wait limit is invalid.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False}
+            wait_timeout = min(wait_timeout, float(caller_cap))
+        if wait_timeout <= 0:
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_timeout_invalid",
+                    "error": "The resident vision preparation deadline expired.",
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": True, "retryable": False}
+        timeout = min(timeout, wait_timeout)
+        stopped = cancel_event.is_set if cancel_event is not None else (lambda: False)
+
+        def prepare() -> dict[str, Any]:
+            if stopped():
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": "cancelled", "error": "Resident vision preload was cancelled.",
+                        "cancelled": True, "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False}
+            deadline_state = current_deadline()
+            deadline = (deadline_state.deadline if deadline_state is not None
+                        else time.monotonic() + timeout)
+            response = request_stream(
+                "/api/generate",
+                {"model": model, "stream": False, "keep_alive": keep_alive},
+                None,
+                timeout=timeout,
+                should_stop=stopped,
+                deadline=deadline,
+                single_attempt=True,
+                force_ollama=True,
+            )
+            if not isinstance(response, dict) or response.get("_lah_provider") != "ollama":
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": "resident_vision_prepare_failed",
+                        "error": "Ollama did not confirm the local vision preload.",
+                        "outcome_unknown": True, "terminal": True, "retryable": False}
+            if response.get("error") or response.get("model") != model or response.get("done") is not True:
+                not_sent = response.get("request_not_sent") is True or response.get("operation_not_started") is True
+                return {"success": False, "role": "vision", "model": model,
+                        "error_code": "vision_model_unavailable" if not_sent else "resident_vision_prepare_failed",
+                        "error": str(response.get("error") or "Ollama did not confirm the configured vision model as loaded."),
+                        "operation_not_started": not_sent, "request_not_sent": not_sent,
+                        "outcome_unknown": not not_sent, "terminal": True, "retryable": False}
+            return {"success": True, "role": "vision", "model": model,
+                    "resident": True, "provider": "ollama", "keep_alive": keep_alive,
+                    "load_duration_ns": response.get("load_duration"),
+                    "terminal": True, "retryable": False}
+
+        try:
+            return self.scheduler.submit(
+                model, source="vision:resident-prepare", execute=prepare,
+                priority=5, wait_timeout=wait_timeout, cancel_event=cancel_event,
+            )
+        except QueueFullError as exc:
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": exc.reason, "error": str(exc),
+                    "operation_not_started": True, "request_not_sent": True,
+                    "terminal": exc.terminal, "retryable": exc.retryable}
+        except SchedulerAdmissionTimeoutError as exc:
+            return exc.result(model)
+        except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
+            pending = exc.state == "pending"
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": exc.error_code, "error": str(exc),
+                    "operation_not_started": pending, "request_not_sent": pending,
+                    "outcome_unknown": not pending, "terminal": True, "retryable": False}
+        except Exception:
+            return {"success": False, "role": "vision", "model": model,
+                    "error_code": "resident_vision_prepare_failed",
+                    "error": "Resident vision preload failed; inspect the local Hub status before retrying.",
+                    "outcome_unknown": True, "terminal": True, "retryable": False}
+
     def prepare_resident(self, args: Any, *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Explicitly load and verify the configured resident-only vision route."""
         def unstarted(code: str, message: str, *, model: str = "") -> dict[str, Any]:
@@ -312,13 +431,25 @@ class VisionService:
         if not self.is_vision_enabled():
             return unstarted("vision_disabled", "Vision is disabled in the active Hub configuration.")
         llama = self.config.get("llama_cpp", {})
-        if not isinstance(llama, dict) or llama.get("explicit_model_loads") is not True:
-            return unstarted("resident_vision_unsupported", "The explicit native vision-load policy is not enabled.")
+        if not isinstance(llama, dict):
+            return unstarted("resident_vision_unsupported", "The vision route configuration is unavailable.")
         model, error = select_vision_model({}, self.config)
         if error is not None or not model:
             return unstarted("vision_model_unavailable", "No configured vision model is available.")
         if self.scheduler is None or not callable(getattr(self.scheduler, "submit", None)):
             return unstarted("resident_vision_scheduler_unavailable", "The shared scheduler is unavailable.", model=model)
+        routes = llama.get("models", {})
+        managed_models = llama.get("managed_model_logicals", [])
+        route_entry = routes.get(model) if isinstance(routes, dict) else None
+        native_vision_route = (
+            llama.get("mode") == "on"
+            and isinstance(managed_models, list)
+            and model in managed_models
+            and isinstance(route_entry, dict)
+            and isinstance(route_entry.get("mmproj_filename"), str)
+        )
+        if llama.get("explicit_model_loads") is not True and not native_vision_route:
+            return self._prepare_resident_ollama(model, cancel_event=cancel_event)
         native_router = getattr(self.runtime, "llama_cpp", None)
         ensure_model = getattr(native_router, "ensure_model", None)
         candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
@@ -337,12 +468,49 @@ class VisionService:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             return unstarted("resident_vision_timeout_invalid", "The configured model-load timeout is invalid.", model=model)
         timeout = float(timeout)
-        caller_cap = getattr(self.scheduler, "max_caller_wait_timeout", timeout)
-        if (isinstance(caller_cap, bool) or not isinstance(caller_cap, (int, float))
-                or not math.isfinite(caller_cap) or caller_cap <= 0):
-            caller_cap = timeout
-        timeout = min(timeout, float(caller_cap))
+        budget = current_execution_budget()
+        wait_timeout = budget.deadline.remaining_seconds if budget is not None else 900.0
+        caller_cap = getattr(self.scheduler, "max_caller_wait_timeout", None)
+        if caller_cap is not None:
+            if (isinstance(caller_cap, bool) or not isinstance(caller_cap, (int, float))
+                    or not math.isfinite(caller_cap) or caller_cap <= 0):
+                return unstarted("resident_vision_timeout_invalid", "The scheduler caller wait limit is invalid.", model=model)
+            wait_timeout = min(wait_timeout, float(caller_cap))
+        if wait_timeout <= 0:
+            return unstarted("resident_vision_timeout_invalid", "The resident vision preparation deadline expired.", model=model)
+        timeout = min(timeout, wait_timeout)
         stopped = cancel_event.is_set if cancel_event is not None else (lambda: False)
+
+        if stopped():
+            return {**unstarted("cancelled", "Resident vision preparation was cancelled before loading.", model=model),
+                    "cancelled": True}
+
+        # A managed vision server may already have the exact model loaded before
+        # the scheduler records a foreground owner. Verify that live generation
+        # directly so resident-only preparation does not request a second GPU
+        # admission for a model that is already resident.
+        try:
+            existing_candidate = candidate_fn(self.runtime, model)
+            if isinstance(existing_candidate, dict) and existing_candidate.get("success") is not False:
+                probe_deadline = (
+                    budget.deadline.deadline if budget is not None
+                    else time.monotonic() + min(timeout, wait_timeout)
+                )
+                existing_preflight = preflight(
+                    model, existing_candidate, resident_context_tokens=context_tokens,
+                    should_stop=stopped, deadline=probe_deadline,
+                )
+                if existing_preflight is None:
+                    if stopped():
+                        return {**unstarted("cancelled", "Resident vision preparation was cancelled before loading.", model=model),
+                                "cancelled": True}
+                    return {"success": True, "role": "vision", "model": model,
+                            "context_tokens": context_tokens, "resident": True,
+                            "load_performed": False, "terminal": True, "retryable": False}
+        except Exception:
+            # The normal scheduler-owned preparation path below retains its
+            # detailed failure handling if this read-only residency probe fails.
+            pass
 
         def prepare() -> dict[str, Any]:
             deadline_state = current_deadline()
@@ -384,11 +552,32 @@ class VisionService:
                     return {"success": True, "role": "vision", "model": model,
                             "context_tokens": context_tokens, "resident": True,
                             "load_performed": False, "terminal": True, "retryable": False}
+                if not isinstance(already_loaded, dict) or already_loaded.get("error_code") != "resident_vision_unavailable":
+                    if isinstance(already_loaded, dict):
+                        return {**already_loaded, "role": "vision", "model": model,
+                                "operation_not_started": True, "request_not_sent": True,
+                                "terminal": True, "retryable": False}
+                    return unstarted("resident_vision_preflight_failed",
+                                     "The configured vision route could not be verified before loading.", model=model)
                 load_started = True
                 loaded = ensure_model(model, timeout=timeout, should_stop=stopped, deadline=deadline)
                 verified = preflight(model, candidate, resident_context_tokens=context_tokens,
                                      should_stop=stopped, deadline=deadline)
                 if verified is None:
+                    if stopped():
+                        return {"success": False, "role": "vision", "model": model,
+                                "error_code": "cancelled",
+                                "error": "Resident vision preparation was cancelled after the model reached resident state.",
+                                "cancelled": True, "load_attempted": True, "outcome_unknown": False,
+                                "context_tokens": context_tokens, "resident": True,
+                                "load_performed": loaded is True, "terminal": True, "retryable": False}
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return {"success": False, "role": "vision", "model": model,
+                                "error_code": "deadline_exceeded",
+                                "error": "Resident vision preparation reached its deadline after the model became resident.",
+                                "load_attempted": True, "outcome_unknown": False,
+                                "context_tokens": context_tokens, "resident": True,
+                                "load_performed": loaded is True, "terminal": True, "retryable": False}
                     return {"success": True, "role": "vision", "model": model,
                             "context_tokens": context_tokens, "resident": True,
                             "load_performed": loaded is True, "terminal": True, "retryable": False}
@@ -409,13 +598,27 @@ class VisionService:
 
         try:
             return self.scheduler.submit(model, source="vision:resident-prepare", execute=prepare,
-                                         priority=5, wait_timeout=timeout,
+                                         priority=5, wait_timeout=wait_timeout,
                                          cancel_event=cancel_event, request_context_tokens=context_tokens)
         except QueueFullError as exc:
+            admission = exc.admission
+            vram_fields = {key: value for key, value in admission.items() if key.startswith("vram_")}
+            error = str(exc)
+            required_bytes = admission.get("vram_incremental_required_bytes")
+            available_bytes = admission.get("vram_admission_budget_bytes", admission.get("vram_available_bytes"))
+            if (
+                exc.reason == "vram_budget"
+                and isinstance(required_bytes, int) and not isinstance(required_bytes, bool)
+                and isinstance(available_bytes, int) and not isinstance(available_bytes, bool)
+            ):
+                error = (
+                    f"{error} (model requires {required_bytes / 1048576:.1f} MiB; "
+                    f"{available_bytes / 1048576:.1f} MiB is available to this load)"
+                )
             return {"success": False, "role": "vision", "model": model,
                     "operation_not_started": True, "request_not_sent": True,
                     "terminal": exc.terminal, "retryable": exc.retryable,
-                    "error_code": exc.reason, "error": str(exc)}
+                    "error_code": exc.reason, "error": error, **vram_fields}
         except SchedulerAdmissionTimeoutError as exc:
             return exc.result(model)
         except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
@@ -485,9 +688,8 @@ class VisionService:
             if (args.get("baseline_screenshot_artifact_id") or args.get("operation", "describe") != "describe"
                     or args.get("cloud_fallback")):
                 return resident_error("resident_vision_unsupported", "Resident-only vision supports a single local describe request.")
-            if (self.config.get("llama_cpp", {}).get("explicit_model_loads") is not True
-                    or not callable(getattr(self.scheduler, "submit_resident_vision", None))):
-                return resident_error("resident_vision_unsupported", "Native explicit-load resident vision is not enabled.")
+            if not callable(getattr(self.scheduler, "submit_resident_vision", None)):
+                return resident_error("resident_vision_unsupported", "The native resident vision scheduler is unavailable.")
 
         operation = args.get("operation")
         if "operation" in args and (

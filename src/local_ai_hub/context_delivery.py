@@ -22,7 +22,7 @@ def persist_compiled_context(artifacts: Any, context: dict[str, Any], *, root: s
             raise ValueError("omitted task goal must be text")
         record["omitted_task_goal"] = omitted_goal
     artifact_id = artifacts.put(dumps(record, ensure_ascii=False), kind="task-context")
-    if not isinstance(artifact_id, str) or not artifact_id or artifact_id != artifact_id.strip():
+    if not isinstance(artifact_id, str) or not artifact_id or artifact_id != artifact_id.strip() or "\0" in artifact_id:
         raise ValueError("compiled context artifact persistence unavailable")
     return artifact_id
 
@@ -73,6 +73,50 @@ def attach_compiled_context_artifact(
     return result
 
 
+def _bound_context_result(result: dict[str, Any], context: dict[str, Any], artifact_id: str | None, budget: int) -> dict[str, Any]:
+    if json_tokens(result) > max(0, int(budget)):
+        # Metadata can itself exceed the budget. Return an explicit failure
+        # and retain identity fields only when they fit in the response.
+        compact_context = {"success": False, "complete": False, "partial": True, "text": ""}
+        compact = {
+            "success": False, "complete": False, "partial": True,
+            "terminal": True, "retryable": False,
+            "error": "compiled context metadata exceeds inline budget",
+            "next_action": "request_smaller_context", "task_context": compact_context,
+            "identity_omitted": True,
+        }
+        identity_omitted = artifact_id is None and ("task_context_artifact_id" in result or "artifact_id" in context)
+        if identity_omitted:
+            compact_context["artifact_pointer_omitted"] = True
+        if result.get("error") in (
+            "compiled context requires explicit boolean flags and nested text",
+            "compiled context artifact identity is invalid or inconsistent",
+        ):
+            compact["validation_error"] = result["error"]
+        if artifact_id:
+            compact["task_context_artifact_id"] = artifact_id
+            compact_context["artifact_id"] = artifact_id
+            compact["next_action"] = "read_task_context_artifact"
+            if json_tokens(compact) > int(budget):
+                compact.pop("task_context_artifact_id")
+                compact_context.pop("artifact_id")
+                compact_context["artifact_pointer_omitted"] = True
+                identity_omitted = True
+                compact["next_action"] = "request_smaller_context"
+        for source, target in ((result, compact), (context, compact_context)):
+            for key in ("context_id", "task_id", "repo_revision", "etag"):
+                if key not in source:
+                    continue
+                target[key] = source[key]
+                if json_tokens(compact) > int(budget):
+                    target.pop(key)
+                    identity_omitted = True
+        if not identity_omitted:
+            compact.pop("identity_omitted")
+        return compact
+    return result
+
+
 def prepare_context_delivery(value: dict[str, Any], budget: int) -> dict[str, Any]:
     context = value.get("task_context")
     if not isinstance(context, dict):
@@ -101,7 +145,7 @@ def prepare_context_delivery(value: dict[str, Any], budget: int) -> dict[str, An
         result.update({"success": False, "complete": False, "partial": True,
                        "error": "compiled context requires explicit boolean flags and nested text",
                        "terminal": True, "retryable": False})
-        return result
+        return _bound_context_result(result, context, None, budget)
     pointers = [container[key] for container, key in (
         (result, "task_context_artifact_id"), (context, "artifact_id"),
     ) if key in container]
@@ -116,7 +160,7 @@ def prepare_context_delivery(value: dict[str, Any], budget: int) -> dict[str, An
         result.update({"success": False, "complete": False, "partial": True,
                        "error": "compiled context artifact identity is invalid or inconsistent",
                        "terminal": True, "retryable": False})
-        return result
+        return _bound_context_result(result, context, None, budget)
     artifact_id = pointers[0] if pointers else None
     if artifact_id is not None:
         result["task_context_artifact_id"] = artifact_id
@@ -157,4 +201,4 @@ def prepare_context_delivery(value: dict[str, Any], budget: int) -> dict[str, An
         context["text"] = _prefix(saved_text, text_budget)
     else:
         context["text"] = saved_text
-    return result
+    return _bound_context_result(result, context, artifact_id, budget)

@@ -706,7 +706,13 @@ class HubClient:
             if len(raw) > STATIC_SURFACE_MAX_BYTES:
                 return None
             result = json.loads(raw.decode("utf-8"))
-            return result if type(result) is dict else None
+            # The HTTP envelope echoes our request ID. Keep the static receipt
+            # strict and reject a response attributed to a different request.
+            if type(result) is not dict:
+                return None
+            if "request_id" in result and result.pop("request_id") != headers["X-LocalAI-Request-ID"]:
+                return None
+            return result
         except HTTPError as exc:
             exc.close()
             return None
@@ -1420,7 +1426,14 @@ class HubClient:
         all_attempts_unsent = True
         transport_failures: list[BaseException] = []
 
+        get_attempt = 0
+
         def once(attempt_timeout: float) -> dict[str, Any]:
+            nonlocal get_attempt
+            get_attempt += 1
+            attempt_trace = CURRENT_REQUEST_ATTEMPTS.get()
+            if attempt_trace is not None:
+                attempt_trace.append((request_id, get_attempt))
             try:
                 open_options: _OpenOptions = {
                     "operational_action": operational_action,

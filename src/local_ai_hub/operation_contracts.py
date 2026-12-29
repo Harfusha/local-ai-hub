@@ -19,6 +19,8 @@ from .request_budget import LIMIT_FIELDS, _validated_limits
 from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET
 
+_CALL_GRAPH_MAX_DEPTH = 2
+
 # Keep nested job selectors and submit/retry capability projections aligned.
 ASYNC_JOB_ACTIONS = ("delegate", "reason", "review", "review_diff", "second_opinion",
                      "compress", "route", "batch", "speculative_lint", "rag_index")
@@ -654,12 +656,13 @@ _ACTION_SCOPED_FIELDS = {
         "source_offset": frozenset({"source"}),
         "expected_file_sha256": frozenset({"source"}),
         "search_mode": frozenset({"search"}),
+        "search_snapshot": frozenset({"search"}),
         "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "dead_code", "security_audit", "knowledge_query", "split_changes", "preprocess_status", "api_spec"}),
         "max_results": frozenset({"structural_search"}),
         "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes", "preprocess_status", "api_spec"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
-        "expected_revision": frozenset({"structural_search", "split_changes", "preprocess_status", "api_spec"}),
+        "expected_revision": frozenset({"search", "structural_search", "split_changes", "preprocess_status", "api_spec"}),
         "current_observed_change_set_id": frozenset({"split_changes"}),
         "continuation_revision": frozenset({"split_changes"}),
         "continuation_token": frozenset({"split_changes"}),
@@ -875,7 +878,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "investigate": ("root", "query", "path", "include_code"),
             "secret_scan": ("root", "path", "staged"),
             "diagnose": ("root", "query"),
-            "search": ("root", "query", "path", "include_code", "path_hints", "limit", "offset", "summarize_results", "search_mode"),
+            "search": ("root", "query", "path", "include_code", "path_hints", "limit", "offset", "summarize_results", "search_mode", "search_snapshot", "expected_revision"),
             "code_index": ("root", "query", "limit", "offset", "include_code"),
             "semantic": ("root", "query", "path", "relation"),
             "intelligence": ("root", "query", "path", "relation"),
@@ -950,6 +953,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "publish_task_products": {"type": ["boolean", "null"], "default": None,
                 "description": "Optionally persist named source excerpts as reusable task products. Omitted by default."},
             "include_code": {"type": "boolean", "default": False},
+            "search_snapshot": {"type": "boolean", "default": False, "description": "Start a bounded immutable search snapshot at offset 0. Continue with expected_revision=search_revision. Snapshots expire after 120 seconds or earlier eviction."},
             "search_mode": {
                 "type": "string", "enum": ["lexical", "rag", "hybrid"],
                 "description": "Omitted agent mode uses hybrid for natural-language queries and lexical for exact identifiers; lexical searches current source text, hybrid fuses bounded lexical and semantic candidates without an exact mixed total, and rag searches semantic candidates",
@@ -3468,6 +3472,11 @@ def _cached_operation_parameters_schema(
                 },
                 "then": group_then,
             })
+    if tool == "local_ai_repo" and "call_graph" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {"properties": {selector_field: {"const": "call_graph"}}, "required": [selector_field]},
+            "then": {"properties": {"depth": {"maximum": _CALL_GRAPH_MAX_DEPTH}}},
+        })
     if tool == "local_ai_work" and "submit" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -4476,6 +4485,8 @@ def validate_operation_arguments(
         schema = properties.get(field) if isinstance(properties, dict) else None
         if not isinstance(schema, dict):
             continue
+        if tool == "local_ai_repo" and action == "call_graph" and field == "depth":
+            schema = {**schema, "maximum": _CALL_GRAPH_MAX_DEPTH}
         if tool == "local_ai_task" and action == "assist" and field == "purpose":
             purpose_error = assist_purpose_error(value)
             if purpose_error:

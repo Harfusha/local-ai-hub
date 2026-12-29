@@ -280,7 +280,9 @@ def ps_response(runtime: Any, *, timeout_seconds: float = 2.0) -> tuple[int, dic
     }
 
 
-def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> tuple[int, dict[str, Any]]:
+def show_response(
+    runtime: Any, model: str, *, timeout_seconds: float = 2.0, verbose: bool = False,
+) -> tuple[int, dict[str, Any]]:
     """Use native provider metadata; never synthesize model details."""
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds):
         raise ValueError("timeout_seconds must be finite")
@@ -320,7 +322,8 @@ def show_response(runtime: Any, model: str, *, timeout_seconds: float = 2.0) -> 
         }
     try:
         with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
-            result = request("/api/show", {"model": model, "verbose": True},
+            # Verbose tokenizer arrays can exceed the bounded metadata reader.
+            result = request("/api/show", {"model": model, "verbose": verbose},
                              timeout=max(0.001, deadline - time.monotonic()),
                              **metadata_options)
     except Exception:

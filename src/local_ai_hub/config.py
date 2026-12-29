@@ -149,7 +149,7 @@ def validate_config(data: dict[str, Any]) -> None:
             if old in models:
                 raise ConfigError(f"models.{old} is retired; run the Local AI Hub updater to migrate it to models.{current}")
 
-    for name in ("server", "security", "hardware", "monitoring", "openvino", "basalt", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
+    for name in ("server", "security", "hardware", "monitoring", "openvino", "basalt", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "routing", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
@@ -501,13 +501,22 @@ def validate_config(data: dict[str, Any]) -> None:
         if llama_cpp.get("explicit_model_loads") is True:
             vision_model = get_table(data, "models").get("vision")
             vision_entry = models.get(vision_model) if isinstance(vision_model, str) else None
-            if (llama_cpp.get("lazy_load_models") is not True or vision_model not in selected_models
+            if (mode != "on" or backend != "cuda" or vision_model not in selected_models
                     or not get_feature(data, "vision") or not isinstance(vision_entry, dict)
-                    or not all(vision_entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256"))):
-                raise ConfigError("llama_cpp.explicit_model_loads requires the selected pinned lazy managed CUDA vision route")
+                    or llama_cpp.get("fallback_to_ollama") is not False
+                    or llama_cpp.get("allow_cpu_fallback") is not False
+                    or not all(isinstance(vision_entry.get(key), str) and vision_entry.get(key)
+                               for key in ("model_filename", "mmproj_filename"))):
+                raise ConfigError("llama_cpp.explicit_model_loads requires the selected managed CUDA vision route with local model and projector files and no fallback")
         for model, entry in models.items():
             if not isinstance(entry, dict):
                 raise ConfigError(f"llama_cpp.models.{model} must be a TOML table")
+            route_model_dir = entry.get("model_dir")
+            if route_model_dir is not None and (
+                not isinstance(route_model_dir, str) or not route_model_dir.strip()
+                or not Path(route_model_dir).is_absolute()
+            ):
+                raise ConfigError(f"llama_cpp.models.{model}.model_dir must be an absolute local model directory")
             raw_url = str(entry.get("url", "")).strip()
             try:
                 parsed = urlsplit(raw_url)
@@ -828,6 +837,19 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
+EMPTY_RUNTIME_REVISION = hashlib.sha256(b"").hexdigest()
+
+
+def runtime_override_snapshot(config_path: str | os.PathLike[str]) -> tuple[dict[str, Any], str]:
+    """Parse and identify one file generation, even if a writer replaces it mid-read."""
+    target = runtime_override_path(config_path)
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        return {}, EMPTY_RUNTIME_REVISION
+    return tomllib.loads(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
+
+
 def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
     target = runtime_override_path(config_path)
     return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
@@ -943,7 +965,7 @@ def _static_capability_config_revision(*layers: dict[str, Any]) -> str | None:
 
 def load_config(
     path: str | os.PathLike[str] | None = None, *, probe_hardware: bool = True,
-    include_capability_evidence: bool = True,
+    include_capability_evidence: bool = True, include_runtime_overrides: bool = True,
 ) -> dict[str, Any]:
     config_path, defaults_path, runtime_path, explicit_path = _configuration_paths(path)
     defaults = _read_toml(defaults_path, required=True)
@@ -951,11 +973,11 @@ def load_config(
     shipped_models = dict(shipped_models) if isinstance(shipped_models, dict) else {}
     hardware_overlay: dict[str, Any] = {}
     user = _read_toml(config_path, required=explicit_path)
-    runtime = _read_toml(runtime_path)
+    runtime = _read_toml(runtime_path) if include_runtime_overrides else {}
 
     for source_path, source, exists in (
         (config_path, user, config_path.is_file()),
-        (runtime_path, runtime, runtime_path.is_file()),
+        (runtime_path, runtime, include_runtime_overrides and runtime_path.is_file()),
     ):
         if exists:
             hub = source.get("local_ai_hub", {})

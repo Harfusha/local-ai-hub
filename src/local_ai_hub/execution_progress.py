@@ -171,6 +171,7 @@ def repeated_checkpoint_cycle_count(task: Any, *, now: float) -> int:
         while start >= period and digests[start] == digests[start - period]:
             start -= 1
         matched = len(digests) - 1 - start
-        if matched >= period:
+        # A constant suffix is a stalled step, not an alternating cycle.
+        if matched >= period and len(set(digests[-period:])) > 1:
             repeated = max(repeated, period + matched)
     return repeated

@@ -166,8 +166,9 @@ mode = "auto" # off | auto (external only) | on (managed llama.cpp)
 model_load_timeout_seconds = 60
 managed_model_filename = "hub-managed.gguf"
 fallback_to_ollama = true
-# Opt-in only for an exclusively managed pinned CUDA vision router. The native
-# process must prove explicit loads before resident-only vision can dispatch.
+# Opt-in for the selected managed CUDA vision route. Resident-only dispatch
+# requires the owned no-autoload process and exact local model/projector identity;
+# fallback to Ollama and CPU execution must stay disabled.
 explicit_model_loads = false
 
 [llama_cpp.models]
@@ -602,7 +603,7 @@ use_git_grep_fallback = true # fast tracked-file search when rg is unavailable
 ripgrep_timeout_seconds = 8.0
 # Keep foreground Git helpers strictly bounded; slow repositories fall back to cached/Python paths.
 git_grep_timeout_seconds = 4.0
-git_files_timeout_seconds = 3.0
+git_files_timeout_seconds = 8.0
 git_files_cache_ttl_seconds = 3.0
 git_files_slow_cooldown_seconds = 15.0
 max_snippets_per_file = 3

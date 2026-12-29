@@ -93,7 +93,8 @@ class _MCPHubClientAdapter:
                     "status_code": 400, "terminal": True, "retryable": False}
         if detail == "agent_state":
             return self.get("/api/status?detail=agent_state")
-        return self.get(f"/api/live/status?light=1&scope={scope}&detail={detail}")
+        query = urlencode({"light": 1, "scope": scope, "detail": detail})
+        return self.get(f"/api/live/status?{query}")
 
     def close(self) -> None:
         close = getattr(self._client, "close", None)

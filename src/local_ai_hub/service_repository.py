@@ -795,8 +795,32 @@ class ServiceRepositoryMixin:
         search_mode: str | None = None,
         exact_count: bool = True,
         execution_budget: dict[str, int | float] | None = None,
+        search_snapshot: bool = False,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         from .service_repo_search import repo_search as _impl_repo_search
+        from .request_budget import ExecutionBudget, _validated_limits, current_execution_budget
+        requested_budget = None
+        if execution_budget is not None:
+            # Nested requests share the active ledger, but must still validate
+            # an explicitly supplied allowance against the server ceilings.
+            ExecutionBudget.from_request(self.config, {"execution_budget": execution_budget}, action="search")
+            requested_budget = _validated_limits(execution_budget, complete=False)
+        if search_snapshot is not False or expected_revision is not None:
+            if type(search_snapshot) is not bool:
+                return {"success": False, "error": "search_snapshot must be a boolean", "status_code": 400,
+                        "terminal": True, "retryable": False}
+            from .search_snapshot import snapshot_search
+            return snapshot_search(
+                self.config, lambda root, query, **options: _impl_repo_search(self, root, query, **options),
+                root=root, query=query, limit=limit if limit is not None else top_k, offset=offset,
+                expected_revision=expected_revision,
+                budget={"requested": requested_budget, "effective": dict(current_execution_budget().limits)
+                        if current_execution_budget() is not None else None},
+                options={"top_k": top_k, "context_lines": context_lines, "enrich": enrich,
+                         "path_hints": path_hints, "scope": scope, "search_mode": search_mode,
+                         "exact_count": exact_count},
+            )
         return _impl_repo_search(
             self,
             root,
@@ -1542,6 +1566,12 @@ class ServiceRepositoryMixin:
                 fresh["cluster_id"] = record["cluster"].get("cluster_id", fresh.get("cluster_id"))
                 prior_changes = record["cluster"].get("changes", [])
                 fresh_changes = fresh.get("changes", [])
+                # A path-scoped fingerprint cannot validate the original inventory.
+                if prior_changes and "status" in prior_changes[0] and (
+                    not fresh_changes or fresh_changes[0].get("status") != prior_changes[0]["status"]
+                ):
+                    mark_stale(database, session_id=session_id, canonical_root=canonical)
+                    return self._stale_snapshot_response("path_inventory_changed")
                 if prior_changes and fresh_changes and prior_changes[0].get("file_relations"):
                     fresh_changes[0]["file_relations"] = prior_changes[0]["file_relations"]
                 fresh_scopes = scopes_by_path.get(path, [])
@@ -2411,11 +2441,9 @@ class ServiceRepositoryMixin:
         decl_res = self.code_find_declaration(root, symbol, path=path)
         found_in = None
         if isinstance(decl_res, dict) and decl_res.get("success"):
-            found_in = {
-                "path": decl_res.get("path"),
-                "line": decl_res.get("line"),
-                "kind": decl_res.get("kind"),
-            }
+            declaration = decl_res.get("declaration")
+            if isinstance(declaration, dict):
+                found_in = {key: declaration.get(key) for key in ("path", "line", "kind")}
 
         callers_res = self.callers(root, symbol, limit=limit)
         callers_ok = isinstance(callers_res, dict) and callers_res.get("success") is True
@@ -2425,78 +2453,74 @@ class ServiceRepositoryMixin:
         callees_ok = isinstance(callees_res, dict) and callees_res.get("success") is True
         callee_items = callees_res.get("callees", []) if callees_ok else []
 
-        caller_coverage = callers_res.get("coverage") if isinstance(callers_res, dict) else None
-        callee_coverage = callees_res.get("coverage") if isinstance(callees_res, dict) else None
-        coverage_complete = (
-            callers_ok and callees_ok
-            and isinstance(caller_coverage, dict) and caller_coverage.get("complete") is True
-            and isinstance(callee_coverage, dict) and callee_coverage.get("complete") is True
+        queries = {
+            "callers": callers_res if isinstance(callers_res, dict) else {},
+            "callees": callees_res if isinstance(callees_res, dict) else {},
+        }
+        branch_limit_hit = False
+        expanded_callers: list[dict[str, Any]] = []
+        expanded_callees: list[dict[str, Any]] = []
+        if depth > 1:
+            for items, edge, query, direction, output, expanded in (
+                (caller_items, "caller", self.callers, "callers", "called_by", expanded_callers),
+                (callee_items, "callee", self.callees, "callees", "calls", expanded_callees),
+            ):
+                seen = {symbol}
+                for item in items:
+                    name = item.get(edge) if isinstance(item, dict) else str(item)
+                    if not name or name in seen:
+                        continue
+                    if len(expanded) == 3:
+                        branch_limit_hit = True
+                        break
+                    seen.add(name)
+                    sub = query(root, name, limit=5)
+                    if not isinstance(sub, dict):
+                        sub = {}
+                    ok = sub.get("success") is True
+                    queries[f"{direction}:{name}"] = sub
+                    expanded.append({"symbol": name, output: sub.get(direction, []) if ok else []})
+
+        subquery_errors = {
+            key: response.get("error") or "subquery failed"
+            for key, response in queries.items() if response.get("success") is not True
+        }
+        truncated = branch_limit_hit or any(r.get("truncated") is True for r in queries.values())
+        stale = any(r.get("stale") is True for r in queries.values())
+        coverages = [r.get("coverage") for r in queries.values()]
+        caller_coverage, callee_coverage = coverages[:2]
+        coverage_complete = not subquery_errors and not truncated and all(
+            isinstance(c, dict) and c.get("complete") is True for c in coverages
         )
         if coverage_complete:
             coverage_reason = None
-        elif not isinstance(caller_coverage, dict) or not isinstance(callee_coverage, dict):
+        elif branch_limit_hit:
+            coverage_reason = "hierarchy_branch_limit"
+        elif any(not isinstance(c, dict) for c in coverages):
             coverage_reason = "subquery_coverage_missing"
         else:
             coverage_reason = "subquery_coverage_incomplete"
 
-        caller_freshness = callers_res.get("freshness") if isinstance(callers_res, dict) else None
-        callee_freshness = callees_res.get("freshness") if isinstance(callees_res, dict) else None
+        freshness = [r.get("freshness") for r in queries.values()]
+        caller_freshness, callee_freshness = freshness[:2]
         freshness_statuses = [
-            item.get("status") for item in (caller_freshness, callee_freshness)
+            item.get("status") for item in freshness
             if isinstance(item, dict) and isinstance(item.get("status"), str)
         ]
         if "not_checked" in freshness_statuses:
             freshness_status = "not_checked"
         elif not freshness_statuses:
             freshness_status = "not_reported"
-        elif len(set(freshness_statuses)) == 1:
+        elif len(freshness_statuses) == len(queries) and len(set(freshness_statuses)) == 1:
             freshness_status = freshness_statuses[0]
         else:
             freshness_status = "mixed"
 
-        index_states = [
-            item.get("index_available") for item in (callers_res, callees_res)
-            if isinstance(item, dict) and isinstance(item.get("index_available"), bool)
-        ]
-        index_available = False if False in index_states else True if len(index_states) == 2 and all(index_states) else None
-        subquery_errors = {
-            name: response.get("error")
-            for name, response, succeeded in (
-                ("callers", callers_res, callers_ok), ("callees", callees_res, callees_ok),
-            )
-            if not succeeded and isinstance(response, dict) and response.get("error")
-        }
-        truncated = any(
-            response.get("truncated") is True
-            for response in (callers_res, callees_res)
-            if isinstance(response, dict)
-        )
-        stale = any(
-            response.get("stale") is True
-            for response in (callers_res, callees_res)
-            if isinstance(response, dict)
-        )
-
-        expanded_callers = []
-        if depth > 1 and caller_items:
-            for item in caller_items[:3]:
-                caller_sym = item.get("symbol") if isinstance(item, dict) else str(item)
-                if caller_sym and caller_sym != symbol:
-                    sub = self.callers(root, caller_sym, limit=5)
-                    sub_callers = sub.get("callers", []) if isinstance(sub, dict) and sub.get("success") else []
-                    expanded_callers.append({"symbol": caller_sym, "called_by": sub_callers})
-
-        expanded_callees = []
-        if depth > 1 and callee_items:
-            for item in callee_items[:3]:
-                callee_sym = item.get("symbol") if isinstance(item, dict) else str(item)
-                if callee_sym and callee_sym != symbol:
-                    sub = self.callees(root, callee_sym, limit=5)
-                    sub_callees = sub.get("callees", []) if isinstance(sub, dict) and sub.get("success") else []
-                    expanded_callees.append({"symbol": callee_sym, "calls": sub_callees})
+        index_states = [r.get("index_available") for r in queries.values()]
+        index_available = False if False in index_states else True if all(v is True for v in index_states) else None
 
         result = {
-            "success": callers_ok and callees_ok,
+            "success": not subquery_errors,
             "symbol": symbol,
             "found_in": found_in,
             "callers": caller_items,

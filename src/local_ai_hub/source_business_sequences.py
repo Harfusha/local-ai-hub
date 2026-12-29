@@ -115,6 +115,12 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
         result.append(_sequence_card(titles, quote, run[0][0].lineno))
 
     def conditional_card(statement: ast.If, prefix: list[ast.stmt]) -> dict[str, Any] | None:
+        # A standalone raise guard is a rule. Only include its exception
+        # edge when there are other steps or an alternative path to describe.
+        if (not prefix and not statement.orelse and len(statement.body) == 1
+                and isinstance(statement.body[0], ast.Raise)):
+            return None
+
         def branch_target(item: ast.stmt) -> str | None:
             target = call_target(item)
             if target is not None:
@@ -176,6 +182,8 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
                 # Preserve the returned expression as written without inferring its effects.
                 if isinstance(item, ast.Return) and not isinstance(item.value, (ast.Yield, ast.YieldFrom)):
                     target = "return_value"
+                elif isinstance(item, ast.Raise) and item.exc is not None:
+                    target = "raise"
                 if target is None or not 0 < len(title) <= 160:
                     return False
                 step_id = f"action{action_count}"
@@ -185,7 +193,7 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
                     return False
                 previous = step_id
                 first_condition = ""
-                if isinstance(item, ast.Return):
+                if isinstance(item, (ast.Return, ast.Raise)):
                     return index == len(branch) - 1 and edge(previous, "end", "")
 
             return edge(previous, "end", "")
@@ -547,18 +555,26 @@ def source_call_sequence_processes(source: Path, expected_digest: str, *,
                     if (limit is not None and len(result) >= limit):
                         return result[:limit]
                     continue
-        # A final return is the fallthrough branch of a preceding terminating if.
-        if (len(body) >= 2 and isinstance(body[-2], ast.If)
-                and isinstance(body[-1], ast.Return)):
-            branch, tail = body[-2:]
-            assert isinstance(branch, ast.If) and isinstance(tail, ast.Return)
-            if not branch.orelse and branch.body and isinstance(branch.body[-1], ast.Return):
-                combined = ast.copy_location(ast.If(test=branch.test, body=branch.body, orelse=[tail]), branch)
-                combined.end_lineno, combined.end_col_offset = tail.end_lineno, tail.end_col_offset
-                card = conditional_card(combined, body[:-2])
+        # Only a terminating guard makes subsequent statements exclusive
+        # to its false path. Build a bounded chain without modifying the AST.
+        first = next((i for i, item in enumerate(body[:7]) if isinstance(item, ast.If)), None)
+        if first is not None and first + 1 < len(body) <= first + 10:
+            guards = []
+            for item in body[first:-1]:
+                if (not isinstance(item, ast.If) or item.orelse or not item.body
+                        or not isinstance(item.body[-1], (ast.Return, ast.Raise))):
+                    break
+                guards.append(item)
+            tail = body[first + len(guards):]
+            for guard in reversed(guards):
+                combined = ast.copy_location(ast.If(test=guard.test, body=guard.body, orelse=tail), guard)
+                combined.end_lineno, combined.end_col_offset = body[-1].end_lineno, body[-1].end_col_offset
+                tail = [combined]
+            if guards and isinstance(tail[0], ast.If):
+                card = conditional_card(tail[0], body[:first])
                 if card is not None:
                     result.append(card)
-                    if (limit is not None and len(result) >= limit):
+                    if limit is not None and len(result) >= limit:
                         return result[:limit]
                     continue
         if body and isinstance(body[-1], ast.If):

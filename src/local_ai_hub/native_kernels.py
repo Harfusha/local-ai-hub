@@ -22,7 +22,9 @@ def _load_cython_simhash() -> ModuleType:
 
 
 def _load_package_simhash() -> ModuleType:
-    return import_module("._simhash_native", package=__package__)
+    from . import _simhash_native
+
+    return _simhash_native
 
 
 def _load_standalone_simhash() -> ModuleType:

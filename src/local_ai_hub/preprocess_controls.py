@@ -332,7 +332,7 @@ class PreprocessControlsMixin:
                           f"AND status IN ('queued','waiting') AND phase IN ({bindings}) THEN 0 ELSE 1 END")
             preference_args = (*workspace_focus, now, *phases)
         candidates = con.execute(
-            f"""SELECT root,status,phase,retry_after,last_error FROM projects
+            f"""SELECT root,status,phase,retry_after,next_check_at,last_error FROM projects
                WHERE paused=0 AND phase<>?
                  AND status IN ('queued','running','waiting','error')
                ORDER BY force_refresh DESC,
@@ -364,6 +364,12 @@ class PreprocessControlsMixin:
                 # A cached positive checkout hint may predate a detach.
                 # Root-waiting rows are released only by the recovery check.
                 if row["status"] == "waiting" and self._project_waits_for_root(row):
+                    continue
+                # Stable inventory failures need an explicit request or watcher
+                # change. Only a scheduled retry may consume another slot.
+                if (row["status"] == "waiting" and row["phase"] == "inventory"
+                        and str(row["last_error"] or "").startswith("inventory_incomplete:")
+                        and not row["next_check_at"]):
                     continue
                 if root in unavailable_roots:
                     if row["status"] != "waiting":

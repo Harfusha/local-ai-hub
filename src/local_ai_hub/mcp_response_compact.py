@@ -223,12 +223,15 @@ def _compact(
     projected_value = raw_value if raw_value is not value else value
     value = services_module.attach_accounting(projected_value)
     projected = services_module.PROJECTOR.project(value, services_module.AGENT_NAME, task_kind, extra_fields=extra_fields)
-    if (tool == "local_ai_task" and isinstance(raw_value, dict)
+    async_ack_tool = tool == "local_ai_task" or (
+        tool == "local_ai_rag" and action == "index"
+    )
+    if (async_ack_tool and isinstance(raw_value, dict)
             and raw_value.get("success") is True
             and isinstance(raw_value.get("job_id"), str) and raw_value["job_id"]
             and isinstance(raw_value.get("state"), str) and isinstance(projected, dict)):
         # An asynchronous acknowledgement must retain the handle needed for
-        # status, result and cancellation even for semantic response profiles.
+        # status and recovery, including project RAG index acknowledgements.
         projected = dict(projected)
         for key in ("job_id", "state", "trace_id", "task_id", "coalesced", "durability"):
             if key in raw_value:
@@ -306,6 +309,10 @@ def _compact(
     )
     compacted = services_module._preserve_contract_state(raw_value, compacted)
     if task_kind == "search" and isinstance(raw_value, dict) and isinstance(compacted, dict):
+        if isinstance(raw_value.get("search_revision"), str):
+            for field in ("search_revision", "continuation_unavailable"):
+                if field in raw_value:
+                    compacted[field] = raw_value[field]
         for field in ("count_unit", "matching_lines", "retained_matches", "truncation_reasons"):
             compacted.pop(field, None)
         compacted.update(exact_search_metadata(raw_value))

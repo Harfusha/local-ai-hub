@@ -690,7 +690,13 @@ class ContextCompiler:
         relationship: str,
         path: str = "",
         revision: str = "",
+        *,
+        root: str = "",
     ) -> KnowledgeLink:
+        if root and path:
+            path = self._scoped_link_path(root, path)
+        elif path and os.path.isabs(path):
+            raise ValueError("root is required for absolute knowledge link paths")
         self._init_table()
         link_id = f"link_{uuid.uuid4().hex[:12]}"
         now = time.time()
@@ -746,6 +752,20 @@ class ContextCompiler:
         return klink
 
     @staticmethod
+    def _scoped_link_path(root: str, path: str) -> str:
+        if not os.path.isabs(root):
+            raise ValueError("knowledge link root must be absolute")
+        base = os.path.normcase(os.path.realpath(root))
+        candidate = os.path.normcase(os.path.realpath(os.path.join(base, path)))
+        try:
+            contained = os.path.commonpath((base, candidate)) == base
+        except ValueError:
+            contained = False
+        if not contained or candidate == base:
+            raise ValueError("knowledge link path must be inside root")
+        return candidate.replace("\\", "/")
+
+    @staticmethod
     def _normalise_changed_paths(
         changed_paths: Collection[str] | str | None,
         root: str = "",
@@ -758,11 +778,16 @@ class ContextCompiler:
             if path is None or not str(path).strip() or str(path).strip().lower() == "none":
                 continue
             raw_path = str(path)
-            normalized = (
-                MemoryStore._canonical_repo_path(root, raw_path)
-                if root
-                else os.path.normcase(os.path.normpath(raw_path.replace("\\", "/"))).replace("\\", "/").strip("/")
-            )
+            if root:
+                try:
+                    normalized = ContextCompiler._scoped_link_path(root, raw_path)
+                except ValueError:
+                    continue
+            else:
+                # Legacy relative links have no repository provenance.
+                if os.path.isabs(raw_path) or os.path.splitdrive(raw_path)[0]:
+                    continue
+                normalized = os.path.normcase(os.path.normpath(raw_path.replace("\\", "/"))).replace("\\", "/").strip("/")
             if normalized in seen:
                 continue
             seen.add(normalized)
@@ -819,7 +844,13 @@ class ContextCompiler:
 
         return retry_busy(_do_invalidate, retries=5, base_delay_seconds=0.02)
 
-    def get_active_links(self, path: str) -> list[KnowledgeLink]:
+    def get_active_links(self, path: str, *, root: str = "") -> list[KnowledgeLink]:
+        if root:
+            path = self._scoped_link_path(root, path)
+        elif os.path.isabs(path):
+            path = os.path.normcase(os.path.realpath(path)).replace("\\", "/")
+        elif os.path.splitdrive(path)[0]:
+            return []
         if not self.state_store.enabled or not self.state_store.db_path.exists():
             return []
         self._init_table()

@@ -1,8 +1,10 @@
 # Service repo search module extracted from services.py
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+from contextlib import closing
 import re
 import sqlite3
 import time
@@ -35,6 +37,30 @@ from .service_repo_search_lexical import (
     _source_focused_query,
     enclosing_symbol_at_line,
 )
+
+
+def _rag_source_manifest(rag: Any, workspace: str, root: Path, paths: list[str]) -> dict[str, tuple[int, int, str]]:
+    """Read owned source identities from the selected RAG publication."""
+    select_store = getattr(rag, "store_for_workspace", None)
+    store = select_store(workspace) if callable(select_store) else rag
+    connect = getattr(store, "_connect", None)
+    if not callable(connect) or not paths:
+        return {}
+    unique = list(dict.fromkeys(paths))
+    placeholders = ",".join("?" for _ in unique)
+    try:
+        with closing(connect()) as con:
+            rows = con.execute(
+                "SELECT f.path,f.size,f.mtime_ns,f.source_hash FROM project_file_owners p "
+                "JOIN files f ON f.workspace=p.workspace AND f.path=p.path "
+                f"WHERE p.workspace=? AND p.root=? AND p.path IN ({placeholders})",
+                (workspace, str(root), *unique),
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return {}
+    return {str(row[0]): (int(row[1]), int(row[2]), str(row[3])) for row in rows
+            if row[1] is not None and row[2] is not None and isinstance(row[3], str)
+            and re.fullmatch(r"[a-f0-9]{40}", row[3])}
 
 
 def _rag_fragment_matches_source(fragment: str, source: str) -> bool:
@@ -171,10 +197,14 @@ def repo_search(
     # the expansion terms. RepoTools separates added terms for ranking, so
     # passing only the suffix can hide exact source wording (for example
     # "installation" when expansion contains only "install").
+    # The first window may be reranked. Later candidates retain retrieval
+    # order, with no comparison between reranker and retrieval scores.
+    rerank_requested = bool(self.config.get("features", {}).get("reranker", True))
+    rag_window = MAX_PAGE_SIZE
     rag_rows, rag_meta = self._repo_rag_search(
         root,
         semantic_query,
-        max(32, page_limit),
+        rag_window,
     )
     search_cache = rag_meta.get("search_cache")
     search_cache_fields = {}
@@ -239,7 +269,7 @@ def repo_search(
             result.update({
                 "search_mode": "hybrid", "result_source": "lexical_fallback",
                 "coverage_complete": False, "degraded": True,
-                "total_matches": None, "count_exact": False, "has_more": None,
+                "total_matches": None, "count_exact": False, "has_more": None, "next_offset": None,
                 "degradation_reason": rag_meta.get("reason", "rag_unavailable"),
                 "index_state": rag_meta.get("index_state", "unavailable"),
                 "index_coverage": rag_meta.get("index_coverage", "unknown_or_partial"),
@@ -276,6 +306,15 @@ def repo_search(
             "total_matches": None, "count_exact": False,
             "candidate_count": len(rag_rows), "candidate_count_exact": False,
             "has_more": True if offset + len(rows) < len(rag_rows) else None,
+            "next_offset": offset + len(rows) if offset + len(rows) < len(rag_rows) else None,
+            "candidate_window_limit": rag_window,
+            "rank_policy": rag_meta.get("rank_policy", "retrieval"),
+            "rerank_prefix_limit": 16 if rerank_requested else 0,
+            "candidate_window_exhausted": rag_meta.get("candidate_window_exhausted", False),
+            "continuation_unavailable": (
+                offset + len(rows) >= rag_window
+                or (len(rows) < page_limit and rag_meta.get("candidate_window_exhausted") is True)
+            ),
             "offset": offset, "limit": page_limit, "coverage_complete": False,
             "index_state": rag_meta.get("index_state", "unknown"),
             "index_coverage": rag_meta.get("index_coverage", "unknown_or_partial"),
@@ -336,14 +375,15 @@ def repo_search(
                 item["result_source"] = "lexical_fallback"
         return result
 
-    lexical_limit = min(MAX_PAGE_SIZE, max(page_limit + offset, 64))
+    # Fusion ranks must use the same bounded input for every page.
+    lexical_limit = MAX_PAGE_SIZE
     lexical_candidate_query = candidate_query if query_expansion_applied else query
     lexical_candidate_paths = None
     preprocessor = getattr(self, "preprocessor", None)
     if not prefers_lexical_precision(query) and preprocessor is not None:
         try:
             candidates = preprocessor.candidate_paths(
-                root, lexical_candidate_query, max(64, page_limit),
+                root, lexical_candidate_query, 64,
             )
             if candidates:
                 lexical_candidate_paths = tuple(candidates[:64])
@@ -397,6 +437,8 @@ def repo_search(
         "lexical_candidate_source": "preprocessed_index" if lexical_candidate_paths else "current_source_scan",
         "lexical_preprocessed_candidate_count": len(lexical_candidate_paths or ()),
         "rag_candidate_count": len(rag_rows), "rag_candidate_count_exact": False,
+        "rag_candidate_window_limit": rag_window,
+        "rag_candidate_window_exhausted": rag_meta.get("candidate_window_exhausted", False),
         "coverage_complete": False,
         "index_state": rag_meta.get("index_state", "unknown"),
         "index_coverage": rag_meta.get("index_coverage", "unknown_or_partial"),
@@ -450,9 +492,46 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             if not gpu_ready:
                 return [], {"success": False, "error_code": "gpu_preemption_unconfirmed",
                             "terminal": True, "retryable": False, "operation_not_started": True}
+            windowed = use_reranker and top_k > 16
             raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
-                             use_reranker=use_reranker, semantic_only=True, priority=3,
+                             use_reranker=use_reranker and not windowed, semantic_only=True, priority=3,
                              deadline=deadline)
+            if windowed and isinstance(raw, dict) and raw.get("success") is True and not stop_search(raw):
+                prefix = rag.search(query, workspace=workspace, top_k=16, use_reranker=True,
+                                    semantic_only=True, priority=3, deadline=deadline)
+                if stop_search(prefix) or not isinstance(prefix, dict) or prefix.get("success") is not True:
+                    raw = prefix
+                elif not raw.get("index_revision") or raw.get("index_revision") != prefix.get("index_revision"):
+                    return [], {"success": False, "reason": "index_changed_during_search",
+                                "index_state": "unknown", "retryable": True}
+                else:
+                    route_profile = getattr(rag, "route_profile", None)
+                    managed = getattr(rag, "_managed_structural_identity", None) is not None
+                    if callable(route_profile):
+                        managed = route_profile(workspace).get("active_profile") == "structural_e5"
+
+                    def identity(row):
+                        if not managed and row.get("content_hash"):
+                            return ("content", row["content_hash"])
+                        return ("source", row.get("path"), row.get("chunk_no"))
+
+                    ranked = list(prefix.get("results", []))
+                    seen = {identity(row) for row in ranked}
+                    for row in raw.get("results", []):
+                        key = identity(row)
+                        if key not in seen:
+                            seen.add(key)
+                            ranked.append(row)
+                    raw = {**raw, "results": ranked[:top_k], "reranked": prefix.get("reranked", False),
+                           "fallbacks": prefix.get("fallbacks", []),
+                           "rank_policy": ("reranked_prefix_then_retrieval" if prefix.get("reranked") is True
+                                           else "prefix_fallback_then_retrieval")}
+                    full_cache, prefix_cache = raw.get("search_cache"), prefix.get("search_cache")
+                    if isinstance(full_cache, dict) and isinstance(prefix_cache, dict):
+                        raw["search_cache"] = {
+                            **full_cache, "hit": full_cache.get("hit") is True and prefix_cache.get("hit") is True,
+                            "coalesced": full_cache.get("coalesced") is True or prefix_cache.get("coalesced") is True,
+                        }
         if stop_search(raw):
             fields = (
                 "error", "error_code", "in_progress", "outcome_unknown", "cancelled",
@@ -486,6 +565,10 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
         source_validation_bytes = 0
         source_validation_candidates_checked = 0
         source_validation_reason: str | None = None
+        paths = [row["path"] for row in raw.get("results", [])
+                 if isinstance(row, dict) and isinstance(row.get("path"), str)
+                 and row["path"] and "\x00" not in row["path"]]
+        manifest = _rag_source_manifest(rag, workspace, base, paths)
         valid: list[dict[str, Any]] = []
         stale = 0
         stale_reasons = {
@@ -524,6 +607,13 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                     continue
                 authorized_rel = target.relative_to(base).as_posix()
                 fragment = str(candidate.get("text") or "")
+                expected = manifest.get(rel)
+                if expected is None:
+                    stale += 1
+                    stale_reasons["source_provenance_unavailable"] = stale_reasons.get("source_provenance_unavailable", 0) + 1
+                    if len(stale_details) < 32:
+                        stale_details.append({"path": authorized_rel, "reason": "source_provenance_unavailable"})
+                    continue
                 source_meta = source_cache.get(rel_key)
                 if source_meta is None:
                     source_size = int(stat.st_size)
@@ -546,7 +636,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                     except TimeoutError:
                         source_validation_reason = "time_limit"
                         break
-                    source = b"".join(source_chunks).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+                    source_bytes = b"".join(source_chunks)
                     after_stat = target.stat()
                     if (after_stat.st_mtime_ns, after_stat.st_size) != (stat.st_mtime_ns, stat.st_size):
                         stale += 1
@@ -558,6 +648,13 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                                 detail["chunk_no"] = candidate["chunk_no"]
                             stale_details.append(detail)
                         continue
+                    if hashlib.sha1(source_bytes).hexdigest() != expected[2]:
+                        stale += 1
+                        stale_reasons["source_content_changed"] = stale_reasons.get("source_content_changed", 0) + 1
+                        if len(stale_details) < 32:
+                            stale_details.append({"path": authorized_rel, "reason": "source_content_changed"})
+                        continue
+                    source = source_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
                     source_meta = (source, int(after_stat.st_mtime_ns), int(after_stat.st_size))
                     source_cache[rel_key] = source_meta
                 source = source_meta[0]
@@ -590,6 +687,13 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             item["source_size_bytes"] = source_meta[2]
             valid.append(item)
             seen_paths.add(rel_key)
+        revision = getattr(rag, "revision", None)
+        if callable(revision) and (
+            not raw.get("index_revision") or revision(workspace=workspace) != raw["index_revision"]
+        ):
+            return [], {"success": False, "reason": "index_changed_during_search",
+                        "error_code": "index_changed_during_search", "status_code": 409,
+                        "index_state": "unknown", "retryable": True}
         source_validation_incomplete = source_validation_reason is not None
         source_validation = {
             "complete": not source_validation_incomplete,
@@ -627,6 +731,12 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             "stale_candidate_details": stale_details,
             "source_validation": source_validation,
             "index_revision": raw.get("index_revision"), "degraded": degraded,
+            "rank_policy": raw.get("rank_policy", "retrieval"),
+            "candidate_window_exhausted": (
+                len(raw.get("results", []))
+                + int((raw.get("deterministic_postprocess") or {}).get("deduplicated", 0))
+                >= min(MAX_PAGE_SIZE, max(1, top_k))
+            ),
             "degradation_reason": reason,
             "search_cache": raw.get("search_cache") if isinstance(raw.get("search_cache"), dict) else {},
             "reranker": {"requested": use_reranker, "used": raw.get("reranked") is True,

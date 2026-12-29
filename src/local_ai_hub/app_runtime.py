@@ -925,20 +925,11 @@ class AppRuntimeMixin:
                 return result
             return {**result, **task_context_receipt}
         if action == "rag_index":
-            from .repository_scope import RepositoryScopeError, authorized_repository_root
-            raw_root = payload.get("root")
+            # The payload was authorized and canonicalized above at dispatch.
+            # Re-authorizing its returned canonical root can reject or transform
+            # it twice when project scope is represented by an authorized alias.
+            root = payload.get("root")
             workspace = payload.get("workspace")
-            try:
-                root = authorized_repository_root(self.config, raw_root)
-            except RepositoryScopeError as exc:
-                return {
-                    "success": False,
-                    "error": str(exc),
-                    "error_code": exc.code,
-                    "terminal": True,
-                    "retryable": False,
-                    "operation_not_started": True,
-                }
             if not isinstance(workspace, str) or not workspace.strip():
                 return {
                     "success": False,

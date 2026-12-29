@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import sys
+import time
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.operation_contracts import TASK_FENCE_MUTATION_ACTIONS, operation_actions
@@ -25,6 +27,19 @@ def _opencode_task_fence(services_module: Any, session_id: str, task_id: str) ->
     with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
         fence = services_module._OPENCODE_TASK_ATTEMPT_FENCES.get((session_id, task_id))
         return dict(fence) if isinstance(fence, dict) else None
+
+
+def _has_live_opencode_task_fence(services_module: Any, session_id: str, task_id: str) -> bool:
+    # Check and evict under one lock so a concurrent renewal cannot be discarded.
+    key = (session_id, task_id)
+    fences = services_module._OPENCODE_TASK_ATTEMPT_FENCES
+    with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
+        fence = fences.get(key)
+        expiry = fence.get("expires_at") if isinstance(fence, dict) else None
+        if type(expiry) in {int, float} and time.time() < expiry <= sys.float_info.max:
+            return True
+        fences.pop(key, None)
+        return False
 
 
 def _forget_opencode_task_fence(services_module: Any, session_id: str, task_id: str) -> None:
@@ -387,6 +402,15 @@ def local_ai_coord(
                         "terminal": True, "retryable": False, "operation_not_started": True,
                         "mutation_applied": False,
                     }
+        if action == "plan_board_view":
+            from .registered_project_snapshot import MAX_REGISTRY_OFFSET
+
+            requested, _, _, enabled = services_module._response_budget("coord", options)
+            size, start = arguments.get("limit", 50), arguments.get("offset", 0)
+            if (enabled and type(size) is int and 1 <= size <= 100
+                    and type(start) is int and 0 <= start <= MAX_REGISTRY_OFFSET + 1 - size):
+                # Page before grouping. Rich cards cost about 700 tokens in the dual MCP envelope.
+                arguments["limit"] = min(size, max(1, requested // 700))
         result = services_module.CLIENT.coord(action=action, **arguments)
         if action == "plan_list" and isinstance(result, dict) and result.get("success") is True:
             # The wire layer paginates the intact list against the final MCP
@@ -446,7 +470,8 @@ def local_ai_coord(
                         compact_items.append(it)
                 compact_columns[col_name] = compact_items
             done_cards = compact_columns.get("done")
-            if isinstance(done_cards, list) and len(done_cards) > 8:
+            # The workspace cursor already advanced past every card in this page.
+            if "returned_count" not in result and isinstance(done_cards, list) and len(done_cards) > 8:
                 compact_columns["done"] = done_cards[:8]
                 result.update(
                     partial=True,
@@ -888,6 +913,8 @@ def local_ai_coord(
         return services_module.contract_error("laya_operation must be an object", status_code=400)
     if action == "laya_decision" and type(laya_operation) is not dict:
         return services_module.contract_error("laya_operation is required for action='laya_decision'", status_code=400)
+    if action == "curate_dataset" and isinstance(laya_operation, dict) and laya_operation.get("action") == "annotate_language":
+        return services_module.contract_error("Laya language annotation requires the local operator HTTP route", status_code=403)
     coord_canonical_inputs: dict[str, dict[str, services_module.Any]] = {
         "task_checkpoint": {
             "root": root, "task_id": task_id, "checkpoint": checkpoint,
@@ -1235,8 +1262,7 @@ def local_ai_coord(
             if "response_budget_tokens" in task_kwargs:
                 claim_kwargs["response_budget_tokens"] = task_kwargs["response_budget_tokens"]
             if opencode_session_id:
-                cached = _opencode_task_fence(services_module, opencode_session_id, task_id)
-                if cached is not None:
+                if _has_live_opencode_task_fence(services_module, opencode_session_id, task_id):
                     task = services_module.CLIENT.post(
                         "/api/agent-state/tasks", {"action": "get", "root": root, "task_id": task_id},
                         timeout=services_module._timeout("state_control"),

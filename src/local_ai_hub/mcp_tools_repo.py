@@ -220,6 +220,7 @@ def _local_ai_repo_impl(
     publish_task_products: bool | None = None,
     max_results: int | None = None,
     template_only: bool = False,
+    search_snapshot: bool = False,
 ) -> dict[str, Any]:
     """Primary bounded repository worker for the main agent.
 
@@ -559,6 +560,8 @@ def _local_ai_repo_impl(
             enrich = False
             unavailable_features.append("enriched_search")
         extra = list(extra_fields or [])
+        if search_snapshot or expected_revision is not None:
+            extra.extend(["search_revision", "continuation_unavailable", "next_offset"])
         if enrich:
             extra.extend(["text", "raw"])
         search_path_hints = ([{
@@ -581,6 +584,8 @@ def _local_ai_repo_impl(
             "limit": limit if explicit_limit else 24,
             "offset": offset,
             "search_mode": search_mode,
+            **({"search_snapshot": True} if search_snapshot else {}),
+            **({"expected_revision": expected_revision} if expected_revision is not None else {}),
             **({"exact_count": True} if search_mode == "lexical" else {}),
         }
         search_result = _post("/api/search", search_payload, timeout=float(min(120, services_module._timeout("quick"))), path_hints=normalized_hints or None)
@@ -1479,6 +1484,7 @@ def local_ai_repo(
     expected_file_sha256: str = "",
     owner: str | None = None,
     lease_id: str | None = None,
+    search_snapshot: bool = False,
     execution_budget: dict[str, int | float] | None = None,
     evidence_gaps: list[dict[str, Any]] | None = None,
     publish_task_products: bool | None = None,
@@ -1570,7 +1576,8 @@ def local_ai_repo(
             return {"success": False, "error": "query must be a bounded literal string", "status_code": 400,
                     "terminal": True, "retryable": False}
         history_arguments = {
-            "query": query, "max_commits": 50 if max_commits is None else max_commits,
+            "root": root, "query": query,
+            "max_commits": 50 if max_commits is None else max_commits,
             "author": "" if author is None else author,
             "since": "" if since is None else since,
             "until": "" if until is None else until,
@@ -1627,7 +1634,7 @@ def local_ai_repo(
         publish_task_products=publish_task_products,
         template_only=template_only,
         max_results=max_results,
-        search_mode=search_mode,
+        search_mode=search_mode, search_snapshot=search_snapshot,
         old_symbol=old_symbol, new_symbol=new_symbol, old_code=old_code, new_code=new_code, rev1=rev1, rev2=rev2,
         max_commits=max_commits, author=author, since=since, until=until, days=days, depth=depth, pattern=pattern, head=head, start_line=start_line, end_line=end_line, line_start=line_start, line_end=line_end, max_chars=max_chars, source_offset=source_offset, expected_file_sha256=expected_file_sha256, owner=owner, lease_id=lease_id, **forward,
     )

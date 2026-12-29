@@ -684,7 +684,8 @@ class AgentProjector:
         if not isinstance(symbols, list):
             return symbols
         extra = extra_fields or set()
-        keep = {"name", "path", "line", "kind", "symbol", "signature"} | extra
+        # Cross-project hits can share the same relative path, line and name.
+        keep = {"name", "repo", "path", "line", "kind", "symbol", "signature"} | extra
         flattened: list[Any] = []
         for item in symbols:
             if isinstance(item, dict):

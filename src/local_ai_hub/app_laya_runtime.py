@@ -524,7 +524,7 @@ class AppLayaRuntimeMixin:
         decision = outcome.decision
         if getattr(outcome, "execution_error", None) is not None:
             return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
-        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline)
+        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline, evidence)
         runtime = outcome.runtime
         return {
             "success": decision.success,
@@ -710,7 +710,7 @@ class AppLayaRuntimeMixin:
         decision = outcome.decision
         if getattr(outcome, "execution_error", None) is not None:
             return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
-        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline)
+        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline, decision_input)
         capture_status = "not_eligible" if request.task_id is None else captured.get("capture_status")
         if capture_status is None:
             capture_status = "failed"

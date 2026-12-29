@@ -511,6 +511,18 @@ def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
         if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < GPU_TELEMETRY_CACHE_SECONDS:
             return dict(_GPU_CACHE)
         live = _nvidia_live()
+        if (live is None and os.name == "nt" and _GPU_CACHE.get("vendor") == "nvidia"
+                and _GPU_CACHE.get("capacity_gpu_identity")):
+            # The previous device is a routing hint only. Inventory/other
+            # adapters cannot verify its free VRAM and can hold the shared
+            # probe lock past the foreground deadline. Cache the failure
+            # without identity so the next refresh can rediscover hardware.
+            live = {
+                "available": False,
+                "vendor": "nvidia",
+                "telemetry_error": "nvidia_smi_unavailable",
+                "reason": "NVIDIA live GPU sample unavailable",
+            }
         if live is None:
             live = _rocm_live()
         if live is None:

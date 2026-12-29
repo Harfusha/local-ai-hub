@@ -1422,20 +1422,33 @@ def probe_host_capabilities(
 
     # 2. Instructions integrated probe
     instructions_integrated = False
-    agents_paths = [
-        root / "AGENTS.md",
-        root / ".gemini" / "AGENTS.md",
-        root / ".gemini" / "GEMINI.md",
-        root / ".codex" / "AGENTS.md",
-        root / ".cursorrules",
-    ]
+    from ..client_adapters.base import InstructionTarget
+    from ..client_adapters.registry import ClientRegistry, detect_client_from_header
+
+    identity = detect_client_from_header(resolved_host) or resolved_host
+    adapter = ClientRegistry.get(identity)
+    targets = adapter.capabilities.instruction_targets if adapter.client_id == identity else ()
+    agents_paths = {
+        root / target.value: target for target in targets
+        if target not in (InstructionTarget.NONE, InstructionTarget.SYSTEM_PROMPT)
+    }
+    if identity == "codex":
+        agents_paths[root / ".codex" / "AGENTS.md"] = InstructionTarget.AGENTS_MD
+    elif identity in {"gemini_cli", "antigravity"}:
+        agents_paths[root / ".gemini" / "AGENTS.md"] = InstructionTarget.AGENTS_MD
     from .host_hooks import confined_path, read_bytes
     for ap in agents_paths:
         if ap.exists():
             try:
                 confined_path(root, ap)
                 txt = read_bytes(ap, max_bytes=65536).decode("utf-8", errors="ignore")
-                if PLANNER_BLOCK_START in txt and PLANNER_BLOCK_END in txt:
+                start = txt.find(PLANNER_BLOCK_START)
+                managed = start >= 0 and PLANNER_BLOCK_END in txt[start + len(PLANNER_BLOCK_START):]
+                if not managed and identity in {"cursor", "windsurf"}:
+                    # These adapters strip HTML markers from their native rule files.
+                    rules = adapter.get_instructions(agents_paths[ap]).strip()
+                    managed = bool(rules and rules in txt.replace("\r\n", "\n"))
+                if managed:
                     instructions_integrated = True
                     break
             except (OSError, ValueError):

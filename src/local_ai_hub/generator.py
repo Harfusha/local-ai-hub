@@ -1367,11 +1367,11 @@ def generate_token_economy_policy(cfg: dict[str, Any] | None = None) -> str:
     """Generate the compact global policy; the installed skill holds details."""
     return (
         "<!-- BEGIN TOKEN ECONOMY POLICY -->\n"
-        "- Before repository work, load `local-ai-orchestrator` (full reference).\n"
-        f"- {HUB_FIRST_ROUTING}\n"
-        "- Use only live Hub actions. `code_index`/`search` when exposed.\n"
-        ""
-        "- Routine solo edits need no plan, receipt or review ritual.\n"
+        "- Before repo work load `local-ai-orchestrator` (full reference).\n"
+        "- Hub first for matching advertised, enabled, available, authorized actions. Reuse fresh indexed evidence. Skip duplicates, rituals and unrelated calls. Use allowed cheap actions in gaming, preprocessing and eco modes.\n"
+        "- Use authorized native tools for native-only, absent or known disabled/unavailable routes. After dispatch require `terminal=true` and `retryable=false` for fallback, except bounded native reads after read-only transport failure or explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`. Never repeat uncertain writes.\n"
+        "- Start Hub only if confirmed stopped. Never stop/restart for one timeout or transport error. Coordinate restarts with install/maintenance owners.\n"
+        "- Use only live Hub actions. Routine solo edits need no plan or receipt.\n"
         "- Preserve authorization and truthful evidence.\n"
         + TOKEN_ECONOMY_POLICY_END
     )

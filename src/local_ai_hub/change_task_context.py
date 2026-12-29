@@ -699,7 +699,9 @@ def _removed_symbol_references(index: Any, result: dict[str, Any], root: str, pa
         if not isinstance(references, list):
             failed = True
             continue
-        output["scan_truncated"] |= len(references) >= 100
+        output["scan_truncated"] |= (
+            len(references) > 100 or response.get("has_more") is True or response.get("truncated") is True
+        )
         for ref in references[:100]:
             if not isinstance(ref, dict) or ref.get("symbol") != name:
                 continue

@@ -2161,6 +2161,10 @@ class RAGIndexMixin:
                 _check_rag_publish_budget(
                     started_at=publish_started, stage="update_index_metadata", budget_seconds=publish_budget_seconds,
                 )
+                # The filesystem can change while SQLite rows and metadata are
+                # staged. Validate again inside the transaction so a stale
+                # snapshot rolls back instead of becoming visible at commit.
+                assert_current_sources()
 
         report_progress(90.0, "publishing index")
         try:

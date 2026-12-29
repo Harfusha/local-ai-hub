@@ -68,10 +68,13 @@ def _number(value: Any, name: str, *, integer: bool = True, positive: bool = Fal
 def _validated_limits(value: Mapping[str, Any], *, complete: bool = True) -> dict[str, int | float]:
     if not isinstance(value, Mapping) or set(value) - LIMIT_FIELDS or (complete and set(value) != LIMIT_FIELDS):
         raise ValueError("execution_budget contains unsupported or missing limit fields")
-    return {
-        name: _number(item, name, integer=name != "timeout_seconds", positive=name == "timeout_seconds")
-        for name, item in value.items()
-    }
+    try:
+        return {
+            name: _number(item, name, integer=name != "timeout_seconds", positive=name == "timeout_seconds")
+            for name, item in value.items()
+        }
+    except ValueError as error:
+        raise ValueError(f"execution_budget: {error}") from error
 
 
 def _compression_workflow_allowance(config: Mapping[str, Any], payload: Mapping[str, Any]) -> tuple[int, int]:
@@ -783,6 +786,243 @@ class ExecutionBudget:
             clone = ExecutionBudget(limits, expires_at=self.expires_at)
             clone.deadline = MonotonicDeadline.from_deadline(self.deadline.deadline)
             return clone
+
+
+class _LinkedDeadline(MonotonicDeadline):
+    """A local deadline that also observes subsequent parent shortening."""
+
+    def __init__(self, parent: MonotonicDeadline, deadline: float) -> None:
+        super().__init__(deadline=deadline)
+        self._parent_deadline = parent
+
+    @property
+    def deadline(self) -> float:
+        return min(super().deadline, self._parent_deadline.deadline)
+
+    @property
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    @property
+    def is_expired(self) -> bool:
+        return time.monotonic() >= self.deadline
+
+
+class ScopedExecutionBudget(ExecutionBudget):
+    """Nested limits over the same synchronized usage ledger and durable identity.
+
+    Scope-local ceilings and deadlines never modify the enclosing policy.
+    Reservations and cancellation remain shared, including on exceptional exit.
+    """
+
+    def __init__(self, parent: ExecutionBudget, limits: Mapping[str, Any], *,
+                 started_monotonic: float | None = None, started_wall: float | None = None) -> None:
+        limits = _validated_limits(limits, complete=False)
+        self._parent = parent
+        self._scope_usage = dict.fromkeys(_USAGE_FIELDS, 0)
+        self.budget_id = parent.budget_id
+        self._lock = parent._lock
+        with self._lock:
+            if isinstance(parent, ScopedExecutionBudget):
+                parent._refresh_parent_limits()
+            self.limits = dict(parent.limits)
+            timeout = float(limits.get("timeout_seconds", float("inf")))
+            entry_monotonic = time.monotonic() if started_monotonic is None else started_monotonic
+            entry_wall = time.time() if started_wall is None else started_wall
+            self.deadline = _LinkedDeadline(
+                parent.deadline, min(parent.deadline.deadline, entry_monotonic + timeout)
+            )
+            self.expires_at = min(parent.expires_at, entry_wall + timeout)
+            self._ordinary_native_input_inherited = parent._ordinary_native_input_inherited
+            self._ordinary_native_direct_ceiling = parent._ordinary_native_direct_ceiling
+            self._ordinary_native_scoped_limit = parent._ordinary_native_scoped_limit
+            self.narrow(limits)
+
+    @property
+    def _usage(self) -> dict[str, int]:
+        return self._parent._usage
+
+    @_usage.setter
+    def _usage(self, value: dict[str, int]) -> None:
+        self._parent._usage = value
+
+    @property
+    def _last_model(self) -> str:
+        return self._parent._last_model
+
+    @_last_model.setter
+    def _last_model(self, value: str) -> None:
+        self._parent._last_model = value
+
+    @property
+    def _cancelled(self) -> bool:
+        return self._parent._cancelled
+
+    @_cancelled.setter
+    def _cancelled(self, value: bool) -> None:
+        self._parent._cancelled = value
+
+    def _refresh_parent_limits(self) -> None:
+        parent = self._parent
+        if isinstance(parent, ScopedExecutionBudget):
+            parent._refresh_parent_limits()
+        for name, value in parent.limits.items():
+            self.limits[name] = min(self.limits[name], value)
+        self.deadline.shorten_to(parent.deadline)
+        self.expires_at = min(self.expires_at, parent.expires_at)
+        if not parent._ordinary_native_input_inherited:
+            self._ordinary_native_input_inherited = False
+        self._ordinary_native_direct_ceiling = min(
+            self._ordinary_native_direct_ceiling, parent._ordinary_native_direct_ceiling,
+        )
+
+    def _check(self, stage: str) -> None:
+        self._refresh_parent_limits()
+        self._parent._check(stage)
+        if self.deadline.is_expired:
+            raise BudgetExceededError(f"deadline:{stage}", self)
+        for name in ("model_calls", "input_tokens", "output_tokens", "retries", "model_switches", "auxiliary_calls", "auxiliary_input_tokens"):
+            if self._scope_usage[name] > self.limits[f"max_{name}"]:
+                raise BudgetExceededError(name, self)
+
+    def _check_increment(self, increments: Mapping[str, int], *, input_ceiling: int | None = None) -> None:
+        for name, value in increments.items():
+            ceiling = input_ceiling if name == "input_tokens" and input_ceiling is not None else self.limits.get(f"max_{name}")
+            if ceiling is not None and self._scope_usage[name] + value > ceiling:
+                raise BudgetExceededError(name, self)
+
+    def _track_delta(self, before: Mapping[str, int]) -> None:
+        for name in self._scope_usage:
+            self._scope_usage[name] += self._usage[name] - before[name]
+
+    def reserve(self, model: str, input_tokens: int, output_tokens: int, *, kind: str = "generation",
+                retry: bool = False, physical: bool = True, shared_work_id: str = "",
+                _qualified_ordinary_native_context: int | None = None) -> BudgetReservation:
+        input_tokens = int(_number(input_tokens, "input_tokens"))
+        output_tokens = int(_number(output_tokens, "output_tokens"))
+        with self._lock:
+            self._check("model admission")
+            generative = kind in {"generation", "vision", "audio"}
+            increments = {
+                "model_calls" if generative else "auxiliary_calls": 1,
+                "input_tokens" if generative else "auxiliary_input_tokens": input_tokens,
+                "output_tokens": output_tokens, "retries": int(retry),
+                "model_switches": int(generative and bool(self._last_model) and model != self._last_model),
+                "physical_calls": int(physical), "physical_input_tokens": input_tokens if physical else 0,
+                "physical_output_tokens": output_tokens if physical else 0, "shared_logical_calls": int(not physical),
+            }
+            total = self._ordinary_native_total(_qualified_ordinary_native_context) if kind == "generation" else None
+            self._check_increment(increments, input_ceiling=total)
+            before = dict(self._usage)
+            ticket = self._parent.reserve(model, input_tokens, output_tokens, kind=kind, retry=retry,
+                                         physical=physical, shared_work_id=shared_work_id,
+                                         _qualified_ordinary_native_context=_qualified_ordinary_native_context)
+            if total is not None:
+                self.limits["max_input_tokens"] = max(self.limits["max_input_tokens"], total)
+            self._track_delta(before)
+            scoped = BudgetReservation(self, input_tokens, output_tokens, kind, physical, shared_work_id)
+            scoped._parent_ticket = ticket
+            return scoped
+
+    def reserve_auxiliary_batches(self, model: str, inputs: list[int], *, kind: str,
+                                  shared_work_id: str) -> list[BudgetReservation]:
+        inputs = [int(_number(value, "input_tokens")) for value in inputs]
+        with self._lock:
+            self._check("auxiliary subscription")
+            self._check_increment({"auxiliary_calls": len(inputs), "auxiliary_input_tokens": sum(inputs)})
+            before = dict(self._usage)
+            tickets = self._parent.reserve_auxiliary_batches(model, inputs, kind=kind, shared_work_id=shared_work_id)
+            self._track_delta(before)
+            result = []
+            for ticket in tickets:
+                scoped = BudgetReservation(self, ticket.input_tokens, ticket.output_tokens, ticket.kind,
+                                           ticket.physical, ticket.shared_work_id)
+                scoped._parent_ticket = ticket
+                result.append(scoped)
+            return result
+
+    def check_ordinary_native_input(self, input_tokens: int, context: int) -> None:
+        input_tokens = int(_number(input_tokens, "input_tokens"))
+        with self._lock:
+            self._check("qualified ordinary input")
+            if input_tokens > self._ordinary_native_per_call(context):
+                raise BudgetExceededError("input_tokens_per_call", self)
+            total = self._ordinary_native_total(context)
+            self._check_increment({"input_tokens": input_tokens}, input_ceiling=total)
+            self._parent.check_ordinary_native_input(input_tokens, context)
+            self.limits["max_input_tokens"] = max(self.limits["max_input_tokens"], total)
+
+    @contextmanager
+    def reserve_child(self, requested_limits: Mapping[str, Any]) -> Iterator[ExecutionBudget]:
+        requested = _validated_limits(requested_limits)
+        with self._lock:
+            self._check("nested async submission")
+            fields = ("model_calls", "input_tokens", "output_tokens", "retries", "model_switches",
+                      "auxiliary_calls", "auxiliary_input_tokens")
+            requested["timeout_seconds"] = min(float(requested["timeout_seconds"]), self.deadline.remaining_seconds)
+            requested["max_input_tokens_per_call"] = min(
+                int(requested["max_input_tokens_per_call"]), int(self.limits["max_input_tokens_per_call"])
+            )
+            for name in fields:
+                key = f"max_{name}"
+                remaining = max(0, int(self.limits[key]) - self._scope_usage[name])
+                if name == "model_switches" and self._last_model and requested["max_model_calls"]:
+                    remaining = max(0, remaining - 1)
+                requested[key] = min(int(requested[key]), remaining)
+            before, local_before = dict(self._usage), dict(self._scope_usage)
+            with self._parent.reserve_child(requested) as child:
+                increments = {name: self._usage[name] - before[name] for name in fields}
+                self._check_increment(increments)
+                self._track_delta(before)
+                try:
+                    yield child
+                except BaseException:
+                    self._scope_usage = local_before
+                    raise
+
+    def clone_for_compute(self) -> ExecutionBudget:
+        with self._lock:
+            self._check("shared computation")
+            clone = self._parent.clone_for_compute()
+            remaining = {
+                f"max_{name}": max(0, int(self.limits[f"max_{name}"]) - self._scope_usage[name])
+                for name in ("model_calls", "input_tokens", "output_tokens", "retries",
+                             "model_switches", "auxiliary_calls", "auxiliary_input_tokens")
+            }
+            remaining["max_input_tokens_per_call"] = min(
+                int(clone.limits["max_input_tokens_per_call"]), int(self.limits["max_input_tokens_per_call"])
+            )
+            clone.narrow(remaining)
+            clone.deadline.shorten_to(self.deadline)
+            clone.expires_at = min(clone.expires_at, self.expires_at)
+            return clone
+
+    def _snapshot(self) -> dict[str, Any]:
+        self._refresh_parent_limits()
+        return {**super()._snapshot(), "scope_usage": dict(self._scope_usage)}
+
+    def _save(self, transaction: Any = None) -> None:
+        # Persist the owning ledger's global policy, never a transient scope.
+        self._parent._save(transaction)
+
+    def _settle(self, ticket: BudgetReservation, input_tokens: int | None,
+                output_tokens: int | None, confirmed: bool) -> None:
+        with self._lock:
+            if ticket._settled:
+                return
+            before = dict(self._usage)
+            parent_ticket = ticket._parent_ticket
+            try:
+                self._parent._settle(parent_ticket, input_tokens, output_tokens, confirmed)
+            finally:
+                # A confirmed overrun can raise after the durable settlement.
+                if parent_ticket._settled:
+                    self._track_delta(before)
+                    ticket._settled = True
+            if confirmed:
+                for name in ("input_tokens", "output_tokens", "auxiliary_input_tokens"):
+                    if self._scope_usage[name] > self.limits[f"max_{name}"]:
+                        raise BudgetExceededError(name, self)
 
 
 def current_execution_budget() -> ExecutionBudget | None:

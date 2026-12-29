@@ -97,6 +97,15 @@ class _LayaRouterSession:
         return self._model_name not in loaded
 
 
+def _dispatch_digest(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+class _ManagedNpuReceipt(dict):
+    """In-process receipt issued only after the managed worker dispatch completes."""
+
+
 class _LayaWorkerSession:
     """Keep Laya's incompatible ML stack in a dedicated managed Python process."""
 
@@ -186,7 +195,8 @@ class _LayaWorkerSession:
         self.device = actual_device
         self.runtime_version = str(response.get("version", "unreported"))[:160]
         self.device_name = str(response.get("device_name") or "")[:160]
-        self._openvino_npu = openvino_graph is not None
+        self._openvino_npu = openvino_graph is not None and verified_checkpoint is not None
+        self._last_npu_dispatch = None
 
     def _read_stdout(self) -> None:
         stream = self._process.stdout
@@ -286,6 +296,7 @@ class _LayaWorkerSession:
         return response
 
     def predict(self, state: Any, questions: Any) -> Any:
+        self._last_npu_dispatch = None
         response = self._request(
             {"action": "predict", "state": state, "questions": questions},
             timeout=300.0,
@@ -296,6 +307,9 @@ class _LayaWorkerSession:
         if (response.get("success") is not True or type(response.get("result")) is not dict
                 or (getattr(self, "_openvino_npu", False) and response.get("execution_devices") != ["NPU"])):
             raise LayaRuntimeUnavailable(str(response.get("error", "isolated Laya inference failed"))[:512])
+        if getattr(self, "_openvino_npu", False) and response.get("execution_devices") == ["NPU"]:
+            # The managed worker checked placement after this successful dispatch.
+            self._last_npu_dispatch = (_dispatch_digest([state, questions]), _dispatch_digest(response["result"]))
         return response["result"]
 
     def close(self) -> bool:
@@ -526,6 +540,7 @@ class LayaRuntimeMetadata:
     adapter_device_probe_ms: float | None = None
     checkpoint_verification_ms: float | None = None
     provider_session_load_ms: float | None = None
+    execution_receipt: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1340,6 +1355,25 @@ class LayaRuntimeAdapter:
                 selected = self._selected_device
                 if selected is None:
                     raise RuntimeError("selected Laya device metadata is unavailable")
+                receipt = None
+                if (type(model) is _LayaWorkerSession and getattr(model, "_openvino_npu", False)
+                        and selected.provider == "openvino" and selected.device == "NPU"
+                        and selected.device_class == "npu" and decision.status is DecisionStatus.SUCCESS
+                        and self._model_digest and self._tokenizer_digest):
+                    dispatch = (_dispatch_digest([state, questions]), _dispatch_digest(result))
+                    if getattr(model, "_last_npu_dispatch", None) == dispatch:
+                        receipt = _ManagedNpuReceipt({
+                            "schema": "laya-npu-dispatch/1", "decision_id": request.decision_id,
+                            "model_id": "convaiinnovations/laya-multilingual", "revision": self.revision,
+                            "repository_id": request.repository_id, "task_id": request.task_id, "session_id": request.session_id,
+                            "evidence_ids": list(request.evidence_ids),
+                            "category": request.category.value, "suggestion": decision.suggestion,
+                            "input_sha256": dispatch[0],
+                            "result_sha256": _dispatch_digest({"category": request.category.value, "suggestion": decision.suggestion}),
+                            "model_digest": self._model_digest, "tokenizer_digest": self._tokenizer_digest,
+                            "provider": selected.provider, "device": selected.device,
+                            "runtime_version": selected.runtime_version, "execution_devices": ["NPU"],
+                        })
                 runtime = LayaRuntimeMetadata(
                     model_id="convaiinnovations/laya-multilingual",
                     revision=self.revision,
@@ -1349,11 +1383,12 @@ class LayaRuntimeAdapter:
                     device_class=selected.device_class,
                     device_name=selected.device_name,
                     parameter_device=selected.device,
-                    execution_verification="NOT_VERIFIED",
+                    execution_verification="VERIFIED" if receipt is not None else "NOT_VERIFIED",
                     quality_status="NOT_EVALUATED",
                     latency_ms=elapsed,
                     adapter_queue_wait_ms=queue_wait,
                     inference_latency_ms=inference_elapsed,
+                    execution_receipt=receipt,
                     input_tokens=self._tokens(result, "input_tokens") if isinstance(result, Mapping) else None,
                     output_tokens=self._tokens(result, "output_tokens") if isinstance(result, Mapping) else None,
                     fallback_reason=self._loaded_device_fallback,

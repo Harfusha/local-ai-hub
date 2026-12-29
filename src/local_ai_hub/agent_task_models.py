@@ -823,7 +823,7 @@ def _task_matches_scope(
         if not isinstance(scope, Mapping) or scope.get("version") != 4:
             return False
         canonical_root = _canonical_repository_root(repo_root)
-        project_id = project_scope_id(canonical_root)
+        project_id = project_scope_id(canonical_root, reuse_git_config=True)
         if not project_id.startswith("local:") and not (Path(canonical_root) / ".local-ai-hub" / "project.json").is_file():
             return False
         if scope.get("project_id") != project_id:

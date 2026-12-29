@@ -238,6 +238,11 @@ def execute_staged_commit(
             raise ValueError("Branch changed during transaction")
         if git_coordination_id(config, root) != coordination_id:
             raise ValueError("Project coordination identity changed")
+        after = engine.split_changes(root, None)
+        if (after.get("observed_change_set_id") != expected_revision
+                or after.get("git_visible_observation_complete") is not True
+                or after.get("git_snapshot_metadata", {}).get("head") != parent):
+            raise ValueError("Working-tree observation changed during commit preparation; refresh preview")
         renewed = lease_store.renew(owner=owner, lease_id=lease_id, ttl_seconds=600)
         if renewed.get("success") is not True:
             raise ValueError("Repository lease expired")

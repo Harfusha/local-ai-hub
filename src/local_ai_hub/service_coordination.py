@@ -175,8 +175,9 @@ class ServiceCoordinationMixin:
                 result["partial"] = True
                 result.setdefault("warnings", []).append(f"Plan board unavailable: {exc}")
             else:
-                counts = {name: len(items) for name, items in board["columns"].items()}
-                counts["total"] = sum(counts.values())
+                counts = {**board["counts"], "total": board["total_items"]}
+                if board.get("has_more"):
+                    result["partial"] = True
                 recent = [item for items in board["columns"].values() for item in items][:5]
                 summary = {"success": True, "counts": counts, "by_status": counts,
                            "total_items": counts["total"], "source": "repo_plan",
@@ -385,7 +386,10 @@ class ServiceCoordinationMixin:
 
     def code_find_declaration(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
         if self.code_index is None:
-            return {"success": False, "error": "code index disabled"}
+            return {
+                "success": False, "status_code": 503, "error_code": "code_index_disabled",
+                "error": "code index disabled", "terminal": True, "retryable": False,
+            }
         return self.code_index.find_declaration(root, symbol, path=path)
 
     def code_find_implementations(self, root: str, symbol: str, path: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
@@ -400,14 +404,26 @@ class ServiceCoordinationMixin:
             lambda: self.code_index.find_implementations(root, symbol, path=path, limit=limit, offset=offset),
         )
 
-    def code_find_referencing_symbols(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
+    def code_find_referencing_symbols(
+        self, root: str, symbol: str, path: str | None = None, limit: int = 100, offset: int = 0,
+    ) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
+        bounds_error = pagination_bounds_error(limit, offset)
+        if bounds_error:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": bounds_error}
+
+        def lookup():
+            return self.code_index.find_referencing_symbols(root, symbol, path=path, limit=limit, offset=offset)
+
         if path:
-            # Scoped results depend on the current file stat even when the
-            # index generation has not changed.
-            return self.code_index.find_referencing_symbols(root, symbol, path=path)
-        return self._repo_cached("ci:find_referencing_symbols", root, {"symbol": symbol, "path": path, "index_generation": self._code_index_generation()}, lambda: self.code_index.find_referencing_symbols(root, symbol, path=path))
+            # Scoped results depend on the current file stat even when the index generation is unchanged.
+            return lookup()
+        return self._repo_cached(
+            "ci:find_referencing_symbols", root,
+            {"symbol": symbol, "path": path, "limit": limit, "offset": offset, "index_generation": self._code_index_generation()},
+            lookup,
+        )
 
     def code_symbols_overview(self, root: str, path: str, depth: int = 1) -> dict[str, Any]:
         if self.code_index is None:

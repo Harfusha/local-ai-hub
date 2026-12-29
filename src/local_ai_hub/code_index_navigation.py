@@ -163,15 +163,26 @@ class CodeIndexNavigationMixin:
                     f"SELECT 1 FROM files WHERE root=? AND {_root_archive_path_sql('path')} LIMIT 1",
                     (resolved,),
                 ).fetchone() is not None
+                # Python stores bare calls and their import bindings as separate
+                # edges. Keep the module evidence local to the same file and root.
+                module, _, name = sym.rpartition("::")
+                import_filter = ""
+                import_args: tuple[str, ...] = ()
+                if module and name.isidentifier() and all(part.isidentifier() for part in module.split(".")):
+                    import_filter = """ OR (dst=? AND path LIKE '%.py' AND path IN (
+                        SELECT path FROM compact_graph_edge_targets
+                        WHERE root=? AND kind='imports' AND dst_name=? AND dst=?
+                    ))"""
+                    import_args = (name, resolved, name, f"{module}.{name}")
                 rows = con.execute(
                     f"""SELECT src, dst, kind, path, line FROM compact_graph_edge_targets
                        WHERE root=? AND kind=? AND dst_name=?
                          AND {_root_archive_path_sql("path")}
-                         AND (dst=? OR dst LIKE ? ESCAPE '!' OR dst LIKE ? ESCAPE '!')
+                         AND (dst=? OR dst LIKE ? ESCAPE '!' OR dst LIKE ? ESCAPE '!'{import_filter})
                        ORDER BY path, line, src, dst, kind LIMIT ? OFFSET ?""",
                     (
                         resolved, "calls", _edge_endpoint_name(sym), sym,
-                        f"%/{escaped_sym}", f"%::{escaped_sym}", result_limit + 1, offset,
+                        f"%/{escaped_sym}", f"%::{escaped_sym}", *import_args, result_limit + 1, offset,
                     ),
                 ).fetchall()
                 con.set_progress_handler(None, 0)
@@ -221,6 +232,13 @@ class CodeIndexNavigationMixin:
         result["coverage"]["index_available"] = index_available
         if eviction_coverage is not None:
             result["coverage"].update(eviction_coverage)
+        if import_args:
+            # Imports alone cannot resolve rebinding, aliases or nested scopes.
+            for caller in callers:
+                if caller["callee"] == name:
+                    caller["resolution"] = "import_candidate"
+            if any(row["dst"] == name for row in rows) or not rows:
+                result["coverage"].update(complete=False, resolution="qualified_symbol_scope_not_resolved")
         if not truncated and (offset == 0 or callers):
             result["total_matches"] = offset + len(callers)
         if truncated:

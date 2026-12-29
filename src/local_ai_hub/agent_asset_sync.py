@@ -5,7 +5,10 @@ model qualification history. Safe to call after saving runtime overrides.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -49,18 +52,62 @@ def _is_git_tracked(root: Path, rel_path: str) -> bool:
     if not (root / ".git").exists():
         return False
     try:
-        import subprocess
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel_path],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False,
         )
-        return proc.returncode == 0
+        return proc.returncode != 1
     except (OSError, subprocess.SubprocessError):
         return True  # fail closed: do not overwrite unknown git state
 
 
+def _asset_path_is_symlink(root: Path, rel_path: str) -> bool:
+    path = root / rel_path
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    current = root
+    for part in parts:
+        current /= part
+        if current.is_symlink():
+            return True
+    return False
+
+
+_AGENT_ASSET_MANIFEST = ".local-ai-hub-agent-assets.json"
+
+
+def _read_managed_hashes(root: Path) -> dict[str, str] | None:
+    path = root / _AGENT_ASSET_MANIFEST
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("files"), dict):
+        return None
+    result: dict[str, str] = {}
+    for rel, digest in data["files"].items():
+        if (
+            not isinstance(rel, str)
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+            or Path(rel).is_absolute()
+            or ".." in Path(rel).parts
+            or "\\" in rel
+        ):
+            return None
+        result[rel] = digest
+    return result
+
+
 def refresh_installed_skills(config: dict[str, Any], install_dir: Path | None = None) -> dict[str, Any]:
-    """Update untracked installed SKILL.md and references to match effective config."""
+    """Update owned installed skills; preserve assets without recorded ownership."""
     from .generator import generate_skill_markdown, generate_skill_references
 
     setup_cfg = config.get("setup", {}) if isinstance(config.get("setup"), dict) else {}
@@ -69,31 +116,69 @@ def refresh_installed_skills(config: dict[str, Any], install_dir: Path | None = 
         return {"skipped": True, "reason": "no_install_dir", "updated": []}
     target_root = Path(os.path.expanduser(os.path.expandvars(str(raw_dir)))).resolve()
     skill_dir = target_root / "skills" / "local-ai-orchestrator"
+    if _asset_path_is_symlink(target_root, "skills/local-ai-orchestrator"):
+        return {"skipped": True, "reason": "skills_path_is_symlink", "updated": []}
     if not skill_dir.is_dir():
         return {"skipped": True, "reason": "skills_not_installed", "updated": []}
+    manifest_rel = _AGENT_ASSET_MANIFEST
+    if _asset_path_is_symlink(target_root, manifest_rel) or _is_git_tracked(target_root, manifest_rel):
+        return {"skipped": True, "reason": "ownership_manifest_not_writable", "updated": []}
+    managed = _read_managed_hashes(target_root)
+    if managed is None:
+        return {"skipped": True, "reason": "invalid_ownership_manifest", "updated": []}
+    previous = managed.copy()
 
-    orchestrator = generate_skill_markdown(config)
-    references = generate_skill_references(config)
-    candidates: list[tuple[str, str]] = [("skills/local-ai-orchestrator/SKILL.md", orchestrator)]
-    for name, body in references.items():
-        candidates.append((f"skills/local-ai-orchestrator/references/{name}", body))
+    candidates: list[tuple[str, str]] = [
+        ("skills/local-ai-orchestrator/SKILL.md", generate_skill_markdown(config)),
+        *(
+            (f"skills/local-ai-orchestrator/references/{name}", body)
+            for name, body in generate_skill_references(config).items()
+        ),
+    ]
 
     updated: list[str] = []
     skipped_tracked: list[str] = []
+    skipped_user_modified: list[str] = []
     for rel, body in candidates:
+        if _asset_path_is_symlink(target_root, rel):
+            managed.pop(rel, None)
+            continue
         if _is_git_tracked(target_root, rel):
             skipped_tracked.append(rel)
+            managed.pop(rel, None)
             continue
         dest = target_root / rel
         if dest.is_symlink():
+            managed.pop(rel, None)
             continue
-        if _atomic_write_text(dest, body):
-            updated.append(rel)
+        try:
+            existing = dest.read_bytes()
+        except FileNotFoundError:
+            existing = None
+        except OSError:
+            continue
+        expected = (body.rstrip() + "\n").encode("utf-8")
+        existing_hash = hashlib.sha256(existing).hexdigest() if existing is not None else None
+        expected_hash = hashlib.sha256(expected).hexdigest()
+        if existing == expected:
+            managed[rel] = expected_hash
+        elif existing is None or managed.get(rel) == existing_hash:
+            if _atomic_write_text(dest, body):
+                updated.append(rel)
+            managed[rel] = expected_hash
+        else:
+            skipped_user_modified.append(rel)
+            managed.pop(rel, None)
+
+    if managed != previous:
+        manifest = {"version": 1, "files": dict(sorted(managed.items()))}
+        _atomic_write_text(target_root / _AGENT_ASSET_MANIFEST, json.dumps(manifest, indent=2))
     return {
         "skipped": False,
         "updated": updated,
         "skipped_tracked": skipped_tracked,
-        "current": not updated,
+        "skipped_user_modified": skipped_user_modified,
+        "current": not updated and not skipped_user_modified,
     }
 
 

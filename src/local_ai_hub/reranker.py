@@ -18,7 +18,7 @@ from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, Ti
 from .priority_gate import CooperativePriorityGate
 from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_inventory, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
-    automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
+    automatic_embedding_candidates, onnx_model_kwargs, onnx_reranker_candidates, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
 )
 from .state_paths import configured_state_dir
@@ -664,45 +664,8 @@ class Reranker:
         candidate_override = getattr(getattr(self, "_execution_local", None), "candidate_specs_override", None)
         if isinstance(candidate_override, list):
             return list(candidate_override)
-        onnx_providers = {
-            "cpu": "CPUExecutionProvider",
-            "cpuexecutionprovider": "CPUExecutionProvider",
-            "directml": "DmlExecutionProvider",
-            "dml": "DmlExecutionProvider",
-            "dmlexecutionprovider": "DmlExecutionProvider",
-            "vitisai": "VitisAIExecutionProvider",
-            "vitisaiexecutionprovider": "VitisAIExecutionProvider",
-            "cuda": "CUDAExecutionProvider",
-            "cudaexecutionprovider": "CUDAExecutionProvider",
-            "rocm": "ROCMExecutionProvider",
-            "rocmexecutionprovider": "ROCMExecutionProvider",
-            "openvino": "OpenVINOExecutionProvider",
-            "openvinoexecutionprovider": "OpenVINOExecutionProvider",
-        }
         if self.backend == "onnx" or self.backend.startswith("onnx-"):
-            requested = str(self.device).strip()
-            pinned_directml = bool(re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE))
-            requested_provider = "DmlExecutionProvider" if pinned_directml else onnx_providers.get(requested.casefold())
-            if self.backend == "onnx":
-                if requested.casefold() == "auto":
-                    candidates = [
-                        (backend, provider)
-                        for backend, provider in automatic_embedding_candidates(self.config)
-                        if backend.startswith("onnx-")
-                    ]
-                    candidates.append(("onnx-cpu", "CPUExecutionProvider"))
-                    return list(dict.fromkeys(candidates))
-                if requested_provider is None:
-                    return []
-                return [(f"onnx-{requested_provider.removesuffix('ExecutionProvider').casefold()}",
-                         requested if pinned_directml else requested_provider)]
-
-            backend_provider = onnx_providers.get(self.backend.removeprefix("onnx-").casefold())
-            if backend_provider is None:
-                return []
-            if requested.casefold() not in {"auto", ""} and requested_provider != backend_provider:
-                return []
-            return [(self.backend, requested if pinned_directml else backend_provider)]
+            return onnx_reranker_candidates(self.config, self.backend, self.device)
         if self.backend == "auto":
             requested = str(self.device).strip()
             if requested.lower() != "auto":
@@ -1479,8 +1442,10 @@ class Reranker:
                 while not event.wait(1.0):
                     if lost is not None and lost.is_set():
                         return
-                if lost is None or not lost.is_set():
-                    self._release_gpu_reservation(reservation)
+            # Exclusive keepalive holds the operation lock needed by release.
+            # Leave it only after this worker has confirmed cleanup.
+            if lost is None or not lost.is_set():
+                self._release_gpu_reservation(reservation)
 
         threading.Thread(target=drain, name="reranker-gpu-drain", daemon=True).start()
 

@@ -858,6 +858,14 @@ def _search_page_with_prefix(
     else:
         has_more = None
     restore_search_page_metadata(raw, candidate)
+    if isinstance(raw.get("search_revision"), str):
+        # Snapshot cursors must survive projection and prefix fitting. Counts
+        # beyond the bounded snapshot cannot authorize another page.
+        candidate["search_revision"] = raw["search_revision"]
+        has_more = True if count < len(results) else raw.get("has_more")
+        candidate["continuation_unavailable"] = (
+            count == len(results) and raw.get("continuation_unavailable") is True
+        )
     candidate.update({
         "success": True,
         "results": results[:count],
@@ -927,6 +935,9 @@ def _search_prefix_fitting(
             "repository_revision", "requested_end_line", "returned_end_line", "omitted_lines", "truncation_reason",
             "projection_truncated", "projection_truncation_reason", "projection_incomplete_ranges",
         }
+        # A smaller preview must still distinguish stale fallback text from a verified snapshot.
+        if has_evidence_provenance(item):
+            fields.update(EVIDENCE_PROVENANCE_FIELDS)
         out = {key: value for key, value in item.items() if key in fields}
         text = item.get("text")
         if isinstance(text, str) and text_limit:

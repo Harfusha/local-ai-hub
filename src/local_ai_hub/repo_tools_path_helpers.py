@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -8,6 +9,11 @@ from typing import Any
 from .normalizer import tokenize_query_terms
 from .repo_tools_constants import _INSTALLATION_INTENT_TERMS
 from .search_modes import prefers_lexical_precision
+
+
+def _matches_find_files_pattern(relative: str, name: str, pattern_lower: str) -> bool:
+    """Match the original case-insensitive relative-path or basename glob."""
+    return fnmatch.fnmatch(relative.lower(), pattern_lower) or fnmatch.fnmatch(name.lower(), pattern_lower)
 
 
 def _record_security_inventory_issue(

@@ -356,7 +356,7 @@ def resident_vision_route(app: Any) -> dict[str, Any]:
     route: dict[str, Any] = {
         "version": 1, "role": "vision", "configured_model": None,
         "resident_only_dispatch": dispatch, "vision_tasks": enabled,
-        "explicit_load_generation_verified": False, "resident_model_verified": False,
+        "managed_generation_verified": False, "resident_model_verified": False,
         "eligible": False, "reason": "vision_model_missing", "model": None,
     }
     result = {"success": True, "role_projection": route}
@@ -369,24 +369,21 @@ def resident_vision_route(app: Any) -> dict[str, Any]:
     if not dispatch:
         route["reason"] = "resident_dispatch_unavailable"
         return result
-    if config.get("llama_cpp", {}).get("explicit_model_loads") is not True:
-        route["reason"] = "explicit_load_policy_disabled"
-        return result
     runtime = app.runtime
     verify = getattr(runtime, "_managed_vision_identity", None)
     if not callable(verify):
-        route["reason"] = "native_explicit_load_unavailable"
+        route["reason"] = "managed_generation_unavailable"
         return result
     try:
-        # The generation proof already checks the selected pinned preset/assets.
-        # Do not repeat candidate file metadata or native inventory here.
-        if verify(model, require_explicit_load=True) is None:
-            route["reason"] = "native_explicit_load_unavailable"
+        # Verify the currently owned managed generation only. The strict POST
+        # checks the exact model alias, image capability and loaded context.
+        if verify(model) is None:
+            route["reason"] = "managed_generation_unavailable"
             return result
         # No model inventory here. Even a verified router generation may be
         # empty/serving another alias; the strict POST must prove actual loaded
         # context and atomically admit the existing route or refuse unsent.
-        route.update(explicit_load_generation_verified=True, reason="explicit_load_capability_verified")
+        route.update(managed_generation_verified=True, reason="managed_generation_verified")
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-        route["reason"] = "native_explicit_load_unavailable"
+        route["reason"] = "managed_generation_unavailable"
     return result

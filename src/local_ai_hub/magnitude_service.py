@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
 import socket
 import time
@@ -61,6 +62,7 @@ class MagnitudeOwnedService:
         self._token: str | None = None
         self._lifecycle_lock = threading.RLock()
         self._tree_stopped = False
+        self._local_config_path: Path | None = None
 
     def start(self) -> None:
         """Launch the service under an already valid admission; no model request."""
@@ -70,6 +72,9 @@ class MagnitudeOwnedService:
     def _start(self) -> None:
         if self.process is not None:
             raise RuntimeError("Magnitude service already owned")
+        # A previous unlink may have failed after the child was reaped.
+        # Do not replace the only reference to that owned configuration.
+        self._remove_local_config()
         if self.admission_valid() is not True:
             raise PermissionError("Magnitude service requires current admission")
         for path, expected in ((self.executable, self.executable_sha256),
@@ -92,9 +97,19 @@ class MagnitudeOwnedService:
                 "--cache-root", str(self.cache_root)]
         local_config = {"roots": ([{"kind": "Folder", "path": str(self.model_folder), "enabled": True}]
                                   if self.model_folder else []), "added": [], "hidden": [], "drafters": []}
-        args += ["--local-models-config", json.dumps(local_config, separators=(",", ":"))]
-        process = popen_managed(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=env)
+        try:
+            # Native CLI expects a configuration file path. Keep it until the
+            # owned process tree has stopped, since the runtime may reread it.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache_root,
+                                             prefix="local-models-", suffix=".json", delete=False) as config:
+                self._local_config_path = Path(config.name)
+                json.dump(local_config, config, separators=(",", ":"))
+            args += ["--local-models-config", str(self._local_config_path)]
+            process = popen_managed(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, env=env)
+        except BaseException:
+            self._remove_local_config()
+            raise
         self.process = process
         self._tree_stopped = False
         self._token = token
@@ -308,13 +323,23 @@ class MagnitudeOwnedService:
         with self._lifecycle_lock:
             self._close(timeout)
 
+    def _remove_local_config(self) -> None:
+        if self._local_config_path is not None:
+            self._local_config_path.unlink(missing_ok=True)
+            self._local_config_path = None
+
     def _close(self, timeout: float) -> None:
         process = self.process
         if process is None:
+            self._remove_local_config()
             return
         self.guard = None
         if process.stdin is not None:
-            process.stdin.close()
+            try:
+                process.stdin.close()
+            except OSError:
+                # The child may already have closed its pipe. Still reap its tree.
+                pass
         # The managed handle owns the Windows Job Object or POSIX process
         # group. Keep it until tree cleanup is confirmed, even if the root exits.
         if not self._tree_stopped:
@@ -327,3 +352,4 @@ class MagnitudeOwnedService:
         self.process = None
         self._token = None
         self._tree_stopped = False
+        self._remove_local_config()

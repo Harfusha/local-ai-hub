@@ -254,7 +254,7 @@ class TelemetryQueryMixin:
                 sql = """SELECT id, created_at, event_type, request_id, agent, root, action,
                               duration_ms, success, avoided_cloud_tokens, error_type, route,
                               stage, status_code, trace_id, model, cache_hit, coalesced,
-                              cache_layer, bypass_reason, task_type, cache_hit_measured, coalesced_measured, success_measured
+                              cache_layer, bypass_reason, task_type, cache_hit_measured, coalesced_measured, success_measured, duration_measured
                        FROM events"""
                 conditions: list[str] = []
                 values: list[Any] = []
@@ -300,7 +300,7 @@ class TelemetryQueryMixin:
                 "agent": str(row[4] or ""),
                 "project": str(row[5] or ""),
                 "action": str(row[6] or ""),
-                "duration_ms": float(row[7] or 0),
+                "duration_ms": float(row[7]) if row[24] == 1 and row[7] is not None else None,
                 "success": (
                     True if attempt_status == "success"
                     else False if attempt_status == "failure"

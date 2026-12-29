@@ -14,6 +14,7 @@ def local_ai_status(
 ) -> dict[str, Any]:
     """Report compact Hub health; transport status and degraded health stay distinct."""
     from . import mcp_server as services_module
+    from .agent_diagnostics import scheduler_activity_stale
 
     if detail != "brief":
         return services_module.contract_error("detail supports only brief")
@@ -64,7 +65,7 @@ def local_ai_status(
             for name, item in valid_capabilities.items()
         }
     gpu_admission_state = status.get("gpu_admission_state")
-    if not isinstance(gpu_admission_state, str) or gpu_admission_state not in {
+    if scheduler_activity_stale(status) or not isinstance(gpu_admission_state, str) or gpu_admission_state not in {
         "available", "external_reservation", "background_lease",
         "preparing_model", "inference_active", "outcome_unknown",
     }:

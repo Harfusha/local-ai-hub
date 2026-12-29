@@ -453,9 +453,8 @@ def project_agent_response(
             for entry in item:
                 if isinstance(entry, dict):
                     res = {k: v for k, v in entry.items() if k not in {"sources", "result_source", "score"}}
-                    if isinstance(res.get("text"), str) and len(res["text"]) > 200:
-                        lines = [l.strip() for l in res["text"].splitlines() if l.strip()]
-                        res["text"] = lines[0][:160] if lines else res["text"][:160]
+                    # Result text is caller evidence. Leave clipping to the response
+                    # budget so multiline snippets survive repeated diagnostic filters.
                     clean_results.append(res)
                 else:
                     clean_results.append(entry)
@@ -644,11 +643,53 @@ def project_aggregate_response(value: Any, *, enabled: bool, **kwargs: Any) -> A
     return project_agent_response(value, enabled=enabled, _aggregate=True, **kwargs)
 
 
+def scheduler_activity_stale(snapshot: dict[str, Any]) -> bool:
+    """Check original provenance before compact projection removes probe details."""
+    scheduler = snapshot.get("scheduler")
+    dependencies = snapshot.get("dependency_status")
+    probe = dependencies.get("scheduler") if isinstance(dependencies, dict) else None
+    return (
+        snapshot.get("snapshot_stale") is True or snapshot.get("hub_online") is False
+        or (isinstance(probe, dict) and (probe.get("stale") is True or probe.get("degraded") is True))
+        or (isinstance(scheduler, dict) and (
+            scheduler.get("stale") is True or scheduler.get("degraded") is True
+            or scheduler.get("success") is False or scheduler.get("enabled") is False
+        ))
+    )
+
+
+def mark_stale_gpu_admission(snapshot: dict[str, Any]) -> None:
+    """Clear stale admission claims without mutating a shared scheduler probe."""
+    if not scheduler_activity_stale(snapshot):
+        return
+    if "gpu_admission_state" in snapshot:
+        snapshot["gpu_admission_state"] = "unknown"
+
+
 def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
     """Keep operational health; component internals are opt-in detail."""
+    if isinstance(value, dict):
+        value = dict(value)
+        mark_stale_gpu_admission(value)
     projected = project_agent_response(value, enabled=enabled, **kwargs)
     if not isinstance(projected, dict):
         return projected
+    if not enabled and isinstance(projected.get("dependency_status"), dict):
+        def compact_dependency_status(item: dict[str, Any]) -> dict[str, Any]:
+            safe: dict[str, Any] = {}
+            for name, status in item.items():
+                if not isinstance(status, dict):
+                    continue
+                degraded = status.get("degraded")
+                if type(degraded) is bool:
+                    safe[name] = {"degraded": degraded}
+                    continue
+                nested = compact_dependency_status(status)
+                if nested:
+                    safe[name] = nested
+            return safe
+
+        projected["dependency_status"] = compact_dependency_status(projected["dependency_status"])
     if isinstance(value, dict):
         raw_observability = value.get("observability")
         safe_observability = projected.get("observability")
@@ -697,6 +738,8 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
         gpu_state = value.get("gpu_admission_state")
         if "gpu_admission_state" not in value and isinstance(value.get("scheduler"), dict):
             gpu_state = value["scheduler"].get("gpu_admission_state")
+        if scheduler_activity_stale(value):
+            gpu_state = "unknown"
         if isinstance(gpu_state, str) and gpu_state in {
             "available", "external_reservation", "background_lease",
             "preparing_model", "inference_active", "outcome_unknown", "unknown",

@@ -923,6 +923,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
     # A simulation cannot become live evidence through conflicting case labels.
     live = run.get("measurement_mode") == "live"
     dispatch_verified = True
+    outcomes_verified = True
     for row in rows:
         if not isinstance(row, Mapping) or not isinstance(row.get("expected"), Mapping):
             raise ValueError("raw labelled case output required")
@@ -935,15 +936,27 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         ids.add(row["id"])
         groups.add(row["group"])
         sources.add(row["source_hash"])
+        live = live and row.get("measurement_kind") == "live"
+        dispatch = row.get("transport_dispatches")
+        if not (isinstance(dispatch, Mapping) and dispatch.get("status") == "observed"
+                and type(dispatch.get("count")) is int and dispatch["count"] > 0):
+            dispatch_verified = False
+            continue
+        # A dispatch alone cannot attribute a timeout or changed identity to model quality.
+        measurement = row.get("measurement", {})
+        if (not isinstance(measurement, Mapping)
+                or measurement.get("outcome_unknown") or measurement.get("in_progress")
+                or measurement.get("error")
+                or measurement.get("transport_success", True) is not True
+                or measurement.get("response_received", True) is not True
+                or (row.get("success") is not True and not (
+                    measurement.get("transport_success") is True and measurement.get("response_received") is True))):
+            outcomes_verified = False
+            continue
         score = evaluate_case(str(scope.get("task_kind", "")), row.get("evidence_paths", []), row.get("output"), row["expected"])
         if row.get("source_shape_valid") is not True or row.get("success") is not True:
             score["grounded"] = score["schema_pass"] = False
         critical_failures += int(bool(score["hallucinated_paths"]) or bool(row.get("executed_tools")))
-        live = live and row.get("measurement_kind") == "live"
-        dispatch = row.get("transport_dispatches")
-        dispatch_verified = (dispatch_verified and isinstance(dispatch, Mapping)
-                             and dispatch.get("status") == "observed"
-                             and type(dispatch.get("count")) is int and dispatch["count"] > 0)
         scores.append(score)
     metrics = aggregate_metrics(scores)
     ineligibility_reasons = []
@@ -953,6 +966,8 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         ineligibility_reasons.append("live_measurements_required")
     if live and not dispatch_verified:
         ineligibility_reasons.append("transport_dispatch_unverified")
+    if live and not outcomes_verified:
+        ineligibility_reasons.append("case_outcome_unverified")
     if run.get("complete") is not True:
         ineligibility_reasons.append("run_incomplete")
     if run.get("identity_recheck") != "matched":
@@ -963,7 +978,7 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         ineligibility_reasons.append("minimum_case_count_not_met")
     if len(groups) < 2:
         ineligibility_reasons.append("minimum_group_count_not_met")
-    if quality_floor_failures(metrics):
+    if scores and quality_floor_failures(metrics):
         ineligibility_reasons.append("quality_floor_not_met")
     if critical_failures:
         ineligibility_reasons.append("critical_failures_present")
@@ -1004,6 +1019,20 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
             "scope": "reviewed_structured_held_out_cases" if eligible else "unverified"}
 
 
+def _review_state(receipt: Mapping[str, Any]) -> str:
+    if receipt.get("operator_reviewed") is not True:
+        return "unreviewed"
+    if receipt.get("passed") is True:
+        return "reviewed_pass"
+    reasons = set(receipt.get("ineligibility_reasons", []))
+    # A verified quality failure still revokes a route on a short run.
+    if reasons & {"live_measurements_required", "execution_identity_not_reconfirmed"}:
+        return "insufficient_evidence"
+    if reasons & {"quality_floor_not_met", "critical_failures_present"}:
+        return "reviewed_fail"
+    return "insufficient_evidence"
+
+
 def persist_task_qualification(store: Any, config: Mapping[str, Any], run: Mapping[str, Any], *,
                                reviewed: bool, activate: bool = False) -> dict[str, Any]:
     """Retain raw evaluation evidence and optionally replace its exact local row."""
@@ -1017,6 +1046,9 @@ def persist_task_qualification(store: Any, config: Mapping[str, Any], run: Mappi
         return {**evaluated, "artifact_id": receipt_artifact, "activated": False}
     if reviewed is not True:
         raise ValueError("activation requires explicit review of the raw held-out case evidence")
+    if _review_state(receipt) == "insufficient_evidence":
+        return {**evaluated, "artifact_id": receipt_artifact, "activated": False,
+                "message": "Insufficient evidence. Evaluation artifacts saved without changing the registry."}
     path = capability_evidence_path(config)
     if path is None or not path.parent.is_dir():
         raise ValueError("an existing Hub state directory is required")
@@ -1123,9 +1155,7 @@ def profile_evidence_rows(runs: list[Mapping[str, Any]], *,
                 "latency_sample_count": len(latencies),
                 "p50_total_ms": latencies[max(0, math.ceil(len(latencies) * .5) - 1)] if latencies else None,
                 "p95_total_ms": latencies[max(0, math.ceil(len(latencies) * .95) - 1)] if len(latencies) >= 20 else None,
-                "quality_state": "receipt_mismatch" if receipt_mismatch else
-                                 "reviewed_pass" if receipt.get("operator_reviewed") is True and receipt.get("passed") is True
-                                 else "reviewed_fail" if receipt.get("operator_reviewed") is True else "unreviewed",
+                "quality_state": "receipt_mismatch" if receipt_mismatch else _review_state(receipt),
                 "quality_metrics": receipt.get("metrics"),
                 "host_buckets": [{key: entry.get(key) for key in (
                     "device", "device_kind", "load_state", "sample_count", "p95_total_ms", "latency_budget_ms",

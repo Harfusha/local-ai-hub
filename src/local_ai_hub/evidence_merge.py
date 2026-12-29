@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import os
 import stat
@@ -208,6 +209,20 @@ def merge_overlapping_evidence(
                         if resolved_root is not None and chash:
                             raw = _read_verified_source(resolved_root, path)
                             failure = "" if hashlib.sha256(raw).hexdigest() == chash else "disk_hash_mismatch"
+                            if not failure:
+                                lines = raw.decode("utf-8", errors="replace").splitlines()
+                                start, end = get_range(item)
+                                if end > len(lines):
+                                    failure = "source_range_invalid"
+                                else:
+                                    expected = "\n".join(lines[start - 1:end])
+                                    for field in ("text", "content"):
+                                        value = str(item.get(field, "")).replace("\r\n", "\n").replace("\r", "\n")
+                                        if field in item and value not in (expected, expected + "\n"):
+                                            failure = "source_text_mismatch"
+                                            break
+                                    if "text" not in item and "content" not in item:
+                                        failure = "source_text_missing"
                     except (OSError, ValueError):
                         pass
                     if failure:
@@ -280,12 +295,16 @@ def merge_overlapping_evidence(
             if not snapshot_verified:
                 line_map: dict[int, str] = {}
                 for item in cluster:
-                    item_start = get_range(item)[0]
+                    item_start, item_end = get_range(item)
+                    item_end = min(item_end, cluster_end)
+                    if item_start > item_end:
+                        continue
                     item_text = str(item.get("text", item.get("content", "")) or "")
-                    for index, line in enumerate(item_text.splitlines()):
-                        line_number = item_start + index
+                    for line_number, line in enumerate(io.StringIO(item_text, newline=None), item_start):
+                        if line_number > item_end:
+                            break
                         if line_number not in line_map:
-                            line_map[line_number] = line
+                            line_map[line_number] = line.removesuffix("\n")
                 if omitted_lines:
                     contiguous_end = cluster_start - 1
                     while contiguous_end + 1 in line_map and contiguous_end < cluster_end:
@@ -308,7 +327,7 @@ def merge_overlapping_evidence(
             merged_item = dict(best_item)
             # These fields describe the new merge and must never survive from
             # an input record when this merge cannot substantiate them.
-            for field in ("read_at", "slice_recovery", "fallback_reason",
+            for field in ("read_at", "slice_recovery", "projection_recovery", "fallback_reason",
                           "original_end_line", "truncation_reason"):
                 merged_item.pop(field, None)
             merged_item["start_line"] = cluster_start
@@ -319,7 +338,7 @@ def merge_overlapping_evidence(
             merged_item["returned_end_line"] = cluster_end
             merged_item["omitted_lines"] = omitted_lines
             merged_item["original_source_kind"] = _source
-            merged_item["revision_verified"] = bool(best_item.get("revision_verified")) and snapshot_verified
+            merged_item["revision_verified"] = best_item.get("revision_verified") is True and snapshot_verified
             if verified_read_at is not None:
                 merged_item["read_at"] = verified_read_at
             if omitted_lines:

@@ -71,7 +71,20 @@ def linux_cgroup_headroom_bytes(*, cgroup_file: Path = Path('/proc/self/cgroup')
         current = mount / relative
         limits = []
         while True:
-            limit = (current / 'memory.max').read_text(encoding='ascii').strip()
+            try:
+                limit = (current / 'memory.max').read_text(encoding='ascii').strip()
+            except FileNotFoundError:
+                if current != mount or not (mount / 'cgroup.controllers').is_file():
+                    raise
+                # A mounted subtree also exposes cgroup.controllers. Only the
+                # real root lacks cgroup.events. Treat only ENOENT as absence.
+                for name in ('cgroup.events', 'memory.current'):
+                    try:
+                        (mount / name).stat()
+                    except FileNotFoundError:
+                        continue
+                    return False, None
+                break
             if limit != 'max':
                 used = (current / 'memory.current').read_text(encoding='ascii').strip()
                 if not limit.isdecimal() or not used.isdecimal():

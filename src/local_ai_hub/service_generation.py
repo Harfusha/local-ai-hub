@@ -701,11 +701,15 @@ class ServiceGenerationMixin:
         elif semantic_query:
             semantic_query = normalize_query(semantic_query)
 
+        # The provider format determines payload integrity independently of
+        # model routing and optional schema validation.
+        output_role = "json" if isinstance(format, dict) or format == "json" else role
         execution_scope = {
             **execution_profile.cache_scope(), "stream_completion_contract": 3, "raw": raw_mode,
             # Older entries can contain stale or approximate answers promoted
             # to fresh generations. Separate them without deleting any data.
             "generation_origin_contract": 1,
+            **({"json_output_contract": 1} if output_role == "json" and not raw_mode else {}),
             **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system, "stop": stop}),
                 "raw_transport_contract": 2} if raw_mode else {}),
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
@@ -1293,7 +1297,10 @@ class ServiceGenerationMixin:
                                 "error_code": "invalid_provider_response", "model": candidate_model,
                                 "requested_model": requested_model, "terminal": True,
                                 "retryable": False, "_cacheable": False}
-                    clean_text, parsed_thinking = (raw_text, "") if raw_mode or source == "complete_code" else postprocess_model_output(raw_text, role=role)
+                    if raw_mode or source == "complete_code":
+                        clean_text, parsed_thinking = raw_text, ""
+                    else:
+                        clean_text, parsed_thinking = postprocess_model_output(raw_text, role=output_role)
                     thinking = response.get("thinking") or parsed_thinking
                     if response.get("done_reason") == "length":
                         return {"success": False, "error": "local model output reached its token limit",

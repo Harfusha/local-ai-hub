@@ -782,6 +782,16 @@ class ServiceReviewMixin:
             if not isinstance(requested_root, str) or not requested_root.strip() or requested_root.strip() == ".":
                 return {"success": False, "error_code": "project_root_required",
                         "operation_not_started": True, "terminal": True, "retryable": False}
+        if action in {"start", "register", "preprocess", "refresh", "force_refresh",
+                      "refresh_business_logic", "pause", "resume", "cancel", "stop",
+                      "unregister", "remove", "delete"} and "root" in args:
+            from .repository_scope import RepositoryScopeError, authorized_repository_root
+
+            try:
+                root = authorized_repository_root(self.config, args["root"])
+            except RepositoryScopeError as exc:
+                return {"success": False, "error_code": exc.code, "status_code": exc.status_code,
+                        "operation_not_started": True, "terminal": True, "retryable": False}
         if action in STRUCTURAL_RAG_OPERATOR_ACTIONS and local_operator is not True:
             return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
         if action == "recheck_all" and local_operator is not True:

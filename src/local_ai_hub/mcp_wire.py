@@ -881,7 +881,13 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         value = services_module._agent_output(value, name, arguments)
         services_module._restore_checkpoint_projection_fields(projection_source, value)
     if isinstance(original_value, dict) and isinstance(value, dict):
-        if (name == "local_ai_task" and isinstance(original_value.get("job_id"), str)
+        if (name == "local_ai_repo" and arguments.get("action") == "search"
+                and isinstance(original_value.get("search_revision"), str)):
+            for field in ("search_revision", "next_offset", "continuation_unavailable"):
+                if field in original_value:
+                    value[field] = original_value[field]
+        if ((name == "local_ai_task" or (name == "local_ai_rag" and arguments.get("action") == "index"))
+                and isinstance(original_value.get("job_id"), str)
                 and original_value["job_id"]):
             for field in ("job_id", "state", "trace_id", "outcome_unknown", "operation_not_started",
                           "in_progress", "retryable", "terminal", "error_code", "durability", "coalesced"):

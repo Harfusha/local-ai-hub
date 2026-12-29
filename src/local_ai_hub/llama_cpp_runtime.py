@@ -645,13 +645,13 @@ class LlamaCppManagedRuntime:
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def _verify_model_asset_once(self, path: Path, expected: str) -> bool:
+    def _verify_model_asset_once(self, path: Path, expected: str, *, model_dir: Path | None = None) -> bool:
         """Verify installed GGUF bytes once per process and exact artifact identity."""
         from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
         try:
             resolved = path.resolve(strict=True)
-            model_dir = self.model_dir.resolve(strict=True)
+            model_dir = (model_dir if model_dir is not None else self.model_dir).resolve(strict=True)
 
             def observe() -> tuple[int, ...]:
                 if (path.is_symlink() or path.resolve(strict=True) != resolved
@@ -700,8 +700,9 @@ class LlamaCppManagedRuntime:
             if not filename or not digest or record.get("filename") != filename or record.get("sha256") != digest:
                 continue
             try:
-                path = self.model_dir / filename
-                if path.is_symlink() or path.resolve().parent != self.model_dir.resolve() or not path.is_file():
+                directory = self._route_model_dir(entry)
+                path = directory / filename
+                if path.is_symlink() or path.resolve().parent != directory or not path.is_file():
                     continue
                 identity = self._lazy_asset_stat(path)
                 if identity != record.get("stat"):
@@ -711,6 +712,22 @@ class LlamaCppManagedRuntime:
             rows.append({"name": name, "backend": "llama.cpp-cuda", "installed": True,
                          "size": identity[0], "digest": digest, "context_length": entry.get("context_length")})
         return rows
+
+    def _route_model_dir(self, entry: dict[str, Any]) -> Path:
+        """Resolve an explicitly selected directory for this route's model file."""
+        configured = entry.get("model_dir")
+        if configured is None:
+            return self.model_dir.resolve()
+        if not isinstance(configured, str) or not configured.strip() or not Path(configured).is_absolute():
+            raise ValueError("Managed route model_dir must be an absolute directory")
+        directory = Path(configured).resolve(strict=True)
+        if (any(profile is not None for profile in
+                (self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu))
+                and directory != self.model_dir.resolve()):
+            raise ValueError("Preprocessing model_dir must remain inside its isolated profile")
+        if not directory.is_dir():
+            raise ValueError("Managed route model_dir must be a directory")
+        return directory
 
     def verified_preset_model_digest(self, model: str) -> str | None:
         """Return a startup-verified asset digest while its preset and file remain unchanged."""
@@ -726,7 +743,7 @@ class LlamaCppManagedRuntime:
             path = proof["path"]
             if (not isinstance(entry, dict) or entry.get("model_filename") != path.name
                     or entry.get("model_sha256") != proof["digest"]
-                    or path.is_symlink() or path.resolve().parent != self.model_dir.resolve()
+                    or path.is_symlink() or path.resolve().parent != self._route_model_dir(entry)
                     or model_file_stat_identity(path) != proof["stat"]
                     or model_file_stat_identity(self.runtime_dir / "hub.models.ini") != proof["preset_stat"]):
                 return None
@@ -824,8 +841,9 @@ class LlamaCppManagedRuntime:
                 return default
             if not isinstance(filename, str) or not filename or Path(filename).name != filename or not filename.lower().endswith(".gguf"):
                 raise ValueError(f"Invalid llama.cpp managed asset filename: {filename_key}")
-            path = self.model_dir / filename
-            if path.is_symlink() or path.resolve().parent != model_dir:
+            directory = self._route_model_dir(entry) if filename_key == "model_filename" else model_dir
+            path = directory / filename
+            if path.is_symlink() or path.resolve().parent != directory:
                 raise ValueError(f"The configured {filename_key} must be a regular file inside the managed model directory")
             expected = entry.get(digest_key)
             if expected is not None and (
@@ -844,12 +862,14 @@ class LlamaCppManagedRuntime:
                     strong_before = model_file_stat_identity(resolved)
                 except OSError:
                     pass
-            before = self._lazy_asset_stat(resolved) if lazy or (filename_key == "model_filename" and expected is not None) or (vision and expected is not None) else None
-            if expected is not None and not self._verify_model_asset_once(path, expected):
+            before = self._lazy_asset_stat(resolved) if lazy or (filename_key == "model_filename" and expected is not None) or vision else None
+            if expected is not None and not (
+                    self._verify_model_asset_once(path, expected) if directory == model_dir
+                    else self._verify_model_asset_once(path, expected, model_dir=directory)):
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             if before is not None:
-                if expected is None or before != self._lazy_asset_stat(resolved):
-                    raise RuntimeError(f"Managed lazy model changed during verification: {filename}")
+                if before != self._lazy_asset_stat(resolved):
+                    raise RuntimeError(f"Managed model changed during verification: {filename}")
                 record = {"filename": filename, "sha256": expected, "stat": before}
                 if strong_before is not None:
                     from .model_file_identity import model_file_stat_identity
@@ -1535,13 +1555,12 @@ class LlamaCppManagedRuntime:
                 entry = catalog_pinned_model_entry(model, entry)
             except ValueError:
                 return False
-        return bool(llama.get("lazy_load_models") is True and llama.get("mode") == "on" and llama.get("backend") == "cuda"
-                    and llama.get("managed_with_ollama") is not True
+        return bool(llama.get("mode") == "on" and llama.get("backend") == "cuda"
                     and llama.get("fallback_to_ollama") is False and llama.get("allow_cpu_fallback") is False
-                    and llama.get("managed_with_ollama") is not True
                     and all(getattr(self, key, None) is None for key in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"))
                     and model in managed_model_names(llama) and isinstance(entry, dict)
-                    and all(entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256")))
+                    and all(isinstance(entry.get(key), str) and entry.get(key)
+                            for key in ("model_filename", "mmproj_filename")))
 
     @staticmethod
     def _exact_no_autoload_argv(argv: Any) -> bool:
@@ -1711,16 +1730,26 @@ class LlamaCppManagedRuntime:
         assets = proof.get("assets")
         if not isinstance(assets, dict) or set(assets) != {"model_filename", "mmproj_filename"}:
             return False
-        resolved = self.model_dir.resolve()
+        try:
+            model_directory = self._route_model_dir(route)
+            projector_directory = self.model_dir.resolve()
+        except (OSError, ValueError, RuntimeError):
+            return False
         for filename_key, digest_key in (("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256")):
             item = assets[filename_key]
             name, digest = route.get(filename_key), route.get(digest_key)
             if (not isinstance(item, dict) or not isinstance(name, str) or Path(name).name != name
-                    or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-                    or item.get("filename") != name or item.get("sha256") != digest):
+                    or item.get("filename") != name):
                 return False
-            path = self.model_dir / name
-            if path.is_symlink() or path.resolve().parent != resolved or not path.is_file() or self._lazy_asset_stat(path) != item.get("stat"):
+            if digest is not None and (
+                    not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or item.get("sha256") != digest):
+                return False
+            if digest is None and item.get("sha256") is not None:
+                return False
+            directory = model_directory if filename_key == "model_filename" else projector_directory
+            path = directory / name
+            if path.is_symlink() or path.resolve().parent != directory or not path.is_file() or self._lazy_asset_stat(path) != item.get("stat"):
                 return False
         return True
 

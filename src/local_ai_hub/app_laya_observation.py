@@ -169,6 +169,7 @@ class AppLayaObservationMixin:
         decision: Any,
         runtime: Any | None = None,
         baseline: Mapping[str, Any] | None = None,
+        evidence: Any = None,
     ) -> bool:
         """Store the typed decision projection through existing metadata telemetry."""
         try:
@@ -177,6 +178,11 @@ class AppLayaObservationMixin:
             if not callable(recorder):
                 return False
             metadata = decision.metadata()
+            from .laya_candidates import _telemetry_execution_receipt
+            execution = (runtime, request, evidence)
+            receipt = _telemetry_execution_receipt(execution, metadata)
+            if receipt is not None:
+                metadata.update({"execution_verification": "VERIFIED", "execution_receipt": receipt})
             baseline_suggestion = baseline.get("suggestion") if isinstance(baseline, Mapping) else None
             baseline_available = isinstance(baseline_suggestion, str) and bool(baseline_suggestion)
             suggestion = getattr(decision, "suggestion", None)
@@ -205,6 +211,7 @@ class AppLayaObservationMixin:
                 task_id=request.task_id,
                 session_id=request.session_id,
                 provider_label=request.provider_label,
+                **({"execution_runtime": execution} if receipt is not None else {}),
             )
         except Exception as exc:
             warning = getattr(getattr(self, "logger", None), "warning", None)

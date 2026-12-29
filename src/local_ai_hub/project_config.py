@@ -16,7 +16,8 @@ import tempfile
 import threading
 import tomllib
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -470,8 +471,40 @@ def _is_redirecting_link(path: Path) -> bool:
     )
 
 
+_MEMORY_LOOKUP_ROOT: ContextVar[Path | None] = ContextVar("memory_lookup_root", default=None)
+
+
+@contextmanager
+def memory_project_lookup(root: str):
+    """Limit negative Git discovery to this memory lookup and its exact project."""
+    token = _MEMORY_LOOKUP_ROOT.set(Path(root) if root else None)
+    try:
+        yield
+    finally:
+        _MEMORY_LOOKUP_ROOT.reset(token)
+
+
+def _git_metadata_absent(root: Path) -> bool:
+    # Git discovery also checks ancestors and bare repositories. Recheck on
+    # every call so a newly initialized checkout is visible within the lookup.
+    try:
+        physical = root.resolve(strict=True)
+        for directory in (physical, *physical.parents):
+            for name in (".git", "HEAD"):
+                try:
+                    (directory / name).lstat()
+                except FileNotFoundError:
+                    continue
+                return False
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
 def _git_common_dir(root: Path) -> Path | None:
-    """Return Git common directory using one bounded, shell-free subprocess."""
+    """Return the common directory, delegating unusual Git layouts to Git."""
+    if root == _MEMORY_LOOKUP_ROOT.get() and _git_metadata_absent(root):
+        return None
     marker = root / ".git"
     commondir = marker / "commondir"
     # Standard linked worktrees carry a gitdir pointer and a reciprocal

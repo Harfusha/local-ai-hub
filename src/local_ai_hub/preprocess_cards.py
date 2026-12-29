@@ -227,6 +227,7 @@ def _public_business_source_scan(scan: dict[str, Any]) -> dict[str, Any]:
     if isinstance(failure_code, str) and failure_code in {
         "not_authorized", "not_shared", "uninitialized", "changed",
         "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+        "writer_conflict", "writer_invalid_record", "writer_io_error",
         "analysis_limited",
         "unexpected_publication_outcome",
     }:
@@ -410,7 +411,21 @@ def _project_business_logic_evidence(
                 guards = source_business_rule_evidence(source, content_hash, include_test_code=True)
             else:
                 guards = source_business_rule_evidence(source, content_hash)
-            sequences = source_call_sequence_processes(source, content_hash) if source is not None else []
+            # A run of early guard branches can consume the whole sequence
+            # sample. For cited Python cards, look within the same 64-item
+            # evidence bound and retain matching source graphs first.
+            citations = card.get("evidence")
+            cited_quotes = {
+                item["quote"] for item in citations[:64]
+                if isinstance(item, dict) and item.get("field") == "business_rules"
+                and isinstance(item.get("quote"), str)
+            } if not source_observations and path.lower().endswith(".py") and isinstance(citations, list) else set()
+            if source is not None and cited_quotes:
+                sequences = source_call_sequence_processes(source, content_hash, limit=64)
+                sequences.sort(key=lambda fragment: fragment["evidence"][0]["quote"] not in cited_quotes)
+                sequences = sequences[:BUSINESS_OBSERVATION_LIMIT]
+            else:
+                sequences = source_call_sequence_processes(source, content_hash) if source is not None else []
             entities = (sql_constraint_evidence(source, content_hash, 32, tables_only=True) or []
                         if source is not None and path.lower().endswith(".sql") else [])
             relations = (sql_constraint_evidence(source, content_hash, 32, relationships_only=True) or []
@@ -485,7 +500,15 @@ def _project_business_logic_evidence(
             # Only transition pairs take precedence over cited card claims.
             # Standalone sequences still precede the potentially large guard list.
             transition_end = len(observations)
-            observations.extend(process for group in processes_by_quote.values() for process in group)
+            # A single guard can also produce a process over the exact same
+            # span. Prefer a distinct sequence before spending a second slot
+            # on that guard, retaining the graph for larger inventories.
+            guard_spans = {(guard.get("line_start"), guard["quote"]) for guard in other_guards}
+            for span, group in sorted(processes_by_quote.items(), key=lambda pair: pair[0] in guard_spans):
+                for process in group:
+                    if span in guard_spans:
+                        process["duplicates_guard"] = True
+                    observations.append(process)
             observations.extend(other_guards)
             observations.extend(entities)
             observations.extend(relations)
@@ -545,6 +568,7 @@ def _project_business_logic_evidence(
                    if field == "relationships" and all(isinstance(item.get(key), str) for key in ("source_entity", "target_entity")) else {}),
                 "source_digest": content_hash, "flow": flow,
                 "line_start": item.get("line_start") if id(item) in trusted_evidence else None,
+                "duplicates_guard": id(item) in trusted_evidence and item.get("duplicates_guard", False),
                 "source_kind": ("test_observation" if _is_test_code_path(path) else
                                 item.get("source_kind", source_kind) if id(item) in trusted_evidence else "file_card"),
             })
@@ -606,10 +630,11 @@ def _project_business_logic_evidence(
                 if len(emitted) >= evidence_limit:
                     break
                 field = {"business_rule": "business_rules", "process": "process_flow", "entity": "entities", "relationship": "relationships"}[kind]
-                candidate = next(((path, item) for path in path_order
-                                  for item in unique_by_path[path][:file_limit]
-                                  if item["field"] == field
-                                  and id(item) not in emitted), None)
+                candidates = ((path, item) for path in path_order
+                              for item in unique_by_path[path][:file_limit]
+                              if item["field"] == field and id(item) not in emitted)
+                candidate = (min(candidates, key=lambda pair: (test_source(pair[0]), pair[1]["duplicates_guard"]),
+                                 default=None) if field == "process_flow" else next(candidates, None))
                 if candidate is not None:
                     emitted.add(id(candidate[1]))
                     yield candidate
@@ -3481,7 +3506,10 @@ class PreprocessCardsMixin:
                         scan["skipped_files"] = int(scan.get("skipped_files") or 0) + 1
                     elif outcome == "analysis_limited":
                         scan["limited_files"] = int(scan.get("limited_files") or 0) + 1
-                    elif outcome in {"writer_unavailable", "source_read_error"}:
+                    elif outcome in {
+                        "writer_unavailable", "writer_conflict", "writer_invalid_record",
+                        "writer_io_error", "source_read_error",
+                    }:
                         # Retry transient reads and guarded writer failures at one checkpoint.
                         scan["last_publication_failure_code"] = outcome
                         attempts = int(scan.get("publication_attempts") or 0) + 1
@@ -3945,16 +3973,30 @@ class PreprocessCardsMixin:
                 self._stats["deterministic_hot_query_hits"] += 1
         else:
             use_reranker = bool(self.cfg.get("hot_query_use_reranker", False))
-            self.rag.require_workspace_root(workspace=workspace, root=root)
+            selected_profile = self.rag.require_workspace_root(workspace=workspace, root=root)
             search_timeout = max(1.0, float(self.cfg.get("background_scheduler_timeout_seconds", 180)))
             from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
             semantic_deadline, deadline = rag_search_deadlines(services_module.time.perf_counter(), search_timeout)
             result = run_rag_search_with_fallback(self.rag.search, query, {
                 "workspace": workspace, "top_k": int(self.cfg.get("hot_query_top_k", 8)),
+                **({"source_root": root} if selected_profile == "legacy" else {}),
                 "use_reranker": use_reranker, "priority": 0, "deadline": semantic_deadline,
             }, deadline, telemetry=getattr(self.services, "telemetry", None))
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error", "hot query failed")))
+            if result.get("stale_reason") == "source_verification_unavailable":
+                # A verification budget or read failure cannot be fixed by reindexing.
+                # Keep the query runnable after a bounded delay if verification recovers.
+                self._set_project(root, phase="hot_queries", status="queued",
+                                  retry_after=services_module.time.time() + 60,
+                                  last_error="source_verification_unavailable")
+                return False
+            if result.get("stale_reason") in {"source_metadata_changed", "source_content_changed"}:
+                # Even an unchanged index revision can refer to an older checkout.
+                # Reconcile the inventory before publishing a new query capsule.
+                self._set_project(root, phase="inventory", status="queued", retry_after=0,
+                                  last_error=result["stale_reason"])
+                return False
             if result.get("index_revision") and result["index_revision"] != revision:
                 # The index changed after this capsule's revision was selected.
                 # Leave it pending for the next scheduler pass.

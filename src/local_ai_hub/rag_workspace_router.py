@@ -402,19 +402,17 @@ class RAGWorkspaceRouter:
         if structural:
             from .preprocess_rag_routes import read_structural_workspace_statuses
             for selected in structural.values():
-                for offset in range(0,len(selected),400):
-                    batch=selected[offset:offset+400]
-                    try:
-                        stats=read_structural_workspace_statuses(self._registry,batch,
-                            include_vector_coverage=include_vector_coverage)
-                    except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError,sqlite3.Error):
-                        stats={}
-                    for workspace,_record in batch:
-                        values=stats.get(workspace)
-                        if isinstance(values,dict) and values:
-                            statistics[workspace]=values
-                        else:
-                            unavailable_with_route(workspace,routes[workspace])
+                try:
+                    stats=read_structural_workspace_statuses(self._registry,selected,
+                        include_vector_coverage=include_vector_coverage)
+                except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError,sqlite3.Error):
+                    stats={}
+                for workspace,_record in selected:
+                    values=stats.get(workspace)
+                    if isinstance(values,dict) and values:
+                        statistics[workspace]=values
+                    else:
+                        unavailable_with_route(workspace,routes[workspace])
         try:
             final=self._route_snapshot(list(routes))
         except WorkspaceRouteError:
@@ -445,26 +443,32 @@ class RAGWorkspaceRouter:
                 result[workspace]=dict(unavailable)
         return result
 
-    def list_workspaces(self, limit: int, offset: int, query: str="") -> tuple[list[dict[str,Any]],int]:
+    def _active_workspaces(self, query: str) -> set[tuple[str, int]]:
         if self._registry is None:
             raise WorkspaceRouteError("RAG registry unavailable")
         try:
             with closing(self._registry._connect(read_only=True)) as con:
-                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone():
-                    active=[str(row[0]) for row in con.execute("SELECT workspace FROM structural_rag_routes WHERE active_profile='structural_e5'")
-                            if query.strip().casefold() in str(row[0]).casefold()]
-                else:
-                    active=[]
+                con.execute("BEGIN")
+                if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone():
+                    return set()
+                return {
+                    (str(row[0]), row[1]) for row in con.execute(
+                        "SELECT workspace, route_epoch FROM structural_rag_routes WHERE active_profile='structural_e5'"
+                    ) if query in str(row[0]).casefold()
+                }
         except sqlite3.Error as exc:
             raise WorkspaceRouteError("RAG registry unavailable") from exc
-        if not active:
-            return self.legacy_store.list_workspaces(limit,offset,query)
-        names = sorted(set(self.legacy_store.workspace_names(query)) | set(active))
-        page = names[offset:offset + limit]
-        by_workspace={row["workspace"]:row for row in self.legacy_store.workspace_listing(
-            [workspace for workspace in page if workspace not in active]
-        )}
+
+    def list_workspaces(self, limit: int, offset: int, query: str="") -> tuple[list[dict[str,Any]],int]:
+        query = query.strip().casefold()
+        routes = self._active_workspaces(query)
+        active = {workspace for workspace, _ in routes}
+        page, rows, total = self.legacy_store._workspace_page(limit, offset, query, active)
+        by_workspace = {row["workspace"]: row for row in rows}
         selected_active = [workspace for workspace in page if workspace in active]
-        for workspace,stats in self.workspace_stats(selected_active,include_vector_coverage=False).items():
-            by_workspace[workspace]={"workspace":workspace,"chunks":stats.get("chunks"),"files":stats.get("chunked_files"),**stats}
-        return [by_workspace[workspace] for workspace in page if workspace in by_workspace],len(names)
+        for workspace, stats in self.workspace_stats(selected_active, include_vector_coverage=False).items():
+            by_workspace[workspace] = {**stats, "workspace": workspace, "chunks": stats.get("chunks"),
+                                       "files": stats.get("chunked_files")}
+        if routes != self._active_workspaces(query):
+            raise WorkspaceRouteChanged("RAG route changed during workspace listing")
+        return [by_workspace[workspace] for workspace in page], total

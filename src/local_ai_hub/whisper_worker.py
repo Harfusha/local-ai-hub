@@ -92,10 +92,6 @@ def load_verified_checkpoint(path: str, expected_digest: str, deadline: float, l
 
 
 def decode_bounded(spec: dict[str, Any], phase: Any = None) -> dict[str, Any]:
-    from local_ai_hub.whisper_execution import (CHUNK_SECONDS, MAX_AUDIO_SECONDS, _pcm,
-                                               validate_whisper_execution, whisper_identity)
-    from local_ai_hub.whisper_policy import MODEL_SHA256
-
     deadline = spec["deadline"]
     if type(deadline) not in (int, float) or not math.isfinite(deadline):
         raise ValueError("invalid worker deadline")
@@ -112,6 +108,11 @@ def decode_bounded(spec: dict[str, Any], phase: Any = None) -> dict[str, Any]:
         "num_predict": sample_len, "fp16": False, "without_timestamps": True, "cpu_threads": 1,
         "sample_rate": 16000, "chunk_seconds": 30, "beam_size": None, "best_of": None}:
         raise ValueError("unsupported Whisper decode recipe")
+    from local_ai_hub.whisper_execution import (CHUNK_SECONDS, MAX_AUDIO_SECONDS, _pcm,
+                                               validate_whisper_execution, whisper_identity)
+    from local_ai_hub.whisper_policy import MODEL_SHA256
+
+    _check(deadline)
     chunks = spec.get("chunks")
     if not isinstance(chunks, list) or not 1 <= len(chunks) <= math.ceil(MAX_AUDIO_SECONDS / CHUNK_SECONDS):
         raise ValueError("invalid Whisper chunk count")
@@ -201,9 +202,10 @@ def main() -> int:
                   "error": "Whisper checkpoint failed the official SHA-256 check.",
                   "terminal": True, "retryable": False}
     except Exception as error:
-        from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
-
-        result = error.result() if isinstance(error, AuxiliaryAdmissionError) else {
+        # Invalid options must not import the Hub just to format an error.
+        auxiliary = sys.modules.get("local_ai_hub.auxiliary_execution")
+        admission_error = getattr(auxiliary, "AuxiliaryAdmissionError", ())
+        result = error.result() if isinstance(error, admission_error) else {
             "success": False, "error_code": "transcription_worker_failed", "error": str(error),
             "terminal": True, "retryable": False}
     output.write_text(

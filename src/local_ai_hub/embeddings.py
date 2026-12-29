@@ -1804,10 +1804,10 @@ class EmbeddingModel:
             from .gpu_sharing import capacity_guard
 
             confirmed = False
-            with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
-                while True:
-                    try:
-                        if not confirmed:
+            while True:
+                with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
+                    while not confirmed:
+                        try:
                             # The encoder lock is reentrant and release takes
                             # the normal encoder -> load lock order. Never use
                             # a replacement (or absent current model) as proof.
@@ -1821,13 +1821,16 @@ class EmbeddingModel:
                                           and getattr(failed_owner, "owned_process", False) is True):
                                         failed_owner.close()
                                         confirmed = True
-                        if confirmed and ((lost is not None and lost.is_set())
-                                          or self._release_embedding_gpu(reservation)):
-                            drained.set()
-                            return
-                    except Exception:
-                        pass
-                    threading.Event().wait(1.0)
+                        except Exception:
+                            pass
+                        if not confirmed:
+                            threading.Event().wait(1.0)
+                # Releasing inside keepalive would contend with our own
+                # operation lock. Only retry release after confirmed cleanup.
+                if (lost is not None and lost.is_set()) or self._release_embedding_gpu(reservation):
+                    drained.set()
+                    return
+                threading.Event().wait(1.0)
 
         threading.Thread(target=drain, name="embedding-failed-load-cleanup", daemon=True).start()
         return drained
@@ -1850,8 +1853,10 @@ class EmbeddingModel:
                     while not event.wait(1.0):
                         if lost is not None and lost.is_set():
                             return
-                    if lost is None or not lost.is_set():
-                        self._release_embedding_gpu(reservation)
+                # Exclusive keepalive holds the operation lock. Release only
+                # after it exits, using the original token and generation.
+                if lost is None or not lost.is_set():
+                    self._release_embedding_gpu(reservation)
             elif isinstance(drained, threading.Event):
                 # Shared capacity claims have no TTL. Preserve their existing
                 # exact-event drain without introducing periodic store probes.

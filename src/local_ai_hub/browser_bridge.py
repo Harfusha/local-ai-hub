@@ -383,7 +383,7 @@ class BrowserBridge:
             if completed.returncode != 0 or not dom.strip():
                 return _result_error("browser_capture_failed", "headless browser did not return a DOM snapshot", status=502,
                                      exit_code=completed.returncode,
-                                     diagnostic=(completed.stderr or b"")[-4096:].decode("utf-8", errors="replace"))
+                                     stderr_present=bool(completed.stderr))
             try:
                 screenshot_size = os.path.getsize(screenshot_path)
                 if screenshot_size <= 0 or screenshot_size > self.MAX_SCREENSHOT_BYTES:
@@ -439,10 +439,12 @@ def capture_browser_page(url: str, *, artifacts: ArtifactStore,
         scratch_dir.mkdir(parents=True, exist_ok=True)
         result = BrowserBridge(scratch_dir=scratch_dir).capture_page(url, viewport=viewport)
         screenshot = result.pop("screenshot_bytes", None)
-        diagnostic = result.pop("diagnostic", "")
+        # Browser diagnostics can contain URLs or page data. Never persist or
+        # return their raw contents, even if a backend supplies them.
+        diagnostic = result.pop("diagnostic", None)
         if not result.get("success"):
             if diagnostic:
-                result["diagnostic_artifact_id"] = artifacts.put(diagnostic, kind="browser:diagnostic")
+                result["stderr_present"] = True
             return result
         if not isinstance(screenshot, bytes):
             return _result_error("browser_screenshot_missing", "capture returned no screenshot bytes", status=502)

@@ -318,7 +318,8 @@ class RoutingEngine:
                 ))
                 or test_file.endswith("_test.go")
             )
-            if is_existing_test:
+            if is_existing_test or test_file.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx",
+                                                        ".test.js", ".test.jsx", ".spec.js", ".spec.jsx")):
                 test_target = normalized
             elif normalized.endswith((".ts", ".tsx")):
                 test_target = f"tests/{name}.test.ts"

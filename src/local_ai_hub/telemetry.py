@@ -1601,10 +1601,14 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
 
     def _enqueue(self, kind: str, payload: dict[str, Any]) -> bool:
         with self._reset_lock:
+            if self._stop.is_set() or self.mode == "minimal":
+                return False
             return super()._enqueue(kind, payload)
 
     def record(self, **event: Any) -> bool:
         with self._reset_lock:
+            if self._stop.is_set():
+                return False
             return super().record(**event)
 
     def record_live(self, kind: str = "live", **event: Any) -> None:
@@ -1673,8 +1677,13 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             logger.warning("telemetry store reset failed: %s", exc)
             return False
 
-    def close(self) -> None:
-        with self._storage_lock:
+    def close(self) -> bool:
+        """Return True only after workers stop and all accepted records are durable.
+
+        A timed-out writer still owns its batch. Call close again to recheck
+        shutdown without counting pending records as lost.
+        """
+        with self._reset_lock, self._storage_lock:
             if self.enabled:
                 self.session_stop()
             self._pending_session = None
@@ -1683,3 +1692,13 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             self._recovery_thread.join(timeout=1.0)
         if self._thread and self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=max(1.0, self.flush_interval_seconds * 4))
+        writer_alive = self._thread is not None and self._thread.is_alive()
+        recovery_alive = self._recovery_thread is not None and self._recovery_thread.is_alive()
+        writer = self._writer_snapshot()
+        if writer_alive or recovery_alive or writer["pending"] or writer["lost_after_acceptance"]:
+            logger.warning(
+                "telemetry shutdown incomplete: writer_alive=%s recovery_alive=%s pending=%d lost=%d",
+                writer_alive, recovery_alive, writer["pending"], writer["lost_after_acceptance"],
+            )
+            return False
+        return True

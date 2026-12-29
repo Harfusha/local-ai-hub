@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
+import logging
 import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from .budget import estimate_tokens
@@ -28,6 +30,39 @@ from .repo_tools_contract import RepoToolsContract
 
 
 class RepoToolsPatchMixin(RepoToolsContract):
+    def file_inventory_metadata_page(self, root: str, *, after_path: str = "", page_size: int | None = None) -> dict[str, Any]:
+        """Return one bounded metadata page. A page alone never certifies a tree snapshot."""
+        if (type(after_path) is not str or len(after_path) > 32768 or "\x00" in after_path
+                or "\\" in after_path or after_path.startswith("/")
+                or any(part in {".", "..", ""} for part in after_path.split("/") if after_path)):
+            return {"success": False, "error": "invalid inventory cursor"}
+        bound = max(0, int(self.max_files))
+        if page_size is not None:
+            if type(page_size) is not int or page_size < 1:
+                return {"success": False, "error": "invalid inventory page size"}
+            bound = min(bound, page_size)
+        if bound == 0:
+            return {"success": False, "error": "inventory page size is zero"}
+        base = self._root(root)
+        status: dict[str, Any] = {"complete": True, "reasons": [], "examples": {},
+                                  "examples_truncated": False, "excluded_link_paths": 0}
+        files = []
+        for path, info in self._iter_files_with_stat(str(base), max_files=bound,
+                inventory_status=status, after_path=after_path,
+                inventory_deadline=time.monotonic() + self.git_files_timeout):
+            files.append({"path": path.relative_to(base).as_posix(), "size": int(info.st_size),
+                          "mtime_ns": int(info.st_mtime_ns), "extension": path.suffix.lower()})
+        files.sort(key=lambda item: item["path"])
+        reasons = set(status["reasons"])
+        more = "file_limit" in reasons
+        # Size exclusions can be carried as an explicit coverage gap. Other
+        # errors still invalidate the page and its continuation.
+        usable = not (reasons - {"file_limit", "oversized_file"})
+        return {"success": True, "root": str(base), "files": files, "inventory_status": status,
+                "page_valid": usable, "has_more": more,
+                "next_path": files[-1]["path"] if more and usable and files else None,
+                "complete": usable and not more and "oversized_file" not in reasons}
+
     def _path_extension_is_searchable(
         self, path: str | os.PathLike[str], *, project_settings: Any | None = None,
     ) -> bool:
@@ -455,12 +490,22 @@ class RepoToolsPatchMixin(RepoToolsContract):
                     item["sha256"] = digest
                 items.append(item)
                 total_bytes += int(file_stat.st_size)
-            except Exception:
-                inventory_status["complete"] = False
-                if "inventory_error" not in inventory_status["reasons"]:
-                    inventory_status["reasons"].append("inventory_error")
+            except Exception as exc:
+                from .repo_tools_path_helpers import _record_security_inventory_issue
+                _record_security_inventory_issue(inventory_status, base, "inventory_error", path)
+                kind = ("permission_denied" if isinstance(exc, PermissionError) else
+                        "file_missing" if isinstance(exc, FileNotFoundError) else
+                        "io_error" if isinstance(exc, OSError) else "unexpected_error")
+                failures = inventory_status.setdefault("failure_counts", {})
+                failures[kind] = failures.get(kind, 0) + 1
                 continue
         items.sort(key=lambda x: x["path"])
+        if not inventory_status["complete"]:
+            logging.getLogger(__name__).warning(
+                "Inventory incomplete reasons=%s examples=%s truncated=%s",
+                inventory_status["reasons"], inventory_status["examples"],
+                inventory_status["examples_truncated"],
+            )
         digest = hashlib.sha256(
             "\n".join(f"{x['path']}:{x.get('sha256','')}:{x['size']}" for x in items).encode("utf-8")
         ).hexdigest()

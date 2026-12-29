@@ -32,6 +32,9 @@ class OutlineFailure(TypedDict):
     success: Literal[False]
     error: str
     error_code: NotRequired[str]
+    status_code: NotRequired[int]
+    terminal: NotRequired[bool]
+    retryable: NotRequired[bool]
 
 
 OutlineResult = OutlineSuccess | OutlineFailure

@@ -1073,13 +1073,8 @@ class TaskLifecycleMixin(TaskStoreContract):
             raise PermissionError("task must still belong to the authenticated owner")
         if current.owner == owner_name:
             return current
-        sd = dict(current.checkpoint.state_data or {})
-        adopted = list(sd.get("adopted_owners", []))
-        if current.owner and current.owner not in adopted:
-            adopted.append(current.owner)
-        sd["adopted_owners"] = adopted
-        updated_chk = replace(current.checkpoint, state_data=sd)
-        updated = replace(current, owner=owner_name, updated_at=time.time(), checkpoint=updated_chk)
+        # The committed claim event binds the transfer. Keep checkpoint and proofs unchanged.
+        updated = replace(current, owner=owner_name, updated_at=time.time())
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",
             kind="task.claimed",
@@ -1092,13 +1087,7 @@ class TaskLifecycleMixin(TaskStoreContract):
             },
             actor=actor,
         )
-        res = self._commit_update(current, updated, event)
-        self._record_task_adoption(task_id, current.owner, owner_name)
-        return res
-
-    def _record_task_adoption(self, task_id: str, previous_owner: str, new_owner: str) -> None:
-        """Record task adoption lineage. Proof artifacts and execution records remain immutable."""
-        pass
+        return self._commit_update(current, updated, event)
 
     def preflight_completion_response_budget(
         self,

@@ -73,6 +73,13 @@ class RAGWorkspaceMixin:
     def list_workspaces(
         self, limit: int, offset: int, query: str = "",
     ) -> tuple[list[dict[str, Any]], int]:
+        _, rows, total = self._workspace_page(limit, offset, query, set())
+        return rows, total
+
+    def _workspace_page(
+        self, limit: int, offset: int, query: str, active: set[str],
+    ) -> tuple[list[str], list[dict[str, Any]], int]:
+        """Merge routed names before pagination and count local rows in the same snapshot."""
         query = query.strip().casefold()
         if len(query) > 256 or any(ord(char) < 32 for char in query):
             raise ValueError("workspace query is invalid")
@@ -82,7 +89,11 @@ class RAGWorkspaceMixin:
                 "SELECT DISTINCT workspace FROM chunks ORDER BY workspace"
             )]
             matching = [name for name in names if query in name.casefold()]
-            return self._workspace_listing(con, matching[offset:offset + limit]), len(matching)
+            if active:
+                matching = sorted(set(matching) | active)
+            page = matching[offset:offset + limit]
+            local = [name for name in page if name not in active]
+            return page, self._workspace_listing(con, local), len(matching)
 
     def workspace_stats(
         self, workspaces: list[str], *, include_vector_coverage: bool = True,
@@ -90,6 +101,19 @@ class RAGWorkspaceMixin:
     ) -> dict[str, dict[str, Any]]:
         """Return persisted file, chunk, and metadata coverage for workspaces."""
         selected = list(dict.fromkeys(str(workspace) for workspace in workspaces if str(workspace)))
+        if not selected:
+            return {}
+        if _connection is None:
+            # Pin counts, generation and uncertainty across every SQL batch.
+            with closing(self._connect()) as con:
+                con.execute("BEGIN")
+                return self._workspace_stats_snapshot(con, selected, include_vector_coverage)
+        # Structural metadata views borrow only workspace_stats, without a store owner.
+        return RAGWorkspaceMixin._workspace_stats_snapshot(self, _connection, selected, include_vector_coverage)
+
+    def _workspace_stats_snapshot(
+        self, con: Any, selected: list[str], include_vector_coverage: bool,
+    ) -> dict[str, dict[str, Any]]:
         counts: dict[str, dict[str, int]] = {}
         # Inventory counts can use covering indexes without reading embedding payloads.
         vector_counts = (
@@ -111,26 +135,19 @@ class RAGWorkspaceMixin:
                 )
             ]
             metadata_placeholders = ",".join("?" for _ in metadata_keys)
-            from contextlib import nullcontext
-            with (closing(self._connect()) if _connection is None else nullcontext(_connection)) as con:
-                # Match coverage counts and generation/uncertainty within
-                # one WAL read snapshot; SELECT alone starts no transaction.
-                # A supplied connection already belongs to that snapshot.
-                if _connection is None:
-                    con.execute("BEGIN")
-                rows = con.execute(
-                    f"""SELECT workspace, 'files', COUNT(*), COUNT(DISTINCT path), 0, 0
-                        FROM files WHERE workspace IN ({placeholders}) GROUP BY workspace
-                        UNION ALL
-                        SELECT workspace, 'chunks', COUNT(*), COUNT(DISTINCT path),
-                               {vector_counts}
-                        FROM chunks WHERE workspace IN ({placeholders}) GROUP BY workspace""",
-                    (*batch, *batch),
-                ).fetchall()
-                metadata_rows = con.execute(
-                    f"SELECT key, value FROM rag_meta WHERE key IN ({metadata_placeholders})",
-                    metadata_keys,
-                ).fetchall()
+            rows = con.execute(
+                f"""SELECT workspace, 'files', COUNT(*), COUNT(DISTINCT path), 0, 0
+                    FROM files WHERE workspace IN ({placeholders}) GROUP BY workspace
+                    UNION ALL
+                    SELECT workspace, 'chunks', COUNT(*), COUNT(DISTINCT path),
+                           {vector_counts}
+                    FROM chunks WHERE workspace IN ({placeholders}) GROUP BY workspace""",
+                (*batch, *batch),
+            ).fetchall()
+            metadata_rows = con.execute(
+                f"SELECT key, value FROM rag_meta WHERE key IN ({metadata_placeholders})",
+                metadata_keys,
+            ).fetchall()
             for row in rows:
                 workspace = str(row[0])
                 stats = counts.setdefault(workspace, {})

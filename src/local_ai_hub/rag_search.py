@@ -134,8 +134,8 @@ class RAGSearchMixin:
                     else None
                 ) != old_files[rel]["route_id"]
             ]
+            norm_dirty: set[str] = set()
             if dirty_paths:
-                norm_dirty = set()
                 for dp in dirty_paths:
                     try:
                         p_obj = Path(dp)
@@ -145,12 +145,11 @@ class RAGSearchMixin:
                             norm_dirty.add(str(dp).replace("\\", "/"))
                     except Exception:
                         norm_dirty.add(str(dp).replace("\\", "/"))
-                changed_all = sorted(set(changed_all) | (norm_dirty & set(current_meta)))
-                changed_all.sort(key=lambda rel: (rel not in norm_dirty, rel))
-            else:
-                changed_all.sort()
-
-            pending = sorted(set(changed_all) | set(deleted))
+            # Apply dirty priority after merging deletions, before the per-step limit.
+            pending = sorted(
+                set(changed_all) | set(deleted) | (norm_dirty & current_meta.keys()),
+                key=lambda rel: (rel not in norm_dirty, rel),
+            )
             selected = pending[: max(1, int(max_files))]
             selected_changed = [rel for rel in selected if rel in current_meta]
             selected_deleted = [rel for rel in selected if rel in deleted]
@@ -163,20 +162,21 @@ class RAGSearchMixin:
             if not staged.get("success"):
                 return staged
             completed_paths = {
-                str(path).replace("\\\\", "/") for path in staged.get("processed_paths", [])
+                str(path).replace("\\", "/") for path in staged.get("processed_paths", [])
             }
-            completed_paths.update(
-                str(path).replace("\\\\", "/") for path in staged.get("deleted_paths", [])
-            )
+            # A successful publication applies the supplied deletions atomically.
+            # index_paths_step reports processed writes but does not echo deletions.
+            committed_deletions = [] if staged.get("preempted") else selected_deleted
+            completed_paths.update(committed_deletions)
             remaining_paths = set(pending) - completed_paths
             remaining = len(remaining_paths)
             return {
                 "success": True, "workspace": workspace,
                 "preempted": bool(staged.get("preempted", False)),
                 "done": remaining == 0 and not staged.get("preempted", False),
-                "processed_files": len(staged.get("processed_paths", [])) + len(selected_deleted),
+                "processed_files": len(staged.get("processed_paths", [])) + len(committed_deletions),
                 "remaining_changed_files": remaining,
-                "deleted_files": len(selected_deleted),
+                "deleted_files": len(committed_deletions),
                 "embedded_chunks": staged.get("embedded_chunks", 0),
                 "reused_chunks": staged.get("reused_chunks", 0),
             }
@@ -267,7 +267,7 @@ class RAGSearchMixin:
             result["deterministic_postprocess"] = {"deduplicated": removed}
         return result
 
-    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None) -> dict[str, Any]:
+    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, source_root: str | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
         execution_lock = threading.Lock()
         uncached_computations = 0
@@ -506,6 +506,26 @@ class RAGSearchMixin:
                 latest_publication = self._workspace_publication(con, workspace, latest_generation)
                 if latest_generation == generation and latest_publication == publication:
                     latest_chunker_index_current = self._workspace_chunker_index_is_current(con, workspace)
+                    source_stats = {}
+                    if source_root and not managed and isinstance(raw, dict) and raw.get("results"):
+                        # Read metadata from the same publication, including on cache hits.
+                        # Uploaded documents without a project owner have no checkout path.
+                        base, bound = self._verified_workspace_root_binding(
+                            workspace=workspace, root=source_root, metadata_only=True, connection=con,
+                        )
+                        if bound:
+                            for item in raw["results"]:
+                                rel = item.get("path") if isinstance(item, dict) else None
+                                if not isinstance(rel, str) or rel in source_stats:
+                                    continue
+                                row = con.execute(
+                                    "SELECT f.size, f.mtime_ns, f.source_hash FROM project_file_owners p "
+                                    "JOIN files f ON f.workspace=p.workspace AND f.path=p.path "
+                                    "WHERE p.workspace=? AND p.root=? AND p.path=?",
+                                    (workspace, str(base), rel),
+                                ).fetchone()
+                                if row is not None:
+                                    source_stats[rel] = tuple(row)
                     break
                 revision = self._revision_from_connection(
                     con, workspace, latest_generation, time.monotonic(), latest_publication,
@@ -639,6 +659,52 @@ class RAGSearchMixin:
                 return {"success": False, "workspace": workspace, "results": [], "degraded": True,
                         "fully_indexed": False, "error_code": "structural_evidence_changed",
                         "retryable": True, "reindex_scheduled": False}
+        if source_stats and result.get("success") is True:
+            from .repo_tools_inventory import RepoToolsInventoryMixin
+
+            import hashlib
+            import os
+
+            stale = set()
+            changed = set()
+            content_changed = False
+            remaining_bytes = 32 * 1024 * 1024
+            for rel, expected in source_stats.items():
+                if _search_limit_reached(deadline, cancel_event):
+                    return finish(route_wait_failure())
+                resolved = RepoToolsInventoryMixin._resolve_inventory_path_safe_with_stat(
+                    base, base / rel, resolved_base=base,
+                )
+                if resolved is None or (resolved[2].st_size, resolved[2].st_mtime_ns) != expected[:2]:
+                    stale.add(rel)
+                    changed.add(rel)
+                    continue
+                size, mtime_ns, source_hash = expected
+                if not source_hash or size > min(8 * 1024 * 1024, remaining_bytes):
+                    stale.add(rel)
+                    continue
+                remaining_bytes -= size
+                try:
+                    with resolved[1].open("rb") as source:
+                        data = source.read(size + 1)
+                        after = os.fstat(source.fileno())
+                    if len(data) != size or (after.st_size, after.st_mtime_ns) != (size, mtime_ns):
+                        stale.add(rel)
+                        changed.add(rel)
+                    elif hashlib.sha1(data).hexdigest() != source_hash:
+                        stale.add(rel)
+                        changed.add(rel)
+                        content_changed = True
+                except OSError:
+                    stale.add(rel)
+            if stale:
+                result["results"] = [item for item in result["results"]
+                                     if not isinstance(item, dict) or item.get("path") not in stale]
+                result.update(degraded=True, fully_indexed=False, reindex_required=bool(changed),
+                              index_state="stale" if changed else "unverified")
+                reason = ("source_content_changed" if content_changed else
+                          "source_metadata_changed" if changed else "source_verification_unavailable")
+                result.setdefault("stale_reason", reason)
         return finish(result) if isinstance(result, dict) else result
 
     @staticmethod

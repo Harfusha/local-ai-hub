@@ -40,7 +40,8 @@ _SKIP_DIRS = {
 _SECRET_KEY_PARTS = (
     "api_key", "apikey", "access_key", "accesstoken", "secret", "password", "passphrase",
     "credential", "token", "authorization", "bearer", "private_key", "session_key",
-    "signature", "sig", "access_key_id",
+    "signature", "sig", "access_key_id", "accesskey", "accesskeyid", "privatekey", "sessionkey",
+    "refreshtoken", "idtoken", "clientsecret",
 )
 _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/?#\s]*@")
 _QUERY_PARAMETER_HEAD = re.compile(r"[?&#]([^=?&#\s]+)=")

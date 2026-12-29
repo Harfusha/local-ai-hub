@@ -751,7 +751,11 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
             state = row.get("status", {}).get("value") if isinstance(row, dict) and isinstance(row.get("status"), dict) else None
             if state not in {"loaded", "unloaded", "loading"} or row.get("id") != alias and state != "unloaded":
                 return None
-        if not path.resolve(strict=True).is_relative_to(Path(managed.model_dir).resolve(strict=True)):
+        if _entry.get("model_dir") is None:
+            if not path.resolve(strict=True).is_relative_to(Path(managed.model_dir).resolve(strict=True)):
+                return None
+        elif (path.is_symlink() or path.name != _entry.get("model_filename")
+              or path.resolve(strict=True).parent != managed._route_model_dir(_entry)):
             return None
         artifact = _managed_model_identity(path, limit, managed, model, launched=False)
         executable = _file_identity(owner["executable"], limit, gguf=False)

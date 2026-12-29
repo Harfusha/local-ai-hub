@@ -227,7 +227,7 @@ class HttpStreamMixin:
                 wire_payload = services_module.project_agent_response(dict(payload), enabled=services_module.detailed_diagnostics_enabled(
                     getattr(services_module.APP, "config", {}), store=getattr(services_module.APP, "debug_traces", None)))
                 if seq is not None:
-                    event_id = f"id: {seq}\n" if event_name == "replay_page" else f"id: {format_seq(seq)}\n"
+                    event_id = f"id: {format_seq(seq)}\n"
                 else:
                     event_id = ""
                 msg = (

@@ -238,8 +238,9 @@ def read_structural_workspace_statuses(preprocessor: Any, requests: list[tuple[s
     from .rag_workspaces import RAGWorkspaceMixin
     from .sqlite_support import connect_sqlite
 
-    if not requests or len(requests)>400 or len({workspace for workspace,_ in requests})!=len(requests):
-        raise ValueError("invalid bounded structural metadata request")
+    # workspace_stats batches SQL parameters within this target's single read transaction.
+    if not requests or len({workspace for workspace,_ in requests})!=len(requests):
+        raise ValueError("invalid structural metadata request")
     first=requests[0][1]
     expected=(first["target_identity"],first["backend"],first["device"])
     if any((row.get("target_identity"),row.get("backend"),row.get("device"))!=expected

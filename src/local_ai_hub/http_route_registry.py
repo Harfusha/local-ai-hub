@@ -211,6 +211,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
 
 POST_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
     "post_opencode_gateway_1": "_handle_post_opencode_gateway",
+    "post_models_resident_prepare_1": "_handle_post_cancellable_task_service",
     "post_ollama_show_1": "_handle_post_ollama_show",
     "post_work_orders_1": "_handle_post_work_orders",
     "post_async_jobs_1": "_handle_post_async_jobs",
@@ -260,6 +261,7 @@ POST_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
 })
 
 POST_ROUTE_SERVICE_METHODS: Mapping[str, str] = MappingProxyType({
+    "post_models_resident_prepare_1": "prepare_resident_vision",
     "post_delegate_repo_1": "delegate_repo",
     "post_solve_repo_1": "solve_repo",
     "post_route_1": "route_context",

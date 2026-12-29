@@ -1349,11 +1349,75 @@ def _release_process_job(process: subprocess.Popen[Any]) -> bool:
     return False
 
 
+_OWNED_REAP_LOCK = threading.Lock()
+_OWNED_REAP_PENDING: dict[int, subprocess.Popen[Any]] = {}
+_OWNED_REAP_ACTIVE: set[int] = set()
+
+
+def _start_owned_reaper(key: int) -> None:
+    with _OWNED_REAP_LOCK:
+        process = _OWNED_REAP_PENDING.get(key)
+        if process is None or key in _OWNED_REAP_ACTIVE:
+            return
+        _OWNED_REAP_ACTIVE.add(key)
+
+    def wait_for_exit() -> None:
+        try:
+            # A retained Windows job can outlive its leader. Retry its release
+            # off the caller's thread before dropping ownership.
+            if getattr(process, "_local_ai_job_handle", None) and not _release_process_job(process):
+                return
+            process.wait()
+            with _OWNED_REAP_LOCK:
+                _OWNED_REAP_PENDING.pop(key, None)
+        except (OSError, subprocess.SubprocessError):
+            pass  # Keep ownership for a later attempt.
+        finally:
+            with _OWNED_REAP_LOCK:
+                _OWNED_REAP_ACTIVE.discard(key)
+
+    try:
+        threading.Thread(target=wait_for_exit, name="run-hidden-reaper", daemon=True).start()
+    except Exception:
+        with _OWNED_REAP_LOCK:
+            _OWNED_REAP_ACTIVE.discard(key)
+        # Keep ownership in the registry. Preserve the original cleanup error.
+
+
+def _collect_finished_owned_processes() -> None:
+    """Poll without blocking; retry retained job cleanup on a background worker."""
+    retry = []
+    with _OWNED_REAP_LOCK:
+        for key, process in list(_OWNED_REAP_PENDING.items()):
+            if key in _OWNED_REAP_ACTIVE:
+                continue
+            try:
+                finished = process.poll() is not None
+            except OSError:
+                continue
+            if finished and not getattr(process, "_local_ai_job_handle", None):
+                _OWNED_REAP_PENDING.pop(key, None)
+            else:
+                retry.append(key)
+    for key in retry:
+        _start_owned_reaper(key)
+
+
+def _reap_owned_process_when_exited(process: subprocess.Popen[Any]) -> None:
+    """Retain ownership even if resource exhaustion prevents starting a waiter."""
+    _collect_finished_owned_processes()
+    key = id(process)
+    with _OWNED_REAP_LOCK:
+        _OWNED_REAP_PENDING[key] = process
+    _start_owned_reaper(key)
+
+
 def popen_managed(
     argv: Sequence[str], *, job_name: str | None = None,
     share_console: bool = False, **kwargs: Any,
 ) -> subprocess.Popen[Any]:
     """Start a hidden child with owned process-tree cleanup on Windows."""
+    _collect_finished_owned_processes()
     opts = dict(kwargs)
     text = bool(opts.get("text", False))
     for key, value in hidden_run_kwargs(
@@ -1401,17 +1465,24 @@ def popen_managed(
             elif opts.get("start_new_session"):
                 setattr(process, "_local_ai_process_group", process.pid)
         return process
-    except BaseException:
+    except BaseException as error:
         if process is not None:
             try:
                 process.kill()
             except OSError:
                 pass
+            needs_reap = False
             try:
                 process.wait(timeout=_POST_TERMINATION_DRAIN_SECONDS)
             except (OSError, subprocess.TimeoutExpired):
-                pass
-            _release_process_job(process)
+                needs_reap = True
+            finally:
+                if not _release_process_job(process):
+                    needs_reap = True
+                if needs_reap:
+                    setattr(error, "cleanup_unconfirmed", True)
+                    setattr(error, "cleanup_process", process)
+                    _reap_owned_process_when_exited(process)
         elif job_handle:
             close_job_object(job_handle)
         raise
@@ -1642,14 +1713,7 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
                 pass
 
     readers: list[threading.Thread] = []
-    for stream, capture, consumer, name in (
-        (stdout_pipe, stdout_capture, stdout_consumer, "run-hidden-stdout"),
-        (stderr_pipe, stderr_capture, None, "run-hidden-stderr"),
-    ):
-        if stream is not None:
-            thread = threading.Thread(target=drain, args=(stream, capture, consumer), name=name, daemon=True)
-            thread.start()
-            readers.append(thread)
+    reader_streams: list[tuple[Any, threading.Thread]] = []
 
     def write_input() -> None:
         try:
@@ -1670,12 +1734,6 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
                     writer_errors.append(exc)
 
     writer: threading.Thread | None = None
-    if stdin_pipe is not None:
-        if input_data is not None:
-            writer = threading.Thread(target=write_input, name="run-hidden-stdin", daemon=True)
-            writer.start()
-        else:
-            stdin_pipe.close()
 
     def captured() -> tuple[Any, Any]:
         return stdout_capture.getvalue(), stderr_capture.getvalue()
@@ -1699,6 +1757,7 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
             cleanup_kwargs["grace_seconds"] = cancel_grace_seconds
         confirmed = _request_tree_cleanup(process, cleanup_kwargs)
         if not confirmed:
+            _reap_owned_process_when_exited(process)
             stdout, stderr = captured()
             return _CleanupOutcome(stdout, stderr, False, process, process_group)
         try:
@@ -1713,6 +1772,8 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
             # Closing them here can block on a read1/close lock held by a thread.
             capture_unconfirmed = True
         confirmed = confirmed and process.poll() is not None
+        if not confirmed:
+            _reap_owned_process_when_exited(process)
         stdout, stderr = captured()
         cleanup = _CleanupOutcome(stdout, stderr, confirmed, process, process_group)
         if require_tree_termination and (
@@ -1734,6 +1795,22 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
 
     deadline = None if timeout is None else time.monotonic() + float(timeout)
     try:
+        for stream, capture, consumer, name in (
+            (stdout_pipe, stdout_capture, stdout_consumer, "run-hidden-stdout"),
+            (stderr_pipe, stderr_capture, None, "run-hidden-stderr"),
+        ):
+            if stream is not None:
+                thread = threading.Thread(target=drain, args=(stream, capture, consumer), name=name, daemon=True)
+                thread.start()
+                reader_streams.append((stream, thread))
+                readers.append(thread)
+        if stdin_pipe is not None:
+            if input_data is not None:
+                candidate = threading.Thread(target=write_input, name="run-hidden-stdin", daemon=True)
+                candidate.start()
+                writer = candidate
+            else:
+                stdin_pipe.close()
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 cleanup = terminate_and_join(require_tree_termination=True)
@@ -1767,7 +1844,20 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
                     or any(thread.is_alive() for thread in readers)
                 ))
                 raise timeout_error
-            time.sleep(_CANCEL_POLL_SECONDS if remaining is None else min(_CANCEL_POLL_SECONDS, remaining))
+            interval = _CANCEL_POLL_SECONDS if remaining is None else min(_CANCEL_POLL_SECONDS, remaining)
+            if os.name != "nt" or not getattr(process, "_local_ai_job_handle", None):
+                time.sleep(interval)
+            elif not process_done:
+                # Windows waits on the process handle and wakes immediately on exit.
+                try:
+                    process.wait(timeout=interval)
+                except subprocess.TimeoutExpired:
+                    pass  # Recheck cancellation and the shared deadline above.
+            else:
+                # Spend at most one interval before checking cancellation again.
+                pending = next((thread for thread in readers if thread.is_alive()), writer)
+                if pending is not None:
+                    pending.join(timeout=interval)
         if reader_errors:
             raise reader_errors[0]
         if writer_errors:
@@ -1776,6 +1866,17 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
         raise
     except BaseException as error:
         cleanup = terminate_and_join(require_tree_termination=False)
+        # A thread may fail to start after the child has been launched. Close
+        # only pipes without a live owner after the bounded process cleanup.
+        for stream in (stdout_pipe, stderr_pipe, stdin_pipe):
+            if stream is None or any(stream is owned and thread.is_alive() for owned, thread in reader_streams):
+                continue
+            if stream is stdin_pipe and writer is not None and writer.is_alive():
+                continue
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
         _attach_cleanup_outcome(error, cleanup)
         _attach_capture_limits(error, stdout_capture, stderr_capture)
         raise

@@ -1234,7 +1234,10 @@ class OllamaModelsMixin:
             payload = {"model": model, "keep_alive": 0, "input": []}
             endpoint = "/api/embed"
         result = self.request(endpoint, payload, should_stop=should_stop, deadline=deadline)
-        ok = "error" not in result
+        ok = isinstance(result, dict) and "error" not in result
+        if endpoint == "/api/generate":
+            # A completed generation alone does not acknowledge the unload.
+            ok = ok and result.get("done_reason") == "unload"
         if ok:
             self._invalidate_loaded_cache()
         return ok

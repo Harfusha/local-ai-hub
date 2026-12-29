@@ -1,12 +1,263 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import stat
 from typing import Any
+from uuid import uuid4
 
 from .business_search_revision import delete_removed_business_paths, delete_superseded_business_pages
+from .preprocess_code_index import code_index_progress_stats
+
+_INVENTORY_PROCESS = uuid4().hex
 
 
 class PreprocessInventoryMixin:
+    def _publish_paged_inventory(self, row: dict[str, Any], settings: Any, context: Any,
+                                 request_generation: int, recheck_pending: bool, force: bool) -> bool:
+        """Publish verified metadata and ref changes in one writer transaction."""
+        from . import preprocess as services_module
+        root = str(row["root"])
+        if not context.config_is_current():
+            return False
+        with self._dirty_lock:
+            if self._dirty_paths.get(root):
+                return True
+
+        def encoded(value: Any) -> bytes:
+            return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+
+        def publish(con: Any) -> bool:
+            state = con.execute("SELECT * FROM inventory_page_state WHERE root=?", (root,)).fetchone()
+            project = con.execute("SELECT inventory_request_generation,generation FROM projects WHERE root=?",
+                                  (root,)).fetchone()
+            if (state is None or state["pass"] != 3 or state["policy"] != context.config_digest
+                    or project is None or int(project["inventory_request_generation"] or 0) != request_generation):
+                return False
+            size_gap = bool(state["size_gap"])
+            if size_gap:
+                # Missing rows may be oversized rather than deleted. Preserve
+                # every old reference until a complete inventory can prove removal.
+                missing = con.execute("""SELECT 1 FROM file_refs f WHERE f.root=? AND NOT EXISTS
+                    (SELECT 1 FROM inventory_page_rows p WHERE p.root=f.root AND p.path=f.path) LIMIT 1""",
+                    (root,)).fetchone()
+                count = con.execute("SELECT COUNT(*) FROM inventory_page_rows WHERE root=?", (root,)).fetchone()[0]
+                if missing is not None or not count:
+                    con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
+                    con.execute("DELETE FROM inventory_page_state WHERE root=?", (root,))
+                    return "size_gap_with_missing_refs"
+            # Match the ordinary structural hash without materializing the tree.
+            structure_fields = {
+                "models": {k: self.config.get("models", {}).get(k) for k in ("fast_code", "heavy_code", "reasoning")},
+                "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
+                "project_config": context.config_digest,
+                "project_type": getattr(settings, "project_type", None),
+                "solution_path": getattr(settings, "solution_path", None),
+                "language_overrides": getattr(settings, "language_overrides", {}),
+            }
+            structural = hashlib.sha256()
+            structural.update(b"{")
+            for index, key in enumerate(sorted((*structure_fields, "structure"))):
+                if index:
+                    structural.update(b",")
+                structural.update(encoded(key) + b":")
+                if key != "structure":
+                    structural.update(encoded(structure_fields[key]))
+                    continue
+                structural.update(b"[")
+                for n, item in enumerate(con.execute(
+                        "SELECT path FROM inventory_page_rows WHERE root=? ORDER BY path", (root,))):
+                    if n:
+                        structural.update(b",")
+                    path = str(item["path"])
+                    structural.update(encoded((path, services_module.Path(path).suffix.lower())))
+                structural.update(b"]")
+            structural.update(b"}")
+            structural_hash = structural.hexdigest()
+            inventory_hash = hashlib.sha256(b"[")
+            for n, item in enumerate(con.execute(
+                    "SELECT path,size,mtime_ns FROM inventory_page_rows WHERE root=? ORDER BY path", (root,))):
+                if n:
+                    inventory_hash.update(b",")
+                inventory_hash.update(encoded((item["path"], item["size"], item["mtime_ns"])))
+            inventory_hash.update(b"]")
+            changed_sql = """SELECT p.path FROM inventory_page_rows p LEFT JOIN file_refs f
+                ON f.root=p.root AND f.path=p.path WHERE p.root=? AND
+                (f.path IS NULL OR COALESCE(f.size,0)<>p.size OR COALESCE(f.mtime_ns,0)<>p.mtime_ns)
+                UNION SELECT f.path FROM file_refs f WHERE f.root=? AND NOT EXISTS
+                (SELECT 1 FROM inventory_page_rows p WHERE p.root=f.root AND p.path=f.path)"""
+            changed_count = int(con.execute("SELECT COUNT(*) FROM (" + changed_sql + ")", (root, root)).fetchone()[0])
+            changed_paths = [r[0] for r in con.execute(changed_sql + " ORDER BY 1 LIMIT 256", (root, root))]
+            # Conservatively invalidate generation on a changed inventory. Preserve
+            # existing content/card identities; hashing verifies every paged ref.
+            major = bool(force or changed_count or row.get("structural_hash") not in {None, structural_hash})
+            generation = int(project["generation"] or 0) + int(major)
+            now = services_module.time.time()
+            while True:
+                removed = [r[0] for r in con.execute("""SELECT f.path FROM file_refs f WHERE f.root=? AND NOT EXISTS
+                    (SELECT 1 FROM inventory_page_rows p WHERE p.root=f.root AND p.path=f.path) LIMIT 256""", (root,))]
+                if not removed:
+                    break
+                for path in removed:
+                    con.execute("DELETE FROM file_refs WHERE root=? AND path=?", (root, path))
+                    con.execute("DELETE FROM source_index WHERE root=? AND path=?", (root, path))
+                    self._delete_fts_rows(con, "root=? AND path=?", (root, path))
+                delete_removed_business_paths(con, root, removed)
+            con.execute("""INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,rag_hash,generation,card_key,updated_at)
+                SELECT root,path,'',size,mtime_ns,1,'',?,NULL,? FROM inventory_page_rows WHERE root=?
+                ON CONFLICT(root,path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns,
+                needs_hash=1,generation=excluded.generation,updated_at=excluded.updated_at""",
+                (generation, now, root))
+            stats = services_module.json_dumps({"changed_files": changed_count, "changed_paths": changed_paths,
+                "major_change": major, "incremental_watcher": False, "inventory_content_recheck": True,
+                **({"inventory_size_gap": True} if size_gap else {})})
+            if not context.config_is_current():
+                raise RuntimeError("project_policy_changed_during_inventory")
+            with self._dirty_lock:
+                if self._dirty_paths.get(root):
+                    raise RuntimeError("watcher_changed_during_inventory")
+            con.execute("""UPDATE projects SET phase='hash',status=CASE WHEN paused=1 THEN status ELSE 'running' END,
+                generation=?,force_refresh=CASE WHEN inventory_request_generation>? THEN force_refresh ELSE ? END,
+                inventory_completed_generation=MAX(inventory_completed_generation,?),inventory_hash=?,structural_hash=?,
+                last_error=NULL,retry_after=0,stats_json=?,updated_at=? WHERE root=?""",
+                (generation, request_generation, int(force), request_generation, inventory_hash.hexdigest(),
+                 structural_hash, stats, now, root))
+            con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
+            con.execute("DELETE FROM inventory_page_state WHERE root=?", (root,))
+            return True
+        published = self._write_retry(publish, actor_priority=0)
+        if published == "size_gap_with_missing_refs":
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, phase="inventory", status="waiting", retry_after=retry_at,
+                              next_check_at=retry_at, last_error="inventory_incomplete:oversized_file")
+            return False
+        if published:
+            self._invalidate_status_cache()
+        return bool(published)
+
+    def _paged_inventory_active(self, root: str) -> bool:
+        from . import preprocess as services_module
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_page_state'"
+            ).fetchone()
+            return bool(exists and con.execute(
+                "SELECT 1 FROM inventory_page_state WHERE root=?", (root,)
+            ).fetchone())
+
+    def _step_paged_inventory(self, row: dict[str, Any], *, settings: Any, context: Any,
+                              request_generation: int, dirty_paths: set[str],
+                              recheck_pending: bool, force: bool) -> bool:
+        """Stage and independently verify bounded metadata pages before touching refs."""
+        from . import preprocess as services_module
+        root = str(row["root"])
+        digest = context.config_digest
+        # The regular inventory augments these through separate filesystem scans.
+        # Until those scans have a completeness contract, never infer deletions.
+        extra_extensions = set(getattr(settings, "text_extensions", ()))
+        for override in getattr(settings, "language_overrides", {}).values():
+            extra_extensions.update(override.get("text_extensions", ()))
+        known_extensions = set(getattr(self.repo_tools, "extensions", ()))
+        if (getattr(settings, "force_include_paths", ())
+                or any(action == "include" for action in getattr(settings, "path_overrides", {}).values())
+                or {str(ext).lower() for ext in extra_extensions} - known_extensions):
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error="inventory_incomplete:paged_policy_unsupported")
+            return False
+
+        def initialize(con: Any) -> None:
+            con.execute("""CREATE TABLE IF NOT EXISTS inventory_page_state(
+                root TEXT PRIMARY KEY, policy TEXT NOT NULL, request_generation INTEGER NOT NULL,
+                pass INTEGER NOT NULL, cursor TEXT NOT NULL, verified INTEGER NOT NULL,
+                rehash INTEGER NOT NULL, owner TEXT NOT NULL, size_gap INTEGER NOT NULL)""")
+            con.execute("""CREATE TABLE IF NOT EXISTS inventory_page_rows(
+                root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+                PRIMARY KEY(root,path))""")
+        self._write_retry(initialize, actor_priority=0)
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            state = con.execute("SELECT * FROM inventory_page_state WHERE root=?", (root,)).fetchone()
+        if (state is None or state["policy"] != digest or state["request_generation"] != request_generation
+                or dirty_paths):
+            # A request generation or watcher event can invalidate already verified pages.
+            rehash = bool(dirty_paths or recheck_pending or (state and state["rehash"]))
+            def reset(con: Any) -> None:
+                con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
+                con.execute("""INSERT OR REPLACE INTO inventory_page_state
+                    (root,policy,request_generation,pass,cursor,verified,rehash,owner,size_gap) VALUES(?,?,?,1,'',0,?,?,0)""",
+                    (root, digest, request_generation, int(rehash), _INVENTORY_PROCESS))
+            self._write_retry(reset, actor_priority=0)
+            pass_number, cursor, verified = 1, "", 0
+        else:
+            pass_number, cursor, verified = int(state["pass"]), str(state["cursor"]), int(state["verified"])
+            if state["owner"] != _INVENTORY_PROCESS:
+                # Changes while the process was down have no watcher evidence.
+                # Resume collection, but always restart verification from the beginning.
+                if pass_number >= 2:
+                    pass_number, cursor, verified = 2, "", 0
+                def adopt(con: Any) -> None:
+                    con.execute("UPDATE inventory_page_state SET pass=?,cursor=?,verified=?,owner=? WHERE root=?",
+                                (pass_number, cursor, verified, _INVENTORY_PROCESS, root))
+                self._write_retry(adopt, actor_priority=0)
+
+        if pass_number == 3:
+            return self._publish_paged_inventory(row, settings, context, request_generation, recheck_pending, force)
+        page = self.repo_tools.file_inventory_metadata_page(root, after_path=cursor, page_size=256)
+        if not page.get("success") or not page.get("page_valid"):
+            reasons = ",".join(page.get("inventory_status", {}).get("reasons", [])) or "page_unavailable"
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error="inventory_incomplete:" + reasons)
+            return False
+        if not context.config_is_current():
+            return False
+        policy = services_module.ProjectPathPolicy(root, settings)
+        items = []
+        for item in page["files"]:
+            path, size = str(item["path"]), int(item["size"])
+            if self._project_path_allowed(root, path, settings, phase="preprocess",
+                                          size_bytes=size, path_policy=policy):
+                items.append((root, path, size, int(item["mtime_ns"])))
+        next_cursor = page.get("next_path")
+        if page.get("has_more") and (not isinstance(next_cursor, str) or next_cursor <= cursor):
+            raise RuntimeError("inventory page cursor did not advance")
+        def checkpoint(con: Any) -> bool:
+            if "oversized_file" in page.get("inventory_status", {}).get("reasons", ()):
+                con.execute("UPDATE inventory_page_state SET size_gap=1 WHERE root=?", (root,))
+            if pass_number == 1:
+                con.executemany("INSERT INTO inventory_page_rows(root,path,size,mtime_ns) VALUES(?,?,?,?)", items)
+            else:
+                for _, path, size, mtime in items:
+                    old = con.execute("SELECT size,mtime_ns FROM inventory_page_rows WHERE root=? AND path=?",
+                                      (root, path)).fetchone()
+                    if old is None or (old["size"], old["mtime_ns"]) != (size, mtime):
+                        con.execute("DELETE FROM inventory_page_state WHERE root=?", (root,))
+                        con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
+                        return False
+            count = verified + len(items) if pass_number == 2 else 0
+            if page.get("has_more"):
+                con.execute("UPDATE inventory_page_state SET cursor=?,verified=? WHERE root=?",
+                            (next_cursor, count, root))
+            elif pass_number == 1:
+                con.execute("UPDATE inventory_page_state SET pass=2,cursor='',verified=0 WHERE root=?", (root,))
+            else:
+                total = con.execute("SELECT COUNT(*) FROM inventory_page_rows WHERE root=?", (root,)).fetchone()[0]
+                if count != total:
+                    con.execute("DELETE FROM inventory_page_state WHERE root=?", (root,))
+                    con.execute("DELETE FROM inventory_page_rows WHERE root=?", (root,))
+                    return False
+                con.execute("UPDATE inventory_page_state SET pass=3,cursor='',verified=? WHERE root=?",
+                            (count, root))
+            return True
+        # A verified checkpoint is durable. Re-read the final page after a crash;
+        # publishing is a separate transaction and never trusts an unverified pass.
+        ok = self._write_retry(checkpoint, actor_priority=0)
+        if not ok:
+            return True
+        if pass_number == 2 and not page.get("has_more"):
+            return self._publish_paged_inventory(row, settings, context, request_generation, recheck_pending, force)
+        return True
+
     def _step_incremental_inventory(self, row: dict[str, Any], dirty_paths: set[str], *,
                                     _force_generation: int | None = None) -> bool:
         """Apply watcher-confirmed path changes without rescanning the repository."""
@@ -313,7 +564,7 @@ class PreprocessInventoryMixin:
             return False
         with self._db_lock, services_module.closing(self._connect()) as con:
             request_state = con.execute(
-                "SELECT inventory_request_generation,inventory_completed_generation,inventory_content_recheck_generation,force_refresh "
+                "SELECT inventory_request_generation,inventory_completed_generation,inventory_content_recheck_generation,force_refresh,stats_json "
                 "FROM projects WHERE root=?", (root,),
             ).fetchone()
         request_generation = int(request_state["inventory_request_generation"] or 0) if request_state else 0
@@ -362,10 +613,15 @@ class PreprocessInventoryMixin:
         config_digest = project_context.config_digest
         dirty_paths = self._consume_dirty_paths(root)
         consumed.update(dirty_paths)
-        if (not request_pending and dirty_paths and row.get("last_complete_at") and not force
-                and not self._pending_stub_cards(root)):
+        paged_active = self._paged_inventory_active(root)
+        previous_gap = code_index_progress_stats(request_state or row).get("inventory_size_gap")
+        if (not previous_gap and not request_pending and dirty_paths and row.get("last_complete_at") and not force
+                and not self._pending_stub_cards(root) and not paged_active):
             if self._step_incremental_inventory(row, dirty_paths, _force_generation=request_generation):
                 return True
+        if paged_active:
+            return self._step_paged_inventory(row, settings=settings, context=project_context,
+                request_generation=request_generation, dirty_paths=dirty_paths, recheck_pending=recheck_pending, force=force)
         # Metadata-only inventory: do not read/hash every file in one uninterruptible
         # pass. Content hashes are filled by the next checkpointed phase.
         inventory = self.repo_tools.file_inventory(root, include_hashes=False)
@@ -373,11 +629,42 @@ class PreprocessInventoryMixin:
             if self._defer_missing_project_root(root):
                 return False
             raise RuntimeError(str(inventory.get("error", "inventory failed")))
-        if inventory.get("complete") is not True:
+        # Size exclusions skip individual files. Any other limit may have
+        # interrupted enumeration, so never use such a listing for indexing.
+        size_gap = (inventory.get("complete") is False
+                    and inventory.get("inventory_status", {}).get("reasons") == ["oversized_file"])
+        if inventory.get("complete") is not True and not size_gap:
+            reasons = set(inventory.get("inventory_status", {}).get("reasons", ()))
+            if "file_limit" in reasons and not (reasons - {"file_limit", "oversized_file"}):
+                return self._step_paged_inventory(row, settings=settings, context=project_context,
+                    request_generation=request_generation, dirty_paths=dirty_paths, recheck_pending=recheck_pending, force=force)
             reasons = ",".join(str(reason) for reason in inventory.get("inventory_status", {}).get("reasons", []))
-            retry_at = services_module.time.time() + 300
-            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
-                              next_check_at=retry_at, last_error="inventory_incomplete:" + (reasons or "unknown"))
+            # Repeating the same bounded scan cannot resolve stable completeness
+            # failures such as oversized_file. Park this project until an
+            # explicit inventory request signals a possible source or limit change.
+            failures = inventory.get("inventory_status", {}).get("failure_counts", {})
+            safe_kinds = ("permission_denied", "file_missing", "io_error", "unexpected_error")
+            details = ",".join(
+                f"{kind}:{failures[kind]}" for kind in safe_kinds
+                if isinstance(failures, dict) and type(failures.get(kind)) is int and failures[kind] > 0
+            )
+            last_error = "inventory_incomplete:" + (reasons or "unknown")
+            if details:
+                last_error += ";failures=" + details
+            # A disappearing file or a stat failure may clear on its own. Allow
+            # one delayed full scan. Rebalancing clears retry_after on dispatch,
+            # but preserves next_check_at until a fresh request resets it.
+            retry_at = 0.0
+            if (reasons == "inventory_error" and isinstance(failures, dict)
+                    and set(failures) <= {"file_missing", "io_error"}):
+                if (str(row.get("last_error") or "").startswith("inventory_incomplete:inventory_error")
+                        and row.get("next_check_at")):
+                    last_error += ";retry_exhausted"
+                else:
+                    retry_at = services_module.time.time() + 30.0
+            self._set_project(root, status="waiting", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error=last_error,
+                              _expected_inventory_generation=request_generation)
             return False
         if self._yield():
             return False
@@ -421,6 +708,15 @@ class PreprocessInventoryMixin:
         # identical size and timestamp, so carry those paths into hashing.
         changed.update(dirty_paths)
         deleted = set(old) - set(new_files)
+        if size_gap and (deleted or not new_files or any(
+            int(item["size"]) > self.repo_tools.max_file_bytes for item in new_files.values()
+        )):
+            # An omitted reference may still exist. Never infer a deletion
+            # from an incomplete listing or ingest a forced oversized entry.
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, status="error", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error="inventory_incomplete:oversized_file")
+            return False
         changed.update(deleted)
         changed_ratio = len(changed) / max(1, max(len(old), len(new_files)))
         # Timestamp-only changes still need a content hash, but are not evidence
@@ -459,7 +755,7 @@ class PreprocessInventoryMixin:
             return defer_policy("project_policy_changed_during_inventory", 1.0)
         now = services_module.time.time()
         if (
-            not changed
+            not changed and not size_gap and not previous_gap
             and not force and not request_pending
             and row.get("last_complete_at")
             and row.get("structural_hash") == structural_hash
@@ -576,6 +872,7 @@ class PreprocessInventoryMixin:
             "changed_ratio": round(changed_ratio, 4), "major_change": major,
             "incremental_watcher": False,
             "inventory_content_recheck": recheck_pending,
+            **({"inventory_size_gap": True} if size_gap else {}),
         })
         updated_at = services_module.time.time()
 

@@ -23,7 +23,7 @@ _ARITHMETIC_STATEMENT = re.compile(
     r"\s*(?P<left>-?\d{1,32})\s*(?P<operator>[+\-−*×x/÷])\s*"
     r"(?P<right>-?\d{1,32})\s*=\s*(?P<answer>-?\d{1,32})\s*[.!?]?\s*"
 )
-BOUNDED_ASSIST_PROMPT_CONTRACT = "bounded-assist-v20"
+BOUNDED_ASSIST_PROMPT_CONTRACT = "bounded-assist-v21"
 _SUMMARY_NUMBER = re.compile(r"[+−-]?\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?%?")
 _JSON_LITERAL = re.compile(
     r"(?<![\w.])-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?!\w)|(?<!\w)(?:true|false)(?!\w)"
@@ -127,7 +127,7 @@ def _structured_assist_schema(kind: str, text: str, fields: dict[str, str]) -> d
             entries[name] = {"type": "object", "properties": {
                 "value": {"type": [field_type, "null"]}, "span": span,
             }, "required": ["value", "span"], "additionalProperties": False}
-            if field_type != "string" and 0 < len(pairs) <= 16:
+            if field_type != "string" and len(pairs) <= 16:
                 entries[name]["properties"]["value"]["enum"] = [None, *(value for _, value in pairs)]
         properties = {"fields": {"type": "object", "properties": entries,
                                  "required": list(entries), "additionalProperties": False}}

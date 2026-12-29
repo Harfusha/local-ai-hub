@@ -387,7 +387,13 @@ class TelemetryEventMixin:
         output_source = _telemetry._clean_savings_source(event.get("output_savings_source", ""))
         gross_input = _telemetry._telemetry_counter(event.get("gross_input_tokens_avoided_est"))
         gross_output = _telemetry._telemetry_counter(event.get("gross_output_tokens_avoided_est"))
+        retries = event.get("retry_count")
+        retries_measured = (type(retries) is int and 0 <= retries <= 2 ** 31 - 1
+                            and event.get("retry_count_measured", True) is not False)
+        _, duration_measured = _telemetry._phase_timing(event, "duration_ms")
         accepted = self.record(
+            **({"retry_count": retries} if retries_measured else {}),
+            **({"duration_ms": event["duration_ms"]} if duration_measured else {}),
             event_type="tool_accounting",
             agent=str(event.get("agent", ""))[:80],
             action=tool,
@@ -462,8 +468,12 @@ class TelemetryEventMixin:
         safe_operation = _telemetry._safe_operation_metadata(operation)
         safe_error_type = _telemetry._safe_error_metadata(error_type, 120)
         safe_error_code_override = error_code_override
-        if safe_error_type == "QueueFullError" and error_code_override in {"local_backend_transport", "local_model_error"}:
-            safe_error_code_override = "scheduler_admission_rejected"
+        if safe_error_type == "QueueFullError":
+            # Generation forwards QueueFullError.reason as the error code.
+            scheduler_reason = _telemetry._safe_admission_reason(error_code_override)
+            if scheduler_reason or error_code_override in {"local_backend_transport", "local_model_error"}:
+                safe_error_code_override = "scheduler_admission_rejected"
+                admission_reason = scheduler_reason or admission_reason
         safe_error_code = safe_error_code_override if safe_error_code_override in _telemetry._SAFE_ERROR_CODE_MESSAGES else _telemetry._safe_error_code(error)
         message = (
             f"{safe_error_type}: {_telemetry._SAFE_ERROR_CODE_MESSAGES[safe_error_code_override]}"
@@ -688,6 +698,7 @@ class TelemetryEventMixin:
         task_id: str | None,
         session_id: str | None,
         provider_label: str = "generic_mcp",
+        execution_runtime: Any = None,
     ) -> bool:
         """Persist one validated Laya decision projection in existing snapshots.
 
@@ -766,7 +777,12 @@ class TelemetryEventMixin:
         expected_uncertainty = "UNCALIBRATED" if metadata["model_estimate"] else "NOT_APPLICABLE"
         if metadata["uncertainty"] != expected_uncertainty:
             raise ValueError("invalid Laya uncertainty")
-        if metadata["execution_verification"] != "NOT_VERIFIED":
+        from .laya_candidates import _telemetry_execution_receipt
+        receipt = _telemetry_execution_receipt(execution_runtime, metadata)
+        if metadata["execution_verification"] == "VERIFIED":
+            if receipt is None or metadata["execution_receipt"] != receipt or metadata["backend"] != receipt["provider"]:
+                raise ValueError("Laya execution provenance is not verified")
+        elif metadata["execution_verification"] != "NOT_VERIFIED" or metadata["execution_receipt"] is not None:
             raise ValueError("Laya execution provenance is not verified")
 
         suggestion = metadata["suggestion"]

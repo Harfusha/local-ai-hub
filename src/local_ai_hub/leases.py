@@ -50,6 +50,37 @@ _LEASE_REQUIRED_UNIQUE = {
 _LEASE_COMPLETE_GROUPS = (("leases", "lease_waits"),)
 
 
+def _prune_waits_for_blockers(con: sqlite3.Connection, blockers: Sequence[tuple[str, str, str]]) -> int:
+    """Remove edges no longer backed by an overlapping active lease."""
+    removed = 0
+    for root_id, owner, root_path in blockers:
+        active = con.execute(
+            "SELECT path FROM leases WHERE root_id=? AND owner=?", (root_id, owner)
+        ).fetchall()
+        waits = con.execute(
+            "SELECT owner,requested_path FROM lease_waits WHERE root_id=? AND blocked_by=?",
+            (root_id, owner),
+        ).fetchall()
+        insensitive = os.name == "nt" or PureWindowsPath(root_path).is_absolute()
+        for waiting_owner, requested in waits:
+            if any(_overlap(str(requested), str(row[0]), case_insensitive=insensitive) for row in active):
+                continue
+            cur = con.execute(
+                "DELETE FROM lease_waits WHERE root_id=? AND blocked_by=? AND owner=? AND requested_path=?",
+                (root_id, owner, waiting_owner, requested),
+            )
+            removed += int(cur.rowcount or 0)
+    return removed
+
+
+def _delete_expired_leases(con: sqlite3.Connection, now: float) -> tuple[int, int]:
+    blockers = con.execute(
+        "SELECT DISTINCT root_id,owner,root_path FROM leases WHERE expires_at<=?", (now,)
+    ).fetchall()
+    cur = con.execute("DELETE FROM leases WHERE expires_at<=?", (now,))
+    return int(cur.rowcount or 0), _prune_waits_for_blockers(con, blockers)
+
+
 def _preflight_lease_schema(path: Path) -> None:
     """Check existing lease tables read-only before opening a writer connection."""
     if not path.is_file() or path.stat().st_size == 0:
@@ -348,19 +379,17 @@ class ScopeLeaseStore:
                         # Build wait-for graph from persistent waits and proposed contention
                         wait_rows = con.execute(
                             """
-                            SELECT w.owner, w.blocked_by
-                            FROM lease_waits w
-                            WHERE w.root_id = ? AND w.updated_at > ?
-                              AND EXISTS (
-                                  SELECT 1 FROM leases l
-                                  WHERE l.owner = w.blocked_by AND l.root_id = w.root_id AND l.expires_at > ?
-                              )
+                            SELECT w.owner, w.blocked_by, w.requested_path, l.path
+                            FROM lease_waits w JOIN leases l
+                              ON l.owner = w.blocked_by AND l.root_id = w.root_id
+                            WHERE w.root_id = ? AND w.updated_at > ? AND l.expires_at > ?
                             """,
                             (root_id, now - 3600, now),
                         ).fetchall()
                         graph: dict[str, set[str]] = {}
-                        for u, v in wait_rows:
-                            graph.setdefault(u, set()).add(v)
+                        for u, v, requested, held in wait_rows:
+                            if u != owner and _overlap(requested, held, case_insensitive=case_insensitive_paths):
+                                graph.setdefault(u, set()).add(v)
                         for b in conflicting_owners:
                             graph.setdefault(owner, set()).add(b)
 
@@ -395,9 +424,9 @@ class ScopeLeaseStore:
                                 "conflicts": conflicts,
                             }
 
-                        # Cleanup is delayed until after cycle detection so a rejected
-                        # deadlock attempt remains a no-op, as it was before wrapping.
-                        con.execute("DELETE FROM leases WHERE expires_at <= ?", (now,))
+                        # Rejected deadlocks remain a no-op.
+                        _delete_expired_leases(con, now)
+                        con.execute("DELETE FROM lease_waits WHERE owner=? AND root_id=?", (owner, root_id))
                         con.execute("DELETE FROM lease_waits WHERE updated_at <= ?", (now - 7200,))
                         # No deadlock: record wait edges and return standard contention error
                         for c in conflicts:
@@ -412,7 +441,7 @@ class ScopeLeaseStore:
                             "conflicts": conflicts,
                         }
 
-                    con.execute("DELETE FROM leases WHERE expires_at <= ?", (now,))
+                    _delete_expired_leases(con, now)
                     con.execute("DELETE FROM lease_waits WHERE updated_at <= ?", (now - 7200,))
                     # Successfully acquire all requested paths atomically
                     con.execute("DELETE FROM lease_waits WHERE owner=? AND root_id=?", (owner, root_id))
@@ -483,6 +512,7 @@ class ScopeLeaseStore:
                         ).fetchall()
                         released_scopes = [(str(r[0]), str(r[1])) for r in p_rows]
                         cur = con.execute("DELETE FROM leases WHERE owner=?", (owner,))
+                        con.execute("DELETE FROM lease_waits WHERE owner=?", (owner,))
                     count = int(cur.rowcount or 0)
                     # Keep wait dependencies scoped to the released project namespace.
                     roots = {scope_id for scope_id, _ in released_scopes}
@@ -539,10 +569,9 @@ class ScopeLeaseStore:
         def write() -> dict[str, int]:
             with closing(self._connect()) as con:
                 with write_transaction(con, max_duration_seconds=5.0, rollback_label="writer lease reap"):
-                    cur1 = con.execute("DELETE FROM leases WHERE expires_at <= ?", (current_time,))
-                    reaped_leases = int(cur1.rowcount or 0)
+                    reaped_leases, obsolete_waits = _delete_expired_leases(con, current_time)
                     cur2 = con.execute("DELETE FROM lease_waits WHERE updated_at <= ?", (current_time - 7200,))
-                    reaped_waits = int(cur2.rowcount or 0)
+                    reaped_waits = obsolete_waits + int(cur2.rowcount or 0)
                     return {"reaped_leases": reaped_leases, "reaped_waits": reaped_waits}
 
         result = retry_busy(write, retries=4)

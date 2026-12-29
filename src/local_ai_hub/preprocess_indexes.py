@@ -15,36 +15,24 @@ class PreprocessIndexesMixin:
         if not callable(checker):
             return
         try:
+            # Only Serena has a runnable optional phase. Never treat a cached
+            # backend name as a phase or revive a detached/paused checkout.
+            eligible = """status='complete' AND phase='complete' AND paused=0
+                          AND EXISTS (SELECT 1 FROM external_index_state s
+                                      WHERE s.root=projects.root AND s.backend='serena'
+                                        AND s.status IN ('unavailable','degraded'))"""
             with self._db_lock, services_module.closing(self._connect()) as con:
-                rows = con.execute(
-                    """SELECT s.root,s.backend FROM external_index_state AS s
-                       JOIN projects AS p ON p.root=s.root
-                       WHERE s.status IN ('unavailable','degraded') AND p.paused=0 AND p.phase='complete'"""
-                ).fetchall()
-                desired: dict[str, str] = {}
-                available_backends: dict[str, bool] = {}
-                for row in rows:
-                    root = str(row["root"])
-                    backend = str(row["backend"])
-                    if backend not in available_backends:
-                        try:
-                            available_backends[backend] = bool(checker(backend))
-                        except Exception:
-                            available_backends[backend] = False
-                    if not available_backends[backend]:
-                        continue
-                    # Serena is the earlier phase, so it wins when both cached
-                    # backend states need to be retried for the same project.
-                    if backend == "serena" or root not in desired:
-                        desired[root] = backend
-                now = services_module.time.time()
-                for root, phase in desired.items():
-                    con.execute(
-                        """UPDATE projects SET phase=?,status='waiting',retry_after=0,
-                           next_check_at=0,updated_at=?
-                           WHERE root=? AND phase='complete' AND paused=0""",
-                        (phase, now, root),
-                    )
+                if con.execute(f"SELECT 1 FROM projects WHERE {eligible} LIMIT 1").fetchone() is None:
+                    return
+            # Probe outside the database lock and recheck eligibility atomically.
+            if not checker("serena"):
+                return
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                con.execute(
+                    f"""UPDATE projects SET phase='serena_optional',status='waiting',retry_after=0,
+                        next_check_at=0,updated_at=? WHERE {eligible}""",
+                    (services_module.time.time(),),
+                )
                 con.commit()
         except Exception:
             # Requeue is a recovery optimization; normal registration remains the

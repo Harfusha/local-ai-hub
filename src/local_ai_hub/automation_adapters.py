@@ -121,6 +121,7 @@ class BrowserMCPAdapter:
         self.tab = 'main'
         self.initialized = False
         self.closed = False
+        self._output_removed = False
         self.initial_url = request['url']
         self.script = Path(__file__).with_name('automation_browser.js').read_text(encoding='utf-8')
         try:
@@ -206,14 +207,23 @@ class BrowserMCPAdapter:
         return result
 
     def close(self):
-        if not self.closed:
-            self.closed = True
-            try:
+        try:
+            if not self.closed:
+                self.closed = True
                 self.transport.close()
-            finally:
+        finally:
+            # Windows may retain a profile lock beyond transport shutdown.
+            # A later close must retry cleanup without replaying browser actions.
+            if not self._output_removed:
                 for attempt in range(10):
                     try:
                         shutil.rmtree(self.output)
+                        self._output_removed = True
+                        break
+                    except FileNotFoundError:
+                        if self.output.exists():
+                            raise
+                        self._output_removed = True
                         break
                     except PermissionError:
                         if attempt == 9:

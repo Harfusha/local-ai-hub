@@ -16,6 +16,25 @@ _PREPROCESS_LIVE_COUNTERS = frozenset({
 })
 
 
+def _mark_stale_activity(snapshot: dict[str, Any]) -> None:
+    """Keep last-known counts available without presenting them as current work."""
+    from .agent_diagnostics import mark_stale_gpu_admission
+
+    mark_stale_gpu_admission(snapshot)
+    dependencies = snapshot.get("dependency_status", {})
+    for field, probe in (("preprocessing", "preprocessing.status"), ("observability", "telemetry.summary"), ("token_saving", "telemetry.summary"),
+                         ("scheduler", "scheduler"),
+                         ("background_gpu", "background_gpu")):
+        source = snapshot.get(field)
+        if not isinstance(source, dict) or not source:
+            continue
+        diagnostic = dependencies.get(probe, {})
+        if (snapshot.get("snapshot_stale") or diagnostic.get("degraded") or diagnostic.get("stale")
+                or source.get("degraded") or source.get("success") is False):
+            # Cached responses may share nested dictionaries with the live probes.
+            snapshot[field] = {**source, "stale": True}
+
+
 def _preprocessing_live_counters(value: Any) -> dict[str, Any] | None:
     if (not isinstance(value, dict) or value.get("scope") != "process_local_since_hub_start"
             or not isinstance(value.get("counters"), dict)):
@@ -193,12 +212,12 @@ class AppStatusMixin:
                 result["snapshot_stale"] = True
                 hub_online = result.get("hub_online") is True
                 result["success"] = hub_online
-                result["degraded"] = True
                 result["status_code"] = 200 if hub_online else 503
                 result["terminal"] = False
                 result["retryable"] = True
                 result["error"] = "status snapshot is stale"
                 result["retry_after_seconds"] = 0.1
+                _mark_stale_activity(result)
             return result
 
         def dependency_timeout(key: str) -> float:
@@ -303,9 +322,13 @@ class AppStatusMixin:
                 prep_stats_reader = lambda: {}
 
             def public_preprocessing_status():
-                from .preprocess_project_page import scope_live_preprocessing
-                return scope_live_preprocessing(self.preprocessor.status(), scope_config,
-                                                deadline=time.monotonic() + 1.0)
+                from .preprocess_project_page import bounded_live_preprocessing_status
+                status, result = bounded_live_preprocessing_status(
+                    self.preprocessor, scope_config, deadline=time.monotonic() + 1.0,
+                )
+                if status != 200 or result.get("success") is not True:
+                    raise RuntimeError(result.get("error_code", "inventory_unavailable"))
+                return result
 
             core_probes = [
                 ("headless", self._headless_status, {}),
@@ -420,9 +443,13 @@ class AppStatusMixin:
                     or recovery.get("status_available") is False):
                 diagnostic = dependency_status.setdefault("recovery", {"deadline_ms": int(_status_dependency_timeout_seconds("recovery") * 1000)})
                 diagnostic["degraded"] = True
-                diagnostic["reason"] = str(recovery.get("journal_unavailable_reason") or (
-                    "request journal is unavailable" if recovery.get("journal_available") is False
-                    else "request journal status is unavailable"))
+                diagnostic["reason"] = (
+                    "request journal completion write failed"
+                    if recovery.get("journal_unavailable_code") == "completion_write_failed"
+                    else str(recovery.get("journal_unavailable_reason") or (
+                        "request journal is unavailable" if recovery.get("journal_available") is False
+                        else "request journal status is unavailable"))
+                )
                 diagnostic["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings, _ = read("embeddings", self._embedding_runtime_status, {})
             reranker_obj = getattr(self, "reranker", None)
@@ -567,6 +594,7 @@ class AppStatusMixin:
                 "evidence_store": evidence_store,
                 "lossless_router": lossless_router,
             }
+            _mark_stale_activity(result)
             result["agent_state"] = agent_state
             for key, healthy in (("headless", headless_healthy), ("runtime.online", runtime_healthy), ("ollama_profile", profile_healthy), ("scheduler", scheduler_healthy), ("preprocessing.stats", prep_stats_healthy), ("preprocessing.status", prep_status_healthy), ("telemetry.summary", telemetry_healthy), ("accelerators", accelerator_healthy), ("background_gpu", background_gpu_healthy), ("model_execution", model_execution_healthy), ("vram_balancer", vram_balancer_healthy), ("benchmark", benchmark_healthy), ("debug_traces", traces_healthy)):
                 if _status_probe_affects_core_health(key, healthy=healthy):
@@ -634,12 +662,13 @@ class AppStatusMixin:
                 result["snapshot_stale"] = True
                 hub_online = result.get("hub_online") is True
                 result["success"] = hub_online
-                result["degraded"] = True
+                # Freshness is reported separately; preserve last-known dependency health.
                 result["status_code"] = 200 if hub_online else 503
                 result["terminal"] = False
                 result["retryable"] = True
                 result["error"] = "status snapshot is stale"
                 result["retry_after_seconds"] = 0.1
+                _mark_stale_activity(result)
             return result
 
         now = time.monotonic()
@@ -860,9 +889,13 @@ class AppStatusMixin:
                     or recovery.get("status_available") is False):
                 degraded = True
                 dependency_status["recovery"]["degraded"] = True
-                dependency_status["recovery"]["reason"] = str(recovery.get("journal_unavailable_reason") or (
-                    "request journal is unavailable" if recovery.get("journal_available") is False
-                    else "request journal status is unavailable"))
+                dependency_status["recovery"]["reason"] = (
+                    "request journal completion write failed"
+                    if recovery.get("journal_unavailable_code") == "completion_write_failed"
+                    else str(recovery.get("journal_unavailable_reason") or (
+                        "request journal is unavailable" if recovery.get("journal_available") is False
+                        else "request journal status is unavailable"))
+                )
                 dependency_status["recovery"]["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings = read("embeddings", self._embedding_runtime_status, {})
             reranker = read("reranker", self.reranker.status, {})
@@ -898,6 +931,7 @@ class AppStatusMixin:
                 "training_capture": self.training_collector.get_stats() if getattr(self, "training_collector", None) else {"enabled": False},
                 "observability": telemetry_summary, "token_saving": ({k: v for k, v in telemetry_summary.items() if k != "sessions"} if isinstance(telemetry_summary, dict) else telemetry_summary), "debug_traces": debug_traces,
             }
+            _mark_stale_activity(res)
             res["agent_state"] = agent_state
             self._status_full_cache[scope] = {"time": time.monotonic(), "data": deepcopy(res),
                                               "security_identity": scope_identity}

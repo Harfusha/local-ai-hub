@@ -458,6 +458,14 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         if laya_operation is not None:
             if type(laya_operation) is not dict:
                 self._send(400, {"success": False, "error": "laya_operation must be an object", "terminal": True, "retryable": False}); return
+            operator_annotation = laya_operation.get("action") == "annotate_language"
+            if operator_annotation and (
+                getattr(self, "_authorization_actor", None) != "local"
+                or not services_module._is_loopback_client_address(getattr(self, "client_address", None))
+            ):
+                self._send(403, {"success": False, "error_code": "loopback_operator_required",
+                                 "terminal": True, "retryable": False})
+                return
             try:
                 if laya_operation.get("action") in {
                     "evaluate_context_source", "evaluate_decision", "runtime_status",
@@ -473,6 +481,7 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                     root=repo_root,
                     task_store=services_module.APP.agent_tasks,
                     evidence_store=services_module.APP.evidence,
+                    **({"local_operator": True} if operator_annotation else {}),
                 )
                 self._send(200, result); return
             except RuntimeError as exc:

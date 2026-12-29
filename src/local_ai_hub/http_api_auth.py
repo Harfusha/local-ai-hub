@@ -721,6 +721,10 @@ class HttpAuthorizationMixin:
             required_text("pattern", maximum=1024)
         elif path in {"/api/code/find_implementations", "/api/code/find_referencing_symbols"}:
             required_text("symbol", maximum=1024)
+            if path == "/api/code/find_referencing_symbols":
+                error = services_module.pagination_bounds_error(payload.get("limit", 100), payload.get("offset", 0))
+                if error:
+                    raise services_module.RequestBodyError(error)
         elif path in {"/api/code/ast_outline", "/api/code/symbols_overview", "/api/code/diagnostics"}:
             required_text("path", maximum=4096)
         elif path == "/api/review/diff":

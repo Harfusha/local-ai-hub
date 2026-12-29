@@ -18,11 +18,11 @@ from . import __version__
 from .features import FeatureSet
 from .operation_contracts import (
     ASYNC_JOB_ACTIONS, CAPABILITY_REGISTRY, HARDWARE_PROFILE_ORDER, OPERATION_CONTRACTS,
-    capability_profile_available, operation_actions, operation_enabled,
+    capability_minimum_profile, capability_profile_available, operation_actions, operation_enabled,
 )
 
 STATIC_SURFACE_PATH = "/api/capabilities?surface=static"
-STATIC_SURFACE_VERSION = 1
+STATIC_SURFACE_VERSION = 2
 STATIC_SURFACE_MAX_BYTES = 32 * 1024
 
 # Explicit allowlist of primitive derived values used by FeatureSet's
@@ -36,10 +36,13 @@ _FLAGS = {
         "laya", "code_generation_enabled", "automation_enabled", "transcription_enabled",
         "transcription_task_enabled", "embedding_retrieval_enabled", "reranking_enabled",
         "bounded_work_allowed", "bounded_work_enabled", "search_summaries", "enriched_search",
-        "batch_replacement", "diagnostic_artifacts", "local_diagnostic_dispatch", "speculative_lint",
+        "batch_replacement", "local_diagnostic_dispatch", "speculative_lint",
     )
 }
 _FLAGS["text_route_configured"] = "_text_route_configured"
+# The nested diagnostic_artifacts field is reserved for private payloads.
+# Publish only the boolean policy flag in the static discovery receipt.
+_FLAGS["diagnostic_artifacts_enabled"] = "diagnostic_artifacts"
 
 # Do not let a projection broaden locally disabled independent policy gates.
 # Hardware tuning can supply model routes/vision/auxiliary identities; these
@@ -50,7 +53,7 @@ _LOCAL_POLICY_GATES = (
     "code_intelligence", "serena", "preprocessing", "agent_os", "work_orchestrator",
     "laya_enabled", "automation_enabled", "transcription_enabled",
     "transcription_task_enabled", "bounded_work_allowed", "enriched_search",
-    "batch_replacement", "diagnostic_artifacts", "local_diagnostic_dispatch", "speculative_lint",
+    "batch_replacement", "diagnostic_artifacts_enabled", "local_diagnostic_dispatch", "speculative_lint",
 )
 
 _KEYS = {
@@ -186,6 +189,8 @@ def apply_static_capability_surface(
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
     complex_text = tasks
+    work_minimum = capability_minimum_profile("local_ai_work", "submit")
+    work_available = capability_profile_available(ceiling, work_minimum)
     if ((flags["task_tools_enabled"] and not flags["task_tool_available"])
             or flags["transcription_task_enabled"] is not flags["task_tools_enabled"]
             or flags["laya"] is not flags["laya_enabled"]
@@ -195,7 +200,7 @@ def apply_static_capability_surface(
             or (flags["vision"] and not flags["task_tools_enabled"])
             or flags["search_summaries"] is not (flags["repo"] and tasks)
             or flags["bounded_work_enabled"] is not (
-                flags["work_orchestrator"] and flags["bounded_work_allowed"]
+                flags["work_orchestrator"] and flags["bounded_work_allowed"] and tasks and work_available
             )):
         return None
     listed = surface["tool_actions"]
@@ -212,6 +217,8 @@ def apply_static_capability_surface(
         setattr(projected, _FLAGS[name], value)
     projected.hardware_profile = profile
     projected.text_capability_profile = ceiling
+    projected.bounded_work_minimum_profile = work_minimum
+    projected.bounded_work_profile_available = work_available
     projected.assist_kinds = ("classify", "extract", "summarize") if tasks else ()
     projected.code_generation_actions = ("complete_code", "scaffold", "speculative_draft") if complex_text else ()
     # The receipt intentionally carries no model names. Do not invent a

@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Literal, Mapping, overload
 
 
@@ -451,14 +452,28 @@ class DecisionInput:
 
     state: Mapping[str, str]
     training_content: Mapping[str, str]
-    redacted_fields: tuple[str, ...]
+    redacted_fields: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Dataclass construction is public too. Route it through the same
+        # validation and redaction boundary as mapping-based callers.
+        validated = type(self).from_mapping({
+            "state": self.state,
+            "training_content": self.training_content,
+        })
+        object.__setattr__(self, "state", validated.state)
+        object.__setattr__(self, "training_content", validated.training_content)
+        object.__setattr__(self, "redacted_fields", validated.redacted_fields)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "DecisionInput":
         if not isinstance(value, Mapping) or set(value) != {"state", "training_content"}:
             raise ValueError("invalid decision input fields")
         state = value["state"]
-        if type(state) is not dict or not 1 <= len(state) <= 32:
+        if not isinstance(state, Mapping):
+            raise ValueError("decision state must be a non-empty flat object")
+        state = dict(state)
+        if not 1 <= len(state) <= 32:
             raise ValueError("decision state must be a non-empty flat object")
         if any(
             type(key) is not str or not _STATE_FIELD.fullmatch(key)
@@ -471,7 +486,10 @@ class DecisionInput:
             raise ValueError("decision state is too large")
 
         training_content = value["training_content"]
-        if type(training_content) is not dict or set(training_content) - _RAW_CONTENT_FIELDS:
+        if not isinstance(training_content, Mapping):
+            raise ValueError("training_content fields invalid")
+        training_content = dict(training_content)
+        if set(training_content) - _RAW_CONTENT_FIELDS:
             raise ValueError("training_content fields invalid")
         sanitized: dict[str, str] = {}
         redacted: list[str] = []
@@ -502,7 +520,13 @@ class DecisionInput:
             sanitized[key] = cleaned
         if sum(len(text.encode("utf-8")) for text in sanitized.values()) > _MAX_STATE_BYTES:
             raise ValueError("training_content is too large")
-        return cls(state=dict(state), training_content=sanitized, redacted_fields=tuple(redacted))
+        # Bypass __init__/__post_init__ after validation to avoid reprocessing
+        # already-sanitized text and losing the redaction record.
+        result = object.__new__(cls)
+        object.__setattr__(result, "state", MappingProxyType(dict(state)))
+        object.__setattr__(result, "training_content", MappingProxyType(dict(sanitized)))
+        object.__setattr__(result, "redacted_fields", tuple(redacted))
+        return result
 
     def model_state(self) -> dict[str, str]:
         allowed_content_fields = tuple(sorted(_RAW_CONTENT_FIELDS))

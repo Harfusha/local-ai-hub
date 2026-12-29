@@ -239,11 +239,12 @@ class TelemetryWriterMixin:
                         batch.append(item)
                     except queue.Empty:
                         pass
-                while len(batch) < self.batch_size:
-                    try:
-                        batch.append(self._queue.get_nowait())
-                    except queue.Empty:
-                        break
+                    # A retry owns a fixed batch. New arrivals get a fresh retry budget.
+                    while len(batch) < self.batch_size:
+                        try:
+                            batch.append(self._queue.get_nowait())
+                        except queue.Empty:
+                            break
                 if batch:
                     self._flush_batch(batch)
                     batch.clear()
@@ -257,7 +258,7 @@ class TelemetryWriterMixin:
                 with self._stats_lock:
                     self._stats["writer_errors"] += 1
                     is_busy = is_busy_error(exc)
-                    if is_busy:
+                    if is_busy and batch:
                         busy_retries += 1
                     if not is_busy or busy_retries > 10 or (self._stop.is_set() and busy_retries > 2):
                         abandoned = len(batch)

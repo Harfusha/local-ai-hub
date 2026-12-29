@@ -494,6 +494,12 @@ class RecoveryJournal:
         fingerprint = self.fingerprint_payload(payload)
         result: dict[str, Any] = {}
         with self._lock:
+            # Fingerprinting runs outside the lock. A completion may have failed
+            # or shutdown may have begun since the initial readiness check.
+            if not self.available:
+                reason = self._journal_unavailable_reason or "request journal is unavailable"
+                raise sqlite3.DatabaseError(f"{reason}; refusing mutation dispatch")
+
             def write() -> None:
                 result.clear()
                 with closing(self._connect()) as con:
@@ -689,8 +695,11 @@ class RecoveryJournal:
             first_by_request.setdefault(completion[0], completion)
         label = "recovery journal completion"
 
-        def write(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
-            with closing(self._connect(timeout_seconds=1.0)) as con:
+        def write(completions: list[tuple[str, str, float, str, int, str, int]], deadline: float) -> None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise sqlite3.OperationalError("database is locked: journal lock budget exhausted")
+            with closing(self._connect(timeout_seconds=min(1.0, remaining))) as con:
                 # Bound lock acquisition separately from SQL execution. This
                 # timeout applies during connection/WAL initialization too.
                 # A single durable completion must survive scheduler pauses.
@@ -715,52 +724,18 @@ class RecoveryJournal:
                         ).fetchone()
                         if existing is None:
                             raise ValueError("request row missing during completion")
-                        if str(existing[0]) == "running":
-                            # Preserve the old fallback if a driver reports zero for
-                            # the conditional update despite the row still being live.
-                            cursor = con.execute(
-                                "UPDATE requests SET state=?, updated_at=?, detail=?, status_code=?, response_json=? "
-                                "WHERE request_id=? AND state='running'",
-                                (state, updated_at, detail, status_code, response_json, request_id),
-                            )
-                            if cursor.rowcount != 1:
-                                raise ValueError("conflicting completion for request id")
-                            continue
-                        try:
-                            existing_response = (
-                                json_dumps(
-                                    json.loads(str(existing[3])),
-                                    ensure_ascii=False,
-                                    separators=(",", ":"),
-                                    sort_keys=True,
-                                )
-                                if existing[3]
-                                else ""
-                            )
-                            candidate_response = (
-                                json_dumps(
-                                    json.loads(response_json),
-                                    ensure_ascii=False,
-                                    separators=(",", ":"),
-                                    sort_keys=True,
-                                )
-                                if response_json
-                                else ""
-                            )
-                            same_response = existing_response == candidate_response
-                        except (TypeError, ValueError):
-                            same_response = False
-                        if (
-                            str(existing[0]) != state
-                            or str(existing[1] or "") != detail
-                            or int(existing[2] or 0) != status_code
-                            or not same_response
+                        # A missed conditional update authorizes only an identical
+                        # replay. Do not retry the write against a still-live row.
+                        if not self._same_completion(
+                            tuple(existing), state, detail, status_code, response_json,
                         ):
                             raise ValueError("conflicting completion for request id")
 
         def persist(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
             try:
-                retry_busy(lambda: write(completions), retries=2)
+                # Scheduling delays and busy backoff count against both lock waits.
+                deadline = time.monotonic() + 2.0
+                retry_busy(lambda: write(completions, deadline), retries=2)
             except TimeoutError as exc:
                 # The bounded writer has already rolled this transaction back.
                 # A single slow completion or any other failure still stops dispatch.
@@ -796,10 +771,16 @@ class RecoveryJournal:
                 self._write_completion_batch(batch)
             except Exception as exc:
                 with self._changed:
+                    # Bypass custom exception setters (e.g. frozen dataclasses):
+                    # cleanup must never prevent the fail-closed transition.
+                    # Tracebacks retain transaction frames and response bodies.
+                    BaseException.__setattr__(exc, "__traceback__", None)
+                    BaseException.__setattr__(exc, "__context__", None)
+                    BaseException.__setattr__(exc, "__cause__", None)
                     self._writer_error = exc
                     self._journal_unavailable = True
                     self._journal_unavailable_code = "completion_write_failed"
-                    self._journal_unavailable_reason = f"request journal completion write failed: {str(exc)[:160]}"
+                    self._journal_unavailable_reason = "request journal completion write failed"
                     self._pending_writes.clear()
                     self._pending_completions.clear()
                     self._in_flight_writes.clear()
@@ -1018,6 +999,10 @@ class RecoveryJournal:
             if not available and not reason:
                 reason = "request journal is unavailable"
             writer_error_type = type(self._writer_error).__name__ if self._writer_error is not None else None
+            sqlite_code = (
+                getattr(self._writer_error, "sqlite_errorcode", None)
+                if isinstance(self._writer_error, sqlite3.Error) else None
+            )
             writer_pending = len(self._pending_writes)
             writer_in_flight = len(self._in_flight_writes)
         return {
@@ -1025,6 +1010,7 @@ class RecoveryJournal:
             "journal_unavailable_reason": reason if not available else None,
             "journal_unavailable_code": getattr(self, "_journal_unavailable_code", None) if not available else None,
             "writer_error_type": writer_error_type,
+            **({"writer_sqlite_errorcode": sqlite_code} if type(sqlite_code) is int else {}),
             "writer_pending": writer_pending,
             "writer_in_flight": writer_in_flight,
         }

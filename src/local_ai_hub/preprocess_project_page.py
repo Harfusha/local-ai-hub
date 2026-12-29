@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from typing import Any
+from contextvars import ContextVar
 
 from .monotonic_deadline import current_deadline
 from .registered_project_snapshot import MAX_REGISTRY_OFFSET, RegisteredProjectSnapshot, registered_project_roots
@@ -17,6 +18,9 @@ from .repository_scope import (RepositoryScopeError, authorized_missing_registra
 
 
 MAX_STATUS_PAGE_SIZE = 8
+
+# Only the bounded in-process reader may share a snapshot across pages.
+_LIVE_SNAPSHOT: ContextVar[dict | None] = ContextVar("live_project_snapshot", default=None)
 
 _LOG = logging.getLogger(__name__)
 _FAILURE_LOCK = threading.Lock()
@@ -34,11 +38,43 @@ def _inventory_unavailable(stage: str, error: BaseException | None = None) -> di
     return {"success": False, "error_code": "inventory_unavailable", "terminal": False, "retryable": True}
 
 
-def authorized_registration(config: dict, root: str) -> bool:
+def authorized_registration(config: dict, root: str, preprocessor: Any | None = None) -> bool:
     try:
         canonical = authorized_repository_root(config, root)
     except RepositoryScopeError as exc:
         canonical = authorized_missing_registration(config, root) if exc.code == "invalid_root" else None
+        if canonical is None and exc.code == "invalid_root" and preprocessor is not None:
+            security = config.get("security", {})
+            allowlist = security.get("allowed_roots") if isinstance(security, dict) else None
+            normalized = os.path.normcase(os.path.normpath(root))
+            exact_allowlist_match = isinstance(allowlist, list) and any(
+                type(entry) is str and os.path.isabs(entry)
+                and os.path.normcase(os.path.normpath(entry)) == normalized
+                for entry in allowlist
+            )
+            if (exact_allowlist_match and not os.path.lexists(root)
+                    and os.path.normcase(os.path.normpath(os.path.realpath(root))) == normalized):
+                try:
+                    registration = preprocessor._project_row(root)
+                except Exception:
+                    return False
+                known_unavailable = (
+                    registration is not None
+                    and (
+                        bool(registration["paused"])
+                        or (
+                            registration["status"] == "waiting"
+                            and registration["last_error"] in {
+                                "project_root_missing",
+                                "project root volume unavailable",
+                                "project root is not a directory",
+                                "project root inaccessible",
+                            }
+                        )
+                    )
+                )
+                if known_unavailable:
+                    canonical = root
     return canonical is not None and os.path.normcase(canonical) == os.path.normcase(root)
 
 
@@ -52,7 +88,7 @@ def _authorized_snapshot(preprocessor: Any, config: dict, deadline: float) -> Re
         for row in snapshot.rows:
             if time.monotonic() >= deadline:
                 return RegisteredProjectSnapshot(None, (), False, None)
-            if not authorized_registration(config, row.root):
+            if not authorized_registration(config, row.root, preprocessor):
                 continue
             rows.append(row)
             digest.update(json.dumps([row.root, row.registered_at], ensure_ascii=True,
@@ -81,7 +117,13 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
     deadline = time.monotonic() + 3.0
     if parent is not None:
         deadline = min(deadline, parent.deadline)
-    snapshot = _authorized_snapshot(preprocessor, config, deadline)
+    live = _LIVE_SNAPSHOT.get()
+    shared = live is not None and live["preprocessor"] is preprocessor and live["config"] is config
+    snapshot = live.get("snapshot") if shared else None
+    if snapshot is None:
+        snapshot = _authorized_snapshot(preprocessor, config, deadline)
+        if shared and snapshot.complete and snapshot.revision is not None:
+            live["snapshot"] = snapshot
     if not snapshot.complete or snapshot.revision is None:
         return 503, _inventory_unavailable("registration_snapshot")
     if revision is not None and revision != snapshot.revision:
@@ -91,20 +133,31 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
     # Bound per-page SQL work even when clients request a larger page.
     page_limit = min(limit, MAX_STATUS_PAGE_SIZE)
     selected = tuple(row.root for row in snapshot.rows[offset:offset + page_limit])
+    # Reserve time for the registration recheck after a slow status query.
+    now = time.monotonic()
+    read_deadline = now + max(0.0, deadline - now) * 0.75
     try:
-        # Page reads must not wait on process-wide maintenance or statistics.
-        # Those metrics remain available through the global status endpoint.
-        status = _derive_preprocess_status(preprocessor, selected_roots=selected, read_deadline=deadline,
+        status = _derive_preprocess_status(preprocessor, selected_roots=selected, read_deadline=read_deadline,
                                            include_global_metrics=False)
     except (sqlite3.Error, TimeoutError) as exc:
-        return 503, _inventory_unavailable("status_read", exc)
+        if not isinstance(exc, TimeoutError) and getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_INTERRUPT:
+            return 503, _inventory_unavailable("status_read", exc)
+        # Registration is known independently of expensive derived counts.
+        # Keep status and all counts unknown until the next successful read.
+        status = {"success": True, "status_read_complete": False, "projects": [
+            {"root": root, "status": "unknown", "status_read_complete": False} for root in selected
+        ], "status_counts": {"unknown": len(selected)} if selected else {},
+            "queue_summary": {}, "activity_snapshot": {"state": "unknown"}}
     if time.monotonic() >= deadline:
         return 503, _inventory_unavailable("status_deadline")
     projects = {row["root"]: row for row in status["projects"]}
-    after = _authorized_snapshot(preprocessor, config, deadline)
-    if not after.complete:
-        return 503, _inventory_unavailable("registration_recheck")
-    if after.revision != snapshot.revision or set(projects) != set(selected):
+    if not shared:
+        after = _authorized_snapshot(preprocessor, config, deadline)
+        if not after.complete:
+            return 503, _inventory_unavailable("registration_recheck")
+        if after.revision != snapshot.revision:
+            return 409, changed
+    if set(projects) != set(selected):
         return 409, changed
     end = offset + len(selected)
     status.pop("global_diagnostic", None)
@@ -125,19 +178,19 @@ def has_repository_scope(config: dict) -> bool:
     return not isinstance(security, dict) or "allowed_roots" in security
 
 
-def scope_live_preprocessing(status: Any, config: dict, *, deadline: float) -> dict:
+def scope_live_preprocessing(status: Any, config: dict, *, deadline: float, authorized_projects: bool = False) -> dict:
     """Project live status into the configured repository scope without inventing totals."""
     if (not isinstance(status, dict) or status.get("success") is not True
             or not isinstance(status.get("projects"), list)):
         return {"success": False, "projects": [], "scope_complete": False}
-    if not has_repository_scope(config):
+    if not authorized_projects and not has_repository_scope(config):
         return status
     projects = []
     with repository_authorization_scope():
         for row in status["projects"]:
             if time.monotonic() >= deadline or not isinstance(row, dict) or not isinstance(row.get("root"), str):
                 return {"success": False, "projects": [], "scope_complete": False}
-            if authorized_registration(config, row["root"]):
+            if authorized_projects or authorized_registration(config, row["root"]):
                 projects.append(row)
     if time.monotonic() >= deadline:
         return {"success": False, "projects": [], "scope_complete": False}
@@ -168,6 +221,13 @@ def scope_live_preprocessing(status: Any, config: dict, *, deadline: float) -> d
             safe["registered_content_summary"] = _registered_content_summary(projects, scope="authorized_registered")
         except (KeyError, TypeError):
             pass
+    status_complete = all(row.get("status_read_complete", True) is True for row in projects)
+    safe["status_read_complete"] = status_complete
+    if not status_complete:
+        # Unknown rows cannot establish queue totals.
+        for key in ("queued_projects", "running_slots", "waiting_projects", "waiting_indicator_projects",
+                    "paused_projects", "error_projects", "retry_cooldown_projects", "recheck_scheduled_projects"):
+            safe["queue_summary"][key] = None
     activity = status.get("activity_snapshot", {})
     observed = (isinstance(activity, dict) and activity.get("state") == "observed"
                 and all(isinstance(row.get("step_activity"), dict) for row in projects))
@@ -264,3 +324,105 @@ def validate_preprocess_projects_page(status: Any, offset: int, limit: int, revi
     if revision is not None and revision != identity:
         return {"success": False, "error_code": "inventory_changed", "terminal": True, "retryable": False}
     return status
+
+
+def bounded_live_preprocessing_status(preprocessor: Any, config: dict, *, deadline: float) -> tuple[int, dict]:
+    """Share one authorized snapshot across pages and recheck before publishing."""
+    parent = current_deadline()
+    deadline = min(deadline, parent.deadline) if parent is not None else deadline
+    live = {"preprocessor": preprocessor, "config": config}
+    token = _LIVE_SNAPSHOT.set(live)
+    try:
+        status, result = _bounded_live_preprocessing_status(preprocessor, config, deadline=deadline)
+        snapshot = live.get("snapshot")
+        if status != 200 or snapshot is None:
+            return status, result
+        after = _authorized_snapshot(preprocessor, config, deadline)
+        if not after.complete or time.monotonic() >= deadline:
+            return 503, {"success": False, "scope_complete": False, "projects": [],
+                         "error_code": "inventory_unavailable", "terminal": False, "retryable": True}
+        if after.revision != snapshot.revision:
+            return 409, {"success": False, "scope_complete": False, "projects": [],
+                         "error_code": "inventory_changed", "terminal": True, "retryable": False}
+        return status, result
+    finally:
+        _LIVE_SNAPSHOT.reset(token)
+
+
+def _bounded_live_preprocessing_status(preprocessor: Any, config: dict, *, deadline: float) -> tuple[int, dict]:
+    """Read authorized status pages once, within one deadline and registry revision.
+
+    A partial page sequence cannot establish complete scope. Never retry a page
+    or return partial project data as a complete inventory.
+    """
+    from .monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    def incomplete(status: int, code: str, *, retryable: bool = True) -> tuple[int, dict]:
+        return status, {"success": False, "scope_complete": False, "projects": [],
+                        "error_code": code, "terminal": not retryable, "retryable": retryable}
+
+    with deadline_scope(MonotonicDeadline(deadline=deadline)) as budget:
+        projects: list[dict] = []
+        roots: set[str] = set()
+        offset = 0
+        revision = None
+        total = None
+        first = None
+        activity_observed = True
+        sampled_at = None
+        page_count = 0
+        while True:
+            if time.monotonic() >= budget.deadline:
+                return incomplete(503, "inventory_deadline")
+            status, page = preprocessing_projects_page(
+                preprocessor, config=config, offset=offset, limit=MAX_STATUS_PAGE_SIZE, revision=revision
+            )
+            if time.monotonic() >= budget.deadline:
+                return incomplete(503, "inventory_deadline")
+            if status != 200:
+                code = page.get("error_code", "inventory_unavailable") if isinstance(page, dict) else "inventory_unavailable"
+                return incomplete(status, code, retryable=status >= 500)
+            validated = validate_preprocess_projects_page(page, offset, MAX_STATUS_PAGE_SIZE, revision)
+            if validated.get("success") is not True:
+                return incomplete(409, validated.get("error_code", "invalid_inventory_page"), retryable=False)
+            if first is None:
+                first = page
+                revision = page["inventory_revision"]
+                total = page["total_projects"]
+            elif page["total_projects"] != total:
+                return incomplete(409, "inventory_changed", retryable=False)
+            rows = page["projects"]
+            if any(row["root"] in roots for row in rows):
+                return incomplete(409, "duplicate_inventory_root", retryable=False)
+            roots.update(row["root"] for row in rows)
+            projects.extend(rows)
+            activity = page.get("activity_snapshot")
+            if not isinstance(activity, dict) or activity.get("state") != "observed":
+                activity_observed = False
+            elif page_count == 0:
+                sampled_at = activity.get("sampled_at")
+            elif sampled_at != activity.get("sampled_at"):
+                sampled_at = None
+            page_count += 1
+            next_offset = page["next_offset"]
+            if next_offset is None:
+                break
+            if next_offset <= offset:
+                return incomplete(409, "invalid_inventory_page", retryable=False)
+            offset = next_offset
+
+        if len(projects) != total or first is None:
+            return incomplete(409, "invalid_inventory_page", retryable=False)
+        combined = {**first, "projects": projects,
+                    "activity_snapshot": {"state": "observed" if activity_observed else "unknown",
+                                          "sampled_at": sampled_at if activity_observed else None}}
+        # Each page uses the authorized snapshot. Recompute summaries from
+        # authorized rows; the caller rechecks the registry before returning.
+        result = scope_live_preprocessing(combined, config, deadline=budget.deadline, authorized_projects=True)
+        if result.get("scope_complete") is not True:
+            return incomplete(503, "inventory_deadline")
+        result.update({"inventory_revision": revision, "revision_scope": "authorized_registered_roots",
+                       "registered_count": first["registered_count"], "invalid_count": first["invalid_count"],
+                       "total_projects": total, "scope": "all_projects", "summary_scope": "authorized_registered"})
+        result["activity_snapshot"]["sampling_scope"] = "sequential_pages" if page_count > 1 else "page"
+        return 200, result

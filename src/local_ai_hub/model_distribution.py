@@ -165,12 +165,23 @@ def _ensure_distribution_model(
     entry = DISTRIBUTION_REGISTRY[identifier]
     project_root = root or Path.cwd()
     models_dir = models_dir or project_root / "state" / "models"
-    models_dir.mkdir(parents=True, exist_ok=True)
 
     kind = entry["kind"]
     model_name = entry["model_name"]
 
     if kind == "ollama_gguf":
+        expected_sha = entry.get("expected_sha256")
+        if (
+            not isinstance(expected_sha, str)
+            or len(expected_sha) != 64
+            or any(char not in "0123456789abcdefABCDEF" for char in expected_sha)
+        ):
+            return {
+                "status": "registry_error",
+                "model_name": model_name,
+                "error": "GGUF registry entry must declare a pinned SHA-256 digest.",
+            }
+        expected_sha = expected_sha.lower()
         expected_size = entry.get("size_bytes")
         if type(expected_size) is not int or not 1 <= expected_size <= 64 * 1024**3:
             return {
@@ -178,6 +189,7 @@ def _ensure_distribution_model(
                 "model_name": model_name,
                 "error": "GGUF registry entry must declare a bounded positive artifact size.",
             }
+        models_dir.mkdir(parents=True, exist_ok=True)
         # Check if already in Ollama
         if not force_register and is_ollama_model_present(model_name):
             return {
@@ -209,7 +221,7 @@ def _ensure_distribution_model(
                     "error": str(exc),
                 }
             print(f"Local file found: {target_file} (SHA256: {actual_sha[:16]}...)")
-            if actual_sha != entry.get("expected_sha256"):
+            if actual_sha != expected_sha:
                 return {
                     "status": "hash_mismatch",
                     "model_name": model_name,
@@ -277,8 +289,8 @@ def _ensure_distribution_model(
                 downloaded_sha = compute_file_sha256(
                     temp_download, deadline=_distribution_deadline(expected_size),
                 )
-                exp_sha = entry.get("expected_sha256")
-                if exp_sha and downloaded_sha != exp_sha:
+                exp_sha = expected_sha
+                if downloaded_sha != exp_sha:
                     temp_download.unlink(missing_ok=True)
                     last_error = f"SHA256 mismatch from {url}: got {downloaded_sha}, expected {exp_sha}"
                     continue

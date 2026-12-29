@@ -362,7 +362,9 @@ def fetch_file_and_external_counts(
                     WHERE p.root IN ({placeholders})""",
                     (*batch,*batch),
                 ).fetchall()
-            except sqlite3.Error:
+            except sqlite3.Error as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                    raise
                 # A legacy registry/schema keeps existing diagnostics;
                 # no authoritative inventory observation is manufactured.
                 pass
@@ -436,6 +438,7 @@ _BUSINESS_PAGE_SCAN_STATES = ("pending", "complete", "partial", "disabled")
 _BUSINESS_SOURCE_FAILURE_CODES = (
     "not_authorized", "not_shared", "uninitialized", "changed",
     "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+    "writer_conflict", "writer_invalid_record", "writer_io_error",
     "analysis_limited", "unexpected_publication_outcome",
 )
 # These are deliberately only known status/counter scalars. Never select
@@ -1523,7 +1526,9 @@ def _derive_preprocess_status(
             inventory_blocked = str(row["last_error"] or "").startswith("inventory_incomplete:")
             if inventory_blocked:
                 reasons = str(row["last_error"]).partition(":")[2]
-                waiting_reason = active_detail = f"Inventory incomplete ({reasons}); check limits and refresh preprocessing"
+                action = ("automatic retry scheduled" if row["retry_after"]
+                          else "check limits and refresh preprocessing")
+                waiting_reason = active_detail = f"Inventory incomplete ({reasons}); {action}"
                 speed_str, eta_str = "idle", "—"
             elif inventory_incomplete:
                 waiting_reason = active_detail = "Index inventory is incomplete; refresh preprocessing"

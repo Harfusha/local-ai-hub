@@ -386,7 +386,7 @@ class LosslessTokenRouter:
             )
             from .client import CURRENT_REQUEST_CANCEL_EVENT
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
-            if local.get("cancelled") is True or (cancel_event is not None and cancel_event.is_set()):
+            if (isinstance(local, dict) and local.get("cancelled") is True) or (cancel_event is not None and cancel_event.is_set()):
                 return {"success": False, "cancelled": True, "reason": "cancelled"}
             if isinstance(local, dict) and _completed_cache_result(local):
                 parsed = self._parse_ranges(str(local.get("text", "")), len(lines), self.max_ranges, self.context_lines)

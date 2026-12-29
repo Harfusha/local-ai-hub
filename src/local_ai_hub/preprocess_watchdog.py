@@ -181,24 +181,42 @@ class PreprocessWatchdogDaemon:
             return False
 
         with self._lock:
-            if self._running:
-                return True
-
             if _WATCHDOG_AVAILABLE:
-                self._observer = Observer()
-                for r in roots:
-                    abs_root = os.path.abspath(r)
-                    if os.path.isdir(abs_root) and abs_root not in self._handlers:
-                        handler = _DebouncedEventHandler(
-                            root=abs_root,
-                            callback=self.callback,
-                            debounce_window_s=self.debounce_window_s,
-                        )
-                        self._handlers[abs_root] = handler
-                        self._observer.schedule(handler, abs_root, recursive=True)
+                observer_created = self._observer is None
+                if observer_created:
+                    self._observer = Observer()
+                new_roots = []
+                try:
+                    for r in roots:
+                        abs_root = os.path.abspath(r)
+                        if os.path.isdir(abs_root) and abs_root not in self._handlers:
+                            handler = _DebouncedEventHandler(
+                                root=abs_root,
+                                callback=self.callback,
+                                debounce_window_s=self.debounce_window_s,
+                            )
+                            self._observer.schedule(handler, abs_root, recursive=True)
+                            self._handlers[abs_root] = handler
+                            if observer_created:
+                                new_roots.append(abs_root)
 
-                self._observer.daemon = True
-                self._observer.start()
+                    if observer_created:
+                        self._observer.daemon = True
+                        self._observer.start()
+                except Exception:
+                    if observer_created:
+                        observer = self._observer
+                        self._observer = None
+                        for abs_root in new_roots:
+                            handler = self._handlers.pop(abs_root, None)
+                            if handler is not None:
+                                handler.cancel_all()
+                        try:
+                            observer.stop()
+                            observer.join(timeout=2.0)
+                        except Exception:
+                            pass
+                    raise
                 self._backend = "watchdog.observers.Observer"
             elif sys.platform == "win32":
                 from .iocp_file_watcher import IOCPFileWatcher
@@ -231,6 +249,8 @@ class PreprocessWatchdogDaemon:
                         watcher.start()
                         self._iocp_watchers[abs_root] = watcher
                 self._backend = "iocp_native"
+            elif self._running:
+                return True
 
             self._running = True
             return True

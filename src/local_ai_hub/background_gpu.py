@@ -41,7 +41,7 @@ def _background_outcome_uncertain(result: dict[str, Any]) -> bool:
 
 def _host_memory_admission(minimum_bytes: int = 256 * 1024**2) -> str | None:
     """Return a defer reason when current shared RAM is low or unknown."""
-    from .hardware import _cached_memory_bytes, _windows_commit_available_bytes
+    from .hardware import _cached_memory_bytes, _windows_commit_available_bytes, linux_cgroup_headroom_bytes
 
     try:
         total, available = _cached_memory_bytes()
@@ -55,22 +55,15 @@ def _host_memory_admission(minimum_bytes: int = 256 * 1024**2) -> str | None:
             if type(commit_available) is not int or commit_available < 0:
                 return "system_memory_telemetry_unavailable"
             available = min(available, commit_available)
-        # Respect Linux cgroup v2 limits when present; malformed or partial
-        # measurements cannot establish available capacity.
+        # Apply the tightest process and ancestor cgroup limit, including nested containers.
         maximum_path = Path("/sys/fs/cgroup/memory.max")
         current_path = Path("/sys/fs/cgroup/memory.current")
-        if maximum_path.exists() or current_path.exists():
-            maximum = maximum_path.read_text(encoding="ascii").strip()
-            current = current_path.read_text(encoding="ascii").strip()
-            if not current.isdigit() or not (maximum == "max" or maximum.isdigit()):
+        if maximum_path.exists() or current_path.exists() or Path("/sys/fs/cgroup/cgroup.controllers").exists():
+            cgroup_read, cgroup_headroom = linux_cgroup_headroom_bytes()
+            if not cgroup_read:
                 return "system_memory_telemetry_unavailable"
-            if maximum != "max":
-                limit = int(maximum)
-                used = int(current)
-                if limit <= 0:
-                    return "system_memory_telemetry_unavailable"
-                total = min(total, limit)
-                available = min(available, max(0, limit - used))
+            if cgroup_headroom is not None:
+                available = min(available, cgroup_headroom)
         # Leave a small OS/runtime reserve; model capacity is checked by the
         # exact route estimate or the GPU admission path, not total-RAM percent.
         return "system_memory_pressure" if available < minimum_bytes else None
@@ -965,6 +958,24 @@ class IdleGPUWorker:
                 "error_code": "native_preprocessing_context_unavailable",
                 "error": "Exact native background model context is not currently verified."}
 
+    def _resident_session_verified(self, model: str) -> bool:
+        """A live process and an existing reservation do not prove model residency."""
+        config = getattr(self, "_bg_config", {}) or {}
+        igpu = bool(config.get("_preprocessing_igpu"))
+        try:
+            if igpu or config.get("_preprocessing_cuda"):
+                rows = self._verified_background_model_details(model)
+            else:
+                rows = self.runtime.loaded_model_details(force_refresh=True)
+            matches = [row for row in rows if isinstance(row, dict) and row.get("name") == model]
+            verified = (len(matches) == 1 and self._igpu_placement_verified(rows, model)
+                        and self._verify_shared_fit_placement(matches[0]))
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            verified = False
+        if not verified and igpu:
+            self._reject_igpu_placement()
+        return verified
+
     def _acquire_session(self, requested_model: str | None = None) -> bool:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
@@ -1005,7 +1016,7 @@ class IdleGPUWorker:
                     return False
                 existing = False
             if existing and shared_lease:
-                return not self._foreground_requested()
+                return not self._foreground_requested() and self._resident_session_verified(model)
             if not self._igpu_preprocessing_fit(model, resident=existing and getattr(self, "_resident_model", None) == model):
                 with self._lock:
                     release = self._lease and not self._active
@@ -1016,15 +1027,7 @@ class IdleGPUWorker:
                 if not self.scheduler.acquire_background_gpu(0.0) or self._foreground_requested():
                     return False
                 if getattr(self, "_resident_model", self.model) == model:
-                    if getattr(self, "_bg_config", {}).get("_preprocessing_igpu"):
-                        try:
-                            verified = self._igpu_placement_verified(self._verified_background_model_details(model), model)
-                        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-                            verified = False
-                        if not verified:
-                            self._reject_igpu_placement()
-                            return False
-                    return True
+                    return self._resident_session_verified(model)
                 # The dedicated lease stays owned, but never switch a model
                 # while a previous stage still has a physical call in flight.
                 with self._lock:
@@ -1979,12 +1982,21 @@ class IdleGPUWorker:
                     "error": f"Generated output is not a JSON object: {type(data).__name__}",
                     **invalid_preprocess_output,
                 }
-            if isinstance(schema, dict) and "required" in schema and isinstance(schema["required"], list):
-                missing_keys = [k for k in schema["required"] if k not in data]
-                if missing_keys:
+            if isinstance(schema, (dict, bool)):
+                from jsonschema import Draft202012Validator
+                from referencing import Registry
+
+                # Never retrieve external references or echo the generated
+                # instance in validation errors.
+                try:
+                    Draft202012Validator.check_schema(schema)
+                    valid = Draft202012Validator(schema, registry=Registry()).is_valid(data)
+                except Exception:
+                    valid = False
+                if not valid:
                     return {
                         "success": False, "model": model,
-                        "error": f"Generated JSON missing required keys: {missing_keys}",
+                        "error": "Generated JSON does not match the requested schema",
                         **invalid_preprocess_output,
                     }
         except Exception as exc:

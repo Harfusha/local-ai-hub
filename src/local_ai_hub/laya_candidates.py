@@ -47,6 +47,83 @@ _MAX_RUNTIME_OUTPUT_HISTORY_PAGE_SIZE = 10
 _RUNTIME_CAPTURE_TOKEN = object()
 
 
+def _dispatch_hash(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _candidate_dispatch_digest(candidate: Mapping[str, Any]) -> str | None:
+    category = candidate.get("category")
+    state, questions = candidate.get("state"), candidate.get("questions")
+    if type(category) is not str or type(questions) is not dict or set(questions) != {category}:
+        return None
+    if category == DecisionCategory.CONTEXT_SOURCE.value:
+        if type(state) is not dict or type(candidate.get("evidence_ids")) is not list:
+            return None
+        state = {**state, "evidence_ids": candidate["evidence_ids"]}
+    serialized = json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return _dispatch_hash([serialized, questions])
+
+
+def _valid_execution_receipt(runtime: Mapping[str, Any], decision_id: Any, category: Any,
+                             suggestion: Any, input_digest: str | None = None) -> bool:
+    """Accept only a matching managed NPU dispatch receipt, bound to this outcome."""
+    receipt = runtime.get("execution_receipt")
+    if not isinstance(receipt, dict):
+        return False
+    if (not input_digest or receipt.get("schema") != "laya-npu-dispatch/1" or not decision_id
+            or receipt.get("decision_id") != decision_id or receipt.get("category") != category
+            or receipt.get("suggestion") != suggestion or receipt.get("execution_devices") != ["NPU"]
+            or runtime.get("provider") != "openvino" or runtime.get("device") != "NPU"
+            or runtime.get("device_class") != "npu" or runtime.get("parameter_device") != "NPU"):
+        return False
+    for field in ("model_id", "revision", "model_digest", "tokenizer_digest", "provider", "device", "runtime_version"):
+        if not runtime.get(field) or receipt.get(field) != runtime.get(field):
+            return False
+    if any(type(receipt.get(field)) is not str or re.fullmatch(r"[0-9a-f]{64}", receipt[field]) is None
+           for field in ("input_sha256", "result_sha256")):
+        return False
+    return (receipt["input_sha256"] == input_digest
+            and receipt["result_sha256"] == _dispatch_hash({"category": category, "suggestion": suggestion}))
+
+
+def _telemetry_execution_receipt(execution: Any, metadata: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Project a receipt only for the actual typed request and dispatched input."""
+    from .laya_runtime import LayaRuntimeAdapter, LayaRuntimeMetadata, _ManagedNpuReceipt, _dispatch_digest
+
+    if type(execution) is not tuple or len(execution) != 3:
+        return None
+    runtime, request, evidence = execution
+    if (type(runtime) is not LayaRuntimeMetadata or runtime.execution_verification != "VERIFIED"
+            or type(request) is not DecisionRequest):
+        return None
+    expected_type = ContextSourceEvidence if request.category is DecisionCategory.CONTEXT_SOURCE else DecisionInput
+    if type(evidence) is not expected_type:
+        return None
+    if (isinstance(evidence, ContextSourceEvidence)
+            and (request.evidence_ids != evidence.evidence_ids or request.options != evidence.decision_options)):
+        return None
+    if (metadata.get("status") != "success" or metadata.get("decision_id") != request.decision_id
+            or metadata.get("category") != request.category.value or metadata.get("mode") != request.mode.value
+            or metadata.get("evidence_ids") != list(request.evidence_ids)
+            or metadata.get("suggestion") not in request.options
+            or any(metadata.get(field) != getattr(request, field)
+                   for field in ("repository_id", "task_id", "session_id"))):
+        return None
+    receipt = runtime.execution_receipt
+    if type(receipt) is not _ManagedNpuReceipt:
+        return None
+    if any(receipt.get(field) != getattr(request, field) for field in ("repository_id", "task_id", "session_id")):
+        return None
+    if receipt.get("evidence_ids") != list(request.evidence_ids):
+        return None
+    state, questions = LayaRuntimeAdapter._decision_input(request, evidence)
+    if not _valid_execution_receipt(vars(runtime), request.decision_id, request.category.value,
+                                    metadata.get("suggestion"), _dispatch_digest([state, questions])):
+        return None
+    return dict(receipt)
+
+
 def _runtime_evaluation_identity(runtime: Mapping[str, Any]) -> dict[str, str] | None:
     """Identify the measured checkpoint and execution route for comparisons."""
     fields = ("model_id", "revision", "model_digest", "tokenizer_digest", "provider",
@@ -137,6 +214,7 @@ def _captured_candidate_hash(candidate_json: str) -> str:
     captured["label_status"] = "pending"
     captured["label_provenance"] = {"events": []}
     captured.pop("model_reviews", None)
+    captured.pop("language_annotation", None)
     return hashlib.sha256(_canonical_json(captured).encode("utf-8")).hexdigest()
 
 
@@ -203,6 +281,37 @@ def _require_bound_label(con: sqlite3.Connection, scope: str, task_id: str, cand
     event = json.loads(row["metadata_json"]) if row is not None else None
     if not isinstance(event, dict) or any(event.get(key) != value for key, value in provenance.items() if key != "status"):
         raise ValueError("Laya label requires explicit operator re-review to bind its target")
+
+
+def _language_annotation(candidate: Mapping[str, Any], language: str) -> dict[str, Any]:
+    evidence_ids = candidate.get("evidence_ids")
+    if type(evidence_ids) is not list or not evidence_ids or any(type(item) is not str for item in evidence_ids):
+        raise ValueError("language annotation requires captured evidence IDs")
+    return {
+        "method": "local_operator_confirmation", "language": language,
+        "captured_sha256": _captured_candidate_hash(_canonical_json(candidate)),
+        "evidence_ids": list(evidence_ids),
+    }
+
+
+def _bound_language(con: sqlite3.Connection, scope: str, task_id: str, candidate_id: str,
+                    candidate: Mapping[str, Any]) -> str:
+    """Return only an explicitly confirmed language bound to this captured evidence."""
+    annotation = candidate.get("language_annotation")
+    if annotation is None:
+        return "und"
+    language = annotation.get("language") if type(annotation) is dict else None
+    if (type(language) is not str or language.split("-", 1)[0] in {"und", "mul", "zxx"} or not _LANG.fullmatch(language)
+            or language != language.lower() or annotation != _language_annotation(candidate, language)):
+        raise ValueError("Laya language annotation does not match captured evidence")
+    row = con.execute(
+        "SELECT metadata_json FROM laya_candidate_events WHERE repository_scope=? AND task_id=? "
+        "AND candidate_id=? AND action='annotate_language' ORDER BY rowid DESC LIMIT 1",
+        (scope, task_id, candidate_id),
+    ).fetchone()
+    if row is None or json.loads(row["metadata_json"]) != annotation:
+        raise ValueError("Laya language requires a persisted operator confirmation")
+    return language
 
 
 def _human_label_locked(candidate: Mapping[str, Any], status: str) -> bool:
@@ -813,6 +922,7 @@ class LayaCandidateStore:
         task_store: Any,
         evidence_store: Any = None,
         _runtime_capture_token: object | None = None,
+        local_operator: bool = False,
     ) -> dict[str, Any]:
         if type(operation) is not dict or type(operation.get("action")) is not str:
             raise ValueError("laya_operation must be an object with an action")
@@ -1024,7 +1134,7 @@ class LayaCandidateStore:
                 task_id = _identity(task_id, "task_id")
                 self._find_task(task_store, canonical_root, task_id)
             status = operation.get("status")
-            if status is not None and status not in _STATES:
+            if status is not None and (type(status) is not str or status not in _STATES):
                 raise ValueError("candidate status invalid")
             limit = operation.get("limit", _MAX_CANDIDATE_LIST_PAGE_SIZE)
             if type(limit) is not int or not 1 <= limit <= _MAX_CANDIDATE_LIST_PAGE_SIZE:
@@ -1032,14 +1142,21 @@ class LayaCandidateStore:
             after_candidate_id = operation.get("after_candidate_id")
             if after_candidate_id is not None:
                 after_candidate_id = _identity(after_candidate_id, "after_candidate_id")
-            query = "SELECT candidate_id,task_id,session_id,group_id,status,created_at,updated_at FROM laya_candidates WHERE repository_scope=?"
+            filters = " FROM laya_candidates WHERE repository_scope=?"
             args: list[Any] = [scope]
             if task_id is not None:
-                query += " AND task_id=?"; args.append(task_id)
+                filters += " AND task_id=?"
+                args.append(task_id)
             if status is not None:
-                query += " AND status=?"; args.append(status)
+                filters += " AND status=?"
+                args.append(status)
             with closing(self._connect(task_store)) as con:
+                # Read total and page from one snapshot. The cursor only narrows the page.
+                con.execute("BEGIN")
+                total_count = con.execute("SELECT COUNT(*)" + filters, args).fetchone()[0]
+                query = "SELECT candidate_id,task_id,session_id,group_id,status,created_at,updated_at" + filters
                 if after_candidate_id is not None:
+                    # A review may have changed the cursor row's status between requests.
                     cursor_query = (
                         "SELECT created_at FROM laya_candidates "
                         "WHERE repository_scope=? AND candidate_id=?"
@@ -1059,6 +1176,7 @@ class LayaCandidateStore:
             return {
                 "success": True,
                 "count": len(page),
+                "total_count": total_count,
                 "candidates": [dict(row) for row in page],
                 "has_more": has_more,
                 "next_candidate_id": page[-1]["candidate_id"] if has_more and page else None,
@@ -1067,6 +1185,10 @@ class LayaCandidateStore:
             raise ValueError("SSH reviewer challenges are retired; Laya review is local-only")
         if action == "verify":
             raise ValueError("reviewer verification is retired; use local operator label")
+        if action == "annotate_language":
+            if local_operator is not True:
+                raise PermissionError("Laya language annotation requires the local operator")
+            return self._annotate_language(operation, scope=scope, root=canonical_root, task_store=task_store)
         if action in {"model_review", "label", "reject", "delete"}:
             return self._transition(operation, action=action, scope=scope, root=canonical_root, task_store=task_store)
         if action == "declare_evaluation_policy":
@@ -1386,6 +1508,7 @@ class LayaCandidateStore:
                 "device_name": runtime.device_name,
                 "parameter_device": runtime.parameter_device,
                 "execution_verification": runtime.execution_verification,
+                "execution_receipt": getattr(runtime, "execution_receipt", None),
                 "quality_status": runtime.quality_status,
                 "latency_ms": runtime.latency_ms,
                 "adapter_queue_wait_ms": getattr(runtime, "adapter_queue_wait_ms", None),
@@ -1395,6 +1518,19 @@ class LayaCandidateStore:
                 "fallback_reason": runtime.fallback_reason,
             },
         }
+        if runtime_record["runtime"]["execution_verification"] == "VERIFIED":
+            from .laya_runtime import LayaRuntimeAdapter, LayaRuntimeMetadata, _ManagedNpuReceipt, _dispatch_digest
+            dispatched_state, dispatched_questions = LayaRuntimeAdapter._decision_input(request, evidence)
+            if (type(runtime) is not LayaRuntimeMetadata
+                    or type(getattr(runtime, "execution_receipt", None)) is not _ManagedNpuReceipt
+                    or any(runtime.execution_receipt.get(field) != getattr(request, field)
+                           for field in ("repository_id", "task_id", "session_id"))
+                    or runtime.execution_receipt.get("evidence_ids") != list(request.evidence_ids)
+                    or not _valid_execution_receipt(runtime_record["runtime"], request.decision_id,
+                                            request.category.value, decision.suggestion,
+                                            _dispatch_digest([dispatched_state, dispatched_questions]))):
+                runtime_record["runtime"]["execution_verification"] = "NOT_VERIFIED"
+                runtime_record["runtime"]["execution_receipt"] = None
         _canonical_json(runtime_record)
         scope = self._repo_scope(canonical_root)
         now = time.time()
@@ -1698,7 +1834,7 @@ class LayaCandidateStore:
                 split_counts[split_name] += 1
                 group_counts[split_name].add(group_root)
                 category = candidate["category"]
-                language = candidate["language"]
+                language = _bound_language(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 category_language_counts.setdefault(category, {}).setdefault(
                     language, {"train": 0, "calibration": 0, "test": 0}
                 )[split_name] += 1
@@ -1760,6 +1896,7 @@ class LayaCandidateStore:
                     "snapshot_id": snapshot_id,
                     **json.loads(existing["manifest_json"]),
                     "snapshot_status": existing["status"],
+                    "status_counts": status_counts,
                     "reused": True,
                 }
             manifest["snapshot_hash"] = snapshot_hash
@@ -1776,6 +1913,7 @@ class LayaCandidateStore:
                         "snapshot_id": snapshot_id,
                         **json.loads(existing["manifest_json"]),
                         "snapshot_status": existing["status"],
+                        "status_counts": status_counts,
                         "reused": True,
                     }
                 for candidate_id, record_hash, _group_id, _split_name in assignment_rows:
@@ -1810,6 +1948,7 @@ class LayaCandidateStore:
                 "success": True,
                 "snapshot_id": snapshot_id,
                 **manifest,
+                "status_counts": status_counts,
                 "snapshot_status": "prepared",
                 "reused": False,
             }
@@ -1960,11 +2099,7 @@ class LayaCandidateStore:
                 if type(category) is not str or type(candidate.get("targets")) is not dict:
                     raise ValueError("test candidate label is malformed")
                 category_tests[category] = category_tests.get(category, 0) + 1
-                language = candidate.get("language")
-                if type(language) is not str or not _LANG.fullmatch(language):
-                    language = "und"
-                else:
-                    language = language.lower()
+                language = _bound_language(con, scope, str(row["task_id"]), str(row["candidate_id"]), candidate)
                 counts = language_tests.setdefault(category, {})
                 counts[language] = counts.get(language, 0) + 1
                 target = candidate["targets"].get(category)
@@ -2003,6 +2138,14 @@ class LayaCandidateStore:
                 baseline = output.get("baseline")
                 runtime = output.get("runtime")
                 suggestion = output.get("suggestion")
+                if type(runtime) is dict and runtime.get("execution_verification") == "VERIFIED":
+                    receipt = runtime.get("execution_receipt")
+                    if (type(receipt) is not dict or receipt.get("task_id") != task_id
+                            or receipt.get("session_id") != session_id
+                            or receipt.get("evidence_ids") != candidate.get("evidence_ids")
+                            or not _valid_execution_receipt(runtime, output.get("decision_id"), category, suggestion,
+                                                            _candidate_dispatch_digest(candidate))):
+                        runtime["execution_verification"] = "NOT_VERIFIED"
                 if suggestion == "abstain":
                     counts = language_abstentions.setdefault(category, {})
                     counts[language] = counts.get(language, 0) + 1
@@ -2049,6 +2192,7 @@ class LayaCandidateStore:
                     excluded_reasons["invalid_or_missing_pair"] = excluded_reasons.get("invalid_or_missing_pair", 0) + 1
                     continue
                 category_rows.setdefault(category, []).append({
+                    "split_name": row["split_name"],
                     "target": target,
                     "language": language,
                     "laya": suggestion,
@@ -2334,6 +2478,47 @@ class LayaCandidateStore:
                     "status": row["status"],
                     "review_id": review_id,
                 }
+
+    def _annotate_language(self, operation: dict[str, Any], *, scope: str, root: str, task_store: Any) -> dict[str, Any]:
+        op = _strict_object(operation, {"action", "candidate_id", "language", "evidence_ids"}, "annotate_language")
+        candidate_id = _identity(op["candidate_id"], "candidate_id")
+        language = op["language"]
+        if (type(language) is not str or language.split("-", 1)[0] in {"und", "mul", "zxx"}
+                or language != language.lower() or not _LANG.fullmatch(language)):
+            raise ValueError("language must be an explicit lowercase language identifier")
+        with self._lock, closing(self._connect(task_store)) as con:
+            with write_transaction(con, max_duration_seconds=5.0, rollback_label="Laya language annotation"):
+                row = con.execute(
+                    "SELECT task_id,session_id,content_hash,candidate_json FROM laya_candidates "
+                    "WHERE repository_scope=? AND candidate_id=?", (scope, candidate_id),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("candidate not found in authorized repository scope")
+                task_id, session_id = str(row["task_id"]), str(row["session_id"])
+                task = self._find_task(task_store, root, task_id)
+                if self._session_for_task(task) != session_id:
+                    raise ValueError("candidate session identity no longer matches its task")
+                candidate = json.loads(row["candidate_json"])
+                if not _candidate_hash_matches(row["content_hash"], scope, task_id, session_id, row["candidate_json"]):
+                    raise ValueError("candidate content changed")
+                if type(op["evidence_ids"]) is not list or op["evidence_ids"] != candidate.get("evidence_ids"):
+                    raise ValueError("language annotation evidence IDs do not match captured evidence")
+                annotation = _language_annotation(candidate, language)
+                existing = candidate.get("language_annotation")
+                if existing == annotation:
+                    _bound_language(con, scope, task_id, candidate_id, candidate)
+                    return {"success": True, "candidate_id": candidate_id, "language": language, "unchanged": True}
+                if con.execute("SELECT 1 FROM laya_dataset_assignments WHERE candidate_id=? LIMIT 1",
+                               (candidate_id,)).fetchone() is not None:
+                    raise ValueError("frozen dataset language annotation is immutable")
+                candidate["language_annotation"] = annotation
+                now = time.time()
+                con.execute("UPDATE laya_candidates SET candidate_json=?,updated_at=? WHERE candidate_id=?",
+                            (_canonical_json(candidate), now, candidate_id))
+                self._event(con, candidate_id, scope, task_id, "annotate_language", annotation, now)
+                return {"success": True, "candidate_id": candidate_id, "language": language,
+                        "provenance": "local_operator_confirmation"}
+
 
     def _transition(self, operation: dict[str, Any], *, action: str, scope: str, root: str, task_store: Any) -> dict[str, Any]:
         if action == "model_review":

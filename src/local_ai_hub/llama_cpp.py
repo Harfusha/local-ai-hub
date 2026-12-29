@@ -1054,6 +1054,29 @@ class LlamaCppRouter:
         resolver = getattr(self.managed_runtime, "guaranteed_cpu_device", None)
         return "none" if callable(resolver) and resolver() == "none" else None
 
+    def _required_route_matches_device(self, model: str, required_device: str | None) -> bool:
+        """Match a scheduler device requirement against the exact configured route."""
+        if required_device is None:
+            return True
+        if required_device == "none":
+            return self.cpu_route_device_for_model(model) == "none"
+        if required_device not in {"CUDA0", "SYCL0", "Vulkan0"}:
+            return False
+        selected = self._entry(model)
+        managed = self.managed_runtime
+        port_and_url = getattr(managed, "_port_and_url", None)
+        current_device = getattr(managed, "current_device", None)
+        if selected is None or not callable(port_and_url) or not callable(current_device):
+            return False
+        try:
+            _port, managed_url = port_and_url()
+            route_url = str(selected[1]).rstrip("/")
+            if route_url != str(managed_url).rstrip("/"):
+                return False
+            return current_device() == required_device
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+
     def cpu_memory_estimate_for_model(
         self, model: str, context_tokens: int, *, deadline: float | None = None,
     ) -> dict[str, int] | None:
@@ -1276,7 +1299,7 @@ class LlamaCppRouter:
     ) -> bool:
         _MODEL_PREPARATION_DEFER.set(None)
         required_device = required_inference_device()
-        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
+        if not self._required_route_matches_device(model, required_device):
             _MODEL_PREPARATION_DEFER.set("route_identity_pending")
             return False
         # Model loading has its own configured budget. The caller's deadline
@@ -1312,7 +1335,7 @@ class LlamaCppRouter:
         if not selected:
             return False
         required_device = required_inference_device()
-        if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
+        if not self._required_route_matches_device(model, required_device):
             return False
         entry, url = selected
         total_timeout = max(0.05, float(timeout if timeout is not None else self.settings.get("model_load_timeout_seconds", 60.0)))

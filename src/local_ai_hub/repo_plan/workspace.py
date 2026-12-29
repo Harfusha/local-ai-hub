@@ -829,6 +829,7 @@ class RepoPlanWorkspace:
             "blocked": [],
             "source_ready": [],
             "done": [],
+            "cancelled": [],
         }
 
         plans_to_inspect = []

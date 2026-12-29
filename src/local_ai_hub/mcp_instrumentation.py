@@ -404,6 +404,9 @@ def _record_tool_accounting(
         )
         # Token estimation above uses the actual submitted names/arguments;
         # only canonical low-cardinality labels leave this accounting boundary.
+        retry_count = measured.get("transport_retry_count")
+        if type(retry_count) is int and retry_count >= 0:
+            event["retry_count"] = retry_count
         event.update({"tool": tool_label, "agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
         if event_id:
             raw_root = arguments.get("root", "")
@@ -963,7 +966,7 @@ def _instrumented_tool(services_module: Any = None):
             metadata = {}
             call_event_id = uuid.uuid4().hex
             attempts: list[tuple[str, int]] = []
-            attempt_token = CURRENT_REQUEST_ATTEMPTS.set(attempts if diagnostics else None)
+            attempt_token = CURRENT_REQUEST_ATTEMPTS.set(attempts)
 
             def transport_counts() -> dict[str, int]:
                 # Client-local ordinals count actual attempts, including failed ones.
@@ -984,12 +987,12 @@ def _instrumented_tool(services_module: Any = None):
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
-                                            measured={}, metadata={}, event_id=call_event_id,
+                                            measured={"transport_retry_count": transport_counts()["retries"]}, metadata={}, event_id=call_event_id,
                                             duration_ms=duration_ms, call_success=False,
                                             record_agent_diagnostics=diagnostics)
                 else:
                     pending.append({"tool_name": fn.__name__, "arguments": arguments,
-                                    "response": {"success": False}, "measured": {}, "metadata": {},
+                                    "response": {"success": False}, "measured": {"transport_retry_count": transport_counts()["retries"]}, "metadata": {},
                                     "event_id": call_event_id, "duration_ms": duration_ms, "call_success": False,
                                     "record_agent_diagnostics": diagnostics})
                 raise
@@ -1002,6 +1005,7 @@ def _instrumented_tool(services_module: Any = None):
                 services_module._CURRENT_RESPONSE_OPTIONS.reset(response_token)
                 services_module._CURRENT_OPERATIONAL_CONTEXT.reset(operational_token)
             clean, measured = services_module.pop_accounting(result)
+            measured["transport_retry_count"] = transport_counts()["retries"]
             proactive_hint = None
             if (fn.__name__ == "local_ai_repo"
                     and arguments.get("action") in {"affected_tests", "test_matrix"}
@@ -1049,12 +1053,18 @@ def _instrumented_tool(services_module: Any = None):
             )
             if isinstance(identity_source, dict) and isinstance(clean, dict):
                 services_module._restore_checkpoint_projection_fields(identity_source, clean)
-                if (fn.__name__ == "local_ai_task"
+                if ((fn.__name__ == "local_ai_task" or
+                     (fn.__name__ == "local_ai_rag" and arguments.get("action") == "index"))
                         and isinstance(identity_source.get("job_id"), str)
                         and identity_source["job_id"]):
                     for field in ("job_id", "state", "trace_id", "outcome_unknown", "operation_not_started",
                                   "in_progress", "retryable", "terminal", "error_code", "durability", "coalesced"):
                         if field in identity_source and isinstance(identity_source[field], (str, bool)):
+                            clean[field] = identity_source[field]
+                if (fn.__name__ == "local_ai_repo" and arguments.get("action") == "search"
+                        and isinstance(identity_source.get("search_revision"), str)):
+                    for field in ("search_revision", "next_offset", "continuation_unavailable"):
+                        if field in identity_source:
                             clean[field] = identity_source[field]
                 if fn.__name__ == "local_ai_repo" and arguments.get("action") == "git_diff":
                     digest = identity_source.get("diff_sha256")

@@ -743,12 +743,15 @@ class PreprocessRAGMixin:
         if processed:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
-                con.executemany(
+                accepted = con.executemany(
                     "UPDATE file_refs SET rag_hash=?,updated_at=? WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                     [(pending_hashes[rel], now, root, rel, pending_hashes[rel]) for rel in processed if rel in pending_hashes],
-                )
+                ).rowcount
                 con.commit()
-            self._record_progress(root, len(processed))
+            # Inventory may have advanced while RAG published the previous version.
+            # Only matching references count toward current preprocessing progress.
+            if accepted > 0:
+                self._record_progress(root, accepted)
             # Recover gradually after contention subsides, while keeping each
             # step preemptible and avoiding oscillation on a single success.
             with self._db_lock:

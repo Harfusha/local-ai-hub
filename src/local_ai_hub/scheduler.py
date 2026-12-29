@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 from contextlib import contextmanager
 import copy
+from functools import wraps
 import hashlib
 import json
 import logging
@@ -43,6 +44,28 @@ _FOREGROUND_GPU_SAMPLE_WAIT_SECONDS = 1.5
 _SHARED_GPU_SAMPLE_WAIT_SECONDS = 3.0
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
 _STARTUP_INVENTORY_TIMEOUT_SECONDS = 1.5
+_RESIDENT_VISION_SUBMIT_CLAIM: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "resident_vision_submit_claim", default=None,
+)
+
+
+def _track_submit_admission(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Fence generic submissions while resident vision proves managed residency."""
+    @wraps(method)
+    def wrapped(self: Any, *args: Any, **kwargs: Any):
+        claim = _RESIDENT_VISION_SUBMIT_CLAIM.get()
+        with self._cond:
+            active_claim = getattr(self, "_resident_vision_claim", None)
+            if ((active_claim is not None or claim is not None) and active_claim is not claim):
+                return self._resident_vision_busy_result()
+            self._submit_admissions = getattr(self, "_submit_admissions", 0) + 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self._cond:
+                self._submit_admissions = max(0, getattr(self, "_submit_admissions", 1) - 1)
+                self._cond.notify_all()
+    return wrapped
 
 
 def _startup_loaded_model_details(runtime: Any) -> list[dict[str, Any]]:
@@ -548,6 +571,7 @@ class AffinityScheduler:
         self._verified_resident_model: str | None = None
         self._active_since = 0.0
         self._active_dispatched = 0
+        self._submit_admissions = 0
         self._inflight = 0
         self._inflight_background = 0
         self._inflight_jobs: dict[int, Job] = {}
@@ -1601,6 +1625,29 @@ class AffinityScheduler:
         except Exception:
             return {"unavailable": True}
 
+    @staticmethod
+    def _prepared_cpu_resident_lease_ids(scheduler: Any, sampled_at_monotonic: float) -> set[str]:
+        """Credit resident model RAM only when the memory sample postdates preparation."""
+        if (isinstance(sampled_at_monotonic, bool) or not isinstance(sampled_at_monotonic, (int, float))
+                or not math.isfinite(sampled_at_monotonic)):
+            return set()
+        records = getattr(scheduler, "_cpu_model_leases", {})
+        if not isinstance(records, Mapping):
+            return set()
+        lease_ids: set[str] = set()
+        for record in records.values():
+            if not isinstance(record, Mapping) or record.get("prepared") is not True:
+                continue
+            if record.get("outcome_unknown") is not False:
+                continue
+            lease_id = record.get("lease_id")
+            prepared_at = record.get("prepared_at_monotonic")
+            if (isinstance(lease_id, str) and lease_id
+                    and type(prepared_at) in (int, float) and math.isfinite(prepared_at)
+                    and prepared_at < sampled_at_monotonic):
+                lease_ids.add(lease_id)
+        return lease_ids
+
     def _cpu_route_memory_admission(
         self, model: str, estimate: Mapping[str, Any], *,
         task_strategy: str | None = None, background: bool = False,
@@ -1615,8 +1662,19 @@ class AffinityScheduler:
                     "cpu_memory_admission": "unknown", "operation_not_started": True}
         commit_available: int | None = None
         try:
-            from .hardware import _memory_bytes, _windows_commit_available_bytes
+            from .hardware import _memory_bytes, _windows_commit_available_bytes, linux_cgroup_headroom_bytes
+            sampled_at_monotonic = time.monotonic()
             total, available = _memory_bytes()
+            cgroup_read_ok, cgroup_headroom = linux_cgroup_headroom_bytes()
+            if type(cgroup_read_ok) is not bool:
+                raise ValueError("invalid Linux cgroup telemetry status")
+            if cgroup_read_ok:
+                if cgroup_headroom is not None:
+                    if type(cgroup_headroom) is not int or cgroup_headroom < 0:
+                        raise ValueError("invalid Linux cgroup headroom")
+                    available = min(available, cgroup_headroom)
+            elif sys.platform.startswith("linux"):
+                raise ValueError("Linux cgroup headroom unavailable")
             # Honor a smaller container limit where the host exposes cgroup v2.
             try:
                 maximum = Path("/sys/fs/cgroup/memory.max").read_text(encoding="ascii").strip()
@@ -1656,9 +1714,12 @@ class AffinityScheduler:
                 model, task_strategy, getattr(self, "_active_task_strategy", None), isolated=background,
             )
         model_bytes = 0 if active else required
+        # Fresh host-memory telemetry includes a resident session only when its
+        # sample was taken after that session finished preparing.
+        prepared_lease_ids = AffinityScheduler._prepared_cpu_resident_lease_ids(self, sampled_at_monotonic)
         reserved = sum(
-            lease.get("required_memory_bytes", 0) for lease in self._background_cpu_leases.values()
-            if type(lease.get("required_memory_bytes")) is int
+            lease.get("required_memory_bytes", 0) for lease_id, lease in self._background_cpu_leases.items()
+            if lease_id not in prepared_lease_ids and type(lease.get("required_memory_bytes")) is int
         )
         headroom = _HOST_MEMORY_HEADROOM_BYTES
         fields = {"cpu_memory_required_bytes": model_bytes,
@@ -1731,18 +1792,158 @@ class AffinityScheduler:
         with self._cond:
             return self._resident_vision_idle_locked(job.model, dispatched=True)
 
+    def _resident_vision_adoption_idle_locked(self) -> bool:
+        return (self._running and self._active_model is None and self._verified_resident_model is None
+                and self._active_task_strategy is None and self._active_execution_resource is None
+                and not (self._switching or self._gpu_prepare_in_progress or self._background_gpu_lease
+                         or self._foreground_preempting or self._internal_gpu_uncertain)
+                and self._inflight == 0 and not self._pending and self._idle_owned_model is None
+                and getattr(self, "_submit_admissions", 0) == 0
+                and not self._external_gpu_reserved() and not self._capacity_sharing_active())
+
+    @staticmethod
+    def _resident_vision_busy_result() -> dict[str, Any]:
+        return {"success": False, "error": "The scheduler is temporarily reserved for resident vision dispatch",
+                "error_code": "scheduler_busy", "operation_not_started": True, "request_not_sent": True,
+                "retryable": True, "terminal": False}
+
     def submit_resident_vision(self, model: str, *, execute: Callable[[], dict[str, Any]],
                                context_tokens: int, wait_timeout: float | None = None,
                                cancel_event: threading.Event | None = None) -> dict[str, Any]:
-        """Use the already active native vision route; no load or switch is legal."""
-        if type(context_tokens) is not int or context_tokens <= 0:
-            raise ValueError("context_tokens must be positive")
-        try:
-            return self.submit(model, source="vision:resident-only", execute=execute, priority=5,
-                               wait_timeout=wait_timeout, cancel_event=cancel_event,
-                               request_context_tokens=context_tokens, resident_vision_context=context_tokens)
-        except (QueueFullError, ModelUnavailableError):
+        """Use an exact already-loaded managed vision route without loading or switching it."""
+        if type(context_tokens) is not int or not 1 <= context_tokens <= 131072:
+            raise ValueError("context_tokens must be positive and within the supported range")
+        if wait_timeout is not None and (
+            isinstance(wait_timeout, bool) or not isinstance(wait_timeout, (int, float))
+            or not math.isfinite(wait_timeout) or wait_timeout <= 0
+        ):
+            raise ValueError("wait_timeout must be finite and positive")
+        if cancel_event is not None and cancel_event.is_set():
             return self._resident_vision_unstarted()
+
+        claim = object()
+        adopted = False
+        state_adopted = False
+        already_owned = False
+        previous_state: tuple[Any, ...] | None = None
+        with self._cond:
+            if getattr(self, "_resident_vision_claim", None) is not None:
+                return self._resident_vision_busy_result()
+            already_owned = self._resident_vision_idle_locked(model)
+            if already_owned and getattr(self, "_submit_admissions", 0) != 0:
+                return self._resident_vision_busy_result()
+            if not already_owned:
+                if getattr(self, "_submit_admissions", 0) != 0:
+                    return self._resident_vision_busy_result()
+                if not self._resident_vision_adoption_idle_locked():
+                    return self._resident_vision_unstarted()
+                adopted = True
+                previous_state = (
+                    self._active_model, self._verified_resident_model, self._active_task_strategy,
+                    self._active_since, self._idle_owned_model, self._last_model_activity,
+                )
+            # Reserve the scheduler before the runtime probe. No other request
+            # may enqueue or start model preparation while exact residency is checked.
+            self._resident_vision_claim = claim
+            self._cond.notify_all()
+
+        result: dict[str, Any] | None = None
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                result = self._resident_vision_unstarted()
+                return result
+            if wait_timeout is None:
+                verify_timeout = self.default_caller_wait_timeout
+            else:
+                verify_timeout = float(wait_timeout)
+            verify_timeout = min(verify_timeout, self.max_caller_wait_timeout)
+            from .request_budget import remaining_request_seconds
+            request_remaining = remaining_request_seconds()
+            if request_remaining is not None:
+                verify_timeout = min(verify_timeout, request_remaining)
+            if verify_timeout <= 0:
+                result = self._resident_vision_unstarted()
+                return result
+            deadline = time.monotonic() + verify_timeout
+
+            candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
+            preflight = getattr(self.runtime, "managed_vision_preflight", None)
+            if not callable(candidate_fn) or not callable(preflight):
+                result = self._resident_vision_unstarted()
+                return result
+            try:
+                candidate = candidate_fn(self.runtime, model)
+                if not isinstance(candidate, dict):
+                    result = self._resident_vision_unstarted()
+                    return result
+                if candidate.get("success") is False:
+                    result = {**candidate, "model": model,
+                              "operation_not_started": True, "request_not_sent": True}
+                    return result
+                proof: dict[str, Any] = {}
+                preflight_error = preflight(
+                    model, candidate, deadline=deadline,
+                    should_stop=cancel_event.is_set if cancel_event is not None else (lambda: False),
+                    proof=proof, resident_context_tokens=context_tokens,
+                )
+            except Exception:
+                result = self._resident_vision_unstarted()
+                return result
+            if preflight_error is not None:
+                result = preflight_error if isinstance(preflight_error, dict) else self._resident_vision_unstarted()
+                return result
+            if ((cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline):
+                result = self._resident_vision_unstarted()
+                return result
+
+            with self._cond:
+                if getattr(self, "_resident_vision_claim", None) is not claim:
+                    result = self._resident_vision_busy_result()
+                    return result
+                if already_owned:
+                    if not self._resident_vision_idle_locked(model):
+                        result = self._resident_vision_unstarted()
+                        return result
+                else:
+                    if not self._resident_vision_adoption_idle_locked():
+                        result = self._resident_vision_unstarted()
+                        return result
+                    now = time.monotonic()
+                    self._active_model = model
+                    self._verified_resident_model = model
+                    self._active_task_strategy = None
+                    self._active_since = now
+                    self._idle_owned_model = model
+                    self._last_model_activity = now
+                    state_adopted = True
+                self._cond.notify_all()
+
+            try:
+                submit_claim_token = _RESIDENT_VISION_SUBMIT_CLAIM.set(claim)
+                try:
+                    result = self.submit(
+                        model, source="vision:resident-only", execute=execute, priority=5,
+                        wait_timeout=wait_timeout, cancel_event=cancel_event,
+                        request_context_tokens=context_tokens, resident_vision_context=context_tokens,
+                    )
+                finally:
+                    _RESIDENT_VISION_SUBMIT_CLAIM.reset(submit_claim_token)
+                return result
+            except (QueueFullError, ModelUnavailableError):
+                result = self._resident_vision_unstarted()
+                return result
+        finally:
+            with self._cond:
+                if getattr(self, "_resident_vision_claim", None) is claim:
+                    self._resident_vision_claim = None
+                if (adopted and state_adopted and previous_state is not None
+                        and (result is None or (result.get("success") is False
+                                                and result.get("operation_not_started") is True))
+                        and self._active_model == model and self._verified_resident_model == model
+                        and self._inflight == 0 and not self._pending):
+                    (self._active_model, self._verified_resident_model, self._active_task_strategy,
+                     self._active_since, self._idle_owned_model, self._last_model_activity) = previous_state
+                self._cond.notify_all()
 
     def _resident_basalt_idle_reason_locked(self, model: str, *, dispatched: bool = False) -> str:
         if not self._running:
@@ -2008,6 +2209,7 @@ class AffinityScheduler:
             self._stats["background_submitted"] += 1
         return job
 
+    @_track_submit_admission
     def submit(
         self,
         model: str,
@@ -2030,6 +2232,12 @@ class AffinityScheduler:
             raise ValueError("invalid_model")
         if not isinstance(source, str) or not source.strip() or "\x00" in source:
             raise ValueError("invalid_source")
+        with self._cond:
+            active_claim = getattr(self, "_resident_vision_claim", None)
+            submit_claim = _RESIDENT_VISION_SUBMIT_CLAIM.get()
+            if ((active_claim is not None or submit_claim is not None)
+                    and active_claim is not submit_claim):
+                return self._resident_vision_busy_result()
         if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 9:
             raise ValueError("priority must be an integer between 0 and 9")
         if task_strategy is not None and task_strategy not in {"generic", "fast", "smart", "background", "vision", "opencode"}:
@@ -2119,6 +2327,11 @@ class AffinityScheduler:
                     self._make_room_for_managed_load(model, resource, request_deadline)
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
+            active_claim = getattr(self, "_resident_vision_claim", None)
+            submit_claim = _RESIDENT_VISION_SUBMIT_CLAIM.get()
+            if ((active_claim is not None or submit_claim is not None)
+                    and active_claim is not submit_claim):
+                return self._resident_vision_busy_result()
             relevance_deadline = current_resident_relevance_deadline()
             if resident_vision_context is not None and not self._resident_vision_idle_locked(model):
                 return self._resident_vision_unstarted()
@@ -2464,10 +2677,32 @@ class AffinityScheduler:
                 # it must not authorize clearing a later, unrelated lease.
                 self._external_gpu_operator_release_marker = release_marker
         if getattr(self, "_internal_gpu_uncertain", False):
-            # A timeout and an expired lease do not prove that a remote
-            # operation stopped. Keep ownership fenced until an authorized
-            # release marker or a verified backend lifecycle resolves it.
-            return True
+            # Only the owning, drained scheduler can recover its exact fence.
+            # Never infer ownership from a timeout, dead PID or missing file.
+            with self._cond:
+                digest = getattr(self, "_internal_gpu_digest", None)
+                since = getattr(self, "_internal_gpu_uncertain_since", None)
+                if (not self._internal_gpu_uncertain or record is None or store is None
+                        or not digest or current != digest or record.get("token_digest") != digest
+                        or since is None or time.monotonic() - since < store.ttl_seconds
+                        or self._inflight or self._switching or self._gpu_prepare_in_progress
+                        or self._background_gpu_lease or getattr(self, "_native_resize_owner", None) is not None
+                        or getattr(self, "_active_dispatched", 0)):
+                    return True
+                try:
+                    if not store.release_expired_internal(digest, record["generation"]):
+                        return True
+                except OSError:
+                    return True
+                stop = getattr(self, "_internal_gpu_heartbeat_stop", None)
+                if stop is not None:
+                    stop.set()
+                    self._internal_gpu_heartbeat_stop = None
+                self._internal_gpu_digest = None
+                self._internal_gpu_uncertain = False
+                self._internal_gpu_uncertain_since = None
+                self._cond.notify_all()
+                return False
 
         if getattr(self, "_external_gpu_token", None) and getattr(self, "_external_gpu_owned", False):
             if current is not None:
@@ -3205,7 +3440,7 @@ class AffinityScheduler:
             ttl = float(store.ttl_seconds)
         except (TypeError, ValueError):
             ttl = 60.0
-        interval = max(0.1, min(ttl / 3.0, 20.0))
+        interval = min(ttl / 3.0, 20.0) if math.isfinite(ttl) and ttl > 0 else 20.0
 
         def keepalive() -> None:
             while not stop.wait(interval):
@@ -3975,7 +4210,9 @@ class AffinityScheduler:
             self._cpu_model_leases[key] = {
                 "model": resource["model"], "lease_id": admitted["lease_id"], "owner": owner,
                 "provider": resource["provider"],
-                "prepared": existing.get("prepared", False), "outcome_unknown": existing.get("outcome_unknown", False),
+                "prepared": existing.get("prepared", False),
+                "prepared_at_monotonic": existing.get("prepared_at_monotonic"),
+                "outcome_unknown": existing.get("outcome_unknown", False),
             }
             return {**admitted, **resource, "state": "accepted"}
 
@@ -4015,7 +4252,11 @@ class AffinityScheduler:
         ):
             return {**denied, "reason": "foreground_priority"}
         leases = [lease for lease in self._background_cpu_leases.values() if lease["owner"] != exclude_owner]
-        reserved_memory = sum(lease["required_memory_bytes"] for lease in leases)
+        prepared_lease_ids = AffinityScheduler._prepared_cpu_resident_lease_ids(self, now - float(age))
+        reserved_memory = sum(
+            lease["required_memory_bytes"] for lease_id, lease in self._background_cpu_leases.items()
+            if lease["owner"] != exclude_owner and lease_id not in prepared_lease_ids
+        )
         reserved_threads = sum(lease["cpu_threads"] for lease in leases)
         commit_available = resource.get("memory_commit_available_bytes")
         if commit_available is not None:
@@ -5355,6 +5596,7 @@ class AffinityScheduler:
                 self._active_execution_resource = execution_resource
                 if execution_resource is not None:
                     self._cpu_model_leases[resource_key]["prepared"] = True
+                    self._cpu_model_leases[resource_key]["prepared_at_monotonic"] = time.monotonic()
                 self._active_since = time.monotonic()
                 self._idle_owned_model = target
                 self._last_model_activity = self._active_since

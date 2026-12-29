@@ -99,6 +99,15 @@ class PreprocessSchedulerMixin:
                     "WHERE root=? AND paused=0 AND phase='complete' AND status='complete' AND retry_after<=?",
                     dirty_roots,
                 )
+                if inventory_recovery_needed:
+                    # Previously parked stat errors have no retry timestamp.
+                    # Never revive exhausted retries, paused rows or limit errors.
+                    con.execute(
+                        """UPDATE projects SET retry_after=?,next_check_at=?
+                           WHERE paused=0 AND phase='inventory' AND status='waiting'
+                             AND retry_after=0 AND next_check_at=0 AND last_error='inventory_incomplete:inventory_error'""",
+                        (now + 30.0, now + 30.0),
+                    )
                 # Durable requests can outlive the in-memory watcher batch and
                 # an in-flight step that finishes after the overflow callback.
                 con.execute(
@@ -108,7 +117,9 @@ class PreprocessSchedulerMixin:
                            next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                            retry_after=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE retry_after END
                        WHERE paused=0
-                         AND inventory_request_generation>inventory_completed_generation""",
+                         AND inventory_request_generation>inventory_completed_generation
+                         AND NOT (status='waiting' AND phase='inventory'
+                                  AND instr(coalesce(last_error,''),'inventory_incomplete:')=1)""",
                 )
                 for root, count in pending_inventory_requests.items():
                     cursor = con.execute(
@@ -572,7 +583,9 @@ class PreprocessSchedulerMixin:
                    AND (SELECT COUNT(*) FROM projects WHERE paused=0
                         AND status IN ('queued','running','error') AND phase<>?) < ?
                    AND NOT EXISTS (SELECT 1 FROM projects WHERE paused=0 AND status='waiting'
-                                   AND phase<>? AND retry_after<=?)""",
+                                   AND phase<>? AND retry_after<=?
+                                   AND NOT (phase='inventory' AND retry_after=0
+                                            AND instr(coalesce(last_error,''),'inventory_incomplete:')=1))""",
                 (now, root, now, *card_params, self.PHASES[-1], self._project_limit(), self.PHASES[-1], now),
             ).rowcount
             if promoted:
@@ -1176,7 +1189,7 @@ class PreprocessSchedulerMixin:
         # current phase was finishing; redirect the next phase to one full scan.
         with self._db_lock, services_module.closing(self._connect()) as con:
             request = con.execute(
-                "SELECT paused,inventory_request_generation,inventory_completed_generation "
+                "SELECT paused,inventory_request_generation,inventory_completed_generation,stats_json "
                 "FROM projects WHERE root=?", (root,),
             ).fetchone()
         # A pause can arrive after the scheduler selected the project but before
@@ -1186,6 +1199,13 @@ class PreprocessSchedulerMixin:
         request_generation = int(request["inventory_request_generation"] or 0)
         completed_generation = int(request["inventory_completed_generation"] or 0)
         if request_generation > completed_generation and phase != "inventory":
+            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
+            return True
+        # A regular file event can arrive while a non-inventory phase is
+        # finishing. Its queue write may be overwritten by that phase's
+        # checkpoint, so retained watcher paths must redirect the next phase
+        # just like a durable inventory request does.
+        if phase != "inventory" and self._dirty_paths_pending(root):
             self._set_project(root, phase="inventory", status="queued", next_check_at=0)
             return True
         if self._defer_missing_project_root(root):
@@ -1203,6 +1223,22 @@ class PreprocessSchedulerMixin:
         # A pause after this point may let this one step reach its checkpoint.
         if not self._claim_project_step(root, phase):
             return False
+        # Close the interval between the initial dirty-path check and the
+        # atomic phase claim. An event after this recheck belongs to the
+        # in-flight phase and will be handled at the following boundary.
+        if phase != "inventory" and self._dirty_paths_pending(root):
+            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
+            return True
+        # Per-file indexing may proceed with a known size exclusion. Do not
+        # publish project-wide synthesis or run diagnostics on partial input.
+        if phase in {"modules", "project", "hot_queries", "diagnostics"}:
+            from .preprocess_code_index import code_index_progress_stats
+            if code_index_progress_stats(request).get("inventory_size_gap"):
+                retry_at = services_module.time.time() + 300.0
+                self._set_project(root, phase="inventory", status="waiting",
+                                  last_error="inventory_incomplete:oversized_file",
+                                  retry_after=retry_at, next_check_at=retry_at)
+                return False
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),
             "rag": ("rag", "files"),

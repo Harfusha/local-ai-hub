@@ -21,7 +21,12 @@ class HttpPostHelpersMixin:
                 "success": False, "error": "one unambiguous model name is required", "terminal": True, "retryable": False,
             }); return
         from .http_ollama_compat import show_response
-        status, response = show_response(services_module.APP.runtime, model.strip())
+        verbose = payload.get("verbose", False)
+        if type(verbose) is not bool:
+            self._send(400, {
+                "success": False, "error": "verbose must be a boolean", "terminal": True, "retryable": False,
+            }); return
+        status, response = show_response(services_module.APP.runtime, model.strip(), verbose=verbose)
         self._send(status, response); return
 
     def _handle_post_recovery_journal(self, payload: Any) -> None:
@@ -785,6 +790,8 @@ class HttpPostHelpersMixin:
                         request_evaluation = getattr(self, "_request_evaluation", None)
                         if reliability_success and request_evaluation is not None:
                             services_module.APP.telemetry.record_request_evaluation(request_evaluation, duration_ms=elapsed_ms)
+                        if 500 <= status < 600 and not err.strip():
+                            err = f"HTTP {status}"
                         if record_operational_error and err:
                             error_code = "application_error" if outcome_error_type == "application_error" else "http_request_failed"
                             error_retryable = (

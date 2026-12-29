@@ -90,7 +90,7 @@ def _file_relation_index(raw: bytes, *, root: str, scope: str, visible_paths: Mu
     while index < len(fields):
         status = fields[index].decode("ascii", errors="strict")
         index += 1
-        if re.fullmatch(r"[RC](?:100|[1-9]?\d)", status):
+        if re.fullmatch(r"[RC](?:100|0[0-9]{2}|[1-9]?[0-9])", status):
             if index + 1 >= len(fields):
                 raise ValueError("Malformed Git rename/copy relation")
             source, destination = (os.fsdecode(value) for value in fields[index:index + 2])

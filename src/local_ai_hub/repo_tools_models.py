@@ -12,11 +12,14 @@ class FileTooLargeError(OSError):
 
 
 class GitFileInventory(list[Path]):
-    """Bounded Git path inventory with an explicit completeness marker."""
+    """Bounded paths; a non-null scope certifies only that exact find-files pattern."""
 
-    def __init__(self, paths: Iterable[Path], *, complete: bool):
+    def __init__(self, paths: Iterable[Path], *, complete: bool,
+                 scope_pattern: str | None = None, limit_reason: str | None = None):
         super().__init__(paths)
         self.complete = complete
+        self.scope_pattern = scope_pattern
+        self.limit_reason = limit_reason
 
 
 class _ReversePath:

@@ -235,7 +235,7 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
             and {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(hashes)
         )
         fields = {
-            "hf_repo_id": isinstance(repo_id, str) and repo_id in TRAINED_MODEL_FILES,
+            "hf_repo_id": isinstance(repo_id, str) and repo_id == "Harfusha/local-ai-hub-laya-run-expanded",
             "hf_revision": revision == "" or _pinned_revision(revision),
             "hf_sha256": hashes == {} or has_model_identity,
         }
@@ -364,6 +364,8 @@ def download_trained_model(
         raise ValueError("trained model artifact hashes are required")
     if not _valid_hash_manifest(expected):
         raise ValueError("trained model hash manifest is invalid")
+    if "model.safetensors" not in expected:
+        raise ValueError("trained model hash manifest must include model.safetensors")
     if (not isinstance(required_files, tuple)
             or any(not isinstance(name, str) or not _valid_hash_manifest({name: "0" * 64})
                    for name in required_files)):
@@ -379,7 +381,16 @@ def download_trained_model(
         ))
         # A corrupt declared weight must not be hidden by another missing
         # bundle member and an implicit external repair attempt.
-        verify_hash_manifest_once(snapshot, expected, identity=(repo_id, revision))
+        try:
+            verify_hash_manifest_once(snapshot, expected, identity=(repo_id, revision))
+        except FileNotFoundError:
+            if local_only and allow_download and len(expected) > 1:
+                # The full receipt observes every member before hashing. A missing
+                # sidecar can therefore hide corruption in the remaining files.
+                present = {name: digest for name, digest in expected.items() if (snapshot / name).is_file()}
+                if present:
+                    verify_hash_manifest_once(snapshot, present, identity=(repo_id, revision))
+            raise
         for filename in required_files:
             if not (snapshot / filename).is_file():
                 raise FileNotFoundError(f"missing trained model file: {filename}")
@@ -387,12 +398,14 @@ def download_trained_model(
 
     try:
         return resolve(True)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         # huggingface_hub LocalEntryNotFoundError is also FileNotFoundError.
         # Only true absence can trigger the one explicitly allowed acquisition;
         # hash mismatch, permission/network/other errors remain visible.
         if not allow_download:
-            raise
+            raise FileNotFoundError(
+                f"Missing local model {repo_id}@{revision}, downloads disabled: {exc}"
+            ) from exc
     return resolve(False)
 
 

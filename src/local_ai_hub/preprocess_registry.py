@@ -39,7 +39,13 @@ class PreprocessRegistryMixin:
             stats = code_index_progress_stats(
                 {"stats_json": values["stats_json"]} if "stats_json" in values else (current or {})
             )
-            if stats.get("code_index_deferred"):
+            if code_index_progress_stats(current or {}).get("inventory_size_gap"):
+                retry_at = services_module.time.time() + 300.0
+                values.pop("last_complete_at", None)
+                values.pop("stats_json", None)
+                values.update(phase="inventory", status="waiting", last_error="inventory_incomplete:oversized_file",
+                              retry_after=retry_at, next_check_at=retry_at)
+            elif stats.get("code_index_deferred"):
                 # Keep the project visibly incomplete until the graph fits.
                 stats["code_index_retry"] = True
                 retry_at = services_module.time.time() + 300.0

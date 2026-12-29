@@ -17,7 +17,7 @@ from .code_index_scoring import _root_archive_path_sql
 from .json_utils import dumps as json_dumps
 from .process_utils import canonical_root
 from .repo_tools import FileTooLargeError
-from .search_pagination import pagination_bounds_error
+from .search_pagination import MAX_PAGE_WINDOW, pagination_bounds_error
 from .sqlite_support import is_busy_error, write_transaction
 
 
@@ -338,7 +338,7 @@ class CodeIndexSymbolMixin:
             return res
         symbols = res.get("symbols", [])
         if symbols and symbols[0].get("body_status") != "verified":
-            return {"success": False, "terminal": True, "retryable": False,
+            return {"success": False, "status_code": 409, "terminal": True, "retryable": False,
                     "error_code": "declaration_stale", "error": "Indexed declaration source changed or is unavailable",
                     "freshness": {"status": "stale_or_unavailable"}}
         if not symbols:
@@ -427,7 +427,13 @@ class CodeIndexSymbolMixin:
             result["coverage"].update(eviction_coverage)
         return result
 
-    def find_referencing_symbols(self: CodeIndexProtocol, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
+    def find_referencing_symbols(
+        self: CodeIndexProtocol, root: str, symbol_name: str, path: str | None = None,
+        limit: int = 100, offset: int = 0,
+    ) -> dict[str, Any]:
+        bounds_error = pagination_bounds_error(limit, offset)
+        if bounds_error:
+            return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": bounds_error}
         resolved_root = canonical_root(root)
         eviction_coverage = self._eviction_coverage(resolved_root)
         scoped_path = path.replace("\\", "/").strip("/") if path else None
@@ -443,8 +449,8 @@ class CodeIndexSymbolMixin:
             args.append(scoped_path)
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(
-                f"SELECT path,name,line,kind FROM compact_graph_ref_names WHERE {where} ORDER BY path,line,ordinal LIMIT 100",
-                tuple(args),
+                f"SELECT path,name,line,kind FROM compact_graph_ref_names WHERE {where} ORDER BY path,line,ordinal LIMIT ? OFFSET ?",
+                (*args, limit + 1, offset),
             ).fetchall()
         if scoped_path and not self._file_stat_is_current(target, current):
             return {"success": False, "status_code": 409, "stale": True, "terminal": True, "retryable": False,
@@ -453,15 +459,27 @@ class CodeIndexSymbolMixin:
 
         references = [
             {"path": str(r["path"]), "symbol": str(r["name"]), "line": int(r["line"]), "kind": str(r["kind"])}
-            for r in rows
+            for r in rows[:limit]
         ]
 
         result: dict[str, Any] = {
             "success": True,
             "symbol": symbol_name,
+            "has_more": len(rows) > limit,
+            "truncated": len(rows) > limit,
             "references_count": len(references),
             "references": references,
+            "limit": limit,
+            "offset": offset,
         }
+        if result["has_more"]:
+            if offset + limit < MAX_PAGE_WINDOW:
+                result["next_offset"] = offset + limit
+                result["next_limit"] = min(limit, MAX_PAGE_WINDOW - offset - limit)
+            else:
+                result["window_exhausted"] = True
+        elif offset == 0 or references:
+            result["total_matches"] = offset + len(references)
         if eviction_coverage is not None:
             result["coverage"] = eviction_coverage
         return result

@@ -235,7 +235,10 @@ class TaskMemoryMixin(TaskStoreContract):
             self._check_memory_deadline(deadline, cancelled)
             root = str(root_override or "").strip()
             guard = getattr(self.memory_store, "task_retrieval_scope", None)
-            with guard(contract.goal, root=root, task_id=task_id) if callable(guard) else nullcontext():
+            from .project_config import memory_project_lookup
+
+            retrieval = guard(contract.goal, root=root, task_id=task_id) if callable(guard) else nullcontext()
+            with memory_project_lookup(root), retrieval:
                 self._check_memory_deadline(deadline, cancelled)
                 snapshot = self._collect_task_memory_context(
                     task_id, contract, context, root_override=root, previous=previous,

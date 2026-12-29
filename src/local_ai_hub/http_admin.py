@@ -17,7 +17,7 @@ def _save_settings_with_revision(
 ) -> tuple[Path, str]:
     """Return the revision of this write while competing writers are excluded."""
     from . import http_server as services_module
-    from .config import runtime_override_path
+    from .config import EMPTY_RUNTIME_REVISION, runtime_override_path
     from .file_locks import exclusive_file_update
 
     target = runtime_override_path(config_path)
@@ -26,7 +26,8 @@ def _save_settings_with_revision(
         saved = services_module.save_runtime_overrides(
             config_path, patch, reset=reset, expected_revision=expected_revision,
         )
-        return saved, services_module.runtime_override_revision(config_path)
+        revision = EMPTY_RUNTIME_REVISION if reset else services_module.runtime_override_revision(config_path)
+        return saved, revision
 
 
 @lru_cache(maxsize=1)
@@ -42,6 +43,9 @@ def _installed_hub_version() -> str | None:
 class HTTPAdminMixin:
     @staticmethod
     def _operator_settings_provenance(config: dict[str, Any]) -> dict[str, Any]:
+        import hashlib
+        import tomllib
+
         from .config import _read_toml
         from .operator_settings_contracts import operator_settings_provenance
 
@@ -52,12 +56,22 @@ class HTTPAdminMixin:
         try:
             defaults = _read_toml(Path(paths[0]), required=True)
             user = _read_toml(Path(paths[1]))
-            runtime = _read_toml(Path(paths[2]))
+            # Read one generation so even a malformed override can be reset
+            # using its exact revision without exposing its contents.
+            try:
+                raw = Path(paths[2]).read_bytes()
+            except FileNotFoundError:
+                raw = b""
+            revision = hashlib.sha256(raw).hexdigest()
+            try:
+                runtime = tomllib.loads(raw.decode("utf-8"))
+            except (UnicodeError, tomllib.TOMLDecodeError):
+                return {"available": False, "entries": [], "revision": revision,
+                        "recovery_required": True}
             result = operator_settings_provenance(
                 defaults=defaults, user=user, runtime=runtime, effective=config,
             )
-            from .config import runtime_override_revision
-            result["revision"] = runtime_override_revision(paths[1])
+            result["revision"] = revision
             return result
         except Exception:
             # Configuration provenance is advisory; never fail a safe config read.
@@ -124,22 +138,36 @@ class HTTPAdminMixin:
                  or any(char not in "0123456789abcdef" for char in expected_revision))):
             self._send(400, {"success": False, "error": "invalid settings revision", "error_code": "revision_invalid", "terminal": True, "retryable": False})
             return
+        from .config import runtime_override_path
+        from .file_locks import exclusive_file_update
+
         if action == "reset":
+            # Validate the base and publish the reset under the same writer lock.
+            failure_stage = "persistence"
             try:
-                target, revision = _save_settings_with_revision(
-                    config_path, {}, reset=True, expected_revision=expected_revision
-                )
+                with exclusive_file_update(runtime_override_path(config_path), reentrant=True):
+                    failure_stage = "reload"
+                    refreshed = services_module.load_config(
+                        config_path, probe_hardware=False, include_capability_evidence=False,
+                        include_runtime_overrides=False,
+                    )
+                    failure_stage = "persistence"
+                    target, revision = _save_settings_with_revision(
+                        config_path, {}, reset=True, expected_revision=expected_revision
+                    )
+                    from .agent_asset_sync import refresh_agent_assets_after_config_change
+                    try:
+                        asset_sync = refresh_agent_assets_after_config_change(config_path, refreshed)
+                    except Exception as exc:
+                        asset_sync = {"success": False, "error": type(exc).__name__}
             except (services_module.ConfigError, OSError) as exc:
                 if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
                     self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
                     return
                 failure = services_module._config_update_failure_payload(exc)
-                failure["failure_stage"] = "persistence"
+                failure["failure_stage"] = failure_stage
                 self._send(400, failure)
                 return
-            from .agent_asset_sync import refresh_agent_assets_after_config_change
-            refreshed = services_module.load_config(config_path, probe_hardware=False, include_capability_evidence=False)
-            asset_sync = refresh_agent_assets_after_config_change(config_path, refreshed)
             self._send(200, {
                 "success": True, "restart_required": True,
                 "runtime_override_path": services_module._safe_config_file_label(target),
@@ -159,12 +187,27 @@ class HTTPAdminMixin:
             return
         failure_stage = "validation"
         try:
-            prospective = services_module.deep_merge(app.config, patch)
-            services_module.validate_config(prospective)
-            failure_stage = "persistence"
-            target, revision = _save_settings_with_revision(
-                config_path, patch, expected_revision=expected_revision
-            )
+            # Validate the saved configuration, including earlier changes awaiting
+            # restart. Keep competing override writers excluded through publication.
+            with exclusive_file_update(runtime_override_path(config_path), reentrant=True):
+                saved_config = services_module.load_config(
+                    config_path, probe_hardware=False, include_capability_evidence=False,
+                )
+                prospective = services_module.deep_merge(saved_config, patch)
+                services_module.validate_config(prospective)
+                failure_stage = "persistence"
+                target, revision = _save_settings_with_revision(
+                    config_path, patch, expected_revision=expected_revision
+                )
+                # Serialize generated assets with other settings writes too.
+                # Persistence has committed, so refresh failures remain separate.
+                asset_sync: dict[str, Any] | None = None
+                from .agent_asset_sync import refresh_agent_assets_after_config_change, settings_affect_agent_assets
+                if settings_affect_agent_assets(requested.keys()):
+                    try:
+                        asset_sync = refresh_agent_assets_after_config_change(config_path, prospective)
+                    except Exception as exc:
+                        asset_sync = {"success": False, "error": type(exc).__name__}
         except (services_module.ConfigError, OSError, ValueError) as exc:
             if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
                 self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
@@ -187,10 +230,6 @@ class HTTPAdminMixin:
             live_trace_toggle and set(requested) == {"telemetry.mode"}
             and getattr(getattr(app, "telemetry", None), "mode", None) == requested["telemetry.mode"]
         )
-        asset_sync: dict[str, Any] | None = None
-        from .agent_asset_sync import refresh_agent_assets_after_config_change, settings_affect_agent_assets
-        if settings_affect_agent_assets(requested.keys()):
-            asset_sync = refresh_agent_assets_after_config_change(config_path, prospective)
         response_payload: dict[str, Any] = {
             "success": True,
             "restart_required": not applied_live,
@@ -743,7 +782,11 @@ class HTTPAdminMixin:
                 with services_module.urllib.request.urlopen(req_ps, timeout=2) as resp_ps:
                     ps_data = services_module.json.loads(resp_ps.read().decode("utf-8"))
                     records = ps_data.get("models")
-                    if isinstance(records, list) and all(
+                    inventory_complete = (
+                        ps_data.get("complete", True) is True and ps_data.get("partial", False) is False
+                        and "error" not in ps_data and ps_data.get("success", True) is True
+                    )
+                    if inventory_complete and isinstance(records, list) and all(
                         isinstance(item, dict) and isinstance(item.get("model"), str) and item["model"]
                         for item in records
                     ):
@@ -759,6 +802,7 @@ class HTTPAdminMixin:
                 # models (e.g. qwen:7b and qwen:7b-large).
                 is_running = (name in running) if running_status_available else None
                 run_info = running.get(name, {})
+                vram = run_info.get("size_vram")
                 raw_size = m.get("size")
                 size_gb = (
                     round(raw_size / (1024**3), 2)
@@ -770,8 +814,8 @@ class HTTPAdminMixin:
                     "size_gb": size_gb,
                     "modified_at": m.get("modified_at", ""),
                     "running": is_running,
-                    "vram_mb": (round(run_info["size_vram"] / (1024**2), 1)
-                                if is_running and type(run_info.get("size_vram")) in (int, float)
+                    "vram_mb": (round(vram / (1024**2), 1)
+                                if is_running and type(vram) in (int, float) and 0 <= vram <= 2**64 - 1
                                 else 0 if is_running is False else None),
                 })
             return {"success": True, "models": enriched, "count": len(enriched),

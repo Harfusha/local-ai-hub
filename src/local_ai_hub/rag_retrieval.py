@@ -442,6 +442,28 @@ class RAGRetrievalMixin:
         def visible(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [item for item in candidates if "*" not in uncertain_paths and str(item.get("path", "")) not in uncertain_paths]
 
+        # Bound overfetch even when a repository contains many identical files.
+        # Managed structural occurrences have distinct source provenance.
+        lexical_window = max(16, top_k * 2) if managed else max(top_k, 64, min(256, top_k * 8))
+
+        def distinct_lexical(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if top_k <= 0:
+                return []
+            if managed:
+                return candidates[:top_k]
+            selected: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for item in candidates:
+                identity = str(item.get("content_hash") or item.get("text") or
+                               (item.get("path"), item.get("chunk_no")))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                selected.append(item)
+                if len(selected) >= top_k:
+                    break
+            return selected
+
         def deadline_result(stage: str) -> dict[str, Any]:
             cancelled = cancel_event is not None and cancel_event.is_set()
             code = "cancelled" if cancelled else "deadline_exceeded"
@@ -613,7 +635,7 @@ class RAGRetrievalMixin:
                         **({"reindex_required": True} if document_route_mismatch else {}), **failure_fields}
             lexical_backend = "fts5"
             fts_raw = self._search_fts_candidates(
-                query, workspace, max(16, top_k * 2), scope_path,
+                query, workspace, lexical_window, scope_path,
                 excluded_paths=uncertain_paths,
                 deadline=deadline, cancel_event=cancel_event,
             )
@@ -629,7 +651,7 @@ class RAGRetrievalMixin:
                 lexical_backend = "token_overlap"
                 try:
                     candidates = visible(self._search_token_overlap(
-                        query, workspace, max(16, top_k * 2), scope_path,
+                        query, workspace, lexical_window, scope_path,
                         excluded_paths=uncertain_paths, deadline=deadline, cancel_event=cancel_event,
                     ))
                 except TimeoutError:
@@ -643,13 +665,15 @@ class RAGRetrievalMixin:
                     "content_hash": c.get("content_hash", ""),
                     "score": float(c.get("fts_score", 0.5)),
                 }
-                for c in candidates[:top_k]
+                for c in distinct_lexical(candidates)
             ]
+            window_exhausted = len(candidates) >= lexical_window and len(results) < top_k
             if lexical_only:
                 return {
                     "success": True,
                     "workspace": workspace,
                     "results": results,
+                    **({"lexical_candidate_window_exhausted": True} if window_exhausted else {}),
                     "retrieval_mode": "lexical",
                     "lexical_backend": lexical_backend,
                     "degraded": bool(uncertain_paths),
@@ -662,6 +686,7 @@ class RAGRetrievalMixin:
                 "success": True,
                 "workspace": workspace,
                 "results": results,
+                **({"lexical_candidate_window_exhausted": True} if window_exhausted else {}),
                 "degraded": True,
                 "fallback": "source_read_uncertain" if uncertain_paths else "bm25_fts",
                 "retrieval_mode": "lexical_fallback",
@@ -692,7 +717,10 @@ class RAGRetrievalMixin:
         # four per candidate). Larger requested pages receive the exact
         # retrieval rank, not a silently truncated or mixed rerank page.
         managed_rerank_budget_skipped = managed and use_reranker and top_k > 16
-        candidate_limit = max(16,top_k) if managed else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
+        candidate_limit = max(16, top_k) if managed else (
+            max(top_k, min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16)))))
+            if not use_reranker else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
+        )
         query_dim = len(query_vec) if isinstance(query_vec, (list, tuple)) else int(getattr(query_vec, "size", 0))
         configured_batch = int(rag_cfg.get("search_batch_size", 512))
         batch_size = min(8192, max(32, configured_batch))
@@ -941,7 +969,7 @@ class RAGRetrievalMixin:
             if not semantic_only:
                 lexical_backend = "fts5"
                 fts_raw = self._search_fts_candidates(
-                    query, workspace, max(16, top_k * 2), scope_path,
+                    query, workspace, lexical_window, scope_path,
                     excluded_paths=uncertain_paths,
                     deadline=deadline, cancel_event=cancel_event,
                 )
@@ -957,7 +985,7 @@ class RAGRetrievalMixin:
                     lexical_backend = "token_overlap"
                     try:
                         candidates = visible(self._search_token_overlap(
-                            query, workspace, max(16, top_k * 2), scope_path,
+                            query, workspace, lexical_window, scope_path,
                             excluded_paths=uncertain_paths, deadline=deadline, cancel_event=cancel_event,
                         ))
                     except TimeoutError:
@@ -972,12 +1000,14 @@ class RAGRetrievalMixin:
                             "content_hash": c.get("content_hash", ""),
                             "score": float(c.get("fts_score", 0.5)),
                         }
-                        for c in candidates[:top_k]
+                        for c in distinct_lexical(candidates)
                     ]
                     resp = {
                         "success": True,
                         "workspace": workspace,
                         "results": results,
+                        **({"lexical_candidate_window_exhausted": True}
+                           if len(candidates) >= lexical_window and len(results) < top_k else {}),
                         "degraded": True,
                         "fallback": fallback_label or "bm25_fts",
                         "retrieval_mode": "lexical_fallback",

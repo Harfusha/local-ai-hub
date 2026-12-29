@@ -51,6 +51,7 @@ def run_auxiliary_inference_attempt(
     full_mode = getattr(telemetry, "mode", "full") == "full"
     recordable = enabled and full_mode and callable(record)
     started_at = time.time()
+    started_monotonic = time.monotonic()
 
     def finish(success: bool, error_type: str = "") -> None:
         if not recordable or not callable(record):
@@ -62,6 +63,7 @@ def run_auxiliary_inference_attempt(
             record(
                 action=action_value, model=str(model)[:160],
                 stage="auxiliary_inference_attempt", created_at=started_at,
+                duration_ms=max(0.0, (time.monotonic() - started_monotonic) * 1000),
                 success=success, error_type=error_type,
             )
         except Exception:

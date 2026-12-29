@@ -9,6 +9,7 @@ import os
 import numbers
 import re
 import shlex
+import sqlite3
 from pathlib import Path
 import json
 import threading
@@ -32,6 +33,40 @@ VERIFICATION_RECEIPT_FIELDS = frozenset({
     "command_id", "repository_revision", "mutation_generation", "evidence_type",
     "observed_at", "expires_at", "passed", "details",
 })
+
+
+def _adopted_proof_owners(state_store: AgentStateStore, task_id: str, current_owner: str) -> set[str]:
+    """Accept prior authors only through a continuous, persisted chain of task claims."""
+    if not current_owner or not getattr(state_store, "enabled", False):
+        return set()
+    owners: set[str] = set()
+    owner = None
+    try:
+        with closing(connect_sqlite(state_store.db_path)) as con:
+            for kind, raw in con.execute(
+                "SELECT kind, payload FROM agent_events WHERE stream_id = ? "
+                "AND kind IN ('task.created', 'task.claimed') ORDER BY seq",
+                (f"task:{task_id}",),
+            ):
+                payload = json.loads(raw)
+                if not isinstance(payload, dict) or payload.get("task_id") != task_id:
+                    return set()
+                if kind == "task.created":
+                    if owner is not None:
+                        return set()
+                    owner = payload.get("owner")
+                else:
+                    if (not owner or payload.get("previous_owner") != owner
+                            or payload.get("approval_basis") != "authorized_task_claim"
+                            or payload.get("new_owner") == owner):
+                        return set()
+                    owners.add(owner)
+                    owner = payload.get("new_owner")
+                if not isinstance(owner, str) or not owner or owner != owner.strip():
+                    return set()
+    except (sqlite3.Error, OSError, TypeError, ValueError, RecursionError):
+        return set()
+    return owners if owner == current_owner else set()
 
 
 def classify_verification_command(command: str) -> str:
@@ -2309,19 +2344,7 @@ class VerificationStore:
             state_data, required_criteria, expected_generation,
         )
         expected_owner = str(task_state.owner or "").strip() if task_state else ""
-        adopted_owners = set(state_data.get("adopted_owners", []) or []) if isinstance(state_data, Mapping) else set()
-        if self.state_store and getattr(self.state_store, "enabled", False):
-            try:
-                with closing(connect_sqlite(self.state_store.db_path)) as con:
-                    for (pl_raw,) in con.execute(
-                        "SELECT payload FROM agent_events WHERE stream_id = ? AND kind = 'task.claimed'",
-                        (f"task:{task_id}",),
-                    ).fetchall():
-                        pl = json.loads(pl_raw) if isinstance(pl_raw, str) else pl_raw
-                        if isinstance(pl, dict) and pl.get("previous_owner"):
-                            adopted_owners.add(str(pl["previous_owner"]))
-            except Exception:
-                pass
+        adopted_owners = _adopted_proof_owners(self.state_store, task_id, expected_owner)
         valid_owners = {expected_owner, *adopted_owners} - {""}
 
         from .repository_scope import canonical_repository_root
@@ -2370,13 +2393,19 @@ class VerificationStore:
         rows = retry_busy(_fetch_receipts, retries=5, base_delay_seconds=0.02)
 
         latest_by_criterion: dict[str, VerificationReceipt] = {}
+        latest_receipts: list[VerificationReceipt] = []
         recent_receipts: list[VerificationReceipt] = []
         for row in rows:
             r = _stored_receipt(row)
             if len(recent_receipts) < 128:
                 recent_receipts.append(r)
-            if r.criterion not in latest_by_criterion:
+            previous = latest_by_criterion.get(r.criterion)
+            if previous is None:
                 latest_by_criterion[r.criterion] = r
+                latest_receipts.append(r)
+            elif r.observed_at == previous.observed_at:
+                # The evaluator must see conflicting receipts at the latest timestamp.
+                latest_receipts.append(r)
 
         visible_receipts = tuple(
             receipt
@@ -2389,7 +2418,7 @@ class VerificationStore:
         gated = evaluate_completion_receipts(
             task_id,
             target_criteria,
-            tuple(latest_by_criterion.values()),
+            tuple(latest_receipts),
             owner=expected_owner,
             valid_owners=valid_owners,
             repository_revision=expected_revision,

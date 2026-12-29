@@ -452,17 +452,22 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         or not filename.lower().endswith(".gguf") or not isinstance(digest, str)
                         or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
                     return invalid()
-                path = model_dir / filename
-                if path.is_symlink() or path.resolve().parent != model_dir or not path.is_file():
+                directory = managed._route_model_dir(entry) if filename_key == "model_filename" else model_dir
+                path = directory / filename
+                if path.is_symlink() or path.resolve().parent != directory or not path.is_file():
                     return invalid()
                 paths.append(path)
                 identity.update({filename_key: filename, digest_key: digest})
+                if digest is None:
+                    stat = path.stat()
+                    identity[f"{filename_key}_stat"] = (stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ino", 0))
             if paths[0].samefile(paths[1]):
                 return invalid()
         except (OSError, ValueError, TypeError):
             return invalid()
-        # The managed preset builder validates the pinned file digests before load.
-        # This is only a declaration, not a loaded/capable model claim.
+        # The managed preset builder verifies configured digests and records
+        # local file identity for exact resident admission. This is only a
+        # declaration, not a loaded or capable model claim.
         return identity
 
     def _managed_vision_identity(self, model: str, *, require_explicit_load: bool = False) -> tuple[Any, ...] | None:
@@ -491,7 +496,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return unstarted("invalid_request", "Resident vision requires a positive context.")
 
         def request_identity() -> tuple[Any, ...] | None:
-            return self._managed_vision_identity(model, require_explicit_load=True) if strict else self._managed_vision_identity(model)
+            return self._managed_vision_identity(model)
 
         if self.managed_vision_candidate(model) != candidate:
             return unstarted("managed_vision_identity_invalid", "Managed vision route changed before dispatch.")
@@ -2535,7 +2540,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
     def installed_models(self, *, deadline: float | None = None) -> list[str]:
         now = time.monotonic()
-        if now - self._meta_cache_at.get("installed", 0) < 5.0 and "installed" in self._meta_cache:
+        snapshot = self._meta_cache.get("model_listing_snapshot")
+        cache_ttl = 5.0 if isinstance(snapshot, dict) and snapshot.get("complete") is True else 1.0
+        if now - self._meta_cache_at.get("installed", 0) < cache_ttl and "installed" in self._meta_cache:
             return list(self._meta_cache.get("installed", []))
         if deadline is not None and time.monotonic() >= deadline:
             return []

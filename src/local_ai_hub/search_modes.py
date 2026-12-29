@@ -258,11 +258,14 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
     code = semantic["fallback"]
     from .retrieval_fallback_metrics import record_retrieval_fallback
     record_retrieval_fallback(telemetry, "semantic_to_lexical", code)
-    preserved = ("reindex_required", "embedding_retrieval_available",
+    # A semantic miss cannot clear a stale source detected by lexical search.
+    preserved = (() if lexical.get("reindex_required") is True else ("reindex_required",)) + (
+                 "embedding_retrieval_available",
                  "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
     return {**with_execution(lexical), "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
                          if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,
-            "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
+            "fallback_used": True, "semantic_fallback_used": True,
+            "semantic_fallback_reason": semantic.get("reason", code)}
 
 
 def _is_version_or_number(token: str) -> bool:

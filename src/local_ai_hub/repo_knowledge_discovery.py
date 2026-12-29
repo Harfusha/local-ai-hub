@@ -19,7 +19,7 @@ from uuid import uuid4
 from .evidence import EvidenceStore, _evidence_path_under_root
 from .repo_knowledge import RepoKnowledgeStore, _digest_value, _encode, _path_for, validate_knowledge_file
 from .repo_knowledge_privacy import contains_private_project_data
-from .repo_plan.schema_validation import RepoPlanError
+from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanError, RepoPlanValidationError
 from .repository_scope import RepositoryScopeError, authorized_repository_root, canonical_repository_root
 from .source_slice import _line_break_count, locate_source_quotes
 from .source_business_guards import BUSINESS_SOURCE_SUFFIXES, PARSED_BUSINESS_SUFFIXES
@@ -362,8 +362,15 @@ def publish_business_rule_card_candidate(
                 except (OSError, RepoPlanError):
                     return False
 
-            result = store.save(record, expected_revision=expected, owner="preprocess-business-rules",
-                                idempotency_key=str(uuid4()), authorize_write=authorized)
+            try:
+                result = store.save(record, expected_revision=expected, owner="preprocess-business-rules",
+                                    idempotency_key=str(uuid4()), authorize_write=authorized)
+            except RepoPlanConflictError:
+                return "writer_conflict"
+            except RepoPlanValidationError:
+                return "writer_invalid_record"
+            except OSError:
+                return "writer_io_error"
             outcomes.append("published" if result.get("success") else "unavailable")
         if "unavailable" in outcomes:
             return "unavailable"
@@ -582,6 +589,9 @@ def publish_source_business_page(
     # source changed during extraction. Never advance such a checkpoint.
     if (status := source_status()) is not None:
         return rejected_page(status)
+    for failure in ("writer_conflict", "writer_invalid_record", "writer_io_error"):
+        if failure in outcomes:
+            return result(failure)
     if "unavailable" in outcomes:
         return result("writer_unavailable")
     status = next((value for value in ("published", "human_preserved", "unchanged") if value in outcomes),
@@ -807,10 +817,17 @@ def _publish_process_card_candidate(
             except (OSError, RepoPlanError):
                 return False
 
-        result = store.save(
-            record, expected_revision=expected, owner="preprocess-process-knowledge",
-            idempotency_key=str(uuid4()), authorize_write=authorized,
-        )
+        try:
+            result = store.save(
+                record, expected_revision=expected, owner="preprocess-process-knowledge",
+                idempotency_key=str(uuid4()), authorize_write=authorized,
+            )
+        except RepoPlanConflictError:
+            return "writer_conflict"
+        except RepoPlanValidationError:
+            return "writer_invalid_record"
+        except OSError:
+            return "writer_io_error"
         return "published" if result.get("success") else "unavailable"
     except (OSError, RepoPlanError, ValueError, RuntimeError):
         return "unavailable"

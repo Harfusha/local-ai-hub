@@ -394,6 +394,7 @@ def _limit_business_logic_draft(
                         or (field == "last_failure_code" and value in {
                             "not_authorized", "not_shared", "uninitialized", "changed",
                             "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+                            "writer_conflict", "writer_invalid_record", "writer_io_error",
                             "analysis_limited", "unexpected_publication_outcome",
                         })
                     }
@@ -1157,7 +1158,10 @@ class HTTPPostRoutesMixin:
                 root = str(payload.get("root", "."))
                 sym = str(payload.get("symbol") or "")
                 rel_path = payload.get("path")
-                self._send(200, services_module.APP.services.code_find_referencing_symbols(root, sym, path=str(rel_path) if rel_path else None))
+                self._send(200, services_module.APP.services.code_find_referencing_symbols(
+                    root, sym, path=str(rel_path) if rel_path else None,
+                    limit=payload.get("limit", 100), offset=payload.get("offset", 0),
+                ))
                 return
             if 'post_code_symbols_overview_1' in post_route_ids:
                 root = str(payload.get("root", "."))
@@ -1377,6 +1381,8 @@ class HTTPPostRoutesMixin:
                     search_mode=search_mode,
                     exact_count=payload.get("exact_count", search_mode == "lexical"),
                     execution_budget=payload.get("execution_budget"),
+                    search_snapshot=payload.get("search_snapshot", False),
+                    expected_revision=payload.get("expected_revision"),
                 )
                 status = int(result.pop("status_code", 200))
                 self._send(status, result); return
@@ -1527,6 +1533,8 @@ class HTTPPostRoutesMixin:
                            "use_reranker": use_reranker,
                            "semantic_only": True,
                            "deadline": semantic_deadline}
+                if selected_profile == "legacy":
+                    options["source_root"] = root
                 if "language" in payload:
                     options["language"] = payload["language"]
 

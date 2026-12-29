@@ -110,7 +110,9 @@ class PreprocessPhaseMixin:
                         invalidate(path)
                     digest = self.repo_tools._hash_file_only(path)
                     after = path.stat()
-                    if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+                    if (services_module.os.path.samestat(before, after)
+                            and (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                            == (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                         break
                     if attempt == 1:
                         unstable = True
@@ -125,7 +127,10 @@ class PreprocessPhaseMixin:
                     error_code="source_hash_unavailable",
                 )
             if unstable:
-                raise RuntimeError(f"source kept changing during preprocessing hash: {rel}")
+                raise services_module._RetryablePreprocessingError(
+                    f"Source kept changing during preprocessing hash: {rel}",
+                    retry_after_seconds=30, error_code="source_hash_unstable",
+                )
             old_hash = str(item["content_hash"] or "")
             same = bool(digest and digest == old_hash)
             return rel, digest, same
@@ -139,9 +144,27 @@ class PreprocessPhaseMixin:
                 hashed_results = list(self._hash_pool().map(_hash_one, pending))
         except services_module._RetryablePreprocessingError as exc:
             if isinstance(exc.__cause__, FileNotFoundError):
-                # The inventory may have changed since selection. Reconcile
-                # missing paths before attempting the pending hashes again.
-                self.request_project_inventory(root)
+                # A rename or deletion changes inventory membership. Requeue a
+                # full inventory immediately, only for this exact registration
+                # and generation. Never delay it with the hash I/O cooldown.
+                def reconcile_missing(con: sqlite3.Connection) -> bool:
+                    changed = con.execute(
+                        "UPDATE projects SET inventory_request_generation=inventory_request_generation+1,"
+                        "phase='inventory',status='queued',retry_after=0,next_check_at=0,"
+                        "last_error='source_path_missing',updated_at=? WHERE "
+                        + project_guard + " AND paused=0",
+                        (services_module.time.time(), *project_identity),
+                    ).rowcount == 1
+                    if changed:
+                        con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
+                    return changed
+
+                if self._write_retry(reconcile_missing, actor_priority=0):
+                    with self._dirty_lock:
+                        self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
+                    self._invalidate_status_cache()
+                    self._wake_all()
+                return False
             raise
         now = services_module.time.time()
         accepted = []

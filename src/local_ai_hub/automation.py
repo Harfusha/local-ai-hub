@@ -144,6 +144,10 @@ class _Session:
     backend_closed: bool = False
 
 
+class _CleanupError(OSError):
+    """Backend teardown failed and the fenced session still owns capacity."""
+
+
 class AutomationBroker:
     """Bounded active capacity; no fixed count of agents and no implicit retries."""
     def __init__(self, config: dict[str, Any], *, backend_factory: Callable[[str, dict[str, Any], dict[str, Any], TargetPolicy], Any], clock: Callable[[], float] = time.monotonic):
@@ -163,7 +167,10 @@ class AutomationBroker:
         if session.backend is not None:
             with session.backend_lifecycle_lock:
                 if not session.backend_closed:
-                    session.backend.close()
+                    try:
+                        session.backend.close()
+                    except OSError as exc:
+                        raise _CleanupError("automation cleanup incomplete") from exc
                     session.backend_closed = True
 
     def _drop(self, identity: str, session: _Session) -> None:
@@ -252,6 +259,9 @@ class AutomationBroker:
                         self._drop(request["session_id"], session)
                 finally:
                     session.lock.release()
+        except _CleanupError:
+            return error("automation_cleanup_failed", "session fenced; retry close only", 500,
+                         outcome_unknown=True)
         except (ValueError, TypeError, OSError) as exc:
             return error("invalid_automation_request", str(exc)[:300])
 
@@ -280,6 +290,8 @@ class AutomationBroker:
         if mode in {"isolated", "extension"} and not self.policy.allows(request.get("url", "")):
             return error("target_denied", "browser target is not allowed", 403)
         with self.lock:
+            if self.closed:
+                return error("automation_disabled", "automation is disabled", 403)
             if len(self.sessions) >= self.config.get("max_sessions", 8):
                 return error("automation_capacity", "active session capacity reached; close or expire a session", 429)
             if mode == "extension" and any(s.mode == mode for s in self.sessions.values()):
@@ -302,10 +314,18 @@ class AutomationBroker:
 
         with self.lock:
             session.backend = backend
-            if self._reaper is None:
-                self._reaper = threading.Thread(target=self._reap_loop, name="hub-automation-expiry", daemon=True)
-                self._reaper.start()
-        session.lock.release()
+            cancelled = self.closed or session.fenced
+            if not cancelled:
+                if self._reaper is None:
+                    self._reaper = threading.Thread(target=self._reap_loop, name="hub-automation-expiry", daemon=True)
+                    self._reaper.start()
+                session.lock.release()
+        if cancelled:
+            try:
+                self._drop(identity, session)
+                return error("automation_disabled", "automation closed during session startup", 403)
+            finally:
+                session.lock.release()
         return {"success": True, "automation": {"session_id": identity, "session_key": key, "mode": mode,
                 "expires_in_seconds": self.config.get("session_ttl_seconds", 900),
                 "isolation": "browser_context" if mode == "isolated" else mode,
@@ -376,7 +396,13 @@ class AutomationBroker:
                 result = error("automation_outcome_unknown", f"operation did not complete reliably ({type(exc).__name__}); do not replay", 504,
                                outcome_unknown=True)
             if session.fenced:
-                self._close_backend(session)
+                try:
+                    self._close_backend(session)
+                except _CleanupError:
+                    # Preserve the action result, especially its replay prohibition.
+                    if result.get("success"):
+                        raise
+                    result["error"] += ". Session cleanup incomplete. Retry close only."
             session.journal[identity] = fingerprint, result
             session.expires = self.clock() + self.config.get("session_ttl_seconds", 900)
             return result

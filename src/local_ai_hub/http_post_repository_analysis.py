@@ -168,6 +168,10 @@ def handle_post_repository_analysis(
             result = invoke_cancellable_request(active_delegates, observe_changes, payload, connection=connection)
         else:
             result = observe_changes(payload)
+        if (isinstance(result, dict) and result.get("success") is False
+                and result.get("restart_required") is True and result.get("stale_reason")
+                and "status_code" not in result):
+            result = {**result, "status_code": 409}
         handler._send(_service_http_status(result), result)
         return True
 

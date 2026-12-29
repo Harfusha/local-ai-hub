@@ -1195,12 +1195,15 @@ class RAGMaintenanceMixin:
                 processed_paths.append(rel)
 
             def publish() -> None:
-                assert_current_sources()
                 publish_budget_seconds = 120.0
                 with closing(self._connect()) as con, write_transaction(
                     con, max_duration_seconds=publish_budget_seconds,
                     rollback_label="RAG batch index publish",
                 ):
+                    # BEGIN IMMEDIATE may wait through SQLite busy/backoff.
+                    # Recheck after it acquires the writer lock, before rows
+                    # from a possibly stale source snapshot are published.
+                    assert_current_sources()
                     publish_started = time.monotonic()
                     for item in file_data:
                         if con.execute(
@@ -1392,8 +1395,10 @@ class RAGMaintenanceMixin:
                         started_at=publish_started, stage="update_workspace_metadata",
                         budget_seconds=publish_budget_seconds,
                     )
-                    if structural:
-                        assert_current_sources()
+                    # Source files can change while the SQLite writes run.
+                    # Recheck before commit for every index type so a stale
+                    # snapshot cannot become visible after this transaction.
+                    assert_current_sources()
 
             try:
                 retry_busy(

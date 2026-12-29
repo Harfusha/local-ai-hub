@@ -6,9 +6,17 @@ from pathlib import Path
 from typing import Any
 
 from .process_utils import hidden_run_kwargs, run_hidden
+from .repo_tools_path_helpers import _matches_find_files_pattern
 
 
 RepositoryTools = None
+
+
+_ROOT_INVENTORY_RECOVERY = (
+    "Changing only the pattern cannot repair an incomplete whole-root inventory. "
+    "Use an authorized narrower directory root if the task permits, or an indexed/native file lookup. "
+    "Do not immediately retry the same root or infer absence from incomplete inventory."
+)
 
 
 from .repo_tools_contract import RepoToolsContract
@@ -60,8 +68,6 @@ class RepoToolsFilesMixin(RepoToolsContract):
         offset: int = 0,
     ) -> dict[str, Any]:
         """Find relative file paths matching a glob pattern without reading file contents."""
-        import fnmatch
-
         base = self._root(root)
         try:
             norm_limit = max(1, min(int(limit), 1000))
@@ -73,27 +79,44 @@ class RepoToolsFilesMixin(RepoToolsContract):
             norm_offset = 0
 
         clean_pattern = pattern.strip() if isinstance(pattern, str) and pattern.strip() else "*"
-        pattern_lower = clean_pattern.lower()
+        # Match normalized relative paths on every host; keep the original
+        # cleaned pattern in the response for the caller's receipt identity.
+        pattern_lower = clean_pattern.replace("\\", "/").lower()
         matched: list[str] = []
         missing_cached_paths: set[str] = set()
+        match_metadata_unavailable = False
 
         inventory_deadline = time.monotonic() + self.git_files_timeout
         git_inventory = self._git_files(
             base,
             deadline=inventory_deadline,
-            refresh_changes=True,
+            refresh_changes=True, selected_pattern=pattern_lower,
         )
-        if git_inventory is not None and not git_inventory.complete:
+        scope_pattern = getattr(git_inventory, "scope_pattern", None)
+        wrong_scope = scope_pattern not in (None, pattern_lower)
+        if git_inventory is not None and (not git_inventory.complete or wrong_scope):
+            if not wrong_scope and getattr(git_inventory, "limit_reason", None) == "retained_paths":
+                return {
+                    "success": False,
+                    "error_code": "repository_inventory_retention_limit",
+                    "status_code": 422,
+                    "inventory_scope": "pattern" if scope_pattern is not None else "root",
+                    "error": "The complete Git path scan exceeded the retained-path limit for this lookup. "
+                             "Use a more selective pattern to reduce candidate paths, or an authorized narrower root "
+                             "or indexed/native lookup. Do not retry the same lookup immediately or infer absence.",
+                    "terminal": True,
+                    "retryable": False,
+                }
             return {
                 "success": False,
                 "error_code": "repository_inventory_incomplete",
                 "status_code": 422,
-                "error": "file inventory exceeded its path limit; narrow the pattern",
+                "error": "Git file inventory for this root is incomplete. " + _ROOT_INVENTORY_RECOVERY,
                 "terminal": True,
                 "retryable": False,
             }
         if git_inventory is not None:
-            # Filter the complete Git path inventory before touching the filesystem.
+            # Filter the complete root or exact-pattern inventory before filesystem access.
             # Glob misses need no symlink, reparse-point, or file-size checks.
             candidates: Iterable[Path] = git_inventory
             validate_candidate = True
@@ -104,7 +127,9 @@ class RepoToolsFilesMixin(RepoToolsContract):
                 return {
                     "success": False,
                     "status_code": 503,
-                    "error": "Git file inventory timed out; narrow the pattern or use a repository file index",
+                    "error_code": "repository_inventory_unavailable",
+                    "error": "Git file inventory for this root is in cooldown after a timeout or I/O error. "
+                             + _ROOT_INVENTORY_RECOVERY,
                     "terminal": True,
                     "retryable": False,
                 }
@@ -127,7 +152,7 @@ class RepoToolsFilesMixin(RepoToolsContract):
             except ValueError:
                 continue
             name = p.name
-            if not (fnmatch.fnmatch(rel.lower(), pattern_lower) or fnmatch.fnmatch(name.lower(), pattern_lower)):
+            if not _matches_find_files_pattern(rel, name, pattern_lower):
                 continue
             if validate_candidate:
                 try:
@@ -136,6 +161,10 @@ class RepoToolsFilesMixin(RepoToolsContract):
                     missing_cached_paths.add(rel)
                     continue
                 except OSError:
+                    # A matching nonignored path may exist, but its metadata
+                    # was not observable. Do not turn that into known absence.
+                    if not self._is_ignored_relative_path(relative):
+                        match_metadata_unavailable = True
                     continue
                 if self._is_ignored_relative_path(relative) or not self._inventory_path_safe(base, p):
                     continue
@@ -163,12 +192,24 @@ class RepoToolsFilesMixin(RepoToolsContract):
                     if len(retained_paths) != len(cached[1]):
                         self._git_files_cache[cache_key] = (cached[0], tuple(retained_paths), cached[2])
 
+        if match_metadata_unavailable:
+            return {
+                "success": False,
+                "error_code": "repository_match_metadata_unavailable",
+                "status_code": 503,
+                "error": "Metadata for one or more matching repository paths is unavailable; results are incomplete. "
+                         "Do not infer absence or retry the same lookup immediately. Resolve access to the matching paths "
+                         "or use an authorized lookup that can verify them.",
+                "terminal": True,
+                "retryable": False,
+            }
         if git_inventory is None and inventory_status["reasons"]:
             return {
                 "success": False,
                 "error_code": "repository_inventory_incomplete",
                 "status_code": 422,
-                "error": "file inventory was incomplete: " + ", ".join(inventory_status["reasons"]),
+                "error": "File inventory for this root was incomplete: " + ", ".join(inventory_status["reasons"])
+                         + ". " + _ROOT_INVENTORY_RECOVERY,
                 "terminal": True,
                 "retryable": False,
             }

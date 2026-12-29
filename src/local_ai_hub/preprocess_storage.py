@@ -774,7 +774,8 @@ class PreprocessStorageMixin:
             self._speed_tracker[root] = (phase, [(t, c) for t, c in history if t >= cutoff])
 
     def _set_project(self, root: str, *, actor_priority: int | None = None,
-                     _force_generation: int | None = None, **values: Any) -> None:
+                     _force_generation: int | None = None,
+                     _expected_inventory_generation: int | None = None, **values: Any) -> None:
         from . import preprocess as services_module
         if not values:
             return
@@ -811,8 +812,13 @@ class PreprocessStorageMixin:
             params.append(value)
         columns = ",".join(assignments)
         params.append(root)
+        where = "root=?"
+        if _expected_inventory_generation is not None:
+            # Never park a newer watch reconciliation behind an older scan.
+            where += " AND inventory_request_generation=?"
+            params.append(_expected_inventory_generation)
         self._write_retry(
-            lambda con: con.execute(f"UPDATE projects SET {columns} WHERE root=?", params),
+            lambda con: con.execute(f"UPDATE projects SET {columns} WHERE {where}", params),
             actor_priority=actor_priority,
         )
         if complete_transition and not dirty_before_complete and self._dirty_paths_pending(root):

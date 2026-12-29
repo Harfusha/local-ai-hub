@@ -64,15 +64,27 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
                 reasons.append("insufficient_independent_groups")
             if not rows or any(row["runtime_identity"] is None for row in rows) or len(identities) != 1:
                 reasons.append("runtime_identity_unresolved_or_mixed")
-            if metrics["paired_rows"] / metrics["test_rows"] < policy["min_pair_coverage"]:
+            observed = len(rows)
+            total = metrics.get("test_rows")
+            paired = metrics.get("paired_rows")
+            counts = metrics.get("paired_correctness")
+            counts_valid = type(paired) is int and paired == observed
+            if counts is not None:
+                counts_valid = (counts_valid and isinstance(counts, dict)
+                                and set(counts) == {"both_correct", "laya_only_correct",
+                                                    "baseline_only_correct", "neither_correct"}
+                                and all(type(value) is int and value >= 0 for value in counts.values())
+                                and sum(counts.values()) == observed)
+            if not counts_valid:
+                reasons.append("paired_count_mismatch")
+            if (type(total) is not int or total <= 0 or observed > total
+                    or observed / total < policy["min_pair_coverage"]):
                 reasons.append("pair_coverage_below_threshold")
             delta = None
-            if rows:
-                counts = metrics.get("paired_correctness")
+            if rows and counts_valid:
                 # Compare exact paired counts at threshold boundaries.
-                if isinstance(counts, dict) and metrics["paired_rows"] > 0:
-                    delta = Fraction(counts["laya_only_correct"] - counts["baseline_only_correct"],
-                                     metrics["paired_rows"])
+                if counts is not None:
+                    delta = Fraction(counts["laya_only_correct"] - counts["baseline_only_correct"], observed)
                 else:
                     delta = (Fraction(str(metrics["laya_accuracy"]))
                              - Fraction(str(metrics["deterministic_accuracy"])))
@@ -93,7 +105,12 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
         review_reasons.append("required_languages_not_predeclared")
     if not rows:
         review_reasons.append("no_paired_runtime_evidence")
-    elif any(not isinstance(row.get("runtime_identity"), dict)
+    if any(row.get("split_name") != "test" for row in rows):
+        review_reasons.append("held_out_test_unverified")
+    if any(row["language"] not in coverage.get(category, {})
+           for category, group in rows_by_category.items() for row in group):
+        review_reasons.append("unreported_paired_rows")
+    if any(not isinstance(row.get("runtime_identity"), dict)
              or row["runtime_identity"].get("execution_verification") != "VERIFIED" for row in rows):
         review_reasons.append("runtime_execution_not_verified")
     identities = {json.dumps(row["runtime_identity"], sort_keys=True, separators=(",", ":"))

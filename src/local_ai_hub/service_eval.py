@@ -401,10 +401,12 @@ def prompt_eval(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
     reject_retired_tenancy_fields(payload)
     template = str(payload.get("template", ""))
     variables = payload.get("variables", {}) if isinstance(payload.get("variables"), dict) else {}
-    rendered = template
-    for k, v in variables.items():
-        rendered = rendered.replace(f"{{{{{k}}}}}", str(v))
-        rendered = rendered.replace(f"{{{k}}}", str(v))
+    def substitute(match: re.Match[str]) -> str:
+        key = match.group(1) if match.group(1) is not None else match.group(2)
+        return str(variables[key]) if key in variables else match.group(0)
+
+    # Substitute against the original template only. Values may contain placeholders.
+    rendered = re.sub(r"\{\{([^{}]+)\}\}|\{([^{}]+)\}", substitute, template)
 
     token_est = estimate_tokens(rendered)
     return {

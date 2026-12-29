@@ -1454,7 +1454,22 @@ class HttpGetMixin:
                 root = (query.get("root") or ["."])[0]
                 sym = (query.get("symbol") or [""])[0]
                 rel_path = (query.get("path") or [None])[0]
-                self._send(200, services_module.APP.services.code_find_referencing_symbols(root, sym, path=rel_path))
+                limits = query.get("limit", ["100"])
+                offsets = query.get("offset", ["0"])
+                try:
+                    if len(limits) != 1 or len(offsets) != 1:
+                        raise ValueError
+                    limit, offset = int(limits[0]), int(offsets[0])
+                    bounds_error = services_module.pagination_bounds_error(limit, offset)
+                except ValueError:
+                    bounds_error = "limit and offset must each be a single integer"
+                if bounds_error:
+                    self._send(400, {"success": False, "status_code": 400, "terminal": True,
+                                     "retryable": False, "error": bounds_error})
+                    return
+                self._send(200, services_module.APP.services.code_find_referencing_symbols(
+                    root, sym, path=rel_path, limit=limit, offset=offset,
+                ))
                 return
             if path == "/api/code/symbols_overview":
                 root = (query.get("root") or ["."])[0]

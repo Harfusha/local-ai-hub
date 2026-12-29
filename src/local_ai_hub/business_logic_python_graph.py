@@ -133,11 +133,13 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
             # Parsing bytes respects Python's declared source encoding.
             try:
                 tree = ast.parse(raw, filename=path)
-            except SyntaxError:
+                encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+                lines = raw.decode(encoding).splitlines()
+            except (SyntaxError, UnicodeError, LookupError, RecursionError):
+                # Verified bytes, unsupported syntax or encoding. Reserve aliases
+                # below so a colliding module cannot become a unique target.
                 tree = None
-            encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
-            lines = raw.decode(encoding).splitlines()
-        except (OSError, ValueError, SyntaxError, UnicodeError, LookupError):
+        except (OSError, ValueError):
             return unavailable("source_unavailable")
         parts = list(PurePosixPath(path.replace("\\", "/")).with_suffix("").parts)
         if parts and parts[-1] == "__init__":

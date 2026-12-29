@@ -469,7 +469,8 @@ class VRAMBalancer:
                 if battery_saver:
                     result["context_budget_factor"] = min(0.5, float(result.get("context_budget_factor", 1.0)))
                     result["throttle_background"] = True
-                for key in ("on_battery", "battery_percent"):
+                # A partial host probe must not refresh old RAM or commit values.
+                for key in host_keys:
                     result.pop(key, None)
                 result.update(host_fields)
                 self._last_status = result
@@ -480,6 +481,8 @@ class VRAMBalancer:
             if not isinstance(gpu, dict):
                 return unknown_sample("sample_invalid")
             if gpu.get("available") is False:
+                if gpu.get("telemetry_error") == "nvidia_smi_unavailable":
+                    return unknown_sample("nvidia_smi_unavailable")
                 return unknown_sample("sample_unavailable")
             if gpu.get("available") is not True:
                 return unknown_sample("sample_invalid")
@@ -756,6 +759,11 @@ class VRAMBalancer:
                     else None
                 ),
             }
+            # Adapter counters can describe an integrated device even when
+            # no unified counters exist. Keep its host RAM/commit guard active.
+            for key in ("integrated", "shared_memory"):
+                if key in gpu:
+                    res[key] = gpu[key]
             res.update(host_fields)
             if self._pinned_model and now >= self._pin_expires:
                 self._pinned_model = None

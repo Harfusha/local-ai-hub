@@ -8,11 +8,13 @@ import keyword
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
 from typing import Any
 
 from .api_spec_extraction import extract_api_spec as _extract_api_spec
@@ -442,18 +444,52 @@ class DeterministicEditingMixin:
         pyproj = p_root / "pyproject.toml"
         if pyproj.is_file():
             results["detected_manifests"].append("pyproject.toml")
-            content = pyproj.read_text(encoding="utf-8", errors="replace")
-            if "maturin" in content or "setuptools-rust" in content:
-                results["toolchain_requirements"].append("Rust compiler (cargo)")
-            if "pybind11" in content or "cython" in content:
-                results["toolchain_requirements"].append("C/C++ compiler toolchain (MSVC on Windows / GCC on Linux)")
+            try:
+                metadata = tomllib.loads(pyproj.read_text(encoding="utf-8-sig"))
+                build = metadata.get("build-system", {})
+                project = metadata.get("project", {})
+                if not isinstance(build, dict) or not isinstance(project, dict):
+                    raise ValueError("invalid project tables")
+                names = set()
+                for requirements in (build.get("requires", []), project.get("dependencies", [])):
+                    if not isinstance(requirements, list):
+                        raise ValueError("expected a list of requirements")
+                    for requirement in requirements:
+                        match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+                        if not match:
+                            raise ValueError("invalid requirement")
+                        names.add(re.sub(r"[-_.]+", "-", match[1].lower()))
+                backend = build.get("build-backend", "")
+                if not isinstance(backend, str):
+                    raise ValueError("invalid build backend")
+                if names & {"maturin", "setuptools-rust"} or backend.split(":")[0] == "maturin":
+                    results["toolchain_requirements"].append("Rust compiler (cargo)")
+                    if not shutil.which("cargo"):
+                        results["warnings"].append("pyproject.toml requires Rust but 'cargo' is not on PATH")
+                if names & {"pybind11", "cython"}:
+                    results["toolchain_requirements"].append("C/C++ compiler toolchain (MSVC on Windows / GCC on Linux)")
+            except (OSError, ValueError, TypeError, RecursionError):
+                results["warnings"].append("Could not read build requirements from pyproject.toml")
 
         pkg_json = p_root / "package.json"
         if pkg_json.is_file():
             results["detected_manifests"].append("package.json")
-            content = pkg_json.read_text(encoding="utf-8", errors="replace")
-            if "node-gyp" in content:
-                results["toolchain_requirements"].append("python + visual studio build tools (node-gyp)")
+            try:
+                package = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
+                if not isinstance(package, dict):
+                    raise ValueError("invalid package manifest")
+                groups = [package.get(key, {}) for key in ("dependencies", "devDependencies", "scripts")]
+                if not all(isinstance(group, dict) for group in groups):
+                    raise ValueError("invalid package dependencies or scripts")
+                dependencies, development, scripts = groups
+                if ("node-gyp" in dependencies or "node-gyp" in development or any(
+                    isinstance(script, str) and re.search(r"(?:^|[;&|])\s*(?:npx\s+)?node-gyp(?:\s|$)", script)
+                    for script in scripts.values()
+                )):
+                    tools = "visual studio build tools" if current_os == "nt" else "make and C/C++ compiler"
+                    results["toolchain_requirements"].append(f"python + {tools} (node-gyp)")
+            except (OSError, ValueError, RecursionError):
+                results["warnings"].append("Could not read build requirements from package.json")
 
         cargo_toml = p_root / "Cargo.toml"
         if cargo_toml.is_file():
