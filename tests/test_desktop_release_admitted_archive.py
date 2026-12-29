@@ -68,14 +68,16 @@ class AdmittedDesktopArchiveTests(unittest.TestCase):
                 patch.object(verify_desktop_release, "TARGETS", (("Linux", "X64"),)):
             verify_desktop_release.stage(self.source, self.destination, self.version, self.revision)
 
-    def test_valid_stage_overwrites_with_exact_archive_and_bound_sbom(self):
+    def test_valid_stage_refuses_existing_archive_without_replacing_it(self):
         archive_path, sbom, original = self.fixture()
         staged = self.destination / self.name
-        staged.write_bytes(b"x" * (len(original) + 1))
-        self.stage()
-        self.assertEqual(staged.read_bytes(), original)
+        existing = b"existing published archive"
+        staged.write_bytes(existing)
+        with self.assertRaisesRegex(ValueError, "already contains"):
+            self.stage()
+        self.assertEqual(staged.read_bytes(), existing)
         self.assertEqual(archive_path.read_bytes(), original)
-        self.assertEqual((self.destination / sbom.name).read_bytes(), sbom.read_bytes())
+        self.assertFalse((self.destination / sbom.name).exists())
 
     def test_stage_copies_admitted_bytes_after_atomic_source_replacement(self):
         archive_path, sbom, original = self.fixture()

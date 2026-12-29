@@ -624,11 +624,11 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                 authorized_rel = target.relative_to(base).as_posix()
                 fragment = str(candidate.get("text") or "")
                 expected = manifest.get(rel)
-                if expected is None:
+                if expected is not None and (int(source_stat.st_size), int(source_stat.st_mtime_ns)) != expected[:2]:
                     stale += 1
-                    stale_reasons["source_provenance_unavailable"] = stale_reasons.get("source_provenance_unavailable", 0) + 1
+                    stale_reasons["source_changed_during_read"] += 1
                     if len(stale_details) < 32:
-                        stale_details.append({"path": authorized_rel, "reason": "source_provenance_unavailable"})
+                        stale_details.append({"path": authorized_rel, "reason": "source_changed_during_read"})
                     continue
                 source_meta = source_cache.get(rel_key)
                 if source_meta is not None and source_meta[3] != expected_identity:
@@ -681,7 +681,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                                 detail["chunk_no"] = candidate["chunk_no"]
                             stale_details.append(detail)
                         continue
-                    if hashlib.sha1(source_bytes).hexdigest() != expected[2]:
+                    if expected is not None and hashlib.sha1(source_bytes).hexdigest() != expected[2]:
                         stale += 1
                         stale_reasons["source_content_changed"] = stale_reasons.get("source_content_changed", 0) + 1
                         if len(stale_details) < 32:

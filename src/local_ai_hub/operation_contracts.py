@@ -564,7 +564,7 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
     "cross_project_symbols": ("agent_os",),
     "cross_project_impact": ("agent_os",),
 }
-ASSIST_PURPOSE_PATTERN = r"^[a-z][a-z0-9_.-]{1,63}$"
+ASSIST_PURPOSE_PATTERN = r"^[a-z][a-z0-9_.-]{1,63}(?![\s\S])"
 ASSIST_PURPOSE_MIN_LENGTH = 2
 ASSIST_PURPOSE_MAX_LENGTH = 64
 ASSIST_PURPOSE_FORMAT_HINT = (
@@ -1138,7 +1138,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "type": "string",
                 "minLength": ASSIST_PURPOSE_MIN_LENGTH,
                 "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
-                "description": ASSIST_PURPOSE_DESCRIPTION,
+                "description": f"{ASSIST_PURPOSE_DESCRIPTION} {ASSIST_PURPOSE_HINT}",
             },
             "labels": {
                 "type": "array", "items": {"type": "string"}, "maxItems": 12,
@@ -2371,13 +2371,7 @@ _ACTION_ARGUMENT_RECIPES = {
         "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
     },
     "local_ai_task": {
-        "assist": (
-            "assist: required task_kind (classify|extract|summarize), "
-            f"purpose ({ASSIST_PURPOSE_FORMAT_HINT}), text (1-8192 chars); "
-            "optional language (auto|*|2-8 lowercase code), max_tokens (64-512), model; "
-            "classify requires labels (2-12), extract requires fields (1-8), summarize omits both; "
-            "omit delivery, task, context, root, task_id."
-        ),
+        "assist": ASSIST_ARGUMENT_RECIPE,
     },
     "local_ai_artifact": {
         "source": "source: explicit absolute root and path, optional line_start/line_end; max_chars=512..12000. Continue with the same requested line range, offset=next_offset and expected_file_sha256=file_sha256.",
@@ -2551,6 +2545,12 @@ def operation_tool_input_schema(
             properties = {name: value for name, value in properties.items() if name in names}
             schema["properties"] = properties
     _apply_action_field_hints(tool, contract, actions, properties, selector)
+    if tool == "local_ai_task" and "assist" in actions:
+        action_schema = properties.get("action")
+        if isinstance(action_schema, dict):
+            description = str(action_schema.get("description", "")).strip()
+            if ASSIST_ARGUMENT_RECIPE not in description:
+                action_schema["description"] = f"{description} {ASSIST_ARGUMENT_RECIPE}".strip()
     ordinary_limit_default: dict[str, Any] | None = None
     if tool == "local_ai_repo" and "knowledge_query" in actions:
         limit = properties["limit"]
@@ -3846,7 +3846,7 @@ def operation_parameters_schema(tool: str, features: Any = None) -> dict[str, An
                 "pattern": ASSIST_PURPOSE_PATTERN,
                 "minLength": ASSIST_PURPOSE_MIN_LENGTH,
                 "maxLength": ASSIST_PURPOSE_MAX_LENGTH,
-                "description": ASSIST_PURPOSE_DESCRIPTION,
+                "description": f"{ASSIST_PURPOSE_DESCRIPTION} {ASSIST_PURPOSE_HINT}",
             })
             properties["delivery"]["description"] = "Only for delivery-capable actions; for assist, omit delivery (always synchronous)."
             # These inputs are shared by other actions (compression, scaffold,
