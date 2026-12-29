@@ -8,8 +8,8 @@
     {
       "path": "docs/FINAL_COMPLETION_PLAN.md",
       "revision": {
-        "kind": "working",
-        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+        "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+        "kind": "working"
       }
     }
   ],
@@ -24,18 +24,18 @@
       "description": "Fix 11 pyflakes warnings across embeddings.py, generator.py, hardware.py, preprocess.py, benchmark_reranker.py",
       "kind": "code",
       "next_action": "",
-      "title": "P0-1: Opravit CI pyflakes varování",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P0-1: Opravit CI pyflakes varování",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p0_model_timeout": {
       "acceptance_criteria": [
@@ -48,18 +48,18 @@
       "description": "Fix failing regression test test_owned_model_timeout_reports_bounded_worker_stderr: switch stderr reading to non-blocking read1 and include failure context on TimeoutError",
       "kind": "code",
       "next_action": "",
-      "title": "P0-2: Opravit regresní test test_owned_model_timeout_reports_bounded_worker_stderr",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P0-2: Opravit regresní test test_owned_model_timeout_reports_bounded_worker_stderr",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p0_upgrade_contract": {
       "acceptance_criteria": [
@@ -72,18 +72,18 @@
       "description": "Reconciled RELEASE.json focus description with state_lifecycle.py and CHANGELOG.md (verified preservation of persistent runtime state with fail-closed mismatch checks)",
       "kind": "documentation",
       "next_action": "",
-      "title": "P0-3: Sjednotit upgrade kontrakt v6.0.0",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P0-3: Sjednotit upgrade kontrakt v6.0.0",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p1_ab_evaluation": {
       "acceptance_criteria": [
@@ -99,18 +99,18 @@
       "description": "Run identical end-to-end coding tasks against a modern native-efficiency agent with and without Local AI Hub, using isolated roots and Hub state. Compare cloud input/output and repeated tool-result tokens, tool calls, duration, validation success, and follow-up repairs. Preserve honest neutral/negative results and revise unsupported savings claims.",
       "kind": "analysis",
       "next_action": "Keep P1-5 open and report the 306-file pair as a bounded, negative observation. Close only if exact run-bound environment provenance and comparable validation-quality evidence already exist in the retained artifacts; do not rerun or bypass native host policy without explicit authorization.",
-      "title": "P1-5: Provést A/B evaluaci reálné úspory tokenů a latence Hubu",
-      "work_phase": "verification",
-      "work_status": "in_progress",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-5: Provést A/B evaluaci reálné úspory tokenů a latence Hubu",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_p1_feature_defaults": {
       "acceptance_criteria": [
@@ -123,18 +123,18 @@
       "description": "Reconcile README claims (enriched_search, batch_replacement, diagnostic_artifacts) with defaults.toml; add contract verification test",
       "kind": "documentation",
       "next_action": "Verified current README/defaults parity. README.md SHA-256 49b4ca8046eae4c7378e363f30ad9a6905353e6fcae8e1101f27dc5e6112c161; defaults.toml SHA-256 2d2e52da45bd342a9dcfa801d769b64b82757ba2bd9f58da0c8fc48c35ab1b05; tests/test_audit_round1_feature_defaults.py SHA-256 3d559d460ba358543159989515103c0db258b0394d41e8582b6dfa2eb0ae3527. `python -m pytest --no-cache -q tests/test_audit_round1_feature_defaults.py --tb=short` passed 1 test. README accurately says enriched_search/batch_replacement/diagnostic_artifacts enabled and local_diagnostic_dispatch disabled; the test parses TOML and locks this mapping.",
-      "title": "P1-1: Sjednotit feature defaults",
-      "work_phase": "verification",
-      "work_status": "done",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-1: Sjednotit feature defaults",
+      "work_phase": "verification",
+      "work_status": "done"
     },
     "task_p1_fingerprint_profile": {
       "acceptance_criteria": [
@@ -147,18 +147,18 @@
       "description": "P1-2 verified: exact lexical search reads live source on every request and refreshes Git inventory without forcing a full Git status fingerprint. Exact search results bypass workspace result caching; the TTL fingerprint remains advisory for workspace context. Regression tests cover edits and new untracked files before fingerprint TTL. RepoStateTracker fingerprint median: 61.66 ms forced vs 0.15 ms cached (5 samples). Targeted suite: 28 passed; pyflakes, compileall and diff check passed.",
       "kind": "code",
       "next_action": "",
-      "title": "P1-2: Profilovat a optimalizovat Git fingerprint na vyhledávací cestě",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-2: Profilovat a optimalizovat Git fingerprint na vyhledávací cestě",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p1_gpu_admission": {
       "acceptance_criteria": [
@@ -171,18 +171,18 @@
       "description": "Observed 3B/9B context and short concurrency benchmark results are recorded in the linked report. This evidence satisfies the measured installed-model coverage/4B limitation criterion only within the tested samples; it does not establish the separate 16GB concurrent-desktop OOM-prevention acceptance criterion.",
       "kind": "analysis",
       "next_action": "Stability owner to reconcile runtime reservation/model state and trace the full admission path for enforced desktop-growth bounds. Do not replay failed Wishflix index or start new indexing while VRAM pressure is unknown/balancer degraded. If source lacks a bound, implement under Stability ownership; then run approved concurrent-desktop admission stress gate and retain context, TTFT, throughput, VRAM, and reservation receipts. Keep P1-6 open until criterion #2 is evidenced; do not pull 4B.",
-      "title": "P1-6: Zátěžové testy GPU admission a model routingu",
-      "work_phase": "verification",
-      "work_status": "in_progress",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-6: Zátěžové testy GPU admission a model routingu",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_p1_query_classification": {
       "acceptance_criteria": [
@@ -195,18 +195,18 @@
       "description": "Explicit classify_query categories are implemented in search_modes.py, and mixed natural-language-plus-path/symbol queries preserve semantic retrieval instead of forcing lexical precision. Focused current-worktree test tests/test_audit_round1_query_classification.py passed 5 tests; source and test remain tied to HEAD 409bed4a6a73fd66175ad339c399f4277ed0ed99.",
       "kind": "code",
       "next_action": "",
-      "title": "P1-3: Zlepšit klasifikaci dotazů v search_modes",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-3: Zlepšit klasifikaci dotazů v search_modes",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p1_rag_lifecycle": {
       "acceptance_criteria": [
@@ -219,18 +219,18 @@
       "description": "Stabilize RAG embedding lifecycle: clear diagnostic and background reindex on embedding space mismatch; clean GPU reservation timeouts",
       "kind": "code",
       "next_action": "",
-      "title": "P1-4: Stabilizovat RAG embedding space a GPU reservation lifecycle",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P1-4: Stabilizovat RAG embedding space a GPU reservation lifecycle",
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_p2_modularize": {
       "acceptance_criteria": [
@@ -243,19 +243,19 @@
       "depends_on": [],
       "description": "Continue P2-3 deterministic-service modularization. R169-R202 evidence and hashes are in the result docs. R197 bounded schema scanning; R198 Git history search; R199 Git output parsing/deduplication; R200 history filter validation; R201 query intent-noise filtering; R202 batch-replace dirty-hunk parser. R197 passed 23 focused; R198 28 + 3 checks; R199 29; R200 30 + 3; R201 8; R202 4. search_git_history is 37/25; query 114/64; batch_replace 99/58. deterministic.py reports 131 functions / 54 high-risk. Impact freshness remains incomplete and risks UNKNOWN; full gates and Stability integration stay open.",
       "kind": "code",
-      "next_action": "Fresh focused current dirty HEAD cc741b54dc04830900df81b5034e7f993140b3c5 verification of R208/R209 extractions: `python -m pytest --no-cache -q tests/unit/test_code_index_parse_blobs.py tests/unit/test_code_index_candidate_parse.py --tb=short` — 5 passed in 1.20s. Current clean code_index.py SHA-256 5f30bec42376e23abd8a167aa976ce69c79759e148d61651b01ce38998bb75cf; test hashes c9122fcc418f9b6ef8ac862e4ed8e54bde353776cdb3d06ecd9d91b405d15df9 and 3b53495cd8141e836840401472204434b60b01d517aea03e23bf47ca9734738d. Unit extraction evidence only; Stability-owned preprocess/services integration and CASE131/136 remain open.",
-      "title": "P2-3: Postupně rozdělit velké moduly",
-      "work_phase": "verification",
-      "work_status": "in_progress",
+      "next_action": "Fresh focused current dirty HEAD cc741b54dc04830900df81b5034e7f993140b3c5 verification of R208/R209 extractions: `python -m pytest --no-cache -q tests/unit/test_code_index_parse_blobs.py tests/unit/test_code_index_candidate_parse.py --tb=short` — 5 passed in 1.20s. Current clean code_index.py SHA-256 5f30bec42376e23abd8a167aa976ce69c79759e148d61651b01ce38998bb75cf; test hashes c9122fcc418f9b6ef8ac862e4ed8e54bde353776cdb3d06ecd9d91b405d15df9 and 3b53495cd8141e836840401472204434b60b01d517aea03e23bf47ca9734738d. Unit extraction evidence only; Stability-owned preprocess/services integration and CASE131/136 remain open. On 29bbd94b deterministic.py is already a facade. Extracted the ordered reachability warnings in deterministic_search.py (73 to 67 branch nodes in caller) and eviction coverage precedence in code_index.py (24 to 11 lines in caller). Comparable checks before and after passed 25 and 7 respectively. Combined selected diagnostics and indexing 35 passed and Ruff clean. Broader runtime gates remain separate.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P2-3: Postupně rozdělit velké moduly",
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_p2_opencode_e2e": {
       "acceptance_criteria": [
@@ -271,18 +271,18 @@
       "description": "Historical P2-1 finding retained but cancelled for current goal scope. Preserve codex/opencode-extraction; do not integrate or run runtime E2E here.",
       "kind": "code",
       "next_action": "No OpenCode E2E or branch integration in this goal. Revisit only under a separately authorized OpenCode task.",
-      "title": "P2-1: Dokončit OpenCode E2E integraci",
-      "work_phase": "verification",
-      "work_status": "cancelled",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P2-1: Dokončit OpenCode E2E integraci",
+      "work_phase": "verification",
+      "work_status": "cancelled"
     },
     "task_p2_sqlite_factory": {
       "acceptance_criteria": [
@@ -295,18 +295,18 @@
       "description": "Audit direct SQLite connections; consolidate via sqlite_support.py factory while preserving custom concurrency/timeout/WAL configurations",
       "kind": "code",
       "next_action": "",
-      "title": "P2-2: Sjednotit SQLite přístup přes sqlite_support.py",
-      "work_phase": "verification",
-      "work_status": "completed",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
           "revision": {
-            "kind": "working",
-            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9"
+            "content_sha256": "670fb6750d9a1263a41bf64f0d050aafb0eca89f4ebfeef0e6d24b4c2b63d5c9",
+            "kind": "working"
           }
         }
-      ]
+      ],
+      "title": "P2-2: Sjednotit SQLite přístup přes sqlite_support.py",
+      "work_phase": "verification",
+      "work_status": "completed"
     }
   },
   "title": "Technical audit v6.0.0 and prioritized fix plan (commit 2176b0e)"

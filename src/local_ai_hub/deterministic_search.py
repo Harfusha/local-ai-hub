@@ -365,6 +365,29 @@ def _literal_module_dispatch_candidates(tree: ast.Module) -> list[tuple[ast.Call
     return candidates
 
 
+def _reachability_warnings(
+    *,
+    ambiguous_names: set[str],
+    parse_errors: list[str],
+    entrypoint_errors: list[str],
+    unresolved_dynamic_imports: list[dict[str, Any]],
+    unresolved_module_dispatches: list[dict[str, Any]],
+) -> list[str]:
+    """Report each reason for incomplete reachability before result truncation."""
+    warnings = []
+    if ambiguous_names:
+        warnings.append("Duplicate symbol names make reachability ambiguous; affected symbols were excluded from reachable and dead-code counts.")
+    if parse_errors:
+        warnings.append("Some Python files could not be parsed; reachability results may be incomplete.")
+    if entrypoint_errors:
+        warnings.append("Some declared console-script entrypoints could not be resolved; reachability results may be incomplete.")
+    if unresolved_dynamic_imports:
+        warnings.append("Some Python modules are imported using runtime-derived names; dead-code reachability may be incomplete.")
+    if unresolved_module_dispatches:
+        warnings.append("Some calls dispatch through dynamic ModuleType objects; dead-code reachability may be incomplete.")
+    return warnings
+
+
 class DeterministicSearchMixin(DeterministicState):
     def migration_drift(self, root: str, db_path: str | None = None) -> dict[str, Any]:
         return detect_migration_drift(
@@ -773,17 +796,13 @@ class DeterministicSearchMixin(DeterministicState):
         ambiguous_names, reachable, ambiguous_symbols, unreachable = analyze_reachability(
             defs, defs_by_name, module_calls, ep_candidates, script_entrypoint_symbols
         )
-        warnings = []
-        if ambiguous_names:
-            warnings.append("Duplicate symbol names make reachability ambiguous; affected symbols were excluded from reachable and dead-code counts.")
-        if parse_errors:
-            warnings.append("Some Python files could not be parsed; reachability results may be incomplete.")
-        if entrypoint_errors:
-            warnings.append("Some declared console-script entrypoints could not be resolved; reachability results may be incomplete.")
-        if unresolved_dynamic_imports:
-            warnings.append("Some Python modules are imported using runtime-derived names; dead-code reachability may be incomplete.")
-        if unresolved_module_dispatches:
-            warnings.append("Some calls dispatch through dynamic ModuleType objects; dead-code reachability may be incomplete.")
+        warnings = _reachability_warnings(
+            ambiguous_names=ambiguous_names,
+            parse_errors=parse_errors,
+            entrypoint_errors=entrypoint_errors,
+            unresolved_dynamic_imports=unresolved_dynamic_imports,
+            unresolved_module_dispatches=unresolved_module_dispatches,
+        )
         truncated = (
             len(unreachable) > limit
             or len(ambiguous_symbols) > limit
@@ -793,7 +812,7 @@ class DeterministicSearchMixin(DeterministicState):
 
         return {
             "success": True,
-            "complete": not ambiguous_names and not parse_errors and not entrypoint_errors and not unresolved_dynamic_imports and not unresolved_module_dispatches,
+            "complete": not warnings,
             "root": str(root_path),
             "entrypoints": ep_candidates,
             "total_symbols": len(defs),

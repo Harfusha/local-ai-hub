@@ -50,6 +50,35 @@ def test_reachability_dead_code_preserves_report_shape(tmp_path):
     assert {item["name"] for item in result["unreachable_symbols"]} == {"main", "unused"}
 
 
+def test_reachability_preserves_warning_order_independent_of_result_limit(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project.scripts]\ncli = "missing:main"\n', encoding="utf-8")
+    (tmp_path / "broken.py").write_text("def broken(\n", encoding="utf-8")
+    for filename in ("one.py", "two.py"):
+        (tmp_path / filename).write_text("def duplicate(): pass\n", encoding="utf-8")
+    (tmp_path / "main.py").write_text(
+        "import importlib, types\n"
+        "def load(name): return importlib.import_module(name)\n"
+        "plugin = types.ModuleType('fixture.plugin')\n"
+        "plugin.entry()\n",
+        encoding="utf-8",
+    )
+    engine = object.__new__(DeterministicEngine)
+
+    for limit, truncated in ((1, True), (100, False)):
+        result = engine.reachability_dead_code(str(tmp_path), limit=limit)
+        assert result["complete"] is False
+        assert result["truncated"] is truncated
+        assert result["ambiguous_symbols_count"] == 2
+        assert len(result["ambiguous_symbols"]) == min(limit, 2)
+        assert result["warnings"] == [
+            "Duplicate symbol names make reachability ambiguous; affected symbols were excluded from reachable and dead-code counts.",
+            "Some Python files could not be parsed; reachability results may be incomplete.",
+            "Some declared console-script entrypoints could not be resolved; reachability results may be incomplete.",
+            "Some Python modules are imported using runtime-derived names; dead-code reachability may be incomplete.",
+            "Some calls dispatch through dynamic ModuleType objects; dead-code reachability may be incomplete.",
+        ]
+
+
 def test_reachability_marks_runtime_derived_import_module_as_incomplete(tmp_path):
     (tmp_path / "main.py").write_text(
         "import importlib as loader\n"
