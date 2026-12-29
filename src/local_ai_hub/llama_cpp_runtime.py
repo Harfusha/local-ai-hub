@@ -1362,14 +1362,15 @@ class LlamaCppManagedRuntime:
     ) -> float | None:
         return self._dormant_endpoint_observed_at(
             url, configured_names, deadline=deadline, should_stop=should_stop,
+            allow_terminal_receipts=True,
         )
 
     def _terminal_stop_receipt(self, path: Path, url: str) -> tuple[Any, ...] | None:
         """Observe a historical read-only receipt without granting process control.
 
-        For stop only, require the exact recorded provider and supervisor both
-        positively terminal. An inaccessible or reused PID is not absence.
-        Never delete, repair or adopt a receipt.
+        For dormant inventory or stop, require the exact recorded provider and
+        supervisor both positively terminal. An inaccessible or reused live PID
+        is not absence. Never delete, repair or adopt a receipt.
         """
         reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -1517,7 +1518,7 @@ class LlamaCppManagedRuntime:
     def _dormant_endpoint_observed_at(
         self, url: str, configured_names: tuple[str, ...], *,
         deadline: float | None = None, should_stop: Any | None = None,
-        terminal_stop: bool = False,
+        allow_terminal_receipts: bool = False,
     ) -> float | None:
         """Positively observe this local route not running, without connecting or launching.
 
@@ -1548,9 +1549,10 @@ class LlamaCppManagedRuntime:
                 if (not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse
                         or self.state_dir.resolve(strict=True) != self.state_dir):
                     return None
-                # managed-mode is informational and survives confirmed shutdown;
-                # PID and ownership receipts are not. Even malformed/linked
-                # markers prohibit a dormant attestation.
+                # managed-mode is informational and survives confirmed shutdown.
+                # A PID marker always blocks this observation. Historical owner
+                # receipts require positive terminal proof; malformed or linked
+                # markers still prohibit a dormant attestation.
                 terminal_receipts = []
                 for path in (self.pid_path, self.state_dir / "llama.cpp.inventory-owner.json",
                              self.state_dir / "llama.cpp.residency.json",
@@ -1559,7 +1561,7 @@ class LlamaCppManagedRuntime:
                         path.lstat()
                     except FileNotFoundError:
                         continue
-                    if not terminal_stop or path == self.pid_path:
+                    if not allow_terminal_receipts or path == self.pid_path:
                         return None
                     observed = self._terminal_stop_receipt(path, url)
                     if observed is None:
@@ -2826,13 +2828,13 @@ class LlamaCppManagedRuntime:
                 pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
             except FileNotFoundError:
                 # A genuinely dormant, selected lazy route has no owned child
-                # to stop. Require the existing exclusive endpoint witness and,
-                # for stop only, positive terminal proof of any old receipts.
+                # to stop. Require the same exclusive endpoint witness and
+                # positive terminal proof of any old receipts as inventory.
                 try:
                     _, url = self._port_and_url()
                     names = tuple(managed_model_names(self.llama_config))
                     return self._dormant_endpoint_observed_at(
-                        url, names, terminal_stop=True,
+                        url, names, allow_terminal_receipts=True,
                     ) is not None
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                     return False

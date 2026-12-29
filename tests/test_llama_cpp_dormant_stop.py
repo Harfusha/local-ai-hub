@@ -1,4 +1,4 @@
-"""Stop-only dormant lazy CUDA ownership: no native process or network."""
+"""Read-only dormant lazy CUDA ownership: no native process or network."""
 from __future__ import annotations
 
 import contextlib
@@ -110,11 +110,14 @@ class DormantStopTest(unittest.TestCase):
         self.assertIsNotNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
         self.assertEqual(self.bound, [("127.0.0.1", 12438)] * 2)
 
-    def test_terminal_receipts_only_stop_and_preserve_bytes(self):
+    def test_terminal_receipts_allow_inventory_and_stop_without_changing_bytes(self):
         rows = [self.write("residency"), self.write("vision-owner")]
         self.assertTrue(self.runtime.stop())
         self.assertEqual(self.bound, [("127.0.0.1", 12438)])
-        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.assertIsNotNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        rows.append(self.write("inventory-owner"))
+        self.assertIsNotNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.assertEqual(self.bound, [("127.0.0.1", 12438)] * 3)
         for path, data in rows:
             self.assertEqual(path.read_bytes(), data)
 
@@ -125,6 +128,7 @@ class DormantStopTest(unittest.TestCase):
                 with self.subTest(pid=pid, value=value):
                     self.alive[pid] = value
                     self.assertFalse(self.runtime.stop())
+                    self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
                     self.alive[pid] = False
         self.assertEqual(self.bound, [])
 
@@ -161,11 +165,13 @@ class DormantStopTest(unittest.TestCase):
             with self.subTest(index=index):
                 path, data = self.write("vision-owner", value)
                 self.assertFalse(self.runtime.stop())
+                self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
                 self.assertEqual(path.read_bytes(), data)
         path, _ = self.write("vision-owner")
         for raw in (b"{", b'{"device":"CUDA0","device":"CUDA0"}', b"x" * 65537):
             path.write_bytes(raw)
             self.assertFalse(self.runtime.stop())
+            self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
             self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(self.bound, [])
 
@@ -185,6 +191,7 @@ class DormantStopTest(unittest.TestCase):
             return original_lstat(value)
         with patch.object(Path, "lstat", unavailable):
             self.assertFalse(self.runtime.stop())
+            self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
         self.assertEqual(path.read_bytes(), data)
         path.unlink()
         target, original = self.write("vision-owner")
@@ -193,6 +200,7 @@ class DormantStopTest(unittest.TestCase):
         except (OSError, NotImplementedError):
             return  # Nonprivileged Windows cannot always create a test symlink.
         self.assertFalse(self.runtime.stop())
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
         self.assertTrue(path.is_symlink())
         self.assertEqual(target.read_bytes(), original)
         self.assertEqual(self.bound, [])
@@ -213,6 +221,30 @@ class DormantStopTest(unittest.TestCase):
         self.runtime._managed_process = None
         self.runtime._startup_attempted = True
         self.assertFalse(self.runtime.stop())
+
+    def test_terminal_inventory_rechecks_each_marker_and_socket_fence(self):
+        residency, original = self.write("residency")
+        vision, vision_bytes = self.write("vision-owner")
+        self.bind_hook = lambda: residency.write_bytes(original + b" ")
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        residency.write_bytes(original)
+        self.bind_hook = lambda: self.alive.__setitem__(NATIVE, True)
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.alive[NATIVE] = False
+        self.bind_hook = lambda: (_ for _ in ()).throw(OSError("busy"))
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.bind_hook = lambda: None
+        self.runtime._startup_attempted = True
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.runtime._startup_attempted = False
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(
+            URL, ("candidate",), should_stop=lambda: True))
+        self.runtime.pid_path.write_text(str(NATIVE))
+        self.assertIsNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.runtime.pid_path.unlink()
+        self.assertIsNotNone(self.runtime.dormant_inventory_observed_at(URL, ("candidate",)))
+        self.assertEqual(residency.read_bytes(), original)
+        self.assertEqual(vision.read_bytes(), vision_bytes)
 
     def test_active_pid_marker_and_wrong_route_still_refuse(self):
         self.runtime.pid_path.write_text(str(NATIVE))
