@@ -89,6 +89,19 @@ from . import code_index_navigation as _code_index_navigation
 from .code_index_navigation import CodeIndexNavigationMixin
 
 
+def _eviction_coverage_reason(result: dict[str, Any]) -> str | None:
+    """Select the most specific coverage warning from a normalized rebuild result."""
+    if result["available"] is False:
+        return "eviction_status_unavailable"
+    if result.get("deferred"):
+        return "code_index_budget_limited"
+    if result.get("indexing"):
+        return "code_index_in_progress"
+    if result["evicted"]:
+        return "lru_eviction"
+    return None
+
+
 class CodeIndex(
     CodeIndexFileMixin,
     CodeIndexQueryMixin,
@@ -171,27 +184,14 @@ class CodeIndex(
 
     def _eviction_coverage(self, root: str) -> dict[str, Any] | None:
         result = self._request_evicted_root_rebuild(root)
-        if result["available"] is False:
-            return {
-                "complete": False,
-                "scope": "persisted_index",
-                "reason": "eviction_status_unavailable",
-                "reindex_queued": False,
-            }
-        if result.get("deferred") or result.get("indexing"):
-            return {
-                "complete": False,
-                "scope": "persisted_index",
-                "reason": "code_index_budget_limited" if result.get("deferred") else "code_index_in_progress",
-                "reindex_queued": result["queued"],
-            }
-        if not result["evicted"]:
+        reason = _eviction_coverage_reason(result)
+        if reason is None:
             return None
         return {
             "complete": False,
             "scope": "persisted_index",
-            "reason": "lru_eviction",
-            "reindex_queued": result["queued"],
+            "reason": reason,
+            "reindex_queued": result["available"] is not False and result["queued"],
         }
 
     def set_active_roots_provider(self, callback: Any) -> None:

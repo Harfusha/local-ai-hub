@@ -6,6 +6,27 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_eviction_coverage_prioritizes_unavailability_then_deferral_then_indexing(tmp_path):
+    index = CodeIndex({"server": {"state_dir": str(tmp_path)}}, SimpleNamespace())
+    assert index._eviction_coverage("repo") is None
+    state = {"queued": True, "evicted": True, "indexing": True, "deferred": True, "available": False}
+    index.set_evicted_root_request_callback(lambda root: state)
+    for reason, queued, clear in [
+        ("eviction_status_unavailable", False, "available"),
+        ("code_index_budget_limited", True, "deferred"),
+        ("code_index_in_progress", True, "indexing"),
+        ("lru_eviction", True, "evicted"),
+    ]:
+        assert index._eviction_coverage("repo") == {
+            "complete": False,
+            "scope": "persisted_index",
+            "reason": reason,
+            "reindex_queued": queued,
+        }
+        del state[clear]
+    assert index._eviction_coverage("repo") is None
+
+
 def test_deferred_and_running_index_never_report_complete_cached_symbols(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
