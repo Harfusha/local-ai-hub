@@ -296,9 +296,9 @@ def root_batches(values: list[str], batch_size: int = 400) -> Iterator[list[str]
 
 def fetch_rag_workspace_stats(
     rag: Any, rows: list[Any], *, include_vector_coverage: bool = False,
-) -> dict[str, dict[str, int]] | None:
+) -> dict[str, dict[str, object]] | None:
     """Read RAG workspace statistics if available."""
-    rag_workspace_stats: dict[str, dict[str, int]] | None = None
+    rag_workspace_stats: dict[str, dict[str, object]] | None = None
     rag_stats_reader = getattr(rag, "workspace_stats", None)
     if callable(rag_stats_reader):
         try:
@@ -374,7 +374,10 @@ def fetch_file_and_external_counts(
         if count_rows is None:
             count_rows = con.execute(count_sql, batch).fetchall()
         file_counts.update({
-            str(count_row[0]): tuple(int(value or 0) for value in count_row[1:5])
+            str(count_row[0]): (
+                int(count_row[1] or 0), int(count_row[2] or 0),
+                int(count_row[3] or 0), int(count_row[4] or 0),
+            )
             for count_row in count_rows
         })
         if enrich_stubs:
@@ -476,7 +479,7 @@ def _business_progress_state(state: str, *, updated_at: Any = None) -> dict[str,
 
 
 def _scoped_business_card_status_query() -> str:
-    fields = []
+    fields: list[str] = []
     for section, key, kind, choices in _BUSINESS_CARD_STATUS_FIELDS:
         path = "$.business_logic." + (section + "." if section else "") + key
         value = f"json_extract(card, '{path}')"
@@ -562,7 +565,7 @@ def _decode_business_card_status(row: Any) -> dict[str, Any]:
 
 
 def _business_progress_for_project(
-    root: str, observations: dict[str, dict[str, Any]], *, root_available: bool | None, metadata_only: bool,
+    root: str, observations: dict[str, dict[str, Any]], *, root_available: bool | None, metadata_only: bool | None,
 ) -> dict[str, Any]:
     if root_available is not True or metadata_only:
         return _business_progress_state("unavailable")
@@ -613,7 +616,10 @@ _INVENTORY_OBSERVATION_FIELDS = (
 )
 
 
-def _passive_content_coverage(row, root_available, metadata_only, status, observations, *, checkpoint_readable):
+def _passive_content_coverage(
+    row: sqlite3.Row | dict[str, Any], root_available: bool | None, metadata_only: bool | None,
+    status: str, observations: dict[str, tuple[Any, ...]], *, checkpoint_readable: bool,
+) -> dict[str, Any]:
     """Report observed inventory, not unmeasured source/card content readiness."""
     if root_available is False:
         eligibility = "missing"
@@ -623,7 +629,7 @@ def _passive_content_coverage(row, root_available, metadata_only, status, observ
         eligibility = "metadata_only"
     else:
         eligibility = "checkout_candidate"
-    result = {
+    result: dict[str, str | int | bool | None] = {
         "scope": "inventory_metadata_only",
         "state": "not_measured" if eligibility == "checkout_candidate" else "unavailable",
         "preprocessing_eligibility": eligibility,
@@ -660,7 +666,7 @@ def _passive_content_coverage(row, root_available, metadata_only, status, observ
     return result
 
 
-def _registered_content_summary(projects, *, scope):
+def _registered_content_summary(projects: list[dict[str, Any]], *, scope: str) -> dict[str, Any]:
     coverage = [project["content_coverage"] for project in projects]
     checkout = [item for item in coverage if item["preprocessing_eligibility"] == "checkout_candidate"]
     known = [item for item in checkout if item["inventory_state"] != "unknown"]
@@ -1070,9 +1076,13 @@ def format_global_diagnostic(
             ("unknown_file_card_enrichment", "outcome unknown"),
             ("terminal_file_card_enrichment", "terminal failures"),
         ):
-            counts = [project.get(field) for project in projects]
-            if all(type(count) is int and count >= 0 for count in counts):
-                total = sum(counts)
+            total = 0
+            for project in projects:
+                count = project.get(field)
+                if type(count) is not int or count < 0:
+                    break
+                total += count
+            else:
                 if total:
                     details.append(f"{total} {label}")
         return summary + (" File card enrichment: " + ", ".join(details) + "." if details else "")
@@ -1085,7 +1095,7 @@ def format_global_diagnostic(
     if any(project.get("waiting") for project in projects):
         if len(projects) == 1 and projects[0]["status"] == "waiting":
             reason = projects[0].get("waiting_reason")
-            if reason:
+            if isinstance(reason, str) and reason:
                 return reason
         return "Background preprocessing is waiting for worker or model resources."
     if not any(project.get("status") == "running" for project in projects):
@@ -1175,7 +1185,7 @@ def _derive_preprocess_status(
             # Only eligible file-phase rows need this probe. It reads shared
             # runtime/scheduler readiness once, not once per project.
             if not readiness:
-                readiness.append(bool(background_gpu.ready()))
+                readiness.append(background_gpu is not None and bool(background_gpu.ready()))
             return readiness[0]
 
         incomplete_roots = [
@@ -1327,7 +1337,7 @@ def _derive_preprocess_status(
                 rag_workspace.get("coverage_unknown") is True or rag_workspace.get("route_status") == "unavailable"
             ) and (coverage_observed or explicit_counts)
             def rag_count(field: str) -> int | None:
-                if not rag_scope_known:
+                if not rag_scope_known or rag_workspace is None:
                     return None
                 if field not in rag_workspace:
                     return 0 if coverage_observed else None
@@ -1677,7 +1687,7 @@ def _derive_preprocess_status(
                 progress_age_seconds = None
             no_step = {"state": "idle" if activity_observed else "unknown", "phase": None,
                        "admission_lane": None, "started_at": None, "age_seconds": None}
-            step = activity_rows.get(str(row["root"]), no_step) if activity_observed else no_step
+            step = activity_rows.get(str(row["root"]), no_step) if isinstance(activity_rows, dict) else no_step
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
                 "root_available": root_available,
@@ -1798,7 +1808,7 @@ def _derive_preprocess_status(
         "max_preprocessing_projects": project_limit,
         "activity_snapshot": {
             "state": "observed" if activity_observed else "unknown",
-            "sampled_at": activity.get("sampled_at") if activity_observed else None,
+            "sampled_at": activity.get("sampled_at") if activity_observed and isinstance(activity, dict) else None,
             "executing_projects": sum(p["step_activity"]["state"] == "executing" for p in projects) if activity_observed else None,
             "reserved_projects": sum(p["step_activity"]["state"] == "reserved" for p in projects) if activity_observed else None,
         },

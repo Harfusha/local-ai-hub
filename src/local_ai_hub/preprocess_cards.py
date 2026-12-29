@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from typing import Any, TypeGuard
 import json
 import re
 
+from .preprocess_state import PreprocessState
 from .cache import _completed_cache_result
 from .features import feature_allowed
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
@@ -49,7 +51,7 @@ def _compact_source_lines(source: str) -> dict[int, str]:
     # file_slice truncates by characters; the last preceding line may be partial.
     if rendered and rendered[-1] == "[…slice truncated…]":
         rendered = rendered[:-2]
-    lines = {}
+    lines: dict[int, str] = {}
     for line in rendered:
         match = re.fullmatch(r"(\d+): (.*)", line)
         if not match:
@@ -86,19 +88,24 @@ def _expand_compact_file_card(data: Any, source_lines: dict[int, str]) -> dict[s
     purpose = claim(data.get("purpose"), "purpose")
     if purpose is None:
         return None
-    result = {"purpose": purpose["value"], "evidence": [purpose],
-              **{name: [] for name in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "business_rules")}}
+    evidence = [purpose]
+    business_rules: list[str] = []
+    result: dict[str, object] = {
+        "purpose": purpose["value"], "evidence": evidence,
+        **{name: [] for name in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords")},
+        "business_rules": business_rules,
+    }
     rules = data.get("business_rules")
     if not isinstance(rules, list):
         return None
     for value in rules[:12]:
         grounded = claim(value, "business_rules")
-        if grounded and grounded["value"] not in result["business_rules"]:
-            result["business_rules"].append(grounded["value"])
-            result["evidence"].append(grounded)
+        if grounded and grounded["value"] not in business_rules:
+            business_rules.append(grounded["value"])
+            evidence.append(grounded)
     candidate = data.get("process_flow")
     grounded_flow = claim(candidate, "process_flow", flow=True)
-    if grounded_flow:
+    if grounded_flow and isinstance(candidate, dict):
         from .repo_plan.schema_validation import RepoPlanError
         from .repo_knowledge_graph import validate_process_flow
         try:
@@ -107,7 +114,7 @@ def _expand_compact_file_card(data: Any, source_lines: dict[int, str]) -> dict[s
             pass
         else:
             result["process_flow"] = candidate["flow"]
-            result["evidence"].append(grounded_flow)
+            evidence.append(grounded_flow)
     return result
 
 
@@ -279,7 +286,7 @@ def _related_business_evidence_pairs(
         for index, item in enumerate(candidates[path][:min(file_limit, 8)]):
             quote = item.get("quote", "")
             words = re.findall(r"[^\W\d]\w{3,}", quote, flags=re.UNICODE)
-            terms = set()
+            terms: set[str] = set()
             for word in words[:32]:
                 parts = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", word).replace("_", " ").split()
                 terms.update(part.casefold() for part in (word, *parts)
@@ -312,7 +319,7 @@ def _related_business_evidence_pairs(
         pair,
     ))
     selected = []
-    used = set()
+    used: set[tuple[str, int]] = set()
     for left, right in ranked:
         if left in used or right in used:
             continue
@@ -619,7 +626,7 @@ def _project_business_logic_evidence(
     # Spread the first evidence budget over the whole project before taking
     # second claims from a file. If source quotes are stale, later candidates
     # still get a chance to fill the bounded inventory.
-    def candidate_order():
+    def candidate_order() -> Iterator[tuple[str, dict[str, Any]]]:
         file_limit = max(1, min(64, int(per_file_limit)))
         # Reserve a chance for each kind before filling the remaining budget
         # across paths. A large inventory of rule-only files must not hide
@@ -757,7 +764,7 @@ def _include_verified_source_links(
         result["coverage"][f"{kind}_link_unparsed_files"] = graph["unparsed_files"]
     sources = {item["id"]: item["source"] for item in graph.get("evidence", [])
                if isinstance(item, dict) and isinstance(item.get("source"), dict)}
-    groups = []
+    groups: list[dict[str, Any]] = []
     group_budget = min(limit, 16, max(12 if kind in {"csharp", "rust", "php"} else 4, limit // 3))
     seen_groups: set[str] = set()
     for relation in graph.get("relationships", []):
@@ -831,7 +838,7 @@ def _merge_project_source_links(inventory: dict[str, Any], graphs: list[tuple[st
     return result
 
 
-def _business_evidence_groups(evidence: list[dict[str, Any]]):
+def _business_evidence_groups(evidence: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
     """Keep the citations for one verified call together when packing a prompt."""
     seen: set[str] = set()
     for item in evidence:
@@ -920,8 +927,10 @@ def _fit_project_business_prompt(profile: Any, repo_map: Any, modules: list[Any]
     evidence = list(inventory.get("evidence", []))
     # Navigation is optional here. Preserve source evidence before adding it.
     while evidence:
-        for nav in ((profile, repo_map, modules), ({}, {}, [])):
-            prompt, ids = _project_generation_prompt(*nav, {**inventory, "evidence": evidence})
+        for nav_profile, nav_map, nav_modules in ((profile, repo_map, modules), ({}, {}, [])):
+            prompt, ids = _project_generation_prompt(
+                nav_profile, nav_map, nav_modules, {**inventory, "evidence": evidence},
+            )
             if not ids:
                 continue
             largest_group = max((len(group) for group in _business_evidence_groups(evidence)
@@ -1042,7 +1051,7 @@ def _validated_project_business_logic(
         if isinstance(group, str):
             citation_groups.setdefault(group, set()).add(item["id"])
 
-    def usable_prose(value: Any) -> bool:
+    def usable_prose(value: object) -> TypeGuard[str]:
         if not isinstance(value, str) or not value.strip():
             return False
         # Reject common model serialization artifacts and repeated words.
@@ -1232,7 +1241,7 @@ def _valid_business_receipt_counter(value: Any) -> bool:
     return type(value) is int and 0 <= value <= 65535
 
 
-def _valid_business_synthesis_receipt(value: Any) -> bool:
+def _valid_business_synthesis_receipt(value: object) -> TypeGuard[dict[str, Any]]:
     if (not isinstance(value, dict) or set(value) != {
             "version", "prompt_version", "prior_attribution_unknown", "attribution_incomplete",
             "unattributed_responses", "routes", "generation_coverage", *_BUSINESS_RECEIPT_COUNTERS}
@@ -1280,11 +1289,13 @@ def _record_business_synthesis_receipt(
     """Summarize confirmed generation-time attribution without recording prompts."""
     if not _business_generation_completed(result):
         return
-    receipt = draft.get("synthesis_receipt")
-    if not _valid_business_synthesis_receipt(receipt):
+    previous = draft.get("synthesis_receipt")
+    if _valid_business_synthesis_receipt(previous):
+        receipt = previous
+    else:
         receipt = {"version": 1, "prompt_version": PROJECT_PROMPT_VERSION,
-                   "prior_attribution_unknown": resumed or receipt is not None,
-                   "attribution_incomplete": resumed or receipt is not None,
+                   "prior_attribution_unknown": resumed or previous is not None,
+                   "attribution_incomplete": resumed or previous is not None,
                    "unattributed_responses": 0, "routes": [],
                    **dict.fromkeys(_BUSINESS_RECEIPT_COUNTERS, 0)}
         draft["synthesis_receipt"] = receipt
@@ -1372,26 +1383,26 @@ def _finalize_project_business_logic_page(
 
 def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_limit: int | None = None) -> dict[str, Any]:
     """Expose source observations for each claim kind missing from synthesis."""
-    existing_rules = inventory.get("rules") if isinstance(inventory.get("rules"), list) else []
-    existing_processes = inventory.get("processes") if isinstance(inventory.get("processes"), list) else []
-    existing_entities = inventory.get("entities") if isinstance(inventory.get("entities"), list) else []
-    existing_relations = inventory.get("relationships") if isinstance(inventory.get("relationships"), list) else []
-    rules, processes, entities = list(existing_rules), list(existing_processes), list(existing_entities)
-    relationships = list(existing_relations)
+    def existing(key: str) -> list[object]:
+        value = inventory.get(key)
+        return list(value) if isinstance(value, list) else []
+
+    rules, processes = existing("rules"), existing("processes")
+    entities, relationships = existing("entities"), existing("relationships")
     mixed = bool(inventory.get("summary") or rules or processes or entities or relationships)
     added = False
     seen: set[tuple[str, str]] = set()
-    represented: dict[str, set[str]] = {"business_rule": set(), "process": set()}
-    for kind, claims in (("business_rule", rules), ("process", processes)):
+    represented_claims: dict[str, set[str]] = {"business_rule": set(), "process": set()}
+    for claim_kind, claims in (("business_rule", rules), ("process", processes)):
         for claim in claims:
             if not isinstance(claim, dict):
                 continue
             statement = claim.get("statement")
             if isinstance(statement, str) and statement.strip():
-                seen.add((kind, statement.strip().casefold()))
+                seen.add((claim_kind, statement.strip().casefold()))
             refs = claim.get("evidence_ids")
             if isinstance(refs, list):
-                represented[kind].update(ref for ref in refs if isinstance(ref, str))
+                represented_claims[claim_kind].update(ref for ref in refs if isinstance(ref, str))
     for item in inventory.get("evidence", []):
         if not isinstance(item, dict):
             continue
@@ -1405,7 +1416,7 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         if identity in seen:
             continue
         seen.add(identity)
-        if evidence_id in represented.get(kind, set()):
+        if evidence_id in represented_claims.get(kind, set()):
             continue
         marker = {"source_candidate": True}
         if kind == "business_rule" and len(rules) < (32 if per_kind_limit is None else per_kind_limit):
@@ -1455,7 +1466,9 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         source, target = relation.get("source_entity"), relation.get("target_entity")
         statement = group[0].get("statement")
         refs = [item.get("id") for item in group]
-        if (not all(isinstance(value, str) and value for value in (source, target, statement, *refs))
+        if (not isinstance(source, str) or not source or not isinstance(target, str) or not target
+                or not isinstance(statement, str) or not statement
+                or not all(isinstance(ref, str) and ref for ref in refs)
                 or source == target or max(len(source), len(target)) > 160
                 or any(item.get("source_relation") != relation or item.get("statement") != statement for item in group)
                 or any(ref in represented for ref in refs)
@@ -1479,7 +1492,9 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
         if not isinstance(item, dict) or item.get("source_kind") != "sql_foreign_key":
             continue
         source, target, statement, evidence_id = (item.get(key) for key in ("source_entity", "target_entity", "statement", "id"))
-        if (not all(isinstance(value, str) and value for value in (source, target, statement, evidence_id))
+        if (not isinstance(source, str) or not source or not isinstance(target, str) or not target
+                or not isinstance(statement, str) or not statement
+                or not isinstance(evidence_id, str) or not evidence_id
                 or source not in titles or target not in titles or ("relationship", statement.casefold()) in seen
                 or evidence_id in represented or len(table_ids.get(source, ())) != 1 or len(table_ids.get(target, ())) != 1
                 or len(relationships) >= (16 if per_kind_limit is None else per_kind_limit)):
@@ -1500,9 +1515,10 @@ def _source_business_logic_candidates(inventory: dict[str, Any], *, per_kind_lim
 def _business_logic_page_digest(inventory: dict[str, Any]) -> str:
     from . import preprocess as services_module
 
-    return services_module.stable_hash({
+    digest: str = services_module.stable_hash({
         "version": PROJECT_PROMPT_VERSION, "evidence": inventory.get("evidence", []),
     })
+    return digest
 
 
 def _merge_business_logic_claims(target: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> None:
@@ -1567,7 +1583,8 @@ def _refresh_project_business_logic_freshness(root: str, generated: Any, *, dead
             fresh = False
             continue
         path, digest, quote = source.get("path"), source.get("content_digest"), source.get("quote")
-        if not all(isinstance(value, str) and value for value in (path, digest, quote)):
+        if (not isinstance(path, str) or not path or not isinstance(digest, str) or not digest
+                or not isinstance(quote, str) or not quote):
             fresh = False
             continue
         by_path.setdefault(path, []).append((index, item, digest, quote))
@@ -1648,7 +1665,7 @@ def _refresh_project_business_logic_freshness(root: str, generated: Any, *, dead
     return result
 
 
-class PreprocessCardsMixin:
+class PreprocessCardsMixin(PreprocessState):
     def _scheduled_input_limits(self, estimate: int, models: list[str], calls: int, *,
                                 source: str, max_tokens: int, resident_context: int | None = None) -> dict[str, int]:
         """Settle measured backend input within the existing context/host ceilings.
@@ -1699,7 +1716,10 @@ class PreprocessCardsMixin:
         from .basalt_profiles import experimental_mini, mini_plain_predispatch_rejection
 
         if experimental_mini(model):
-            return mini_plain_predispatch_rejection("Experimental MiniCPM admits only plain text, not structured preprocessing")
+            rejection: dict[str, Any] = mini_plain_predispatch_rejection(
+                "Experimental MiniCPM admits only plain text, not structured preprocessing"
+            )
+            return rejection
         if current_execution_budget() is None:
             # Scheduled module/project work has no interactive request budget.
             # Reserve one bounded call using its actual output contract, as file
@@ -1751,7 +1771,9 @@ class PreprocessCardsMixin:
             )
             and not active_cpu_fallback
         ):
-            return operational_mode_gate_error(mode, "preprocess")
+            gate_error: dict[str, object] | None = operational_mode_gate_error(mode, "preprocess")
+            if gate_error is not None:
+                return gate_error
         if active_cpu_fallback:
             yielded = self._stop.is_set() or self._paused.is_set() or not self._background_work_allowed()
         else:
@@ -1882,7 +1904,8 @@ class PreprocessCardsMixin:
             }
 
         if resident_basalt_only:
-            return self.scheduler._resident_basalt_unstarted()
+            unstarted: dict[str, Any] = self.scheduler._resident_basalt_unstarted()
+            return unstarted
 
         # Defensive fallback for tests/minimal embeddings that construct the
         # preprocessor without the Local AI idle GPU worker.
@@ -1923,7 +1946,7 @@ class PreprocessCardsMixin:
                     mode = None
                 # The same revision-bound readiness check used before queueing
                 # must also admit the exclusive preprocessing handoff.
-                rejection = (None if preprocessing_mode_ready(state_dir, mode)
+                rejection = (None if mode is not None and preprocessing_mode_ready(state_dir, mode)
                              else operational_mode_gate_error(mode, "preprocess"))
                 if rejection is not None:
                     return {
@@ -1992,13 +2015,13 @@ class PreprocessCardsMixin:
                     "load_duration_ns": response.get("load_duration", 0)}
 
         try:
-            result = self.scheduler.submit(
+            scheduled: dict[str, Any] = self.scheduler.submit(
                 model, source=source, execute=execute, priority=0,
                 wait_timeout=float(self.cfg.get("background_scheduler_timeout_seconds", 120)), background=True,
             )
-            if isinstance(result, dict) and not result.get("success") and not result.get("preempted"):
-                self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, result)
-            return result
+            if isinstance(scheduled, dict) and not scheduled.get("success") and not scheduled.get("preempted"):
+                self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, scheduled)
+            return scheduled
         except QueueFullError as exc:
             self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, exc)
             if not exc.retryable:
@@ -2092,7 +2115,7 @@ class PreprocessCardsMixin:
                     con.execute("UPDATE file_refs SET card_key=?,updated_at=? WHERE root=? AND path=?", (card_key, services_module.time.time(), root, item["path"]))
             self._write_retry(store_oversized)
             if str(row.get("phase")) == "file_card_enrichment":
-                return self._refresh_deferred_card_summaries(row)
+                return bool(self._refresh_deferred_card_summaries(row))
             elif str(row.get("phase")) == "files":
                 self._set_project(root, phase="serena_optional", force_refresh=0)
             return True
@@ -2107,7 +2130,7 @@ class PreprocessCardsMixin:
         background_model = configured_model
         candidates = tuple(configured_candidates)
         draft_model = self._configured_preprocessing_draft_model()
-        refiner_model = graph.refiner_model if hierarchical else None
+        refiner_model = (graph.refiner_model or "") if hierarchical else ""
         max_configured_fallbacks = services_module.configured_model_fallback_limit(self.config)
         eligible_candidates = candidates[:max_configured_fallbacks]
         draft_system = (
@@ -2276,7 +2299,7 @@ class PreprocessCardsMixin:
                 if enrich_cards and item["card_key"] is not None:
                     deferred_enrichment = True
                     continue
-                data = {"purpose": "unreadable/skipped", "symbols": [], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": []}
+                data: dict[str, Any] = {"purpose": "unreadable/skipped", "symbols": [], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": []}
                 self._store_file_card(root, item, card_key, data, "deterministic-unreadable", content_hash)
                 progressed = True
                 continue
@@ -2392,13 +2415,16 @@ class PreprocessCardsMixin:
                         if neighbors:
                             neighborhood_section = format_neighborhood_prompt_section(neighbors) + "\n\n"
                 except Exception as exc:
-                    services_module.logger.debug("Neighborhood resolution failed for %s: %s", item.get("path"), exc)
+                    services_module.logger.debug("Neighborhood resolution failed for %s: %s", item["path"], exc)
 
                 if old_card_text and is_minor_diff:
                     prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}PREVIOUS SUMMARY:\n{old_card_text[:800]}\n\nDIFF (<15% lines changed):\n{diff_section[:1200]}\n\nCURRENT SOURCE (authority):\n{file_text}"
                 else:
+                    card_properties = services_module.FILE_CARD_GENERATION_SCHEMA["properties"]
+                    if not isinstance(card_properties, dict):
+                        raise TypeError("Invalid file card schema properties")
                     prompt_baseline = {key: value for key, value in (provisional_data or {}).items()
-                                       if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
+                                       if key in card_properties}
                     prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
             pending_tasks.append({
                 "prompt": prompt_text,
@@ -2500,7 +2526,8 @@ class PreprocessCardsMixin:
                     pauses.get(model, 0.0) if isinstance(pauses, dict) else 0.0,
                     0.0, min_val=0.0,
                 )
-            return max(0.0, until - services_module.time.monotonic())
+            remaining: float = until - services_module.time.monotonic()
+            return max(0.0, remaining)
 
         def pause_model(model: str, retry_after_seconds: Any) -> None:
             if not model:
@@ -2668,7 +2695,7 @@ class PreprocessCardsMixin:
         ) -> dict[str, Any] | None:
             if (not draft_model or model_pause_remaining(draft_model) > 0
                     or not task.get("draft_prompt")):
-                return
+                return None
             item, _card_key, claim, _baseline = meta
             try:
                 result = self._run_background_generate(
@@ -2680,7 +2707,7 @@ class PreprocessCardsMixin:
                     raise
                 services_module.logger.debug("Optional draft-card model circuit is open for %s", item["path"])
                 pause_model(draft_model, exc.retry_after_seconds)
-                return
+                return None
             if isinstance(result, dict) and file_card_outcome_uncertain(result):
                 # A draft may still be running. Do not start the dependent
                 # primary generation until its outcome is known.
@@ -2695,10 +2722,10 @@ class PreprocessCardsMixin:
                     retry_after = self._file_card_deferral_delay(result)
                     if retry_after is not None:
                         pause_model(str(result.get("model") or draft_model), retry_after)
-                return
+                return None
             data = result.get("data") or result.get("card")
             if not isinstance(data, dict):
-                return
+                return None
             source = str(task["draft_prompt"]).split("CURRENT SOURCE (extract facts):\n", 1)[-1]
             source_folded = source.casefold()
 
@@ -2715,7 +2742,8 @@ class PreprocessCardsMixin:
                     return []
                 return [value.strip()[:100] for value in values if isinstance(value, str) and value.strip()][:20]
 
-            purpose = data.get("purpose") if isinstance(data.get("purpose"), str) else ""
+            raw_purpose = data.get("purpose")
+            purpose = raw_purpose if isinstance(raw_purpose, str) else ""
             draft = {
                 "purpose": purpose[:300],
                 "symbols": source_values("symbols"),
@@ -2729,20 +2757,20 @@ class PreprocessCardsMixin:
                 "read_span": [0, min(len(source), 4000)],
             }
             if not draft["purpose"] and not draft["symbols"]:
-                return
+                return None
             latest = self.repo_tools.file_slice(
                 root, str(item["path"]), 1, int(self.cfg.get("file_card_max_lines", 900)),
                 int(self.cfg.get("file_card_max_chars", 18000)),
             )
             if not latest.get("success") or str(latest.get("file_sha256") or "") != claim.content_hash:
-                return
+                return None
             draft_key = services_module.stable_hash({
                 "app_version": services_module.PREPROCESS_ANALYZER_VERSION,
                 "sha": claim.content_hash,
                 "source": f"draft-{draft_model}",
             })
             if not self._store_file_card(root, item, draft_key, draft, draft_model, claim.content_hash):
-                return
+                return None
             marker = "\n\nCURRENT SOURCE (authority):"
             draft_hint = {
                 "purpose": draft["purpose"][:200],
@@ -2760,6 +2788,7 @@ class PreprocessCardsMixin:
                 + marker,
                 1,
             )
+            return None
 
         def unknown_background_result() -> dict[str, services_module.Any]:
             return {
@@ -2768,7 +2797,7 @@ class PreprocessCardsMixin:
                 "error": "Background inference did not return a confirmed result.",
             }
 
-        def scheduled_results():
+        def scheduled_results() -> Iterator[dict[str, Any]]:
             from .request_budget import BudgetExceededError, execution_budget_scope
             for index, task in enumerate(claimed_tasks):
                 if self._gpu_yield():
@@ -2829,6 +2858,8 @@ class PreprocessCardsMixin:
                                     return
                                 generated = self._run_background_generate(attempted_model, *args)
                                 generated = fallback_scheduled_card(task, generated, attempted_model)
+                    if generated is None:
+                        raise RuntimeError("Scheduled generation returned no result")
                     yield generated
                     if generated.get("_warm_basalt_attempt") and file_card_outcome_uncertain(generated):
                         defer_remaining(index + 1, services_module._RetryablePreprocessingError(
@@ -2865,7 +2896,8 @@ class PreprocessCardsMixin:
                                                for index in indexes})
                         continue
                     try:
-                        results = self.background_gpu.generate_many(
+                        worker = self.background_gpu
+                        results = None if worker is None else worker.generate_many(
                             [hierarchical_stage_payload(claimed_tasks[index], model, stage) for index in indexes],
                             preprocessing=True,
                         ) if indexes else []
@@ -2886,13 +2918,13 @@ class PreprocessCardsMixin:
                                                        "operation_not_started": True, "retryable": True}
                                                for index in indexes if index not in draft_failures})
                     continue
-                for index, (task, meta) in enumerate(zip(claimed_tasks, claimed_meta)):
+                for index, (task, claimed_item) in enumerate(zip(claimed_tasks, claimed_meta)):
                     if index in draft_failures:
                         continue
                     try:
                         with execution_budget_scope(task["_execution_budget"]):
                             draft_unresolved = (prepare_hierarchical_stage(task, model, stage) if hierarchical
-                                                else prepare_draft_card(task, meta))
+                                                else prepare_draft_card(task, claimed_item))
                             if draft_unresolved is not None:
                                 draft_failures[index] = draft_unresolved
                     except BudgetExceededError as exc:
@@ -2902,7 +2934,8 @@ class PreprocessCardsMixin:
                     append_hierarchical_hints(task)
             batch_indexes = [index for index in range(len(claimed_tasks)) if index not in draft_failures]
             try:
-                batch_results = self.background_gpu.generate_many(
+                worker = self.background_gpu
+                batch_results = None if worker is None else worker.generate_many(
                     [claimed_tasks[index] for index in batch_indexes], preprocessing=True,
                 ) if batch_indexes else []
             except Exception:
@@ -2929,10 +2962,11 @@ class PreprocessCardsMixin:
                 except services_module._RetryablePreprocessingError as exc:
                     defer_remaining(index, exc)
                     raise
+            completed_cards = iter(results)
         else:
-            results = scheduled_results()
+            completed_cards = scheduled_results()
 
-        for index, ((item, card_key, claim, baseline), generated) in enumerate(zip(claimed_meta, results)):
+        for index, ((item, card_key, claim, baseline), generated) in enumerate(zip(claimed_meta, completed_cards)):
             source_hash = claim.content_hash
             retry_after = self._file_card_deferral_delay(generated)
             if retry_after is not None:
@@ -3221,7 +3255,7 @@ class PreprocessCardsMixin:
 
         draft = None
         digest = None
-        if selected is not None:
+        if selected is not None and inventory is not None:
             digest = _business_logic_page_digest(inventory)
             with self._db_lock, services_module.closing(self._connect()) as con:
                 cached = con.execute(
@@ -3408,6 +3442,8 @@ class PreprocessCardsMixin:
             if fresh is None or fresh["revision_hash"] != current["revision_hash"] or fresh["card_json"] != current["card_json"]:
                 return False
             if selected is not None:
+                if draft is None:
+                    return False
                 latest = con.execute(
                     """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model
                        FROM file_refs f LEFT JOIN content_cards c ON c.card_key=f.card_key
@@ -3572,11 +3608,12 @@ class PreprocessCardsMixin:
             updated["business_logic"] = {**card["business_logic"], "source_scan": _public_business_source_scan(scan)}
 
         def persist(con: services_module.sqlite3.Connection) -> bool:
-            return con.execute(
+            updated_count: int = con.execute(
                 "UPDATE project_cards SET card_json=?,updated_at=? WHERE root=? AND revision_hash=? AND card_json=?",
                 (services_module.json_dumps(updated, ensure_ascii=False), services_module.time.time(), root,
                  current["revision_hash"], current["card_json"]),
-            ).rowcount == 1
+            ).rowcount
+            return updated_count == 1
 
         return bool(self._write_retry(persist))
 
@@ -3593,10 +3630,10 @@ class PreprocessCardsMixin:
         from .business_logic_php_graph import project_php_graph
 
         inventory = _project_business_logic_evidence(root, rows, total_files=total_files, max_evidence=limit)
-        kinds = [("python", ".py", project_python_graph), ("sql", ".sql", project_sql_graph),
+        kinds = [("python", (".py",), project_python_graph), ("sql", (".sql",), project_sql_graph),
                  ("javascript", (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), project_js_graph),
-                 ("csharp", ".cs", project_csharp_graph), ("rust", ".rs", project_rust_graph),
-                 ("go", ".go", project_go_graph), ("php", ".php", project_php_graph)]
+                 ("csharp", (".cs",), project_csharp_graph), ("rust", (".rs",), project_rust_graph),
+                 ("go", (".go",), project_go_graph), ("php", (".php",), project_php_graph)]
         if limit < 3:
             return inventory
         paths = [str(row["path"]).lower() for row in rows]
@@ -3730,7 +3767,7 @@ class PreprocessCardsMixin:
         if synthesis_disabled or defer_synthesis:
             if project_data is None:
                 project_data = {"summary": "", "epistemic_class": input_epistemic}
-        if defer_synthesis:
+        if defer_synthesis and project_data is not None:
             project_data["synthesis_pending"] = True
             business_logic["synthesis_pending"] = True
         elif not synthesis_disabled and (project_data is None or business_logic["evidence"]):
@@ -3762,9 +3799,12 @@ class PreprocessCardsMixin:
                         return business_schema
                     # Supplied citations mean this is a combined request, not
                     # a navigation-only response. Require the business object.
+                    properties = services_module.PROJECT_SCHEMA["properties"]
+                    if not isinstance(properties, dict):
+                        raise TypeError("Invalid project schema properties")
                     return {
                         **services_module.PROJECT_SCHEMA,
-                        "properties": {**services_module.PROJECT_SCHEMA["properties"],
+                        "properties": {**properties,
                                        "business_logic": business_schema["properties"]["business_logic"]},
                         "required": [*services_module.PROJECT_SCHEMA["required"], "business_logic"],
                     }
@@ -3778,7 +3818,7 @@ class PreprocessCardsMixin:
                     prompt, supplied_ids, schema = fitted
                 else:
                     supplied_ids = set()
-            generated = (self._run_background_generate(
+            generated: dict[str, Any] = (self._run_background_generate(
                 bg_model, prompt, system, schema, output_tokens, "preprocess:project",
             ) if not business_logic["evidence"] or fitted else {
                 "success": False, "error_code": "context_budget_exceeded", "terminal": True,
@@ -3857,6 +3897,8 @@ class PreprocessCardsMixin:
                     )
             with self._stats_lock:
                 self._stats["project_generations"] += 1
+        if project_data is None:
+            return False
         business_logic = _source_business_logic_candidates(business_logic)
         from .repo_knowledge_discovery import source_business_scan_enabled
 
@@ -3989,7 +4031,7 @@ class PreprocessCardsMixin:
         deterministic_hot = bool(det.get("direct_answer")) and float(det.get("confidence", 0.0)) >= float(self.cfg.get("deterministic_hot_query_confidence", 0.94))
         graph = self.code_index.query(root, query, 20) if self.code_index is not None else {}
         if deterministic_hot:
-            result = {"success": True, "results": [], "deterministic": True}
+            result: dict[str, Any] = {"success": True, "results": [], "deterministic": True}
             paths = self.deterministic.related_paths(root, query, 8) if self.deterministic is not None else []
             evidence_ids = [str(x.get("evidence_id")) for x in det.get("evidence", []) if x.get("evidence_id")][:10]
             with self._stats_lock:

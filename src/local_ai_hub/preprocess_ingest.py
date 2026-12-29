@@ -308,29 +308,26 @@ class SinglePassIngestCache:
             self.invalidate(normalized, root=root_str)
 
         event_key = self._key(normalized, root_str, expected_hash)
+
+        def join_or_start_locked() -> tuple[threading.Event, bool]:
+            pending = self._in_flight.get(event_key)
+            if pending is not None:
+                return pending, False
+            pending = threading.Event()
+            self._in_flight[event_key] = pending
+            return pending, True
+
         with self._lock:
             cached = self.get(normalized, root=root_str, content_hash=expected_hash)
             if cached is None:
-                event = self._in_flight.get(event_key)
-                if event is None:
-                    event = threading.Event()
-                    self._in_flight[event_key] = event
-                    is_leader = True
-                else:
-                    is_leader = False
+                event, is_leader = join_or_start_locked()
         if cached is not None:
             cached = ensure_current(cached)
             if cached is not None:
                 return cached
             # The item was invalidated while parsing; join or start a fresh read.
             with self._lock:
-                event = self._in_flight.get(event_key)
-                if event is None:
-                    event = threading.Event()
-                    self._in_flight[event_key] = event
-                    is_leader = True
-                else:
-                    is_leader = False
+                event, is_leader = join_or_start_locked()
 
         if not is_leader:
             event.wait(timeout=30.0)

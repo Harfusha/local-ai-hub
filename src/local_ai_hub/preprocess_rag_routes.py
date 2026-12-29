@@ -5,7 +5,7 @@ from contextlib import closing
 import re
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from .cache import stable_hash
@@ -53,12 +53,13 @@ def _target_publication(store: Any, workspace: str) -> tuple[int,str | None,str 
 
 
 def _update(preprocessor: Any, request: dict[str,Any], **values: Any) -> bool:
-    def apply(con: Any) -> bool:
+    def apply(con: sqlite3.Connection) -> bool:
         columns=",".join(f"{key}=?" for key in values)
         cur=con.execute(f"UPDATE structural_rag_routes SET {columns} WHERE root=? AND request_id=? AND active_profile='legacy'",
                         (*values.values(),request["root"],request["request_id"]))
         return cur.rowcount==1
-    return preprocessor._write_retry(apply,actor_priority=0)
+    updated: bool = preprocessor._write_retry(apply, actor_priority=0)
+    return updated
 
 
 STRUCTURAL_RAG_OPERATOR_ACTIONS = frozenset({"rag_route_stage", "rag_route_activate", "rag_route_rollback"})
@@ -177,7 +178,7 @@ def request_structural_rag_stage(preprocessor: Any, root: str, *, backend: str, 
                         "WHERE root=? AND phase IN ('files','file_card_enrichment','modules','project','hot_queries','diagnostics','complete') "
                         "AND status IN ('queued','running','complete')",(time.time(),root))
             return {"success":True,"request_id":request_id,"workspace":workspace,"active_profile":"legacy","status":"pending"}
-        result=preprocessor._write_retry(queue,actor_priority=0)
+        result: dict[str, Any] = preprocessor._write_retry(queue, actor_priority=0)
     finally:
         lock.release()
     if result.get("success"):
@@ -223,6 +224,18 @@ def _target_store(preprocessor: Any, request: dict[str,Any], *, require_existing
             cached=(request["target_identity"],store)
             preprocessor._structural_rag_staging_store=cached
         return cached[1]
+
+
+class _MetadataReader(Protocol):
+    """Read-only operations bound to the existing SQLite snapshot."""
+
+    def require_workspace_root_metadata(
+        self, *, workspace: str, root: str, _connection: sqlite3.Connection,
+    ) -> None: ...
+
+    def workspace_stats(
+        self, workspaces: list[str], *, include_vector_coverage: bool, _connection: sqlite3.Connection,
+    ) -> dict[str, dict[str, Any]]: ...
 
 
 def read_structural_workspace_statuses(preprocessor: Any, requests: list[tuple[str,dict[str,Any]]],
@@ -277,7 +290,7 @@ def read_structural_workspace_statuses(preprocessor: Any, requests: list[tuple[s
         _stored_workspace_embedding_space=RAGIndexMixin._stored_workspace_embedding_space
         workspace_stats=RAGWorkspaceMixin.workspace_stats
 
-    metadata=_MetadataView()
+    metadata: _MetadataReader = _MetadataView()
     physical=file_identity()
     with closing(connect_sqlite(path,timeout_seconds=1.0,read_only=True,wal=False)) as con:
         con.execute("BEGIN")
@@ -343,7 +356,7 @@ def step_structural_rag_stage(preprocessor: Any, root: str, workspace: str, *, l
                 next_generation,next_publication,next_space=_target_publication(target,workspace)
                 if preprocessor._dirty_paths_pending(root):
                     return False
-                def apply(con: Any) -> bool:
+                def apply(con: sqlite3.Connection) -> bool:
                     if _revision(con,root)!=revision or not _inventory_current(con,root,workspace):
                         return False
                     cur=con.execute("""UPDATE structural_rag_routes SET status=?,cursor=?,target_files=?,
@@ -352,7 +365,8 @@ def step_structural_rag_stage(preprocessor: Any, root: str, workspace: str, *, l
                         ("ready" if ready else "pending",cursor,files,next_generation,next_publication,next_space,
                          root,request["request_id"],revision))
                     return cur.rowcount==1
-                return preprocessor._write_retry(apply,actor_priority=0)
+                published: bool = preprocessor._write_retry(apply, actor_priority=0)
+                return published
             if rows:
                 expected={str(row[0]):str(row[1]) for row in rows if _eligible(preprocessor,root,str(row[0]))}
                 if any(re.fullmatch(r"[a-f0-9]{64}",sha) is None for sha in expected.values()):
@@ -504,7 +518,8 @@ def _witness_current(root: str, witnesses: dict[str,tuple[int,...]]) -> bool:
 
 def _write_pointer(preprocessor: Any, request: dict[str,Any], desired: str, write: Any) -> dict[str,Any]:
     try:
-        return preprocessor._write_retry(write,actor_priority=0)
+        result: dict[str, Any] = preprocessor._write_retry(write, actor_priority=0)
+        return result
     except Exception:
         # If acknowledgement was lost, verify the durable transition once.
         # Do not automatically replay an ambiguous pointer write.

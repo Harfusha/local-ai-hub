@@ -1,18 +1,44 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
 import subprocess
-from typing import Any
+from typing import Any, Protocol, TypeGuard, TypedDict
 
+from .preprocess_state import PreprocessState
 from .rag_outcomes import unconfirmed_embedding_result
 
 
-class PreprocessRAGMixin:
+class _StructuralReceiptStore(Protocol):
+    def structural_source_receipts(
+        self, root: str, *, workspace: str, paths: list[str],
+    ) -> dict[str, str]: ...
+
+
+def _supports_structural_receipts(store: object) -> TypeGuard[_StructuralReceiptStore]:
+    return callable(getattr(store, "structural_source_receipts", None))
+
+
+class _IndexOptions(TypedDict, total=False):
+    expected_source_sha256: dict[str, str]
+
+
+def _valid_coverage_counts(
+    values: tuple[object, object, object, object],
+) -> TypeGuard[tuple[int, int, int, int]]:
+    return all(type(value) is int and value >= 0 for value in values)
+
+
+class PreprocessRAGMixin(PreprocessState):
+    _rag_sync_audit_cursors: dict[str, str]
+    _rag_batch_limits: dict[str, int]
+    _rag_batch_successes: dict[str, int]
+
     def request_structural_rag_stage(self, root: str, *, backend: str, device: str) -> dict[str, Any]:
         from .preprocess_rag_routes import request_structural_rag_stage
         return request_structural_rag_stage(self,root,backend=backend,device=device)
@@ -67,7 +93,7 @@ class PreprocessRAGMixin:
         indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
         if not isinstance(indexed_paths, set):
             raise RuntimeError("RAG indexed-path check returned an invalid result")
-        lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+        lexical_paths: set[str] = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
             workspace=workspace, paths=semantic_paths,
         )
         if not isinstance(lexical_paths, set):
@@ -306,9 +332,8 @@ class PreprocessRAGMixin:
                                 counts.get("files"), counts.get("chunks"),
                                 counts.get("chunked_files"), counts.get("index_generation"),
                             )
-                            if all(type(value) is int and value >= 0 for value in values):
-                                files, chunks, chunked_files, generation = values
-                                rag_snapshot = (files, chunks, chunked_files, generation)
+                            if _valid_coverage_counts(values):
+                                rag_snapshot = values
                                 rag_coverage_unknown = False
                     except (OSError, ValueError, TypeError, services_module.sqlite3.Error):
                         rag_snapshot = None
@@ -340,20 +365,21 @@ class PreprocessRAGMixin:
                        ORDER BY f.path""",
                     (root,),
                 ).fetchall()
-            skip_declarative = (
-                self.deterministic is not None
-                and bool(self.cfg.get("skip_rag_for_deterministic_declarative", True))
-            )
+            deterministic = self.deterministic
+            if deterministic is not None and not self.cfg.get("skip_rag_for_deterministic_declarative", True):
+                deterministic = None
             semantic_paths = [
                 str(item["path"] if isinstance(item, services_module.sqlite3.Row) else item[0])
                 for item in semantic_rows
-                if not skip_declarative or self.deterministic.semantic_needed(root, str(item["path"] if isinstance(item, services_module.sqlite3.Row) else item[0]))
+                if deterministic is None or deterministic.semantic_needed(
+                    root, str(item["path"] if isinstance(item, services_module.sqlite3.Row) else item[0])
+                )
             ]
             if semantic_paths:
                 indexed_paths = active_rag.indexed_paths(workspace=workspace, paths=semantic_paths)
                 if not isinstance(indexed_paths, set):
                     raise RuntimeError("RAG indexed-path check returned an invalid result")
-                lexical_paths = getattr(active_rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+                lexical_paths: set[str] = getattr(active_rag, "indexed_lexical_paths", lambda **_kwargs: set())(
                     workspace=workspace, paths=semantic_paths,
                 )
                 if not isinstance(lexical_paths, set):
@@ -434,7 +460,9 @@ class PreprocessRAGMixin:
         live_binding = isinstance(active_rag, RAGStore) and all(
             re.fullmatch(r"[0-9a-f]{64}", pending_hashes[p]) for p in paths
         )
-        expected_source_sha256 = {p: pending_hashes[p] for p in paths} if live_binding else None
+        index_options: _IndexOptions = {}
+        if live_binding:
+            index_options["expected_source_sha256"] = {p: pending_hashes[p] for p in paths}
 
         stale_paths: list[str] = []
         if not live_binding:
@@ -452,7 +480,7 @@ class PreprocessRAGMixin:
                     if callable(reader):
                         disk_hash, _ = reader(fpath)
                     else:
-                        disk_hash = services_module.hashlib.sha256(fpath.read_bytes()).hexdigest()
+                        disk_hash = hashlib.sha256(fpath.read_bytes()).hexdigest()
                     if disk_hash != expected_h:
                         stale_paths.append(rel)
                 except Exception:
@@ -486,12 +514,12 @@ class PreprocessRAGMixin:
         missing_hashes = list(dict.fromkeys(pending_hashes[p] for p in paths
                                             if p not in content_overrides and pending_hashes.get(p)))
         if missing_hashes and "source_index" in tables:
-            cas_map = {}
+            cas_map: dict[str, str] = {}
             with self._db_lock, services_module.closing(self._connect()) as con:
                 for batch in services_module.sqlite_batches(missing_hashes):
-                    values = ",".join("(?)" for _ in batch)
+                    value_rows = ",".join("(?)" for _ in batch)
                     cas_map.update(con.execute(
-                        f"""WITH requested(content_hash) AS (VALUES {values})
+                        f"""WITH requested(content_hash) AS (VALUES {value_rows})
                             SELECT requested.content_hash, source_index.text FROM requested
                             JOIN source_index ON source_index.rowid = (
                                 SELECT cached.rowid FROM source_index AS cached
@@ -501,14 +529,14 @@ class PreprocessRAGMixin:
                     ))
             for p in paths:
                 h = pending_hashes.get(p)
-                if p not in content_overrides and h in cas_map:
+                if p not in content_overrides and h is not None and h in cas_map:
                     content_overrides[p] = cas_map[h]
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
             for p in paths:
-                expected_h = pending_hashes.get(p)
-                if p not in content_overrides and expected_h and self.ingest_cache.has(p, root=root, content_hash=expected_h):
-                    item = self.ingest_cache.get(p, root=root, content_hash=expected_h)
-                    if item is not None and item.content_hash == expected_h:
+                cached_hash = pending_hashes.get(p)
+                if p not in content_overrides and cached_hash and self.ingest_cache.has(p, root=root, content_hash=cached_hash):
+                    item = self.ingest_cache.get(p, root=root, content_hash=cached_hash)
+                    if item is not None and item.content_hash == cached_hash:
                         content_overrides[p] = item.text
         def reduce_batch() -> None:
             with self._db_lock:
@@ -520,7 +548,7 @@ class PreprocessRAGMixin:
                 root, workspace=workspace, paths=paths,
                 should_yield=self._yield,
                 content_overrides=content_overrides or None,
-                **({"expected_source_sha256": expected_source_sha256} if live_binding else {}),
+                **index_options,
             )
         except TimeoutError:
             reduce_batch()
@@ -574,7 +602,7 @@ class PreprocessRAGMixin:
                     message, error_code=error_code,
                 )
             error = RuntimeError(message)
-            error.error_code = error_code
+            vars(error)["error_code"] = error_code
             raise error
         if result.get("skipped") is True and result.get("reason") == "project phase disabled":
             self._set_project(root, phase="files")
@@ -616,9 +644,13 @@ class PreprocessRAGMixin:
             actual=result.get("processed_source_sha256")
             recorded={}
             ordered=sorted(processed)
-            if isinstance(actual,dict) and set(actual)==processed:
-                for offset in range(0,len(ordered),512):
-                    recorded.update(active_rag.structural_source_receipts(root,workspace=workspace,paths=ordered[offset:offset+512]))
+            if isinstance(actual, dict) and set(actual) == processed:
+                if not _supports_structural_receipts(active_rag):
+                    raise AttributeError("Managed structural store requires structural_source_receipts")
+                for offset in range(0, len(ordered), 512):
+                    recorded.update(active_rag.structural_source_receipts(
+                        root, workspace=workspace, paths=ordered[offset:offset+512],
+                    ))
             if (not isinstance(actual,dict) or set(actual)!=processed
                     or any(actual[path]!=pending_hashes.get(path) for path in processed) or recorded!=actual):
                 # Never acknowledge expected inventory hashes from a different
@@ -743,15 +775,15 @@ class PreprocessRAGMixin:
         if processed:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
-                accepted = con.executemany(
+                accepted_count = con.executemany(
                     "UPDATE file_refs SET rag_hash=?,updated_at=? WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                     [(pending_hashes[rel], now, root, rel, pending_hashes[rel]) for rel in processed if rel in pending_hashes],
                 ).rowcount
                 con.commit()
             # Inventory may have advanced while RAG published the previous version.
             # Only matching references count toward current preprocessing progress.
-            if accepted > 0:
-                self._record_progress(root, accepted)
+            if accepted_count > 0:
+                self._record_progress(root, accepted_count)
             # Recover gradually after contention subsides, while keeping each
             # step preemptible and avoiding oscillation on a single success.
             with self._db_lock:

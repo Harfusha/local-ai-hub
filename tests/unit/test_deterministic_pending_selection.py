@@ -135,27 +135,44 @@ def test_readonly_join_discards_results_if_database_identity_changes_after_query
         class Cursor:
             def __init__(self,cursor):self.cursor=cursor
             def fetchall(self):
-                rows=self.cursor.fetchall();target.rename(backup);target.write_bytes(b'synthetic replacement');changed.append(True)
+                rows = self.cursor.fetchall()
+                changed.append("fetched")
                 return rows
         class Probe:
             def __init__(self,con):self.con=con
+            def close(self):
+                # Windows holds the attached file until SQLite closes the connection.
+                self.con.close()
+                if changed:
+                    target.rename(backup)
+                    target.write_bytes(b'synthetic replacement')
+                    changed.append("replaced")
             def execute(self,sql,params=()):
                 result=self.con.execute(sql,params)
                 return Cursor(result) if 'LEFT JOIN det.files' in sql else result
             def __getattr__(self,name):return getattr(self.con,name)
         monkeypatch.setattr(preprocess,'connect_sqlite',lambda *a,**k:Probe(original(*a,**k)))
-        try:assert prep._deterministic_pending_readonly(str(root),8) is None and changed==[True]
+        try:assert prep._deterministic_pending_readonly(str(root),8) is None and changed == ["fetched", "replaced"]
         finally:
             if backup.exists():target.unlink();backup.rename(target)
 
 
 def test_readonly_join_rejects_redirecting_database_path(tmp_path,monkeypatch):
     with _fixture(tmp_path) as (root,other,prep,engine):
-        target=engine.db_path;backup=target.with_name('owned-prior.sqlite3');target.rename(backup);target.symlink_to(backup)
+        target=engine.db_path;backup=target.with_name('owned-prior.sqlite3');target.rename(backup)
         try:
+            try:
+                target.symlink_to(backup)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    pytest.skip("Windows symlink privilege unavailable")
+                raise
             monkeypatch.setattr(preprocess,'connect_sqlite',lambda *a,**k:pytest.fail('redirecting optimization path must not open'))
             assert prep._deterministic_pending_readonly(str(root),8) is None
-        finally:target.unlink();backup.rename(target)
+        finally:
+            if target.is_symlink():
+                target.unlink()
+            backup.rename(target)
 
 
 def test_confirmed_empty_join_advances_without_fallback_or_fake_pending(tmp_path,monkeypatch):

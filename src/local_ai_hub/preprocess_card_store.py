@@ -6,6 +6,8 @@ import sqlite3
 import time
 from typing import TYPE_CHECKING, Any
 
+from .preprocess_state import PreprocessState
+
 if TYPE_CHECKING:
     from .preprocess import _FileCardClaim  # noqa: F401
 
@@ -70,7 +72,7 @@ def path_file_card_identity_matches(card_key: str, content_hash: str, model: str
     return source is None or card_key == path_file_card_key(content_hash, source, root, path)
 
 
-class PreprocessCardStoreMixin:
+class PreprocessCardStoreMixin(PreprocessState):
     def _path_file_card_key(self, content_hash: str, source: str, root: str, path: str) -> str:
         return path_file_card_key(content_hash, source, root, path)
 
@@ -370,7 +372,8 @@ class PreprocessCardStoreMixin:
                     cached = cache.get(root)
                     if (cached is not None and cached[0] > now
                             and cached[1] == queries and cached[2] == index_signature):
-                        return cached[3]
+                        cached_paths: tuple[str, ...] = cached[3]
+                        return cached_paths
             paths: list[str] = []
             with self._db_lock, services_module.closing(self._connect()) as con:
                 for query in queries[:4]:
@@ -393,7 +396,8 @@ class PreprocessCardStoreMixin:
 
     def _card_focus_paths(self, root: str, registered_at: float | None, now: float) -> tuple[str, ...]:
         """Borrow one fair slot for a recent save; never wait, register, log or wake work."""
-        if (type(registered_at) not in (int, float) or not math.isfinite(registered_at)
+        if (registered_at is None or type(registered_at) not in (int, float)
+                or not math.isfinite(registered_at)
                 or not 0 < registered_at <= now):
             return ()
         lock = getattr(self, "_dirty_lock", None)
@@ -403,7 +407,7 @@ class PreprocessCardStoreMixin:
             ring = getattr(self, "_recent_watch_events", None)
             if not isinstance(ring, dict):
                 return ()
-            found = []
+            found: list[tuple[str, float]] = []
             for (event_root, path), (at, kind) in islice(reversed(ring.items()), 64):
                 if event_root == root and kind in ("created", "modified") and registered_at < at <= now and now - at <= 120:
                     found.append((path, at))
@@ -413,7 +417,10 @@ class PreprocessCardStoreMixin:
                 return ()
             cursors = getattr(self, "_card_focus_consumed", None)
             if cursors is None:
-                cursors = self._card_focus_consumed = {}
+                self._card_focus_consumed: dict[
+                    str, tuple[tuple[float, tuple[tuple[str, float], ...]], float]
+                ] = {}
+                cursors = self._card_focus_consumed
             token = (registered_at, tuple(found))
             previous = cursors.get(root)
             mono = time.monotonic()
@@ -672,17 +679,22 @@ class PreprocessCardStoreMixin:
         from .ollama import RepetitionWatchdog
         for field in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords"):
             rule = services_module.CARD_SCHEMA["properties"][field]
+            items = rule["items"]
+            max_items = rule["maxItems"]
+            if not isinstance(items, dict) or not isinstance(max_items, int):
+                raise TypeError(f"Invalid list schema for card field {field}")
+            max_length = items["maxLength"]
             values = []
             seen = set()
             for value in data[field]:
                 if (not isinstance(value, str) or not value.strip()
-                        or len(value) > rule["items"]["maxLength"]
+                        or len(value) > max_length
                         or value.casefold() in seen
                         or RepetitionWatchdog(max_repeat=3).push(value)):
                     continue
                 values.append(value)
                 seen.add(value.casefold())
-                if len(values) >= rule["maxItems"]:
+                if len(values) >= max_items:
                     break
             data[field] = values
         return data
@@ -720,7 +732,7 @@ class PreprocessCardStoreMixin:
     ) -> None:
         from . import preprocess as services_module
         store = getattr(self, "debug_traces", None)
-        if getattr(store, "enabled", False) is not True:
+        if store is None or getattr(store, "enabled", False) is not True:
             return
         details = failure if isinstance(failure, dict) else {
             "error": str(failure), "error_type": type(failure).__name__,

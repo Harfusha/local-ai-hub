@@ -150,6 +150,6 @@ def insert_fts_rows(con: sqlite3.Connection, rows: Iterable[tuple[str, str, str]
     _insert_shared_rows(con, _FTS_TABLE, rows)
 
 
-def delete_fts_rows(con: sqlite3.Connection, where: str, params: tuple) -> None:
+def delete_fts_rows(con: sqlite3.Connection, where: str, params: tuple[object, ...]) -> None:
     writable_fts_layout(con)
     con.execute(f"DELETE FROM {SHARED_FTS_ROWS} AS published WHERE {where}", params)

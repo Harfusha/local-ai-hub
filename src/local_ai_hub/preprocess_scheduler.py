@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import io
 import sqlite3
-from typing import TYPE_CHECKING, Any
+from typing import Any, NotRequired, TypedDict
 
+from .preprocess_state import PreprocessState
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
 from .preprocess_controls import structured_synthesis_disabled
 from .preprocess_card_store import (
@@ -11,11 +12,16 @@ from .preprocess_card_store import (
     FILE_CARD_ENRICHMENT_BLOCKED,
 )
 
-if TYPE_CHECKING:
-    from .preprocess import ProjectPreprocessor
+
+class _DeferredUpdates(TypedDict):
+    status: str
+    last_error: str
+    retry_after: float
+    actor_priority: int
+    stats_json: NotRequired[str]
 
 
-class PreprocessSchedulerMixin:
+class PreprocessSchedulerMixin(PreprocessState):
     def _watcher_covers(self, root: str) -> bool:
         if not (getattr(self, "_watcher_active", False)
                 and root in getattr(self, "_watched_roots", frozenset())):
@@ -250,7 +256,8 @@ class PreprocessSchedulerMixin:
             self._business_scan_reconcile_cursor = str(scan_candidates[-1]["root"]) if len(scan_candidates) == 32 else ""
             denied_until = getattr(self, "_business_scan_denied_until", None)
             if denied_until is None:
-                denied_until = self._business_scan_denied_until = {}
+                self._business_scan_denied_until: dict[str, float] = {}
+                denied_until = self._business_scan_denied_until
             if len(denied_until) >= 1024:
                 denied_until.clear()
             for candidate in scan_candidates:
@@ -278,20 +285,21 @@ class PreprocessSchedulerMixin:
             if not watcher_active:
                 # Periodic inventory remains the fallback when watching is
                 # disabled or unavailable.
-                return con.execute(
+                due_project: sqlite3.Row | None = con.execute(
                     """SELECT * FROM projects
                        WHERE paused=0 AND next_check_at<=? AND retry_after<=?
                          AND status='complete' AND phase='complete'
                        ORDER BY next_check_at ASC LIMIT 1""",
                     (now, now),
                 ).fetchone()
+                return due_project
             # Projects beyond the OS watch budget still need periodic inventory.
             watched = tuple(sorted(getattr(self, "_watched_roots", frozenset())))
             if not watched:
                 watched_filter = ""
             else:
                 watched_filter = " AND root NOT IN (" + ",".join("?" for _ in watched) + ")"
-            unwatched = con.execute(
+            unwatched: sqlite3.Row | None = con.execute(
                 """SELECT * FROM projects WHERE paused=0 AND next_check_at<=? AND retry_after<=?
                    AND status='complete' AND phase='complete'""" + watched_filter +
                 " ORDER BY next_check_at ASC LIMIT 1", (now, now, *watched),
@@ -363,20 +371,18 @@ class PreprocessSchedulerMixin:
                        ORDER BY path""",
                     (root,),
                 ).fetchall()
-        skip_declarative = (
-            self.deterministic is not None
-            and bool(self.cfg.get("skip_rag_for_deterministic_declarative", True))
-        )
-        semantic_rows = [
-            item for item in semantic_rows
-            if not skip_declarative or self.deterministic.semantic_needed(root, str(item["path"]))
-        ]
+        deterministic = self.deterministic
+        if deterministic is not None and self.cfg.get("skip_rag_for_deterministic_declarative", True):
+            semantic_rows = [
+                item for item in semantic_rows
+                if deterministic.semantic_needed(root, str(item["path"]))
+            ]
         semantic_paths = [str(item["path"]) for item in semantic_rows]
         if rag_allowed:
             indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
             if not isinstance(indexed_paths, set):
                 raise RuntimeError("RAG indexed-path check returned an invalid result")
-            lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+            lexical_paths: set[str] = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
                 workspace=workspace, paths=semantic_paths,
             )
             if not isinstance(lexical_paths, set):
@@ -423,7 +429,10 @@ class PreprocessSchedulerMixin:
                     [(updated_at, root, path, hashes[path]) for path in missing_paths],
                 )
                 con.commit()
-                return con.execute("SELECT * FROM projects WHERE root=?", (root,)).fetchone()
+                requeued: sqlite3.Row | None = con.execute(
+                    "SELECT * FROM projects WHERE root=?", (root,),
+                ).fetchone()
+                return requeued
 
             con.execute(
                 """UPDATE projects SET next_check_at=?,updated_at=?
@@ -769,7 +778,7 @@ class PreprocessSchedulerMixin:
                 saved_stats["last_error_class"] = type(exc).__name__
                 saved_stats["last_error_code"] = _preprocess_error_code(exc)
                 saved_stats["last_error_at"] = deferred_at
-            updates = {
+            updates: _DeferredUpdates = {
                 "status": "waiting",
                 "last_error": str(exc)[:1000],
                 "retry_after": deferred_at + delay,
@@ -976,6 +985,8 @@ class PreprocessSchedulerMixin:
         # The worker may admit a separately configured CPU fallback while
         # foreground GPU work runs. Its readiness still checks mode and limits.
         worker = self.background_gpu
+        if worker is None:
+            return True
         if callable(getattr(worker, "shared_gpu_ready", None)) and worker.shared_gpu_ready():
             return False
         return not (getattr(self, "cpu_runs_during_foreground", False) is True
@@ -999,7 +1010,7 @@ class PreprocessSchedulerMixin:
             return
 
         class _Handler(FileSystemEventHandler):
-            def __init__(self, preprocessor: "ProjectPreprocessor", root: str):
+            def __init__(self, preprocessor: PreprocessSchedulerMixin, root: str):
                 self._preprocessor = preprocessor
                 self._root = root
 
@@ -1143,7 +1154,7 @@ class PreprocessSchedulerMixin:
         from . import preprocess as services_module
         from .preprocess_status import _retry_timestamp
 
-        def claim(con: Any) -> int:
+        def claim(con: sqlite3.Connection) -> int:
             row = con.execute("SELECT stats_json,retry_after FROM projects WHERE root=? AND paused=0 AND phase=?",
                               (root, phase)).fetchone()
             if row is None:
@@ -1167,7 +1178,7 @@ class PreprocessSchedulerMixin:
                 (services_module.time.time(), root, phase),
             ).rowcount
 
-        claimed = self._write_retry(claim, actor_priority=0)
+        claimed: int = self._write_retry(claim, actor_priority=0)
         if claimed:
             self._invalidate_status_cache()
         return claimed == 1

@@ -3,11 +3,12 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Sequence
 
+from .preprocess_state import PreprocessState
 from .business_search_revision import delete_removed_business_paths
 from .preprocess_card_store import DETERMINISTIC_FILE_CARD_MODELS
 
 
-class PreprocessIndexesMixin:
+class PreprocessIndexesMixin(PreprocessState):
     def _requeue_available_external_indexes(self) -> None:
         """Wake completed projects whose cached optional index can now run."""
         from . import preprocess as services_module
@@ -359,7 +360,7 @@ class PreprocessIndexesMixin:
     def _external_retry_delay(retry_count: int) -> float:
         """Exponential retry delay for transient optional-index failures, capped at 15m."""
         exponent = min(5, max(0, int(retry_count) - 1))
-        return min(900.0, 30.0 * (2 ** exponent))
+        return min(900.0, 30.0 * float(2 ** exponent))
 
     def _ranked_lexical_paths(self, con: sqlite3.Connection, root: str, expression: str, limit: int) -> list[str]:
         from . import preprocess as services_module

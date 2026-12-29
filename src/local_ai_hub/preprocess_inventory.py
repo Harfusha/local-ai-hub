@@ -3,16 +3,17 @@ from __future__ import annotations
 import hashlib
 import json
 import stat
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
+from .preprocess_state import PreprocessState
 from .business_search_revision import delete_removed_business_paths, delete_superseded_business_pages
 from .preprocess_code_index import code_index_progress_stats
 
 _INVENTORY_PROCESS = uuid4().hex
 
 
-class PreprocessInventoryMixin:
+class PreprocessInventoryMixin(PreprocessState):
     def _park_oversized_inventory(self, root: str, request_generation: int) -> None:
         # No safe progress is possible with this listing. Wait for a source
         # change or explicit request, without overwriting a newer request.
@@ -34,7 +35,7 @@ class PreprocessInventoryMixin:
         def encoded(value: Any) -> bytes:
             return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
 
-        def publish(con: Any) -> bool:
+        def publish(con: Any) -> bool | Literal["size_gap_with_missing_refs"]:
             state = con.execute("SELECT * FROM inventory_page_state WHERE root=?", (root,)).fetchone()
             project = con.execute("SELECT inventory_request_generation,generation FROM projects WHERE root=?",
                                   (root,)).fetchone()
@@ -273,7 +274,7 @@ class PreprocessInventoryMixin:
         _, project_context = self._project_config_context(root)
         policy_digest = getattr(project_context, "config_digest", None)
         errors = getattr(getattr(project_context, "resolution", None), "error_codes", None)
-        if (getattr(project_context, "settings", None) is None
+        if (project_context is None or getattr(project_context, "settings", None) is None
                 or str(getattr(project_context, "root", "")) != root
                 or type(policy_digest) is not str or len(policy_digest) != 64
                 or any(char not in "0123456789abcdef" for char in policy_digest)
@@ -612,7 +613,7 @@ class PreprocessInventoryMixin:
                     or not callable(getattr(context, "config_is_current", None)))
 
         policy_api, project_context = self._project_config_context(root)
-        if policy_invalid(project_context):
+        if project_context is None or policy_invalid(project_context):
             return defer_policy("project_policy_unavailable", 30.0)
         settings = project_context.settings
         config_digest = project_context.config_digest
@@ -639,8 +640,8 @@ class PreprocessInventoryMixin:
         size_gap = (inventory.get("complete") is False
                     and inventory.get("inventory_status", {}).get("reasons") == ["oversized_file"])
         if inventory.get("complete") is not True and not size_gap:
-            reasons = set(inventory.get("inventory_status", {}).get("reasons", ()))
-            if "file_limit" in reasons and not (reasons - {"file_limit", "oversized_file"}):
+            reason_set = set(inventory.get("inventory_status", {}).get("reasons", ()))
+            if "file_limit" in reason_set and not (reason_set - {"file_limit", "oversized_file"}):
                 return self._step_paged_inventory(row, settings=settings, context=project_context,
                     request_generation=request_generation, dirty_paths=dirty_paths, recheck_pending=recheck_pending, force=force)
             reasons = ",".join(str(reason) for reason in inventory.get("inventory_status", {}).get("reasons", []))
@@ -674,7 +675,7 @@ class PreprocessInventoryMixin:
         if self._yield():
             return False
         _, current_context = self._project_config_context(root)
-        if policy_invalid(current_context):
+        if current_context is None or policy_invalid(current_context):
             return defer_policy("project_policy_unavailable", 30.0)
         if config_digest != current_context.config_digest:
             return defer_policy("project_policy_changed_during_inventory", 1.0)

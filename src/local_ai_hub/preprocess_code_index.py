@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from .preprocess_state import PreprocessState
 
 
-def code_index_progress_stats(row):
+def code_index_progress_stats(row: Mapping[str, Any] | sqlite3.Row) -> dict[str, Any]:
     try:
         value = json.loads(dict(row).get("stats_json") or "{}")
         return value if isinstance(value, dict) else {}
     except (TypeError, ValueError):
         return {}
-
-from pathlib import Path
-from typing import Any
 
 
 _CODE_INDEX_SCAN_PAGE_SIZE = 256
@@ -33,12 +36,13 @@ def _inventory_matches_files(root: str, rows: list[Any]) -> bool:
     return True
 
 
-class PreprocessCodeIndexMixin:
+class PreprocessCodeIndexMixin(PreprocessState):
     def _step_code_index(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
         progress_stats = code_index_progress_stats(row)
-        if self.code_index is None:
+        code_index = self.code_index
+        if code_index is None:
             if progress_stats.get("code_index_retry"):
                 retry_at = services_module.time.time() + 300.0
                 self._set_project(root, phase="code_index", status="waiting",
@@ -129,10 +133,10 @@ class PreprocessCodeIndexMixin:
                     else:
                         with allowed_cache_lock:
                             allowed_cache.pop(root, None)
-        pruned_generations = getattr(self, "_code_index_pruned_generations", set())
+        pruned_generations: set[tuple[str, int, str, int | None]] = getattr(self, "_code_index_pruned_generations", set())
         prune_key = (root, generation_key[1], repr(settings), source_revision)
         if source_revision is None or prune_key not in pruned_generations:
-            prune_result = self.code_index.prune(root, allowed.keys())
+            prune_result = code_index.prune(root, allowed.keys())
             if not isinstance(prune_result, dict) or prune_result.get("success") is not True:
                 raise RuntimeError("code index prune failed")
             if source_revision is not None:
@@ -157,7 +161,7 @@ class PreprocessCodeIndexMixin:
                     type(exc).__name__,
                 )
         seeds: list[str] = []
-        neighbors: list[str] = []
+        neighbors: list[str] | None
         bundle_import = str(row.get("registration_source", "")) == "bundle-import"
         try:
             seeds = list(dict.fromkeys(str(item.get("path", "")).replace("\\", "/")
@@ -202,7 +206,7 @@ class PreprocessCodeIndexMixin:
                 type(exc).__name__,
             )
             priority_paths = tuple(dict.fromkeys(seeds))
-        record_usage = getattr(self.code_index, "record_usage", None)
+        record_usage = getattr(code_index, "record_usage", None)
         if callable(record_usage):
             try:
                 record_usage(
@@ -226,20 +230,21 @@ class PreprocessCodeIndexMixin:
         else:
             with cursor_lock:
                 cursor_state = cursors.get(root)
-        same_scan = (
+        if not (
             isinstance(cursor_state, tuple) and len(cursor_state) == 6
             and cursor_state[0] == scan_key
             and isinstance(cursor_state[2], int)
             and isinstance(cursor_state[3], tuple)
-        )
-        if (same_scan and allowed_identity is not None
+        ):
+            cursor_state = None
+        if (cursor_state is not None and allowed_identity is not None
                 and cursor_state[4] is allowed_identity and cursor_state[5] == priority_paths):
             # Both the revision-fenced immutable allowlist and current priority
             # order are unchanged. Reuse the complete plan, not just its offset.
             ordered_refs = cursor_state[1]
         else:
             ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
-        if same_scan and (cursor_state[1] is ordered_refs or cursor_state[1] == ordered_refs):
+        if cursor_state is not None and (cursor_state[1] is ordered_refs or cursor_state[1] == ordered_refs):
             scan_offset = cursor_state[2]
             deferred_paths = set(cursor_state[3])
         else:
@@ -248,7 +253,7 @@ class PreprocessCodeIndexMixin:
         cursor_identity = (allowed_identity, priority_paths if allowed_identity is not None else ())
         # Refresh the cursor identity even when a rebuilt plan is exactly equal
         # and a partial batch will not advance the page this step.
-        if (not same_scan or cursor_state[1] is not ordered_refs
+        if (cursor_state is None or cursor_state[1] is not ordered_refs
                 or cursor_state[4] is not allowed_identity or cursor_state[5] != cursor_identity[1]):
             state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)
             if cursor_lock is None:
@@ -299,10 +304,10 @@ class PreprocessCodeIndexMixin:
                                       next_check_at=completed_at + interval, force_refresh=0, last_error=None,
                                       retry_after=0, stats_json=json.dumps(progress_stats, separators=(",", ":")))
                     return True
-                completion = {"phase": "deterministic"}
                 if str(row.get("last_error") or "").startswith("code_index_"):
-                    completion.update(last_error=None, retry_after=0.0)
-                self._set_project(root, **completion)
+                    self._set_project(root, phase="deterministic", last_error=None, retry_after=0.0)
+                else:
+                    self._set_project(root, phase="deterministic")
                 return True
             state = (scan_key, ordered_refs, next_offset, tuple(sorted(deferred_paths)), *cursor_identity)
             if cursor_lock is None:
@@ -312,13 +317,13 @@ class PreprocessCodeIndexMixin:
                     cursors[root] = state
             return False
 
-        select_pending = getattr(self.code_index, "files_needing_reindex", None)
+        select_pending = getattr(code_index, "files_needing_reindex", None)
 
         def find_pending(candidate_refs: list[tuple[str, str]]) -> list[tuple[str, str]]:
             if callable(select_pending):
                 selected = select_pending(root, candidate_refs)
             else:
-                with services_module.closing(self.code_index._connect()) as ci_con:
+                with services_module.closing(code_index._connect()) as ci_con:
                     existing = dict(
                         ci_con.execute("SELECT path, content_hash FROM files WHERE root=?", (root,)).fetchall()
                     )
@@ -336,7 +341,7 @@ class PreprocessCodeIndexMixin:
             advance_scan_page()
             return True
 
-        reserve = getattr(self.code_index, "reserve_minimum_write_budget", None)
+        reserve = getattr(code_index, "reserve_minimum_write_budget", None)
         if callable(reserve):
             budget = reserve(root)
             if isinstance(budget, dict) and budget.get("budget_limited") is True:
@@ -346,7 +351,7 @@ class PreprocessCodeIndexMixin:
                 advance_scan_page()
                 return True
 
-        update_batch = getattr(self.code_index, "update_files_batch", None)
+        update_batch = getattr(code_index, "update_files_batch", None)
         if callable(update_batch):
             files_processed = 0
             cached = 0
@@ -437,7 +442,7 @@ class PreprocessCodeIndexMixin:
             from .project_config import ProjectConfigError
             for p, digest in pending:
                 try:
-                    updated = bool(self.code_index.update_file(root, p, digest).get("success"))
+                    updated = bool(code_index.update_file(root, p, digest).get("success"))
                     progressed += int(updated)
                     failed_update |= not updated
                     if updated:

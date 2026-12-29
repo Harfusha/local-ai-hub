@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext  # noqa: F401
 from pathlib import Path, PurePosixPath, PureWindowsPath  # noqa: F401
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict
 from uuid import uuid4  # noqa: F401
 
 # Stable identity for semantic preprocessing output. Bump only when the card
@@ -208,7 +208,14 @@ def _ensure_file_refs_revision_tracking(
     )
 
 
-CARD_SCHEMA = {
+class _CardSchema(TypedDict):
+    type: str
+    properties: dict[str, dict[str, object]]
+    required: list[str]
+    additionalProperties: bool
+
+
+CARD_SCHEMA: _CardSchema = {
     "type": "object",
     "properties": {
         "purpose": {"type": "string", "minLength": 1, "maxLength": 500},
@@ -570,7 +577,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
                                          max(1, _safe_int(exclusive_cfg.get("cpu_workers"), 8)))
         self.reject_temp_projects = bool(self.cfg.get("reject_temp_projects", False))
         self.require_project_markers = bool(self.cfg.get("require_project_markers", False))
-        self._rag_inventory_digests: dict[str, tuple[tuple[int, int], float]] = {}
+        self._rag_inventory_digests: dict[str, tuple[tuple[int, int, tuple[int, int, int, int] | None], float]] = {}
         self._touch_lock = threading.Lock()
         self._last_touch: dict[str, float] = {}
         self._touch_debounce_seconds = max(1.0, _safe_float(self.cfg.get("touch_debounce_seconds"), 15.0))

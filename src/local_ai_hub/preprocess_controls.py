@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from .preprocess_state import PreprocessState
 from .features import feature_allowed
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS, FILE_CARD_ENRICHMENT_BLOCKED,
@@ -71,7 +72,7 @@ def structured_synthesis_disabled(preprocessor: Any) -> bool:
                 or experimental_mini(preprocessor._configured_preprocessing_model()))
 
 
-class PreprocessControlsMixin:
+class PreprocessControlsMixin(PreprocessState):
     CPU_INDEX_PHASES = frozenset({"inventory", "hash", "code_index", "deterministic", "lexical"})
     CPU_INDEX_MEMORY_BYTES = 512 * 1024**2
 
@@ -236,7 +237,8 @@ class PreprocessControlsMixin:
         if any(field not in data for field in required_fields):
             return False
         purpose = data.get("purpose")
-        if (not isinstance(purpose, str) or len(purpose) > properties["purpose"]["maxLength"]
+        purpose_limit = properties["purpose"]["maxLength"]
+        if (not isinstance(purpose, str) or not isinstance(purpose_limit, int) or len(purpose) > purpose_limit
                 or not purpose.strip()):
             return False
         # A complete, schema-valid JSON response can conceal a repetition loop
@@ -256,9 +258,12 @@ class PreprocessControlsMixin:
                     return False
                 continue
             values = data.get(field)
-            if not isinstance(values, list) or len(values) > rule["maxItems"]:
+            max_items = rule["maxItems"]
+            items = rule["items"]
+            if (not isinstance(values, list) or not isinstance(max_items, int) or len(values) > max_items
+                    or not isinstance(items, dict)):
                 return False
-            item_limit = rule["items"]["maxLength"]
+            item_limit = items["maxLength"]
             if any(not isinstance(item, str) or not item.strip() or len(item) > item_limit or repeats(item) for item in values):
                 return False
             populated = populated or bool(values)
@@ -270,7 +275,8 @@ class PreprocessControlsMixin:
             return False
         evidence = data.get("evidence")
         if evidence:
-            if not isinstance(evidence, list) or len(evidence) > properties["evidence"]["maxItems"]:
+            evidence_limit = properties["evidence"]["maxItems"]
+            if not isinstance(evidence, list) or not isinstance(evidence_limit, int) or len(evidence) > evidence_limit:
                 return False
             for item in evidence:
                 if (not isinstance(item, dict) or set(item) != {"field", "value", "quote"}
@@ -322,7 +328,7 @@ class PreprocessControlsMixin:
             (self.PHASES[-1],),
         )
         preference = "CASE WHEN root=? THEN 0 ELSE 1 END"
-        preference_args = (preferred_root or "",)
+        preference_args: tuple[str | float, ...] = (preferred_root or "",)
         if preferred_root is None and workspace_focus is not None:
             # Hints are weaker than actual foreground use, explicit requests and
             # starvation protection. A later registration cannot inherit a hint.
@@ -430,19 +436,19 @@ class PreprocessControlsMixin:
     ) -> bool:
         from . import preprocess as services_module
         parts = services_module.Path(relative).parts
-        ignored_dirs = getattr(self.repo_tools, "ignore_dirs", set())
+        ignored_dirs: set[str] = getattr(self.repo_tools, "ignore_dirs", set())
         hard_dirs = {".git", ".svn", ".hg", ".serena", ".local-ai-hub"}
         hard_denied = any(part.lower() in hard_dirs for part in parts[:-1])
-        ignore_extensions = getattr(self.repo_tools, "ignore_extensions", set())
+        ignore_extensions: set[str] = getattr(self.repo_tools, "ignore_extensions", set())
         hard_denied = hard_denied or services_module.Path(relative).suffix.lower() in ignore_extensions
-        extensions = getattr(self.repo_tools, "extensions", set())
+        extensions: set[str] = getattr(self.repo_tools, "extensions", set())
         project_extensions = {str(value).lower() for value in getattr(settings, "text_extensions", ())}
         for override in getattr(settings, "language_overrides", {}).values():
             project_extensions.update(str(value).lower() for value in override.get("text_extensions", ()))
         binary_extensions = {str(value).lower() for value in getattr(settings, "binary_extensions", ())}
         project_extensions.difference_update(binary_extensions)
         hard_denied = hard_denied or services_module.Path(relative).suffix.lower() in binary_extensions
-        special_filenames = getattr(self.repo_tools, "special_filenames", set())
+        special_filenames: set[str] = getattr(self.repo_tools, "special_filenames", set())
         if extensions and services_module.Path(relative).suffix.lower() not in extensions and services_module.Path(relative).suffix.lower() not in project_extensions and services_module.Path(relative).name.lower() not in special_filenames:
             hard_denied = True
         checker = path_policy.allows if path_policy is not None else None

@@ -34,7 +34,7 @@ class WorkspaceFocusTests(unittest.TestCase):
             CREATE TABLE projects(root TEXT PRIMARY KEY, registered_at REAL, paused INTEGER, status TEXT,
               phase TEXT,last_requested_at REAL,updated_at REAL,retry_after REAL,force_refresh INTEGER,
               generation INTEGER,inventory_request_generation INTEGER,inventory_completed_generation INTEGER,
-              next_check_at REAL DEFAULT 0);
+              next_check_at REAL DEFAULT 0, last_error TEXT);
             CREATE TABLE file_refs(root TEXT, path TEXT, card_key TEXT, size INTEGER, needs_hash INTEGER,
               last_accessed_at REAL DEFAULT 0, centrality_score REAL DEFAULT 0, PRIMARY KEY(root,path));
         """)
@@ -44,6 +44,7 @@ class WorkspaceFocusTests(unittest.TestCase):
         p._hash_git_maps_lock, p._hash_git_maps = threading.Lock(), {}
         p._paused, p._stop, p._cpu_wakeup = (threading.Event() for _ in range(3))
         p._recent_watch_events, p._dirty_paths, p._missed_watch_events, p._watch_revisions = {}, {}, {}, {}
+        p._missed_watch_content = set()
         p._watcher_active, p._inventory_recovery_checked, p.max_preprocessing_projects = True, True, 1
         p._last_touch, p._touch_debounce_seconds = {}, 15.
         p._exclusive_mode_active = lambda: False
@@ -71,7 +72,7 @@ class WorkspaceFocusTests(unittest.TestCase):
 
     def reset_roots(self):
         self.control.execute("DELETE FROM projects")
-        self.control.executemany("INSERT INTO projects VALUES(?,?,0,'queued','lexical',0,?,0,0,9,13,13,0)",
+        self.control.executemany("INSERT INTO projects VALUES(?,?,0,'queued','lexical',0,?,0,0,9,13,13,0,NULL)",
                                 [(self.a, self.now-200, self.now-20), (self.b, self.now-200, self.now-30)])
         self.control.commit()
         self.p._bound_workspace_focus, self.p._bound_workspace_focus_cooldown = {}, {}

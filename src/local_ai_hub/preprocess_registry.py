@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
+from .preprocess_storage import PreprocessStorageMixin
 from .business_search_revision import delete_superseded_business_pages
 from .preprocess_code_index import code_index_progress_stats
 
@@ -13,7 +14,10 @@ from .preprocess_code_index import code_index_progress_stats
 _CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
 _MAX_DIRTY_PATHS_PER_ROOT = 4096
 
-class PreprocessRegistryMixin:
+class PreprocessRegistryMixin(PreprocessStorageMixin):
+    _bound_workspace_focus: dict[str, tuple[float, float]]
+    _bound_workspace_focus_cooldown: dict[str, float]
+
     @staticmethod
     def _checkpoint_stats_readable(raw: Any) -> bool:
         try:
@@ -845,8 +849,8 @@ class PreprocessRegistryMixin:
                 # A watcher event changes one file's Git blob identity. Keep the
                 # rest of this generation's map warm; the next hash pass will
                 # refresh only the changed path from the working tree.
-                for key, git_hashes in self._hash_git_maps.items():
-                    if key[0] == root:
+                for generation_key, git_hashes in self._hash_git_maps.items():
+                    if generation_key[0] == root:
                         git_hashes.pop(rel, None)
             if first:
                 matched_roots.append(root)
@@ -1396,7 +1400,9 @@ class PreprocessRegistryMixin:
             # registered root when this request made no scheduling transition.
             if row is None or recovered or (force and not row["paused"]):
                 self._rebalance_processing_slots(con, preferred_root=resolved)
-        registration_error = self._write_retry(_register_tx, actor_priority=0)
+            return None
+
+        registration_error: dict[str, Any] | None = self._write_retry(_register_tx, actor_priority=0)
         if registration_error is not None:
             self._invalidate_status_cache()
             return registration_error
@@ -1457,7 +1463,7 @@ class PreprocessRegistryMixin:
                                next_check_at=0,updated_at=? WHERE root=?""", (now, resolved))
                 return {"success": True, "queued": True, "root": resolved}
 
-            result = self._write_retry(queue, actor_priority=0)
+            result: dict[str, Any] = self._write_retry(queue, actor_priority=0)
         finally:
             lock.release()
         if result.get("queued"):
@@ -1525,7 +1531,7 @@ class PreprocessRegistryMixin:
                             (services_module.time.time(), resolved))
                 return None
 
-            error = self._write_retry(pause_project, actor_priority=0)
+            error: dict[str, Any] | None = self._write_retry(pause_project, actor_priority=0)
             if error:
                 return error
         self._invalidate_status_cache()
@@ -1701,7 +1707,7 @@ class PreprocessRegistryMixin:
             if changed:
                 self._rebalance_processing_slots(con, preferred_root=resolved)
             return None
-        error = self._write_retry(_resume_tx, actor_priority=0)
+        error: dict[str, Any] | None = self._write_retry(_resume_tx, actor_priority=0)
         if error:
             return error
         self._invalidate_status_cache()

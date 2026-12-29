@@ -5,10 +5,11 @@ import sqlite3
 import stat
 from typing import Any
 
+from .preprocess_state import PreprocessState
 from .business_search_revision import delete_superseded_business_pages
 
 
-class PreprocessPhaseMixin:
+class PreprocessPhaseMixin(PreprocessState):
     def _invalidate_stale_source_refs(self, root: str, stale_paths: list[str],
                                       pending_hashes: dict[str, str]) -> list[str]:
         """Rehash only still-matching refs and remove their obsolete source rows."""
@@ -311,7 +312,8 @@ class PreprocessPhaseMixin:
 
         now = services_module.time.time()
         indexed_count = 0
-        def _write_lexical_batch(batch):
+
+        def _write_lexical_batch(batch: list[tuple[str, str, str, str, str]]) -> int:
             try:
                 with self._db_lock, services_module.closing(self._connect()) as con:
                     with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor lexical index"):
@@ -443,12 +445,13 @@ class PreprocessPhaseMixin:
                 ).fetchall()]
 
         refs = None
-        generation_key = inventory_key
-        pruned_generations = getattr(self, "_deterministic_pruned_generations", set())
-        if generation_key not in pruned_generations:
+        pruned_generations: set[tuple[str, int, int]] = getattr(
+            self, "_deterministic_pruned_generations", set(),
+        )
+        if inventory_key not in pruned_generations:
             refs = eligible_refs()
             self.deterministic.prune(root, [p for p, _ in refs])
-            pruned_generations.add(generation_key)
+            pruned_generations.add(inventory_key)
             self._deterministic_pruned_generations = self._bound_generation_set(pruned_generations)
         pending = self._deterministic_pending_readonly(root, limit)
         if pending is None:

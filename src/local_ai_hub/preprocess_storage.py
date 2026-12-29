@@ -5,9 +5,15 @@ import json
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, TypedDict
 
+from .preprocess_state import PreprocessState
 from .sqlite_support import initialize_index_database
+
+
+class _StatsSummary(TypedDict):
+    time: float
+    data: dict[str, int]
 
 
 def _business_catalog_page(con: sqlite3.Connection, root: str, page: int, deadline: float,
@@ -29,7 +35,7 @@ def _business_catalog_page(con: sqlite3.Connection, root: str, page: int, deadli
         for row in rows:
             if total:
                 digest.update(b",")
-            values = [str(row["path"]), str(row["content_hash"]), str(row["card_key"]), int(row["generation"])]
+            values = (str(row["path"]), str(row["content_hash"]), str(row["card_key"]), int(row["generation"]))
             digest.update(json.dumps(values, separators=(",", ":")).encode("utf-8"))
             if total == page:
                 selected = values[0]
@@ -48,7 +54,7 @@ def _business_search_revision(con: sqlite3.Connection, root: str, terms: set[str
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
-class PreprocessStorageMixin:
+class PreprocessStorageMixin(PreprocessState):
     def _connect(self, *, read_only: bool = False, wal: bool = True) -> sqlite3.Connection:
         from . import preprocess as services_module
         con = services_module.connect_sqlite(
@@ -115,7 +121,8 @@ class PreprocessStorageMixin:
                 raise services_module._RetryablePreprocessingError(
                     "preprocessing write queue is at capacity" if saturated else
                     "preprocessing write did not start before its queue deadline",
-                    retry_after_seconds=actor_exc.retry_after_seconds if saturated else 30.0,
+                    retry_after_seconds=(actor_exc.retry_after_seconds
+                                         if isinstance(actor_exc, services_module.WriteQueueSaturated) else 30.0),
                     error_code="preprocess_write_queue_saturated" if saturated else
                     "preprocess_write_queue_deadline",
                 ) from actor_exc
@@ -302,7 +309,7 @@ class PreprocessStorageMixin:
                 self._record_project_step_failure(root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))))
                 return None
         finally:
-            if cpu_lease is not None:
+            if cpu_lease is not None and cpu_owner is not None:
                 del self._cpu_index_step.owner
                 self.scheduler.release_background_cpu(cpu_lease, cpu_owner)
             lock.release()
@@ -736,7 +743,8 @@ class PreprocessStorageMixin:
     def _project_row(self, root: str) -> sqlite3.Row | None:
         from . import preprocess as services_module
         with self._db_lock, services_module.closing(self._connect()) as con:
-            return con.execute("SELECT * FROM projects WHERE root=?", (self._root(root),)).fetchone()
+            row: sqlite3.Row | None = con.execute("SELECT * FROM projects WHERE root=?", (self._root(root),)).fetchone()
+            return row
 
     def _project_settings(self, root: str) -> Any:
         from . import preprocess as services_module
@@ -797,7 +805,7 @@ class PreprocessStorageMixin:
         # pause in the same SQL write that commits its checkpoint. Only an
         # explicit resume may clear it.
         assignments = []
-        params = []
+        params: list[object] = []
         for key, value in values.items():
             if key == "status":
                 assignments.append("status=CASE WHEN paused=1 THEN status ELSE ? END")
@@ -1639,7 +1647,7 @@ class PreprocessStorageMixin:
         from . import preprocess as services_module
         now_mono = services_module.time.monotonic()
         if not hasattr(self, "_stats_summary_cache"):
-            self._stats_summary_cache = {}
+            self._stats_summary_cache: dict[str, _StatsSummary] = {}
         cached = self._stats_summary_cache.get("summary")
         if cached and now_mono - cached["time"] < 3.0:
             return dict(cached["data"])

@@ -47,7 +47,7 @@ def parse_fit_memory(stdout: str) -> tuple[int, int] | None:
         return None
     # Each integer MiB column rounded down in the native tool; sum their
     # upper bounds, then add the existing GPU and CPU admission reserves.
-    return tuple((sum(rows[name]) + 3) * MIB for name in ("CUDA0", "Host"))
+    return (sum(rows["CUDA0"]) + 3) * MIB, (sum(rows["Host"]) + 3) * MIB
 
 
 def _linked(path: Path) -> bool:
@@ -103,7 +103,7 @@ def plan_shared_cuda_placement(managed: Any, model: str, *, fit_budget_bytes: in
                 common.extend([option, str(value)])
         deadline = time.monotonic() + float(managed.llama_config.get("startup_timeout_seconds", 180))
 
-        def run(args):
+        def run(args: list[str]) -> subprocess.CompletedProcess[str]:
             return run_hidden(common + args, cwd=planner.parent, capture_output=True, encoding="utf-8", errors="replace",
                 timeout=max(0.1, deadline-time.monotonic()), max_output_bytes=256*1024)
 

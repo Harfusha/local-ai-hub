@@ -19,8 +19,11 @@ def test_missing_and_metadata_roots_do_not_consume_slots(tmp_path):
     pre._step_locks = {}
     with closing(sqlite3.connect(":memory:")) as con:
         con.row_factory = sqlite3.Row
-        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,last_error)")
-        con.executemany("INSERT INTO projects VALUES(?,?, 'inventory',0,0,0,0,?,NULL)", [
+        con.execute(
+            "CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,"
+            "last_requested_at,updated_at,last_error,next_check_at)"
+        )
+        con.executemany("INSERT INTO projects VALUES(?,?, 'inventory',0,0,0,0,?,NULL,0)", [
             (str(metadata), "running", 3), (str(missing), "queued", 2), (str(checkout), "waiting", 1),
         ])
         con.execute("UPDATE projects SET retry_after=9999999999 WHERE root=?", (str(missing),))
