@@ -162,20 +162,31 @@ def test_go_nested_manifest_blocks_parent_resolution_and_tracks_revision(tmp_pat
 
     broken = graph("module\n")
     changed = graph("go 1.24\n")
-    for result in (broken, changed):
+    for result in (
+        broken, changed,
+        graph('module (\n"example.com/shop/nested"\n'),
+        graph('module (\n"example.com/shop/nested"\nother.example/path\n)\n'),
+        graph('module "example.com/shop/nested"\nmodule other.example/path\n'),
+    ):
         assert result["status"] == "available"
         assert [r["source_entity"] for r in result["relationships"]] == ["orders.go:Create"]
         assert not any(e["source"]["path"].startswith("nested/") for e in result["evidence"])
     assert broken["revision"] != changed["revision"]
 
-    directive = "\tmodule\texample.com/shop/nested // local module"
-    valid = graph("// header\n" + directive + "\n")
-    nested = next(r for r in valid["relationships"] if r["source_entity"] == "nested/orders.go:Submit")
-    assert nested["target_entity"] == "nested/rules/rules.go:Valid"
-    citation = next(e["source"] for e in valid["evidence"]
-                    if e["id"] in nested["evidence_ids"] and e["source"]["path"] == manifest)
-    assert citation["start_line"] == citation["end_line"] == 2
-    assert citation["quote"] == directive
+    for directive in (
+        "\tmodule\texample.com/shop/nested // local module",
+        'module "example.com/shop/nested" // local module',
+        'module ( // local module\n    "example.com/shop/nested" // canonical path\n)',
+    ):
+        valid = graph("// header\n" + directive + "\n\nrequire (\n    module.example/lib v1.0.0\n)\n")
+        assert valid["status"] == "available"
+        nested = [r for r in valid["relationships"] if r["source_entity"] == "nested/orders.go:Submit"]
+        assert [r["target_entity"] for r in nested] == ["nested/rules/rules.go:Valid"], directive
+        citation = next(e["source"] for e in valid["evidence"]
+                        if e["id"] in nested[0]["evidence_ids"] and e["source"]["path"] == manifest)
+        assert citation["start_line"] == 2
+        assert citation["end_line"] == 2 + directive.count("\n")
+        assert citation["quote"] == directive
 
     def change_during_parse(*args, **kwargs):
         (root / manifest).write_bytes(b"edited\n")

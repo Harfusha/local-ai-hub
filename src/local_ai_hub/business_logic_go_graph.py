@@ -16,17 +16,35 @@ from .repo_task_handoff import _safe_relative_path
 from .treesitter_parser import parse_module_links_batch
 
 
-def _module_directive(text: str) -> tuple[str, int] | None:
-    """Accept a single simple module directive and retain its exact citation line."""
+def _module_directive(text: str) -> tuple[str, int, int] | None:
+    """Read one module path, retaining the complete directive for citation."""
     found = None
-    for number, line in enumerate(text.splitlines(), 1):
+    lines = iter(enumerate(text.splitlines(), 1))
+    for start, line in lines:
         directive = line.partition("//")[0].strip()
-        if not re.match(r"module\b", directive):
+        if not re.match(r"module(?:[ \t(]|$)", directive):
             continue
-        match = re.fullmatch(r'module[ \t]+("?)((?:[\w.~+-]+/)*[\w.~+-]+)\1', directive, re.ASCII)
-        if found is not None or not match:
+        if found is not None:
             return None
-        found = (match.group(2), number)
+        value = directive[len("module"):].strip()
+        end = start
+        if value == "(":
+            value = ""
+            for end, block_line in lines:
+                token = block_line.partition("//")[0].strip()
+                if not token:
+                    continue
+                if token == ")":
+                    break
+                if value:
+                    return None
+                value = token
+            else:
+                return None
+        path = re.fullmatch(r'("?)((?:[\w.~+-]+/)*[\w.~+-]+)\1', value, re.ASCII)
+        if not path:
+            return None
+        found = (path.group(2), start, end)
     return found
 
 
@@ -45,7 +63,7 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     if len(rows) > 4096:
         return unavailable("scan_limit")
     pending, stamps, revisions = [], [], []
-    module_paths: dict[str, tuple[str, int] | None] = {}
+    module_paths: dict[str, tuple[str, int, int] | None] = {}
     manifests: dict[str, tuple[str, str]] = {}
     total_bytes = 0
     for row in rows:
@@ -107,9 +125,9 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             if parent in module_paths:
                 directive = module_paths[parent]
                 if directive is not None:
-                    prefix, module_line = directive
+                    prefix, first_line, last_line = directive
                     manifest = f"{parent}/go.mod" if parent else "go.mod"
-                    module_for[path] = (parent, prefix, manifest, module_line)
+                    module_for[path] = (parent, prefix, manifest, first_line, last_line)
                 break
     package_names_by_dir: dict[tuple[str, str], set[str]] = {}
     exported_functions: dict[tuple[str, str, str, str], list[tuple[str, dict[str, Any]]]] = {}
@@ -159,7 +177,7 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             continue
         for caller in (*module.get("functions", []), *module.get("methods", [])):
             for call in caller["calls"]:
-                base, prefix, manifest, module_line = current
+                base, prefix, manifest, first_line, last_line = current
                 resolved = []
                 for imported in module["imports"]:
                     if imported["path"] != prefix and not imported["path"].startswith(prefix + "/"):
@@ -181,7 +199,7 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
                     continue
                 ids = [reference(path, *caller["line"]), reference(path, *call["line"]),
                        reference(target, *function["line"]), reference(path, *imported["line"])]
-                ids.append(reference(manifest, module_line, module_line))
+                ids.append(reference(manifest, first_line, last_line))
                 if not all(ids):
                     continue
                 relationships.append({"source_entity": f"{path}:{caller['name']}",
