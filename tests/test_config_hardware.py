@@ -222,93 +222,13 @@ def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp
         assert features.operation_enabled("local_ai_task", "assist") is available
         assert features.operation_enabled("local_ai_task", "status")
         assert features.operation_enabled("local_ai_task", "cancel")
-        assert features.preprocessing and features.laya_enabled and features.reranking_enabled
+        assert features.preprocessing and features.laya_enabled
         assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-        assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
+        assert "reranker" not in cfg["models"]
         assert cfg["ollama_subagents"]["enabled"] is False
         assert not any(item["model"] for item in cfg["ollama_subagents"]["profiles"].values())
     if explicit_model:
         assert FeatureSet(deferred).supported_task_actions() == FeatureSet(full).supported_task_actions()
-
-
-def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
-    import json
-    import local_ai_hub.model_capability_matrix as matrix
-    from local_ai_hub import mcp_server
-    from local_ai_hub.features import FeatureSet
-
-    host = {"profile": "high", "platform": "Windows", "os": "windows", "arch": "amd64",
-            "cpu": {"name": "Test CPU", "logical_cores": 8}, "ram": {"total_gb": 16},
-            "gpus": [], "npus": []}
-    monkeypatch.setattr(matrix, "host_instance_fingerprint", lambda: "a" * 64)
-    probes = []
-
-    def detect(profile):
-        probes.append(profile)
-        return dict(host)
-
-    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", detect)
-    state_dir = tmp_path / "state"
-    config_path = tmp_path / "mcp.toml"
-    config_path.write_text(
-        '[local_ai_hub]\nconfig_schema_version = 1\n'
-        f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
-        '[hardware]\nprofile = "high"\nauto_tune = true\n'
-        '[features]\nlocal_reranking = true\n'
-        '[models]\nreranker = "cross-encoder:test"\n'
-        '[cpu_retrieval]\nreranker_max_length = 512\n'
-        '[rag]\nrerank_candidates = 16\n', encoding="utf-8",
-    )
-
-    cfg = load_mcp_config(config_path)
-    assert cfg["_hardware"].get("inventory_deferred") is True
-    assert cfg["_assist_manifest"]["capabilities"]["reranking"]["state"] == "grey"
-    assert probes == []
-    monkeypatch.setattr(mcp_server, "CFG", cfg)
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet.from_config(cfg))
-
-    host_fp = matrix.host_fingerprint(host)
-    future = "2099-01-01T00:00:00Z"
-    installed = {"model": "cross-encoder:test", "model_digest": "c" * 64,
-                 "installed": True, "backend_ready": True}
-    qualification = {
-        "model": "cross-encoder:test", "model_digest": "c" * 64,
-        "receipt_id": "rerank-receipt", "suite_version": "search-v1", "dataset_hash": "d" * 64,
-        "run_id": "run-rerank-1", "evaluator_id": "reviewed-evaluator", "task_kind": "rerank",
-        "purpose": matrix.RERANKER_PURPOSE, "evaluation_id": matrix.RERANKER_EVALUATION_ID,
-        "runtime_fingerprint": "f" * 64, "language": "*", "language_coverage": ["cs", "en"],
-        "operator_reviewed": True, "reviewer_id": "reviewer", "passed": True, "critical_failures": 0,
-        "case_count": 24, "max_candidates": 16, "max_length": 512,
-        "retrieval_metrics": {"status": "measured", "k": 8,
-            "baseline": {"ndcg_at_k": .6, "reciprocal_rank": .5, "recall_at_k": .8},
-            "candidate": {"ndcg_at_k": .7, "reciprocal_rank": .6, "recall_at_k": .8}},
-        "valid_until": future,
-    }
-    host_result = {
-        "model": qualification["model"], "model_digest": qualification["model_digest"],
-        "qualification_receipt_id": qualification["receipt_id"], "task_kind": "rerank",
-        "purpose": qualification["purpose"], "evaluation_id": qualification["evaluation_id"],
-        "dataset_hash": qualification["dataset_hash"], "runtime_fingerprint": qualification["runtime_fingerprint"],
-        "max_candidates": 16, "max_length": 512, "measured": True, "backend": "torch", "device": "cpu",
-        "p95_total_ms": 800, "latency_budget_ms": 800,
-        "peak_memory_bytes": 100, "memory_budget_bytes": 1000,
-        "host_fingerprint": host_fp, "valid_until": future,
-    }
-    (state_dir / "model-capability-evidence.json").parent.mkdir(parents=True, exist_ok=True)
-    (state_dir / "model-capability-evidence.json").write_text(json.dumps({
-        "schema_version": 2, "installed": [installed], "reranker_qualifications": [qualification],
-        "reranker_host_results": [host_result],
-    }), encoding="utf-8")
-
-    mcp_server._refresh_assist_capability_projection()
-    assert probes == []
-    assert mcp_server._refresh_assist_capability_projection(probe_host=True) is True
-    assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
-    assert mcp_server.FEATURES.capability_status()["reranking"]["available"] is True
-    assert mcp_server.FEATURES.capability_status()["reranking"]["provider_readiness"] == "not_checked"
-    assert probes == ["high"]
-    assert mcp_server._refresh_assist_capability_projection(probe_host=True) is False
-    assert probes == ["high"]
 
 
 def test_transport_config_does_not_guess_profile_features_for_auto(tmp_path: Path, monkeypatch):
@@ -419,7 +339,7 @@ def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     for role in ("heavy_code", "reasoning", "draft_code", "opencode", "vision"):
         assert cfg["models"][role] == ""
     assert cfg["background_gpu"]["enabled"] is False
-    assert cfg["features"]["reranker"] is True
+    assert "reranker" not in cfg["features"]
 
 
 @pytest.mark.parametrize("profile,vram,ram,model", [
@@ -486,18 +406,13 @@ def test_hardware_profiles_do_not_use_preprocess_model_for_inference(profile: st
 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
-def test_every_hardware_profile_enables_local_reranking(profile: str) -> None:
-    assert profile_overrides(profile, {})["features"]["reranker"] is True
-
-
-@pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
 def test_every_nvidia_profile_keeps_auto_retrieval_routes(profile: str) -> None:
     overrides = profile_overrides(
         profile,
         {"gpus": [{"vendor": "nvidia", "vram_mb": 4 * 1024}], "ram": {"total_gb": 32}},
     )
     assert overrides["models"].get("embedding_device", "auto") == "auto"
-    assert overrides["models"].get("reranker_device", "auto") == "auto"
+    assert "reranker_device" not in overrides["models"]
 
 
 @pytest.mark.parametrize("npus", ([], [{"vendor": "intel"}]))
@@ -508,8 +423,8 @@ def test_auxiliary_auto_routing_preserves_shipped_trained_models(npus):
     overlay = profile_overrides("high", detected)
     models = overlay["models"]
     assert "embedding" not in models and "reranker" not in models
-    assert models["embedding_backend"] == models["reranker_backend"] == "auto"
-    assert models["embedding_device"] == models["reranker_device"] == "auto"
+    assert models["embedding_backend"] == "auto"
+    assert models["embedding_device"] == "auto"
     assert overlay["openvino"]["enabled"] is True
 
 
@@ -549,7 +464,7 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
     assert overrides["llama_cpp"]["cache_type_k"] == "q4_0"
     assert overrides["llama_cpp"]["cache_type_v"] == "q4_0"
     assert overrides["models"].get("embedding_device", "auto") == "auto"
-    assert overrides["models"].get("reranker_device", "auto") == "auto"
+    assert "reranker_device" not in overrides["models"]
     assert overrides["model_execution"]["smart"]["context_tokens"] == 65_536
     assert overrides["model_execution"]["smart"]["parallel"] == 1
     retired_models = {"qwen2.5-coder:3b", "qwen2.5-coder:7b", "mimo-v2.6:9b-q4_K_M"}
@@ -738,8 +653,8 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
     assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
     assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-    assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
-    assert cfg["features"]["preprocessing"] and cfg["features"]["rag"] and cfg["features"]["reranker"]
+    assert "reranker" not in cfg["models"]
+    assert cfg["features"]["preprocessing"] and cfg["features"]["rag"]
     assert FeatureSet.from_config(cfg).preprocessing
     assert cfg["background_gpu"]["enabled"] is False
     assert cfg["background_gpu"]["cpu_fallback_enabled"]
@@ -796,7 +711,7 @@ def test_preprocessing_defaults_only_use_qwen_gpu_with_discrete_capacity(
     assert cfg["preprocessing"]["model"] == expected
     assert cfg["background_gpu"].get("enabled", True) is gpu_enabled
     assert cfg["background_gpu"].get("cpu_fallback_enabled", True) is True
-    assert cfg["features"]["reranker"] is True
+    assert "reranker" not in cfg["features"]
     assert cfg["preprocessing"]["cascade_enabled"] is False
 
 
@@ -825,8 +740,8 @@ def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeyp
     assert cfg["background_gpu"]["enabled"] is True
     assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
     assert cfg["laya"]["enabled"] and cfg["features"]["preprocessing"]
-    assert cfg["features"]["rag"] and cfg["features"]["reranker"]
-    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    assert cfg["features"]["rag"] and "reranker" not in cfg["features"]
+    assert cfg["models"]["embedding_device"] == "auto"
     # The explicit model remains configured even when its dedicated GPU is absent.
     # This model must not silently move to the integrated adapter.
     model = cfg["preprocessing"]["model"]
@@ -860,7 +775,7 @@ def test_default_preprocessing_requires_supported_native_cuda_topology(profile, 
         "qwen3.5:4b-q4_K_M" if eligible else "gemma4:e2b-it-qat-q4_0")
     assert cfg["background_gpu"].get("enabled", True) is eligible
     assert cfg["background_gpu"].get("cpu_fallback_enabled", True) is True
-    assert cfg["features"]["reranker"] is True
+    assert "reranker" not in cfg["features"]
 
 @pytest.mark.parametrize("reasoning,expected", [("shared", "shared"), ("different", "")])
 def test_effective_primary_only_when_foreground_routes_agree(tmp_path, reasoning, expected):

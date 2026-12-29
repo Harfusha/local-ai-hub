@@ -56,12 +56,6 @@ class _Services:
         }
 
 
-class _Reranker:
-    def rerank(self, query, texts, top_k=8, priority=3):
-        results = [{"index": idx, "score": 1.0 / (idx + 1)} for idx in range(len(texts))]
-        return {"success": True, "results": results[:top_k]}
-
-
 def _store(tmp_path) -> RAGStore:
     return RAGStore(
         {
@@ -71,10 +65,8 @@ def _store(tmp_path) -> RAGStore:
             "workspace_cache": {},
             "rag": {"extensions": [".py"], "ignore_dirs": [], "chunk_chars": 4096, "chunk_overlap_chars": 0},
             "resilience": {"singleflight_wait_timeout_seconds": 2},
-            "features": {"reranker": True},
         },
         _Services(),
-        _Reranker(),
     )
 
 
@@ -141,8 +133,7 @@ def test_explicit_query_language_reaches_embedding_request(tmp_path):
     store.services.languages.clear()
 
     result = store.search(
-        "authenticate", workspace=store.workspace_id(str(root)),
-        use_reranker=False, language="cs",
+        "authenticate", workspace=store.workspace_id(str(root)), language="cs",
     )
 
     assert result["success"] is True
@@ -163,7 +154,6 @@ def test_public_lexical_only_search_skips_embedding_backend(tmp_path):
     result = store.search(
         "authenticate_jwt_token",
         workspace=store.workspace_id(str(root)),
-        use_reranker=False,
         lexical_only=True,
     )
 
@@ -280,7 +270,6 @@ def test_graphrag_search_excludes_relations_from_other_repositories(tmp_path):
         "authenticate_user",
         workspace=workspace,
         top_k=5,
-        use_reranker=False,
         language="en",
     )
     assert result["success"] is True
@@ -450,8 +439,7 @@ def test_semantic_search_marks_old_chunker_index_as_incomplete(tmp_path, monkeyp
 
     monkeypatch.setattr(rag_module, "RAG_CHUNKER_VERSION", "v2", raising=False)
     result = store.search(
-        "stable source", workspace=workspace, top_k=2,
-        use_reranker=False, semantic_only=True,
+        "stable source", workspace=workspace, top_k=2, semantic_only=True,
     )
 
     assert result["success"] is True
@@ -471,8 +459,7 @@ def test_semantic_search_reports_incomplete_without_fallback_for_stale_chunker(t
 
     monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
     result = store.search(
-        "stable source", workspace=workspace, top_k=2,
-        use_reranker=False, semantic_only=True,
+        "stable source", workspace=workspace, top_k=2, semantic_only=True,
     )
 
     assert result["success"] is True
@@ -500,8 +487,7 @@ def test_semantic_backend_failure_preserves_chunker_stale_status(tmp_path, monke
         "success": False, "error": "backend unavailable",
     })
     result = store.search(
-        "stable source", workspace=workspace, top_k=2,
-        use_reranker=False, semantic_only=True,
+        "stable source", workspace=workspace, top_k=2, semantic_only=True,
     )
 
     assert result["success"] is False
@@ -580,77 +566,6 @@ def test_index_paths_step_sets_embedding_space_before_nonempty_records(tmp_path)
     assert row[1]
 
 
-def test_search_marks_heuristic_rerank_as_degraded_not_model_reranked(tmp_path):
-    store = _store(tmp_path)
-    root = tmp_path / "project"
-    root.mkdir()
-    (root / "auth.py").write_text("def authenticate_token(token):\n    return token\n", encoding="utf-8")
-    assert store.index_paths_step(
-        str(root), workspace=store.workspace_id(str(root)), paths=["auth.py"],
-        document_languages={"auth.py": "en"},
-    )["success"] is True
-
-    class _FailedReranker:
-        def rerank(self, *_args, **_kwargs):
-            return {"success": False, "results": []}
-
-    store.reranker = _FailedReranker()
-    result = store.search(
-        "authenticate token", use_reranker=True, workspace=store.workspace_id(str(root)),
-        language="en",
-    )
-
-    assert result["reranked"] is False
-    assert result["degraded"] is True
-    assert result["fallback"] == "heuristic_rerank"
-    assert result["fallback_used"] is True
-    assert result["fully_indexed"] is True
-
-
-@pytest.mark.parametrize("backend,configured_fallback,expected_fallback", [
-    ("torch", False, False), ("openvino", True, True), ("torch", True, False),
-])
-def test_search_uses_configured_cpu_reranker(tmp_path, backend, configured_fallback, expected_fallback):
-    store = _store(tmp_path)
-    store.config["openvino"] = {"cpu_fallback": configured_fallback}
-    root = tmp_path / "project"
-    root.mkdir()
-    (root / "installation.py").write_text(
-        "def install_local_ai_hub():\n    return 'ready'\n", encoding="utf-8",
-    )
-    assert store.index_paths_step(
-        str(root), workspace=store.workspace_id(str(root)), paths=["installation.py"],
-        document_languages={"installation.py": "en"},
-    )["success"] is True
-    calls = []
-
-    class _CpuReranker:
-        device = "cpu"
-        active_device = "cpu"
-
-        def rerank(self, query, documents, **kwargs):
-            calls.append((query, documents, kwargs))
-            return {
-                "success": True,
-                "results": [{"index": index, "score": 1.0 - index}
-                            for index in range(len(documents))],
-            }
-
-    store.reranker = _CpuReranker()
-    store.reranker.backend = backend
-    result = store.search(
-        "install Local AI Hub", use_reranker=True,
-        workspace=store.workspace_id(str(root)),
-        language="en",
-    )
-
-    assert calls
-    assert calls[0][2]["allow_cpu_fallback"] is expected_fallback
-    assert result["reranked"] is True
-    assert result["degraded"] is False
-    assert result.get("fallback") != "heuristic_rerank"
-
-
 def test_search_propagates_embedding_backend_fallback_status(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "project"
@@ -670,7 +585,7 @@ def test_search_propagates_embedding_backend_fallback_status(tmp_path):
 
     store.services.embed = _fallback_embed
     result = store.search(
-        "authenticate_token", use_reranker=False, workspace=store.workspace_id(str(root)),
+        "authenticate_token", workspace=store.workspace_id(str(root)),
         language="en",
     )
 
@@ -701,7 +616,7 @@ def test_search_excludes_vectors_from_other_embedding_spaces(tmp_path):
         con.commit()
 
     result = store._search_uncached(
-        "query", workspace, top_k=2, use_reranker=False, embedding_language="en"
+        "query", workspace, top_k=2, embedding_language="en"
     )
 
     assert [row["path"] for row in result["results"]] == ["a.py"]
@@ -727,7 +642,7 @@ def test_search_reports_degraded_when_index_has_no_matching_embedding_space(tmp_
         con.commit()
 
     result = store.search(
-        "zebra query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+        "zebra query", workspace=workspace, top_k=2, language="en"
     )
 
     assert result["success"] is True
@@ -750,7 +665,7 @@ def test_semantic_only_search_skips_embedder_for_known_stale_index(tmp_path):
         con.commit()
 
     result = store._search_uncached(
-        "query", workspace, top_k=2, use_reranker=False, semantic_only=True,
+        "query", workspace, top_k=2, semantic_only=True,
         embedding_language="en",
     )
 
@@ -780,7 +695,7 @@ def test_semantic_search_recovers_stale_metadata_when_vectors_match(tmp_path, ex
         )
 
     result = store._search_uncached(
-        "query", workspace, use_reranker=False, semantic_only=True,
+        "query", workspace, semantic_only=True,
         embedding_language="en",
     )
 
@@ -793,7 +708,7 @@ def test_semantic_search_skips_embedder_for_empty_workspace(tmp_path):
     store = _store(tmp_path)
     workspace = "empty-workspace"
 
-    result = store.search("query", workspace=workspace, use_reranker=False, semantic_only=True)
+    result = store.search("query", workspace=workspace, semantic_only=True)
 
     assert result["success"] is True
     assert result["results"] == []
@@ -822,8 +737,7 @@ def test_semantic_only_uses_runtime_identity_when_configured_digest_is_stale(tmp
         store._store_workspace_embedding_space(con, workspace, "runtime-space")
         con.commit()
 
-    result = store._search_uncached("target query", workspace, top_k=2,
-                                    use_reranker=False, semantic_only=True,
+    result = store._search_uncached("target query", workspace, top_k=2, semantic_only=True,
                                     embedding_language="en")
 
     assert result["success"] is True
@@ -855,7 +769,7 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
         con.commit()
 
     result = store.search(
-        "query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+        "query", workspace=workspace, top_k=2, language="en"
     )
 
     assert [row["path"] for row in result["results"]] == ["current.py"]
@@ -878,7 +792,7 @@ def test_search_reports_pending_rebuild_for_partial_embedding_space(tmp_path, mo
 
     monkeypatch.setattr(store, "_connect", traced_connect)
     repeated = store.search(
-        "query", workspace=workspace, top_k=2, use_reranker=False, language="en"
+        "query", workspace=workspace, top_k=2, language="en"
     )
     assert repeated["reindex_requested"] is True
     assert repeated["reindex_scheduled"] is False
@@ -916,11 +830,11 @@ def test_search_cache_key_tracks_runtime_embedding_space(tmp_path):
         con.commit()
     store._request_workspace_reindex(workspace, "space-a")
 
-    first = store.search("same query", use_reranker=False, workspace=workspace, language="en")
-    repeated = store.search("same query", use_reranker=False, workspace=workspace, language="en")
+    first = store.search("same query", workspace=workspace, language="en")
+    repeated = store.search("same query", workspace=workspace, language="en")
     active_space["value"] = "space-b"
     store.services.space_id = active_space["value"]
-    second = store.search("same query", use_reranker=False, workspace=workspace, language="en")
+    second = store.search("same query", workspace=workspace, language="en")
 
     assert [row["path"] for row in first["results"]] == ["a.py"]
     assert repeated["search_cache"]["hit"] is True
@@ -957,7 +871,7 @@ def test_metadata_repair_rechecks_vectors_when_index_changes_after_read(tmp_path
 
     monkeypatch.setattr(store, "_stored_workspace_embedding_space", publish_during_read)
     result = store._search_uncached(
-        "query", workspace, use_reranker=False, embedding_language="en"
+        "query", workspace, embedding_language="en"
     )
 
     assert changed
@@ -995,7 +909,7 @@ def test_warm_search_skips_embedding_space_write_lock(tmp_path, monkeypatch):
 
     for query in ("first query", "second query"):
         result = store._search_uncached(
-            query, workspace, use_reranker=False, embedding_language="en"
+            query, workspace, embedding_language="en"
         )
         assert result["success"] is True
     assert begin_immediate_calls == []
@@ -1027,7 +941,7 @@ def test_warm_search_reads_embedding_space_from_vector_snapshot(tmp_path, monkey
 
     monkeypatch.setattr(store, "_stored_workspace_embedding_space", observe_snapshot)
     result = store._search_uncached(
-        "query", workspace, use_reranker=False, embedding_language="en"
+        "query", workspace, embedding_language="en"
     )
 
     assert result["success"] is True
@@ -1064,7 +978,7 @@ def test_public_search_fallback_never_writes_a_cache_entry(tmp_path, monkeypatch
         monkeypatch.setattr(cache, action, record)
 
     for _ in range(2):
-        response = store.search("needle", workspace=workspace, use_reranker=False, semantic_only=semantic_only)
+        response = store.search("needle", workspace=workspace, semantic_only=semantic_only)
         assert response["success"] is (not semantic_only) and response["degraded"] is True
         assert response["search_cache"]["hit"] is False
         if semantic_only:
@@ -1091,11 +1005,11 @@ def test_public_search_evicts_a_legacy_cached_fallback(tmp_path, monkeypatch):
         return original_get(key)
 
     monkeypatch.setattr(cache, "get", capture_get)
-    store.search("needle", workspace="legacy", use_reranker=False)
+    store.search("needle", workspace="legacy")
     key = keys[0]
     cache.set(key, {"success": True, "results": [], "retrieval_mode": "lexical_fallback"})
 
-    result = store.search("needle", workspace="legacy", use_reranker=False)
+    result = store.search("needle", workspace="legacy")
 
     assert result["search_cache"]["hit"] is True
     assert original_get(key) is None
@@ -1210,7 +1124,7 @@ def test_search_retry_reports_the_revision_after_concurrent_publication(tmp_path
         return {"success": True, "results": [{"path": f"call-{calls}.py"}]}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    response = store.search("needle", workspace=workspace, use_reranker=False, cancel_event=cancel)
+    response = store.search("needle", workspace=workspace, cancel_event=cancel)
 
     if second == "first_rejected":
         assert calls == 1
@@ -1258,8 +1172,8 @@ def test_public_search_cache_isolated_by_workspace(tmp_path):
         )
         con.commit()
 
-    first = store.search("same query", use_reranker=False, workspace="workspace-a", language="en")
-    second = store.search("same query", use_reranker=False, workspace="workspace-b", language="en")
+    first = store.search("same query", workspace="workspace-a", language="en")
+    second = store.search("same query", workspace="workspace-b", language="en")
 
     assert [row["text"] for row in first["results"]] == ["workspace a"]
     assert [row["text"] for row in second["results"]] == ["workspace b"]
@@ -1277,14 +1191,14 @@ def test_public_search_cache_tracks_runtime_embedding_dimension(tmp_path):
     store.services.embeddings = runtime
     calls = []
 
-    def uncached(query, workspace,  top_k=8, use_reranker=True, priority=3, scope_path=None, **_kwargs):
+    def uncached(query, workspace,  top_k=8, priority=3, scope_path=None, **_kwargs):
         calls.append(runtime._active_embedding_dimension)
         return {"success": True, "results": [{"path": f"dimension-{runtime._active_embedding_dimension}"}]}
 
     store._search_uncached = uncached
-    first = store.search("same query", use_reranker=False, workspace="same-workspace")
+    first = store.search("same query", workspace="same-workspace")
     runtime._active_embedding_dimension = 3
-    second = store.search("same query", use_reranker=False, workspace="same-workspace")
+    second = store.search("same query", workspace="same-workspace")
 
     assert first["results"][0]["path"] == "dimension-2"
     assert second["results"][0]["path"] == "dimension-3"
@@ -1323,8 +1237,8 @@ def test_public_search_rekeys_when_runtime_embedding_identity_changes_during_que
 
     store.services.embed = embed
 
-    first = store.search("same query", use_reranker=False, workspace="same-workspace", language="en")
-    second = store.search("same query", use_reranker=False, workspace="same-workspace", language="en")
+    first = store.search("same query", workspace="same-workspace", language="en")
+    second = store.search("same query", workspace="same-workspace", language="en")
 
     assert first["success"] is True
     assert second["search_cache"]["hit"] is True
@@ -1371,7 +1285,7 @@ def test_hybrid_fts_excludes_foreign_and_empty_embedding_spaces(tmp_path):
         con.commit()
 
     result = store._search_uncached(
-        "sharedprobe", workspace, use_reranker=False, embedding_language="en"
+        "sharedprobe", workspace, embedding_language="en"
     )
 
     assert [row["path"] for row in result["results"]] == ["current.py"]
@@ -1384,7 +1298,7 @@ def test_hybrid_fts_excludes_foreign_and_empty_embedding_spaces(tmp_path):
 
     store.services.embed = fail_embed
     lexical = store._search_uncached(
-        "sharedprobe", workspace, use_reranker=False, embedding_language="en"
+        "sharedprobe", workspace, embedding_language="en"
     )
 
     assert embed_calls
@@ -1424,7 +1338,7 @@ def test_uncertain_fts_paths_do_not_consume_candidate_limit(tmp_path, monkeypatc
     store.services.embed = lambda *_args, **_kwargs: {"success": False, "error": "offline"}
     monkeypatch.setattr(store, "_search_token_overlap", lambda *_args, **_kwargs: [])
 
-    result = store._search_uncached("needle", workspace,  top_k=1, use_reranker=False)
+    result = store._search_uncached("needle", workspace,  top_k=1)
 
     assert [row["path"] for row in result["results"]] == ["healthy.py"]
 
@@ -1439,7 +1353,7 @@ def test_unresolved_embedding_uses_explicit_lexical_fallback(tmp_path, monkeypat
         lambda *_args, **_kwargs: [{"path": "lexical.py", "chunk_no": 0, "text": "needle text", "content_hash": "h", "fts_score": 1.0}],
     )
 
-    result = store._search_uncached("needle", "lexical-workspace", use_reranker=False)
+    result = store._search_uncached("needle", "lexical-workspace")
 
     assert [row["path"] for row in result["results"]] == ["lexical.py"]
     assert result["degraded"] is True
@@ -1976,7 +1890,7 @@ def test_unresolved_embedding_token_fallback_is_explicit(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_search_token_overlap", lambda *_args, **_kwargs: [
         {"path": "lexical.py", "chunk_no": 0, "text": "needle text", "content_hash": "h", "fts_score": 1.0}
     ])
-    result = store._search_uncached("needle", "lexical-workspace", use_reranker=False)
+    result = store._search_uncached("needle", "lexical-workspace")
     assert [row["path"] for row in result["results"]] == ["lexical.py"]
     assert result["degraded"] is True
     assert result["retrieval_mode"] == "lexical_fallback"
@@ -2148,8 +2062,7 @@ def test_semantic_search_does_not_claim_complete_index_with_uncertain_path(tmp_p
         con.commit()
 
     result = store.search(
-        "stable source", workspace=workspace, top_k=2,
-        use_reranker=False, semantic_only=True,
+        "stable source", workspace=workspace, top_k=2, semantic_only=True,
     )
 
     assert result["success"] is True
@@ -2157,239 +2070,6 @@ def test_semantic_search_does_not_claim_complete_index_with_uncertain_path(tmp_p
     assert result["degraded"] is True
     assert result["fallback"] == "source_read_uncertain"
     assert result["fully_indexed"] is False
-
-
-def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
-    from local_ai_hub.laya_training_collector import LayaTrainingCollector
-    from local_ai_hub.reranker import Reranker
-    from types import SimpleNamespace
-
-    personal = tmp_path / "personal-project"
-    work = tmp_path / "work-project"
-    personal.mkdir(); work.mkdir()
-    for root, marker in ((personal, "personal"), (work, "work-customer-identifier-842")):
-        (root / "src").mkdir()
-        (root / "src/a.py").write_text(f"def relevant(): return '{marker}'", encoding="utf-8")
-        (root / "src/b.py").write_text("def unrelated(): return 42", encoding="utf-8")
-    store = _store(tmp_path)
-    collector = LayaTrainingCollector(
-        triplet_inbox_path=tmp_path / "capture" / "triplets.jsonl",
-        laya_inbox_path=tmp_path / "capture" / "laya.jsonl",
-        dpo_inbox_path=tmp_path / "capture" / "dpo.jsonl",
-        enabled=True, mode="personal", personal_roots=[str(personal)],
-        personal_code_roots=[str(personal / "src")],
-    )
-    from local_ai_hub.agent_events import AgentStateStore
-    from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
-    pending = RetrievalCandidateStore(AgentStateStore(tmp_path / "capture" / "agent_state.sqlite"))
-    collector.bind_retrieval_store(pending)
-    observed = []
-    class FixtureReranker:
-        device = active_device = "cpu"
-        active_backend = "fixture"
-        training_collector = collector
-        def rerank(self, query, docs, **kwargs):
-            observed.append((kwargs["top_k"], query))
-            assert len(docs) >= 2
-            worker = SimpleNamespace(
-                model_name="fixture", active_backend="fixture", active_device="cpu",
-                _fallback_reason=None, _ensure_model=lambda **_: True,
-                _cpu_device_is_explicit=lambda: True,
-                _execution_identity=lambda: {"fixture": True},
-                _rerank_uncached=lambda *a, top_k, **kw: {"success": True, "model": "fixture", "results": [
-                    {"index": i, "score": 1.0 / (i + 1)} for i in range(len(docs))][:top_k]},
-                flight_group=SimpleNamespace(do=lambda key, fn, **kw: (fn(), False)),
-                training_collector=collector,
-            )
-            return Reranker._rerank_without_admission(worker, query, docs, **kwargs)
-    try:
-        for root, alias in ((personal, "arbitrary-personal-alias"), (work, store.workspace_id(str(personal)))):
-            assert store.index_paths_step(str(root), workspace=alias, paths=["src/a.py", "src/b.py"],
-                document_languages={"src/a.py": "en", "src/b.py": "en"})["success"] is True
-        store.reranker = FixtureReranker()
-        for alias in ("arbitrary-personal-alias", store.workspace_id(str(personal))):
-            # Even the misleading personal-looking ID must respect its actual bound root.
-            result = store.search("relevant", workspace=alias, top_k=1, use_reranker=True, language="en")
-            assert result["success"] and result["reranked"] and len(result["results"]) == 1, (result, observed)
-        assert observed == [(2, "relevant"), (1, "relevant")]
-        # A document upload disguised as an existing .py path must be rejected
-        # even though its alias, directory and filename look approved.
-        with closing(store._connect()) as con:
-            con.execute("INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) "
-                        "SELECT workspace,path,language,route_id,content_hash FROM files WHERE workspace=? AND path=?",
-                        ("arbitrary-personal-alias", "src/a.py"))
-            con.commit()
-        store._search_uncached("relevant uploaded", "arbitrary-personal-alias", top_k=1,
-                               use_reranker=True, embedding_language="en")
-        assert observed[-1] == (1, "relevant uploaded")
-        with closing(store._connect()) as con:
-            con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", ("arbitrary-personal-alias", "src/a.py"))
-            con.commit()
-        # Written source changed since its indexed metadata: no stale teacher sample.
-        (personal / "src/a.py").write_text("def relevant(): return 'changed personal'", encoding="utf-8")
-        store._search_uncached("relevant changed", "arbitrary-personal-alias", top_k=1,
-                               use_reranker=True, embedding_language="en")
-        assert observed[-1] == (1, "relevant changed")
-        # A legacy workspace with missing root binding must not capture even if
-        # indexed content is still available to the retrieval layer.
-        with closing(store._connect()) as con:
-            con.execute("DELETE FROM rag_meta WHERE key=?", (store._workspace_root_identity_key("arbitrary-personal-alias"),))
-            con.commit()
-        store._search_uncached("relevant again", "arbitrary-personal-alias", top_k=1,
-                               use_reranker=True, embedding_language="en")
-        assert observed[-1] == (1, "relevant again")
-        assert collector.flush()
-        counts = collector.get_stats()["retrieval_candidates"]
-        assert counts["full_ranked_observations"] == 1 and counts["full_ranked_documents"] == 2
-        assert counts["skipped"] == {"insufficient_verified_documents": 2}
-        assert counts["omitted"] == {"source_binding_unavailable": 1, "source_changed": 1}
-        samples = pending.list(collector, personal)
-        assert len(samples) == 1 and samples[0]["status"] == "pending"
-        assert not collector.triplet_inbox.exists()
-        with closing(pending._connect()) as con:
-            serialized = con.execute("SELECT observation_json FROM retrieval_candidates").fetchall()
-        assert len(serialized) == 1 and "work-customer-identifier-842" not in serialized[0][0]
-        assert "relevant" in serialized[0][0] and "relevant uploaded" not in serialized[0][0]
-        assert not collector.content_allowed()
-    finally:
-        collector.close()
-
-
-@pytest.mark.parametrize("windowed,binding_changed,drop_second", [(False, False, False), (True, False, False), (False, True, False), (False, False, True)])
-def test_rag_partial_capture_keeps_only_individually_verified_source_chunks(tmp_path, monkeypatch, windowed, binding_changed, drop_second):
-    from local_ai_hub.agent_events import AgentStateStore
-    from local_ai_hub.laya_training_collector import LayaTrainingCollector
-    from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
-    from local_ai_hub import reranker_contracts
-
-    root = tmp_path / "personal"
-    (root / "src").mkdir(parents=True)
-    (root / "docs").mkdir()
-    sources = {
-        "src/alpha.py": "def shared_alpha(): return 'shared operation alpha'",
-        "src/beta.py": "def shared_beta(): return 'shared operation beta'",
-        "src/late.py": "def shared_late(): return 'shared operation LATE_SENTINEL'",
-        "src/stale.py": "def shared_stale(): return 'shared operation STALE_SENTINEL'",
-        "docs/excluded.py": "def shared_doc(): return 'shared operation EXCLUDED_SENTINEL'",
-        "src/upload.py": "def shared_upload(): return 'shared operation UPLOAD_SENTINEL'",
-        "src/unsafe.py": "def shared_unsafe(): return 'shared operation api_key=SECRET_VALUE'",
-        "src/mismatch.py": "def shared_mismatch(): return 'shared operation BINDING_SENTINEL'",
-    }
-    for rel, text in sources.items():
-        (root / rel).write_text(text, encoding="utf-8")
-    store = _store(tmp_path)
-    ws = store.workspace_id(str(root))
-    assert store.index_paths_step(str(root), workspace=ws, paths=list(sources),
-        document_languages={rel: "en" for rel in sources})["success"]
-    with closing(store._connect()) as con:
-        con.execute("INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) "
-                    "SELECT workspace,path,language,route_id,content_hash FROM files WHERE workspace=? AND path=?",
-                    (ws, "src/upload.py"))
-        con.commit()
-    (root / "src/stale.py").write_text("changed source", encoding="utf-8")
-    policy = LayaTrainingCollector(enabled=True, mode="personal", personal_roots=[str(root)],
-                                   personal_code_roots=[str(root / "src")])
-    pending = RetrievalCandidateStore(AgentStateStore(tmp_path / "capture" / "agent_state.sqlite"))
-    policy.bind_retrieval_store(pending)
-    calls = []
-
-    class SlateReranker:
-        device = active_device = "cpu"
-        active_backend = "fixture"
-        max_length = 512
-        training_collector = None
-
-        def rag_window_tokenizer(self):
-            return object()
-
-        def rag_window_identity_matches(self):
-            return True
-
-        def rerank(self, query, docs, **kwargs):
-            calls.append((len(docs), kwargs["top_k"]))
-            if self.training_collector is not None:
-                if binding_changed:
-                    with closing(store._connect()) as con:
-                        con.execute("UPDATE rag_meta SET value=? WHERE key=?",
-                                    (store._project_root_identity(tmp_path / "foreign"), store._workspace_root_identity_key(ws)))
-                        con.commit()
-                else:
-                    # The candidate was current at pre-gate but changed before capture.
-                    (root / "src/late.py").write_text("changed during actual teacher ranking", encoding="utf-8")
-                    if drop_second:
-                        (root / "src/beta.py").write_text("also changed during actual ranking", encoding="utf-8")
-            ranked = [{"index": i, "score": float(len(docs) - i)} for i in range(len(docs))]
-            return {"success": True, "model": "fixture", "backend": "fixture", "device": "cpu",
-                    "results": ranked[:kwargs["top_k"]] if kwargs["top_k"] is not None else ranked}
-
-    if windowed:
-        store.config["rag"]["reranker_windowing"] = True
-        monkeypatch.setattr(reranker_contracts, "plan_windows", lambda tokenizer, query, docs, max_length, **kw:
-                            [(i, 0, len(doc)) for i, doc in enumerate(docs)] + [(0, 0, 8)])
-    reranker = store.reranker = SlateReranker()
-    original_bindings = store._capture_retrieval_bindings
-
-    def change_one_indexed_chunk(*args):
-        # The candidate came from the earlier retrieval snapshot; only that
-        # exact chunk's provenance is altered before capture qualification.
-        with closing(store._connect()) as con:
-            con.execute("UPDATE chunks SET content_hash=? WHERE workspace=? AND path=?",
-                        ("f" * 40, ws, "src/mismatch.py"))
-            con.commit()
-        return original_bindings(*args)
-
-    monkeypatch.setattr(store, "_capture_retrieval_bindings", change_one_indexed_chunk)
-    try:
-        baseline = store._search_uncached("shared operation", ws, top_k=2, use_reranker=True, embedding_language="en")
-        assert baseline["success"] and baseline["reranked"] and len(baseline["results"]) == 2
-        reranker.training_collector = policy
-        actual = store._search_uncached("shared operation", ws, top_k=2, use_reranker=True, embedding_language="en")
-        assert actual["success"] and actual["reranked"]
-        assert [(a["path"], a["chunk_no"]) for a in actual["results"]] == [
-            (a["path"], a["chunk_no"]) for a in baseline["results"]]
-        assert len(calls) == 2 and calls[0][0] == calls[1][0] == len(sources) + int(windowed)
-        assert calls[1][1] == (None if windowed else len(sources))
-        assert policy.flush()
-        listed = pending.list(policy, root)
-        if binding_changed:
-            assert listed == []
-            assert policy.get_stats()["retrieval_candidates"]["skipped"]["workspace_binding_changed"] == 1
-            return
-        if drop_second:
-            assert listed == []
-            stats = policy.get_stats()["retrieval_candidates"]
-            assert stats["full_ranked_documents"] == len(sources) and stats["skipped"]["insufficient_verified_documents"] == 1
-            return
-        assert len(listed) == 1 and listed[0]["status"] == "pending"
-        with closing(pending._connect()) as con:
-            payload = con.execute("SELECT observation_json FROM retrieval_candidates").fetchone()[0]
-        observation = json.loads(payload)
-        assert {d["path"] for d in observation["documents"]} == {"src/alpha.py", "src/beta.py"}
-        assert all(w not in payload for w in ("LATE_SENTINEL", "STALE_SENTINEL", "EXCLUDED_SENTINEL",
-                   "UPLOAD_SENTINEL", "SECRET_VALUE", "BINDING_SENTINEL", "src/late.py", "src/stale.py", "docs/excluded.py", "src/upload.py", "src/unsafe.py", "src/mismatch.py"))
-        scope = observation["collection_scope"]
-        assert scope == {"kind": "partial", "teacher_documents": len(sources), "source_verified_documents": 3,
-                         "reviewable_documents": 2, "retained_documents": 2, "full_rank_verified": True}
-        ranks = observation["teacher"]["ranking"]
-        assert set(ranks) == {d["document_id"] for d in observation["documents"]}
-        assert all(0 <= v["rank"] < len(sources) for v in ranks.values()) and len({v["rank"] for v in ranks.values()}) == 2
-        stats = policy.get_stats()["retrieval_candidates"]
-        assert stats["full_ranked_documents"] == len(sources) and stats["full_ranked_observations"] == 1
-        assert stats["persisted"] == 1 and stats["omitted"]["chunk_binding_unavailable"] == 1
-        visible = pending.get(policy, root, listed[0]["candidate_id"], include_collection_scope=True)
-        assert visible["collection_scope"] == scope and "teacher" not in visible and "score" not in json.dumps(visible)
-        assert pending.export_train(policy, root)["rows"] == 0
-        labels = {d["document_id"]: ("relevant" if d["path"] == "src/alpha.py" else "nonrelevant")
-                  for d in visible["documents"]}
-        pending.label(policy, root, listed[0]["candidate_id"], labels)
-        exported = pending.export_train(policy, root)
-        assert exported["rows"] == 1
-        text = Path(exported["path"]).read_text(encoding="utf-8")
-        assert "shared operation alpha" in text and "shared operation beta" in text
-        assert all(w not in text for w in ("LATE_SENTINEL", "STALE_SENTINEL", "EXCLUDED_SENTINEL",
-                                           "UPLOAD_SENTINEL", "SECRET_VALUE", "BINDING_SENTINEL"))
-    finally:
-        policy.close()
 
 
 def test_policy_exclusion_retires_only_unindexed_out_of_scope_markers(tmp_path):

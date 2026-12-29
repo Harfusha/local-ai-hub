@@ -74,7 +74,7 @@ def test_semantic_only_does_not_query_lexical_backend(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         raise AssertionError("semantic-only search consulted FTS")
     monkeypatch.setattr(store, "_search_fts_candidates", unexpected)
-    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    result = store.search("example", workspace="test", semantic_only=True)
     assert result["success"] and result["results"]
     assert result["hybrid"] is False
 
@@ -83,7 +83,7 @@ def test_semantic_query_uses_observed_vector_identity_without_quality_receipt(tm
     store, embeddings = _store(tmp_path, monkeypatch)
     monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
 
-    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    result = store.search("example", workspace="test", semantic_only=True)
 
     assert result["success"] is True
     assert result["results"]
@@ -97,7 +97,7 @@ def test_hybrid_query_uses_observed_vector_identity_without_quality_receipt(tmp_
     store, embeddings = _store(tmp_path, monkeypatch)
     monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
 
-    result = store.search("example", workspace="test", use_reranker=False)
+    result = store.search("example", workspace="test")
 
     assert result["success"] is True
     assert result["results"]
@@ -113,7 +113,7 @@ def test_semantic_query_with_different_observed_digest_never_reads_old_vectors(t
     reindex_requests = []
     monkeypatch.setattr(store, "_request_workspace_reindex", lambda *args: reindex_requests.append(args))
 
-    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    result = store.search("example", workspace="test", semantic_only=True)
 
     assert result["success"] is False
     assert result["results"] == []
@@ -127,7 +127,7 @@ def test_semantic_query_without_matching_vector_identity_fails_closed(tmp_path, 
     monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
     embeddings.model_digest = None
 
-    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    result = store.search("example", workspace="test", semantic_only=True)
 
     assert result["success"] is False
     assert result["results"] == []
@@ -141,15 +141,15 @@ def test_semantic_only_does_not_mislabel_lexical_fallback(tmp_path, monkeypatch)
     def unexpected(*args, **kwargs):
         raise AssertionError("semantic-only fallback consulted FTS")
     monkeypatch.setattr(store, "_search_fts_candidates", unexpected)
-    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    result = store.search("example", workspace="test", semantic_only=True)
     assert result["success"] is False and result["results"] == []
     assert result["degraded"] and result["fallback"] == "embedding_backend"
 
 
 def test_semantic_only_has_separate_cache_identity(tmp_path, monkeypatch):
     store, _ = _store(tmp_path, monkeypatch)
-    hybrid = store.search("example", workspace="test", use_reranker=False)
-    semantic = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    hybrid = store.search("example", workspace="test")
+    semantic = store.search("example", workspace="test", semantic_only=True)
     assert hybrid["success"] and semantic["success"]
     assert semantic["search_cache"]["hit"] is False
 
@@ -157,9 +157,9 @@ def test_semantic_only_has_separate_cache_identity(tmp_path, monkeypatch):
 def test_semantic_only_recovers_after_embedding_outage(tmp_path, monkeypatch):
     store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.available = False
-    unavailable = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    unavailable = store.search("example", workspace="test", semantic_only=True)
     embeddings.available = True
-    recovered = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+    recovered = store.search("example", workspace="test", semantic_only=True)
     assert unavailable["degraded"]
     assert recovered["success"] and recovered["results"]
 
@@ -169,7 +169,7 @@ def test_semantic_only_expands_english_install_intent_for_embedding(tmp_path, mo
     embeddings.inputs.clear()
 
     result = store.search(
-        "Local AI Hub installation", workspace="test", use_reranker=False, semantic_only=True,
+        "Local AI Hub installation", workspace="test", semantic_only=True,
     )
 
     assert result["success"]
@@ -181,7 +181,7 @@ def test_semantic_only_expands_czech_install_intent_for_embedding(tmp_path, monk
     embeddings.inputs.clear()
 
     result = store.search(
-        "Jak nainstalovat Local AI Hub?", workspace="test", use_reranker=False, semantic_only=True,
+        "Jak nainstalovat Local AI Hub?", workspace="test", semantic_only=True,
     )
 
     assert result["success"]
@@ -193,7 +193,7 @@ def test_semantic_only_preserves_exact_identifier_query(tmp_path, monkeypatch):
     embeddings.inputs.clear()
 
     result = store.search(
-        "repo_search", workspace="test", use_reranker=False, semantic_only=True,
+        "repo_search", workspace="test", semantic_only=True,
     )
 
     assert result["success"]
@@ -204,7 +204,7 @@ def test_hybrid_search_keeps_original_embedding_query(tmp_path, monkeypatch):
     store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.inputs.clear()
 
-    result = store.search("Local AI Hub installation", workspace="test", use_reranker=False)
+    result = store.search("Local AI Hub installation", workspace="test")
 
     assert result["success"]
     assert embeddings.inputs == [["Local AI Hub installation"]]

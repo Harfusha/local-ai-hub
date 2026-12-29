@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from local_ai_hub import embedding_contracts,reranker_contracts
+from local_ai_hub import embedding_contracts
 from local_ai_hub.rag import RAGStore
 from test_managed_structural_embedding_route import service,select
 from test_rag_structural_index import SyntheticTokenizer
@@ -31,7 +31,6 @@ def prepared(tmp_path,service,monkeypatch):
     monkeypatch.setattr(owner,"encode",encode)
     monkeypatch.setattr(owner,"embedding_space_id",lambda: "a"*64 if owner._active_cache_identity else "cold")
     monkeypatch.setattr(embedding_contracts,"local_e5_tokenizer",SyntheticTokenizer)
-    monkeypatch.setattr(reranker_contracts,"local_bge_reranker_tokenizer",SyntheticTokenizer)
     store=create_managed_e5_structural_store(service,embedding_model=owner)
     a=tmp_path/"a";b=tmp_path/"b"
     a.mkdir();b.mkdir()

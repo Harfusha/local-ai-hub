@@ -25,7 +25,7 @@ def test_tool_agent_public_methods_have_no_tenant_parameter():
 
 def test_tool_agent_uses_canonical_rag_and_scheduler_keywords():
     source = SOURCE.read_text(encoding="utf-8")
-    assert "self.rag.search(query, workspace=workspace, top_k=top_k, use_reranker=True)" in source
+    assert "self.rag.search(query, workspace=workspace, top_k=top_k)" in source
     assert 'self.services.scheduler.submit(\n                    model, source=f"tool-agent:{role}", execute=compute, priority=priority,' in source
     assert "model, tenant," not in source
 

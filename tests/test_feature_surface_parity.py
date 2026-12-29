@@ -309,9 +309,9 @@ def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, t
     actions = set(_actions(generate_mcp_tool_schemas(cfg)["local_ai_task"]))
     assert not actions.intersection({"assist","reason","review","vision","complete_code"})
     assert {"transcribe","browser","status","wait","cancel"}.issubset(actions)
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
     assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-    assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
+    assert "reranker" not in cfg["models"]
     cpu_preprocessing = profile in {"cpu", "integrated"} or (profile == "low" and vram < 5663)
     assert cfg["preprocessing"]["model"] == ("gemma4:e2b-it-qat-q4_0" if cpu_preprocessing else "qwen3.5:4b-q4_K_M")
     if profile == "low":

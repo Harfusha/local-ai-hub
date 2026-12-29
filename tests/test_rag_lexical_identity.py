@@ -27,8 +27,8 @@ def test_lexical_search_never_resolves_embedding_identity(tmp_path, monkeypatch)
         return {"success": True, "results": [{"path": "example.py", "text": "needle"}]}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    first = store.search("needle", workspace="ws", lexical_only=True, use_reranker=False)
-    second = store.search("needle", workspace="ws", lexical_only=True, use_reranker=False)
+    first = store.search("needle", workspace="ws", lexical_only=True)
+    second = store.search("needle", workspace="ws", lexical_only=True)
     assert first["results"] == second["results"]
     assert second["search_cache"]["hit"] is True
     assert len(calls) == 1
@@ -49,7 +49,7 @@ def test_explicit_lexical_search_reports_its_actual_mode(tmp_path, monkeypatch):
         "status": "MATCHES_FOUND",
         "candidates": [{"path": "example.py", "chunk_no": 0, "text": "needle"}],
     })
-    result = store.search("needle", workspace="ws", lexical_only=True, use_reranker=False)
+    result = store.search("needle", workspace="ws", lexical_only=True)
     assert result["results"][0]["text"] == "needle"
     assert result["retrieval_mode"] == "lexical"
     assert result["degraded"] is False

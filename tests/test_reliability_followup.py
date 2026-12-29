@@ -85,13 +85,13 @@ def test_rag_search_returns_marked_lexical_results_after_semantic_deadline():
         return {"success": True, "results": [{"path": "guide.md"}]}
 
     result = run_rag_search_with_fallback(search, "query", {
-        "semantic_only": True, "use_reranker": True, "deadline": 128,
+        "semantic_only": True, "deadline": 128,
     }, deadline=time.perf_counter() + 10)
     assert result["semantic_fallback_used"] is True
     assert result["semantic_fallback"] == "deadline_exceeded"
     assert result["results"] == [{"path": "guide.md"}]
     assert calls[1]["lexical_only"] is True
-    assert calls[1]["use_reranker"] is False
+    assert "use_reranker" not in calls[1]
     assert calls[1]["deadline"] > time.perf_counter()
 
 

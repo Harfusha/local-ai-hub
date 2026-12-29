@@ -115,7 +115,7 @@ def test_query_embedding_identity_mismatch_never_reaches_scoring(tmp_path, monke
 
     embedder.embed = wrong_digest
     result = store._search_uncached(
-        "query", "test", use_reranker=False, semantic_only=True, embedding_language="en"
+        "query", "test", semantic_only=True, embedding_language="en"
     )
     assert result["fallback"] == "embedding_backend"
     assert result["results"] == []
@@ -147,7 +147,7 @@ def test_query_missing_pinned_identity_never_reaches_scoring(tmp_path, monkeypat
 
     embedder.embed = missing_identity
     result = store._search_uncached(
-        "query", "test", use_reranker=False, semantic_only=True, embedding_language="en"
+        "query", "test", semantic_only=True, embedding_language="en"
     )
     assert result["results"] == []
     assert result["degraded"] is True
@@ -192,7 +192,7 @@ def test_search_excludes_unqualified_path_vectors_from_mixed_workspace(tmp_path,
     )
 
     result = store._search_uncached(
-        "needle", "mixed", use_reranker=False, semantic_only=True, embedding_language="en"
+        "needle", "mixed", semantic_only=True, embedding_language="en"
     )
 
     assert result["success"] is True, result
@@ -230,7 +230,7 @@ def test_qualified_indexed_file_retrieves_with_per_chunk_hashes(tmp_path, monkey
     assert file_hash != chunk_hash
 
     result = store.search(
-        "qualified retrieval", workspace=workspace, use_reranker=False,
+        "qualified retrieval", workspace=workspace,
         semantic_only=True, language="en",
     )
     assert result["success"] is True, result
@@ -276,7 +276,7 @@ def test_search_fails_closed_when_document_route_is_revoked(tmp_path, monkeypatc
     monkeypatch.setattr(store, "_centroid_index_for_search", lambda *args: centroid_calls.append(args))
 
     result = store._search_uncached(
-        "needle", "revoked", use_reranker=False, semantic_only=True, embedding_language="en"
+        "needle", "revoked", semantic_only=True, embedding_language="en"
     )
 
     assert result["degraded"] is True
@@ -318,7 +318,7 @@ def test_search_cache_revalidates_document_route_evidence_without_index_generati
     )
     with closing(store._connect()) as con:
         generation_before = store._workspace_index_generation(con, "cached")
-    first = store.search("needle", workspace="cached", use_reranker=False,
+    first = store.search("needle", workspace="cached",
                          semantic_only=True, language="en")
     assert first["results"] and first["search_cache"]["hit"] is False
     with closing(store._connect()) as con:
@@ -326,7 +326,7 @@ def test_search_cache_revalidates_document_route_evidence_without_index_generati
     assert generation_after_first == generation_before
 
     state["document_route_available"] = False
-    second = store.search("needle", workspace="cached", use_reranker=False,
+    second = store.search("needle", workspace="cached",
                           semantic_only=True, language="en")
 
     assert second["results"] == []
@@ -404,7 +404,7 @@ def test_search_revalidates_query_route_after_embedding_before_return(tmp_path, 
 
     embedder.embed = revoke_query_after_embed
     result = store.search(
-        "needle", workspace="query-revoked", use_reranker=False,
+        "needle", workspace="query-revoked",
         semantic_only=True, language="en",
     )
 
@@ -910,7 +910,7 @@ def test_lexical_only_path_can_be_enriched_after_explicit_language_arrives(tmp_p
     assert store.indexed_paths(workspace=workspace, paths=["guide.txt"]) == set()
     assert store.indexed_lexical_paths(workspace=workspace, paths=["guide.txt"]) == {"guide.txt"}
     lexical_search = store.search(
-        "same source text", workspace=workspace, use_reranker=False, lexical_only=True,
+        "same source text", workspace=workspace, lexical_only=True,
     )
     assert any(item["path"] == "guide.txt" for item in lexical_search["results"])
     source_before = source.read_bytes()
@@ -1033,7 +1033,7 @@ def test_search_fails_closed_when_document_route_pairs_exceed_supported_bound(tm
         con.commit()
 
     result = store.search(
-        "needle", workspace="ws", use_reranker=False, semantic_only=True,
+        "needle", workspace="ws", semantic_only=True,
         language="en",
     )
 
@@ -1078,7 +1078,7 @@ def test_search_populates_document_route_relation_once_across_keyset_batches(tmp
 
     store._document_route_sql = count_population
     result = store._search_uncached(
-        "candidate", workspace, top_k=8, use_reranker=False,
+        "candidate", workspace, top_k=8,
         semantic_only=True, embedding_language="en",
     )
 
@@ -1495,7 +1495,7 @@ def test_lexical_fallback_survives_embedding_route_change(tmp_path, monkeypatch)
                 "retrieval_mode": "lexical_fallback", "degraded": True, "fallback": "embedding_backend"}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    result = store.search("needle", workspace="ws", use_reranker=False)
+    result = store.search("needle", workspace="ws")
     assert result["results"][0]["text"] == "needle"
     assert result["retrieval_mode"] == "lexical_fallback"
     assert result.get("reindex_required") is not True
@@ -1516,7 +1516,7 @@ def test_changed_embedding_route_does_not_schedule_stale_reindex(tmp_path, monke
                 "reindex_required": True, "embedding_space_id": "old-space"}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    result = store.search("needle", workspace="ws", use_reranker=False)
+    result = store.search("needle", workspace="ws")
     assert result["degraded"]
     assert scheduled == []
     assert result.get("reindex_scheduled") is not True
@@ -1539,7 +1539,7 @@ def test_lexical_fallback_keeps_matches_without_scheduling_obsolete_target(tmp_p
                 "embedding_space_id": "old-space"}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    result = store.search("needle", workspace="ws", use_reranker=False)
+    result = store.search("needle", workspace="ws")
     assert result["results"][0]["text"] == "needle"
     assert scheduled == []
     assert result.get("reindex_required") is not True

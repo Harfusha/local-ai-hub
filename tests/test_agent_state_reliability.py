@@ -381,7 +381,7 @@ def test_rag_embedder_queue_exception_handling(
         "server": {"state_dir": str(tmp_path / "state")},
         "rag": {"extensions": [".py"]},
     }
-    store = RAGStore(config=config, services=services, reranker=MagicMock())
+    store = RAGStore(config=config, services=services)
     root = tmp_path / "proj"
     root.mkdir()
     f1 = root / "code.py"

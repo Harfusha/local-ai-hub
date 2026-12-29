@@ -65,7 +65,7 @@ def test_directory_rename_replaces_nested_paths_in_warm_search(tmp_path):
             workspace=workspace, paths=[*candidates, "stable.py"]
         ) == set(expected)
         for path, token in expected.items():
-            found = rag.search(token, workspace=workspace, lexical_only=True, use_reranker=False)
+            found = rag.search(token, workspace=workspace, lexical_only=True)
             assert found["success"], found
             assert {item["path"] for item in found["results"]} == {path}
 

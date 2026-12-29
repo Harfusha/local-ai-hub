@@ -147,7 +147,7 @@ def test_refresh_reindexes_files_and_symbols_without_watcher_delivery(tmp_path, 
         assert "after_refresh_symbol" in symbols
         assert "before_refresh_symbol" not in symbols
         result = rag.search(
-            "updatedmarker", workspace=rag.workspace_id(str(root)), lexical_only=True, use_reranker=False,
+            "updatedmarker", workspace=rag.workspace_id(str(root)), lexical_only=True,
         )
         assert result["success"] and any("updatedmarker" in item["text"] for item in result["results"])
     finally:
@@ -176,10 +176,10 @@ def test_unregister_purges_only_selected_root_indexes(tmp_path, monkeypatch):
             "code_index": _root_counts(code_index._connect, ("files", "symbols"), roots[1]),
         }
         assert rag.search(
-            "removedprojectmarker", workspace=rag.workspace_id(str(roots[0])), lexical_only=True, use_reranker=False,
+            "removedprojectmarker", workspace=rag.workspace_id(str(roots[0])), lexical_only=True,
         )["results"]
         assert rag.search(
-            "preservedprojectmarker", workspace=rag.workspace_id(str(roots[1])), lexical_only=True, use_reranker=False,
+            "preservedprojectmarker", workspace=rag.workspace_id(str(roots[1])), lexical_only=True,
         )["results"]
 
         result = pre.unregister(str(roots[0]), purge_data=True)
@@ -191,10 +191,10 @@ def test_unregister_purges_only_selected_root_indexes(tmp_path, monkeypatch):
         assert _root_counts(deterministic._connect, ("files", "facts"), roots[1]) == before_keep["deterministic"]
         assert _root_counts(code_index._connect, ("files", "symbols"), roots[1]) == before_keep["code_index"]
         assert not rag.search(
-            "removedprojectmarker", workspace=rag.workspace_id(str(roots[0])), lexical_only=True, use_reranker=False,
+            "removedprojectmarker", workspace=rag.workspace_id(str(roots[0])), lexical_only=True,
         )["results"]
         assert rag.search(
-            "preservedprojectmarker", workspace=rag.workspace_id(str(roots[1])), lexical_only=True, use_reranker=False,
+            "preservedprojectmarker", workspace=rag.workspace_id(str(roots[1])), lexical_only=True,
         )["results"]
     finally:
         pre.close()

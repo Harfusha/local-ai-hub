@@ -1,10 +1,9 @@
-"""Tests for Tri-Hybrid Retrieval Fusion and Cross-Encoder Reranker."""
+"""Tests for Deterministic Hybrid Retrieval Fusion."""
 
 from src.local_ai_hub.hybrid_fusion import (
     classify_query_intent,
     reciprocal_rank_fusion,
 )
-from src.local_ai_hub.reranker_npu import CrossEncoderReranker
 
 
 def test_classify_query_intent():
@@ -29,20 +28,3 @@ def test_reciprocal_rank_fusion():
     assert "dense" in fused[0].contributing_sources
     assert "ast" in fused[0].contributing_sources
     assert fused[0].rank == 1
-
-
-def test_cross_encoder_reranker():
-    reranker = CrossEncoderReranker()
-    backend = reranker.initialize()
-    assert backend
-
-    docs = [
-        ("doc1", "The quick brown fox jumps over the lazy dog."),
-        ("doc2", "Authentication token verification and signature checks."),
-        ("doc3", "Unrelated database connection pool configuration."),
-    ]
-    query = "Authentication token"
-    results = reranker.rerank(query, docs, top_n=2)
-    assert len(results) == 2
-    assert results[0].doc_id == "doc2"
-    assert results[0].relevance_score > results[1].relevance_score

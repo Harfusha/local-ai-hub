@@ -49,15 +49,15 @@ def test_managed_search_current_and_stale(prepared):
     (b/'b.py').write_bytes(b'def other(): pass')
     assert update(store,a,'a.py')['success'] and update(store,b,'b.py')['success']
     second=rows(store,b,'chunks')
-    result=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    result=store.search('different query',workspace=store.workspace_id(str(a)),semantic_only=True)
     assert result['success'], result
     assert result['results'][0]['source_current_verified'] and 'ž' in result['results'][0]['text']
     assert result['vector_scan_complete'] and result['vector_rows_scored']>=1
     assert owner.calls[-1]==(['different query'],True)
-    again=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    again=store.search('different query',workspace=store.workspace_id(str(a)),semantic_only=True)
     assert again['success'] and again['search_cache']['hit'],again
     (a/'a.py').write_bytes(b'changed')
-    stale=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    stale=store.search('different query',workspace=store.workspace_id(str(a)),semantic_only=True)
     assert not stale['success'] and not stale['results'] and stale['error_code']=='structural_evidence_changed'
     assert rows(store,b,'chunks')==second and snapshot(legacy.db_path.parent)==legacy_hashes
 
@@ -91,7 +91,7 @@ def test_exact_keyset_hit_after_4096_and_occurrence_dedup(prepared,monkeypatch):
     import local_ai_hub.rag_retrieval as retrieval
     monkeypatch.setattr(retrieval,'_CENTROID_FILTER_ENABLED',True)
     monkeypatch.setattr(store,'_centroid_index_for_search',lambda *a,**k: (_ for _ in ()).throw(AssertionError('managed centroid disabled')))
-    result=store.search('different query',workspace=ws,top_k=2,use_reranker=False,semantic_only=True)
+    result=store.search('different query',workspace=ws,top_k=2,semantic_only=True)
     assert result['success'], result
     assert result['vector_rows_scored']==4097 and result['vector_scan_complete'] is True
     assert [r['chunk_no'] for r in result['results']]==[4095,4096]
@@ -104,15 +104,14 @@ def test_exact_keyset_hit_after_4096_and_occurrence_dedup(prepared,monkeypatch):
         reads.append(path)
         return read_original(root,path)
     monkeypatch.setattr(raw_retrieval,'_read_source',counted_read)
-    large=store.search('different query',workspace=ws,top_k=200,use_reranker=True,semantic_only=True)
-    assert large['success'] and large['degraded'] and large['fallback']=='reranker_window_budget',large
-    assert not large['reranked'] and large['vector_scan_complete'] and large['vector_rows_scored']==4097
+    large=store.search('different query',workspace=ws,top_k=200,semantic_only=True)
+    assert large['success'] and not large['degraded'] and large['vector_scan_complete'] and large['vector_rows_scored']==4097
     assert len(large['results'])==200 and [row['chunk_no'] for row in large['results'][:2]]==[4095,4096]
     assert len(reads)==1
-    exact=store.search('different query',workspace=ws,top_k=200,use_reranker=False,semantic_only=True)
+    exact=store.search('different query',workspace=ws,top_k=200,semantic_only=True)
     assert exact['success'] and not exact['degraded'] and [row['chunk_no'] for row in exact['results']]==[row['chunk_no'] for row in large['results']]
     assert len(reads)==2
-    too_large=store.search('different query',workspace=ws,top_k=201,use_reranker=False,semantic_only=True)
+    too_large=store.search('different query',workspace=ws,top_k=201,semantic_only=True)
     assert not too_large['success'] and too_large['operation_not_started']
     assert snapshot(legacy.db_path.parent)==legacy_hashes
     import threading
@@ -123,9 +122,9 @@ def test_exact_keyset_hit_after_4096_and_occurrence_dedup(prepared,monkeypatch):
         event.set()
         return scores
     monkeypatch.setattr(retrieval,'_fine_cosine_scores',cancel_after_batch)
-    cancelled=store.search('another query',workspace=ws,semantic_only=True,use_reranker=False,cancel_event=event)
+    cancelled=store.search('another query',workspace=ws,semantic_only=True,cancel_event=event)
     assert not cancelled['success'] and not cancelled['results'] and cancelled['cancelled']
-    expired=store.search('new query',workspace=ws,semantic_only=True,use_reranker=False,deadline=time.perf_counter()-1)
+    expired=store.search('new query',workspace=ws,semantic_only=True,deadline=time.perf_counter()-1)
     assert not expired['success'] and not expired['results']
 
 
@@ -136,9 +135,9 @@ def test_wrong_space_no_reindex_and_raw_lexical_fallback(prepared,monkeypatch):
     ws=store.workspace_id(str(a))
     owner.override={'embedding_space_id':'c'*64}
     monkeypatch.setattr(store,'_request_workspace_reindex',lambda *a: (_ for _ in ()).throw(AssertionError('never auto-reindex')))
-    miss=store.search('work',workspace=ws,semantic_only=True,use_reranker=False)
+    miss=store.search('work',workspace=ws,semantic_only=True)
     assert not miss['success'] and not miss['results'] and miss['reindex_required'],miss
-    fallback=store.search('work',workspace=ws,use_reranker=False)
+    fallback=store.search('work',workspace=ws)
     assert fallback['success'] and fallback['degraded'] and fallback['retrieval_mode']=='lexical_fallback',fallback
     assert fallback['results'][0]['source_current_verified']
     with closing(store._connect()) as con:
@@ -210,28 +209,28 @@ def test_managed_question_fusion_same_batch_cache_rank_and_fallback(prepared, mo
     ws=store.workspace_id(str(a))
     raw="What does a library allow?"
     store._managed_question_variants_override=False
-    default=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    default=store.search(raw,workspace=ws,semantic_only=True,language="en",top_k=1)
     assert default["success"] and default["results"][0]["path"]=="a.py",default
     assert owner.calls[-1]==([raw],True)
     assert "semantic_variant_protocol" not in default
 
     del store._managed_question_variants_override
-    fused=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    fused=store.search(raw,workspace=ws,semantic_only=True,language="en",top_k=1)
     assert fused["success"] and fused["results"][0]["path"]=="b.py",fused
     assert fused["vector_rows_scored"]==2 and fused["vector_scan_complete"] and len(fused["results"])==1
     assert fused["semantic_variant_protocol"]==SEMANTIC_VARIANT_PROTOCOL and fused["semantic_query_variant_count"]==2
     assert not fused["search_cache"]["hit"] and owner.calls[-1]==([raw,raw[:-1]],True)
     before=len(owner.calls)
-    cached=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    cached=store.search(raw,workspace=ws,semantic_only=True,language="en",top_k=1)
     assert cached["search_cache"]["hit"] and len(owner.calls)==before
     # Code requests remain exactly one raw vector even in the experiment.
     code="What does x?.method do?"
-    result=store.search(code,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    result=store.search(code,workspace=ws,semantic_only=True,language="en",top_k=1)
     assert result["success"] and owner.calls[-1]==([code],True) and "semantic_variant_protocol" not in result
     # The pure Python fallback visits the same rows and yields the same fused ranking.
     monkeypatch.setitem(sys.modules,"numpy",None)
     raw2="What else can a library allow?"
-    fallback=store.search(raw2,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    fallback=store.search(raw2,workspace=ws,semantic_only=True,language="en",top_k=1)
     assert fallback["success"] and fallback["results"][0]["path"]==fused["results"][0]["path"],fallback
     assert fallback["vector_rows_scored"]==fused["vector_rows_scored"] and owner.calls[-1]==([raw2,raw2[:-1]],True)
     assert abs(fallback["results"][0]["embedding_score"]-fused["results"][0]["embedding_score"])<1e-6
@@ -250,7 +249,7 @@ def test_managed_question_fusion_rejects_bad_second_vector(prepared,monkeypatch)
             result["embeddings"][1]=[0.0]*384
         return result
     monkeypatch.setattr(owner,"encode",broken)
-    result=store.search("What does this source do?",workspace=ws,language="en",use_reranker=False)
+    result=store.search("What does this source do?",workspace=ws,language="en")
     assert result["success"] is False and not result["results"],result
     assert result["error_code"] in {"invalid_structural_query_variants","embedding_route_identity_mismatch"}
 
@@ -342,7 +341,7 @@ def test_managed_default_repository_and_tool_callers_without_language(prepared,m
     assert result["success"] and "semantic_query_variant_count" not in result
     assert actual_calls[-1]==([technical],None)
     explicit="What is the loan limit?"
-    result=store.search(explicit,workspace=ws,language="en-US",use_reranker=False)
+    result=store.search(explicit,workspace=ws,language="en-US")
     assert result["success"] and "semantic_query_variant_count" not in result
     assert actual_calls[-1]==([explicit],"en-US")
 
@@ -358,6 +357,6 @@ def test_legacy_question_search_preserves_prior_single_input(tmp_path,monkeypatc
     (root/"a.py").write_text("# existing legacy retrieval",encoding="utf-8")
     ws=store.workspace_id(str(root))
     assert store.index_paths_step(str(root),workspace=ws,paths=["a.py"])["success"]
-    result=store.search("What does this source do?",workspace=ws,use_reranker=False)
+    result=store.search("What does this source do?",workspace=ws)
     assert result["success"] and "semantic_query_variant_count" not in result
     assert store.services.calls[-1]==["What does this source do"] and store.services.languages[-1] is None

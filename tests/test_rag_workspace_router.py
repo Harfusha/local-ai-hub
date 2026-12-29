@@ -21,13 +21,13 @@ def test_selected_route_existing_search_status_and_incremental_only(prepared,tmp
     a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
     router=bind(pre,legacy);ws_b=router.workspace_id(str(b))
     other=rows(store,b,'chunks')
-    default=router.search('b',workspace=ws_b,lexical_only=True,use_reranker=False)
+    default=router.search('b',workspace=ws_b,lexical_only=True)
     assert default['success'] and 'active_profile' not in default,default
     old=snapshot(legacy.db_path.parent)
     initial=router.revision(workspace=ws)
     assert pre.commit_structural_rag_activation(str(a),request_id=request)['success']
     assert router.store_for_workspace(ws) is pre._structural_rag_staging_store[1]
-    result=router.search('a',workspace=ws,semantic_only=True,use_reranker=False)
+    result=router.search('a',workspace=ws,semantic_only=True)
     assert result['success'] and result['active_profile']=='structural_e5' and result['route_epoch']==1,result
     assert result['results'][0]['source_current_verified']
     assert router.revision(workspace=ws)==result['index_revision'] and router.revision(workspace=ws)!=initial
@@ -49,7 +49,7 @@ def test_selected_route_existing_search_status_and_incremental_only(prepared,tmp
     (a/'a.py').write_bytes(b'def changed(): pass')
     updated=router.index_paths_step(str(a),workspace=ws,paths=['a.py'])
     assert updated['success'] and updated['processed_source_sha256']['a.py']==hashlib.sha256(b'def changed(): pass').hexdigest(),updated
-    assert router.search('changed',workspace=ws,semantic_only=True,use_reranker=False)['results'][0]['text']=='def changed(): pass'
+    assert router.search('changed',workspace=ws,semantic_only=True)['results'][0]['text']=='def changed(): pass'
     assert snapshot(legacy.db_path.parent)==old and rows(store,b,'chunks')==other
 
 
@@ -64,7 +64,7 @@ def test_selected_route_restart_and_rollback_fences_search_result(prepared,tmp_p
         assert reopened.rollback_structural_rag_activation(str(a),request_id=request)['success']
         return value
     monkeypatch.setattr(target,'search',raced)
-    result=router.search('a',workspace=ws,semantic_only=True,use_reranker=False)
+    result=router.search('a',workspace=ws,semantic_only=True)
     assert not result['success'] and result['error_code']=='rag_route_changed_during_search' and not result['results'],result
     assert router.store_for_workspace(ws) is legacy and router.route_profile(ws)=={'active_profile':'legacy','route_epoch':2}
 
@@ -80,7 +80,7 @@ def test_active_unavailable_never_creates_empty_or_falls_back(prepared,tmp_path,
     monkeypatch.setattr(routes,'read_structural_workspace_statuses',lambda *args,**kw:{})
     calls=[]
     monkeypatch.setattr(legacy,'search',lambda *args,**kw:calls.append(kw))
-    result=router.search('a',workspace=ws,semantic_only=True,use_reranker=False)
+    result=router.search('a',workspace=ws,semantic_only=True)
     assert not result['success'] and result['error_code']=='structural_route_unavailable' and not result['results']
     assert not absent.exists() and not calls
     stats=router.workspace_stats([ws,router.workspace_id(str(b))])

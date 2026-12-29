@@ -178,7 +178,7 @@ def _search(store, workspace, count, monkeypatch):
         return con
 
     monkeypatch.setattr(rag_retrieval, "connect_sqlite", traced)
-    result = store.search("commonword", workspace=workspace, top_k=count, use_reranker=False, language="en")
+    result = store.search("commonword", workspace=workspace, top_k=count, language="en")
     assert result["success"] is True and len(result["results"]) == count
     return result, queries, fetched
 

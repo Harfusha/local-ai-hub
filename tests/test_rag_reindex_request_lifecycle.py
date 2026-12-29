@@ -16,7 +16,7 @@ def test_requested_space_is_consumed_only_after_all_paths_are_reindexed(tmp_path
                                     paths=["first.py", "second.py"])
     assert initial["success"] is True, initial
     store.services.space_id = "new-space"
-    result = store.search("query", workspace=workspace, use_reranker=False, language="en")
+    result = store.search("query", workspace=workspace, language="en")
     assert result["reindex_requested"] is True, result
     assert result["reindex_scheduled"] is False, result
     assert store.paths_needing_reindex(str(root), workspace=workspace) == ["first.py", "second.py"]

@@ -167,12 +167,12 @@ def test_local_inventory_hash_and_code_index_project_status(tmp_path, monkeypatc
                                (resolved, "example.py")).fetchone() is not None
         index_rag()
         assert embeddings.calls == calls
-        found = rag.search("answer", workspace=workspace, lexical_only=True, use_reranker=False)
+        found = rag.search("answer", workspace=workspace, lexical_only=True)
         assert any(row["path"] == "example.py" for row in found["results"])
         assert embeddings.calls == calls
         assert rag.remove_paths(workspace=workspace, paths=["example.py"]) == 1
         index_rag()
-        repaired = rag.search("answer", workspace=workspace, lexical_only=True, use_reranker=False)
+        repaired = rag.search("answer", workspace=workspace, lexical_only=True)
         assert any(row["path"] == "example.py" for row in repaired["results"])
 
         # Re-inventory an actual edit and verify the old declaration is gone.
@@ -189,9 +189,9 @@ def test_local_inventory_hash_and_code_index_project_status(tmp_path, monkeypatc
         assert "replacement" in text and "def answer" not in text
         prep._step_lexical(dict(prep._project_row(resolved)))
         index_rag()
-        found = rag.search("replacement", workspace=workspace, lexical_only=True, use_reranker=False)
+        found = rag.search("replacement", workspace=workspace, lexical_only=True)
         assert any(row["path"] == "example.py" for row in found["results"])
-        assert not rag.search("answer", workspace=workspace, lexical_only=True, use_reranker=False)["results"]
+        assert not rag.search("answer", workspace=workspace, lexical_only=True)["results"]
 
         (root / "example.py").unlink()
         prep._set_project(resolved, phase="inventory", status="running")
@@ -201,7 +201,7 @@ def test_local_inventory_hash_and_code_index_project_status(tmp_path, monkeypatc
             assert con.execute("SELECT 1 FROM source_index WHERE root=? AND path=?",
                                (resolved, "example.py")).fetchone() is None
         index_rag()
-        found = rag.search("replacement", workspace=workspace, lexical_only=True, use_reranker=False)
+        found = rag.search("replacement", workspace=workspace, lexical_only=True)
         assert not found["results"]
 
         (root / "uncertain.py").write_text("def uncertain_marker():\n    return 7\n", encoding="utf-8")

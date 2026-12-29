@@ -119,7 +119,7 @@ def _observe(monkeypatch, store, *, python_fallback=False):
 
 def _search(store, workspace, **kwargs):
     return store._search_uncached(
-        "synthetic semantic query", workspace, top_k=16, use_reranker=False,
+        "synthetic semantic query", workspace, top_k=16,
         semantic_only=True, embedding_language="en", **kwargs,
     )
 
@@ -252,7 +252,7 @@ def test_managed_two_variant_cutoff_uses_combined_max_for_late_winners(tmp_path,
     monkeypatch.setattr(embedding, "embed", embed_variants)
     counts = _observe(monkeypatch, store, python_fallback=python_fallback)
     result = store._search_uncached(
-        question, workspace, top_k=16, use_reranker=False, semantic_only=True,
+        question, workspace, top_k=16, semantic_only=True,
         embedding_language="en", embedding_query_variants=(question, question[:-1]),
     )
 

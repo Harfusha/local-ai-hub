@@ -136,7 +136,7 @@ def test_lexical_search_fills_distinct_evidence_after_duplicate_files(tmp_path, 
     result = rag.index_paths_step(str(root), workspace=workspace, paths=list(contents))
     assert result["success"], result
     found = rag.search("saffron telescope calibration", workspace=workspace,
-                       top_k=2, lexical_only=lexical_only, use_reranker=False)
+                       top_k=2, lexical_only=lexical_only)
     assert len(found["results"]) == expected, found
     assert len({row["content_hash"] for row in found["results"]}) == expected
     assert bool(found.get("lexical_candidate_window_exhausted")) is (expected < 2)
@@ -159,7 +159,7 @@ def test_lexical_cache_is_workspace_scoped_and_invalidated_on_document_replaceme
 
     def search(index):
         return rag.search("saffron telescope", workspace=workspaces[index],
-                          lexical_only=True, use_reranker=False)
+                          lexical_only=True)
 
     ingest(0, "Saffron telescope calibration alpha.")
     ingest(1, "Saffron telescope calibration beta.")
@@ -200,11 +200,11 @@ def test_disabled_embedding_route_never_dispatches_and_keeps_lexical_search(tmp_
     ingested = rag.ingest_document(root=str(root), workspace=workspace,
                                    content="Saffron telescope calibration reference.", title="Reference")
     assert ingested["success"], ingested
-    result = rag.search("Saffron telescope", workspace=workspace, use_reranker=False)
+    result = rag.search("Saffron telescope", workspace=workspace)
     assert result["results"] and result["degraded"] is True
     assert result["embedding_error_code"] == "embedding_route_unavailable"
-    semantic = rag.search("Saffron telescope", workspace=workspace, semantic_only=True, use_reranker=False)
+    semantic = rag.search("Saffron telescope", workspace=workspace, semantic_only=True)
     assert semantic["results"] == [] and semantic["degraded"] is True
-    lexical = rag.search("Saffron telescope", workspace=workspace, lexical_only=True, use_reranker=False)
+    lexical = rag.search("Saffron telescope", workspace=workspace, lexical_only=True)
     assert lexical["results"] and lexical["degraded"] is False
     assert calls == []

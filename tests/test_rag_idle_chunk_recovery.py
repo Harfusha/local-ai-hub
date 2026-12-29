@@ -94,7 +94,7 @@ def test_cold_restart_repairs_chunk_loss_without_generation_bump(tmp_path, monke
         assert _reach_idle(prep, root) == workspace
         assert rag.indexed_paths(workspace=workspace, paths=[source.name]) == {source.name}
         assert rag.workspace_stats([workspace])[workspace]["index_generation"] > generation
-        result = rag.search("invoiceledger", workspace=workspace, lexical_only=True, use_reranker=False)
+        result = rag.search("invoiceledger", workspace=workspace, lexical_only=True)
         assert result["success"] and [r["path"] for r in result["results"]] == [source.name]
         after = source.stat()
         assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)

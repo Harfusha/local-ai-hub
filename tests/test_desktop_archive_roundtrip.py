@@ -38,7 +38,6 @@ def _lexical_results(app, root, query):
         query,
         workspace=app.rag.workspace_id(str(root.resolve())),
         top_k=8,
-        use_reranker=False,
         lexical_only=True,
     )
     assert result.get("success") is True, result

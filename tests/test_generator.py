@@ -778,7 +778,7 @@ def test_auxiliary_only_profiles_do_not_claim_all_model_inference_disabled(profi
     cfg = profile_overrides(profile, hardware)
     fs = FeatureSet.from_config(cfg)
     assert not fs.tasks and "assist" not in fs.supported_task_actions()
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
     refs = generate_skill_references(cfg)
     repo = generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]
     assert "Model-backed repository reasoning is not advertised" in repo
@@ -794,7 +794,7 @@ def test_configuration_without_any_inference_keeps_explicit_disabled_guidance():
            "laya": {"enabled": False}, "transcription": {"enabled": False}}
     fs = FeatureSet.from_config(cfg)
     assert not fs.tasks and not fs.preprocessing
-    assert not any(fs.model_task_available(kind) for kind in ("embedding", "reranking", "laya_advice", "transcription"))
+    assert not any(fs.model_task_available(kind) for kind in ("embedding", "laya_advice", "transcription"))
     refs = generate_skill_references(cfg)
     repo = generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]
     assert "Model-backed repository reasoning is not advertised" in repo

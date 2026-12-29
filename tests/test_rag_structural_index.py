@@ -10,7 +10,7 @@ from local_ai_hub.rag import RAGStore
 from local_ai_hub.cache import stable_hash
 from local_ai_hub.rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
 from local_ai_hub.rag_structural_store import create_e5_structural_shadow_store
-from local_ai_hub import embedding_contracts, reranker_contracts
+from local_ai_hub import embedding_contracts
 from test_rag_structural_store import config, snapshot, E5, REV, DIGEST
 
 
@@ -51,7 +51,6 @@ def setup(tmp_path, monkeypatch):
     source = tmp_path/"source"
     source.mkdir()
     monkeypatch.setattr(embedding_contracts, "local_e5_tokenizer", SyntheticTokenizer)
-    monkeypatch.setattr(reranker_contracts, "local_bge_reranker_tokenizer", SyntheticTokenizer)
     assert store.config["models"]["allow_hf_downloads"] is False
     assert store.config["openvino"]["cache_dir"] == str(store.db_path.parent / "openvino-cache")
     embed = SyntheticEmbedding(store.config)

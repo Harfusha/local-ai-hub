@@ -792,53 +792,6 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
         assert schema["parameters"]["properties"][selector]["enum"] == list(available)
 
 
-@pytest.mark.parametrize(
-    ("profile", "opted_in"),
-    [(profile, opted_in) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
-     for opted_in in (False, True)],
-)
-def test_rag_reranking_availability_ignores_qualification_and_rollout_records(profile, opted_in):
-    capability_cell = {"state": "green", "reason": "qualified_and_measured", "routes": [{
-        "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
-        "receipt_id": "receipt-1", "host_fingerprint": "host-1",
-    }]} if opted_in else {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
-    config = {
-        "features": {"rag": True, "tasks": True, "local_reranking": opted_in},
-        "hardware": {"profile": profile},
-        "server": {"auto_start_ollama": True},
-        "_assist_manifest": {"capabilities": {"reranking": capability_cell}},
-    }
-
-    feature_set = FeatureSet.from_config(config)
-    status = feature_set.capability_status()["reranking"]
-
-    assert status["available"] is True
-    assert "qualified" not in status
-    assert status["state"] == capability_cell["state"]
-    assert status["provider_readiness"] == "not_checked"
-    assert status["operational_state"] == "available"
-    assert status["minimum_profile"] == "cpu"
-    assert "search" in feature_set.supported_rag_actions()
-    assert status["reason"] is None
-
-
-def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
-    feature_set = FeatureSet.from_config({
-        "features": {"rag": True, "tasks": False, "local_reranking": True},
-        "hardware": {"profile": "high"},
-        "_assist_manifest": {"capabilities": {"reranking": {"state": "green", "routes": [{
-            "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
-            "receipt_id": "receipt-1", "host_fingerprint": "host-1",
-        }]}}},
-    })
-    status = feature_set.capability_status()["reranking"]
-    assert "qualified" not in status
-    assert status["available"] is True
-    assert status["state"] == "green"
-    assert status["provider_readiness"] == "not_checked"
-    assert status["operational_state"] == "available"
-
-
 def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
     config = _config()
     config["features"].update({
@@ -2054,13 +2007,14 @@ def test_status_brief_output_requires_identity_and_preserves_failures():
     assert '"unqualified"' not in encoded_schema
     assert validate_operation_output("local_ai_status", "brief", payload) is None
     assert validate_operation_output("local_ai_status", "brief", {"success": False, "error": "unavailable"}) is None
-    reranking = payload["capabilities"]["reranking"]
-    assert reranking["state"] in {"green", "amber", "red", "grey"}
-    assert reranking["operational_state"] in {
+    embedding = payload["capabilities"]["embedding_retrieval"]
+    assert embedding["state"] in {"green", "amber", "red", "grey"}
+    assert embedding["operational_state"] in {
         "available", "profile_blocked", "feature_disabled", "runtime_not_ready",
     }
+    assert "reranking" not in payload["capabilities"]
     assert validate_operation_output("local_ai_status", "brief", {
-        **payload, "capabilities": {"reranking": {**reranking, "state": "enabled_by_operator"}},
+        **payload, "capabilities": {"embedding_retrieval": {**embedding, "state": "enabled_by_operator"}},
     }) is not None
     for field in payload:
         assert validate_operation_output("local_ai_status", "brief", {key: value for key, value in payload.items() if key != field}) is not None

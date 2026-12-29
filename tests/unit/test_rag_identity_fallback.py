@@ -34,9 +34,9 @@ def test_incompatible_document_space_keeps_lexical_search(tmp_path, monkeypatch,
     monkeypatch.setattr(store, "_embedding_route_matches", lambda *_a: True)
     monkeypatch.setattr(store, "_qualified_document_routes_for_query", lambda *_a, **_k: ((), None, True))
     if public:
-        result = store.search("needle", workspace="work", use_reranker=False, semantic_only=semantic_only)
+        result = store.search("needle", workspace="work", semantic_only=semantic_only)
     else:
-        result = store._search_uncached("needle", "work", use_reranker=False, semantic_only=semantic_only)
+        result = store._search_uncached("needle", "work", semantic_only=semantic_only)
     assert result["degraded"] is True
     assert result["reindex_required"] is True
     assert result["embedding_error_code"] == "document_embedding_identity_mismatch"

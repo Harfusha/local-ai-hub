@@ -55,14 +55,14 @@ def test_index_search_and_update_offline(fixture_store):
     source.write_text("def copperfalcon():\n    return 'copperfalcon'\n", encoding="utf-8")
     indexed = store.index(str(root), workspace="audit")
     assert indexed["success"], indexed
-    found = store.search("copperfalcon", workspace="audit", lexical_only=True, use_reranker=False)
+    found = store.search("copperfalcon", workspace="audit", lexical_only=True)
     assert found["success"], found
     assert "guide.py" in str(found)
 
     source.write_text("def silversparrow():\n    return 'silversparrow'\n", encoding="utf-8")
     updated = store.index(str(root), workspace="audit")
     assert updated["success"], updated
-    found = store.search("silversparrow", workspace="audit", lexical_only=True, use_reranker=False)
+    found = store.search("silversparrow", workspace="audit", lexical_only=True)
     assert found["success"], found
     assert "guide.py" in str(found)
 
@@ -91,7 +91,7 @@ def test_removed_file_is_pruned_from_search(fixture_store):
     source.unlink()
     updated = store.index(str(root), workspace="prune")
     assert updated["success"], updated
-    found = store.search("amberotter", workspace="prune", lexical_only=True, use_reranker=False)
+    found = store.search("amberotter", workspace="prune", lexical_only=True)
     assert found["success"], found
     assert "obsolete.py" not in str(found)
 
@@ -101,7 +101,7 @@ def test_semantic_search_uses_fixture_embeddings(fixture_store):
     (root / "flight.py").write_text("def copperfalcon():\n    return 'flight'\n", encoding="utf-8")
     indexed = store.index(str(root), workspace="semantic")
     assert indexed["success"], indexed
-    found = store.search("copperfalcon", workspace="semantic", semantic_only=True, use_reranker=False)
+    found = store.search("copperfalcon", workspace="semantic", semantic_only=True)
     assert found["success"], found
     assert "flight.py" in str(found)
 
@@ -114,6 +114,6 @@ def test_workspace_search_isolation(fixture_store, tmp_path):
     (other / "second.py").write_text("def silversparrow():\n    pass\n", encoding="utf-8")
     assert store.index(str(root), workspace="first")["success"]
     assert store.index(str(other), workspace="second")["success"]
-    found = store.search("silversparrow", workspace="first", lexical_only=True, use_reranker=False)
+    found = store.search("silversparrow", workspace="first", lexical_only=True)
     assert found["success"], found
     assert "second.py" not in str(found)

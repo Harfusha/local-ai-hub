@@ -7,7 +7,7 @@ def test_stopped_search_retains_measured_execution(tmp_path, monkeypatch):
         "success": False, "outcome_unknown": True, "cleanup_unconfirmed": True,
         "results": [],
     })
-    result = store.search("fixture", workspace="fixture", lexical_only=True, use_reranker=False)
+    result = store.search("fixture", workspace="fixture", lexical_only=True)
     assert result["success"] is False
     assert result["outcome_unknown"] is True
     assert result["retrieval_execution"] == {

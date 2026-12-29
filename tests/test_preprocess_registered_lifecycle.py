@@ -91,7 +91,7 @@ def test_registered_projects_finish_and_recheck_changed_source(tmp_path, monkeyp
             assert indexed[0] == expected
             if rag_enabled:
                 marker = "updatedmarker" if root == roots[0] else "originalmarker"
-                result = rag.search(marker, workspace=rag.workspace_id(str(root)), lexical_only=True, use_reranker=False)
+                result = rag.search(marker, workspace=rag.workspace_id(str(root)), lexical_only=True)
                 assert result["success"] and any(item["path"] == "order.py" and marker in item["text"] for item in result["results"])
         assert dict(prep._project_row(str(roots[1])))["status"] == "complete"
     finally:

@@ -279,9 +279,9 @@ def test_full_index_recovers_missing_chunks_with_unchanged_file_metadata(tmp_pat
     assert first["success"] is True
     query = "document whose chunk rows"
     assert store.search(
-        query, use_reranker=False, workspace=ws, language="en"
+        query, workspace=ws, language="en"
     )["success"] is True
-    cached = store.search(query, use_reranker=False, workspace=ws, language="en")
+    cached = store.search(query, workspace=ws, language="en")
     assert cached["search_cache"]["hit"] is True
     with closing(store._connect()) as con:
         original_file = con.execute(
@@ -299,7 +299,7 @@ def test_full_index_recovers_missing_chunks_with_unchanged_file_metadata(tmp_pat
     assert repaired["success"] is True
     assert repaired["changed_files"] == 1
     assert repaired["unchanged_files"] == 1
-    refreshed = store.search(query, use_reranker=False, workspace=ws, language="en")
+    refreshed = store.search(query, workspace=ws, language="en")
     assert refreshed["success"] is True
     assert refreshed["search_cache"]["hit"] is False
     assert any("chunk rows" in item["text"] for item in refreshed["results"])

@@ -622,20 +622,20 @@ def test_search_cache_tracks_incremental_reindex_generation(tmp_path):
 
     initial_step = store.index_step(str(root), workspace=first["workspace"], max_files=1)
     assert initial_step["done"] is False
-    first_search = store.search("qzxunknown", use_reranker=False, workspace=first["workspace"])
-    repeated_search = store.search("qzxunknown", use_reranker=False, workspace=first["workspace"])
+    first_search = store.search("qzxunknown", workspace=first["workspace"])
+    repeated_search = store.search("qzxunknown", workspace=first["workspace"])
     assert len(first_search["results"]) == 1
     assert repeated_search["search_cache"]["hit"] is True
 
     middle_step = store.index_step(str(root), workspace=first["workspace"], max_files=1)
     assert middle_step["done"] is False
-    middle_search = store.search("qzxunknown", use_reranker=False, workspace=first["workspace"])
+    middle_search = store.search("qzxunknown", workspace=first["workspace"])
     assert middle_search["search_cache"]["hit"] is False
     assert len(middle_search["results"]) == 2
 
     final_step = store.index_step(str(root), workspace=first["workspace"], max_files=1)
     assert final_step["done"] is True
-    rebuilt_search = store.search("qzxunknown", use_reranker=False, workspace=first["workspace"])
+    rebuilt_search = store.search("qzxunknown", workspace=first["workspace"])
 
     assert rebuilt_search["search_cache"]["hit"] is False
     assert len(rebuilt_search["results"]) == 3
@@ -649,8 +649,8 @@ def test_cached_search_reuses_revision_connection(tmp_path, monkeypatch):
     indexed = store.index(str(root))
     workspace = indexed["workspace"]
 
-    store.search("cache probe", workspace=workspace, use_reranker=False)
-    warm = store.search("cache probe", workspace=workspace, use_reranker=False)
+    store.search("cache probe", workspace=workspace)
+    warm = store.search("cache probe", workspace=workspace)
     assert warm["search_cache"]["hit"] is True
 
     connection_count = 0
@@ -662,7 +662,7 @@ def test_cached_search_reuses_revision_connection(tmp_path, monkeypatch):
         return original_connect()
 
     monkeypatch.setattr(store, "_connect", counted_connect)
-    result = store.search("cache probe", workspace=workspace, use_reranker=False)
+    result = store.search("cache probe", workspace=workspace)
 
     assert result["search_cache"]["hit"] is True
     assert connection_count == 4
@@ -676,7 +676,7 @@ def test_search_rechecks_generation_after_cache_lookup(tmp_path, monkeypatch):
     store = _store(tmp_path, _Services(space_id="runtime-space-a"))
     indexed = store.index(str(root))
     workspace = indexed["workspace"]
-    initial = store.search("value query", use_reranker=False, workspace=workspace)
+    initial = store.search("value query", workspace=workspace)
     assert initial["results"][0]["text"] == "def old_value():\n    return 1\n"
 
     source.write_text("def new_value():\n    return 2\n", encoding="utf-8")
@@ -691,7 +691,7 @@ def test_search_rechecks_generation_after_cache_lookup(tmp_path, monkeypatch):
         return raw, hit, coalesced
 
     monkeypatch.setattr(store.search_flight, "get_or_compute", publish_before_lookup)
-    result = store.search("value query", use_reranker=False, workspace=workspace)
+    result = store.search("value query", workspace=workspace)
 
     assert interleaved["hit"] is True
     assert result["search_cache"]["hit"] is False
@@ -712,7 +712,7 @@ def test_search_rechecks_generation_after_uncertain_source_read(tmp_path, monkey
     store.config["rag"]["max_file_bytes"] = 32
     indexed = store.index(str(root))
     workspace = indexed["workspace"]
-    initial = store.search("value query", use_reranker=False, workspace=workspace)
+    initial = store.search("value query", workspace=workspace)
     assert initial["results"][0]["text"].replace("\r\n", "\n") == "def old_value():\n    return 1\n"
 
     source.write_text("def new_value():\n    return 2\n", encoding="utf-8")
@@ -739,7 +739,7 @@ def test_search_rechecks_generation_after_uncertain_source_read(tmp_path, monkey
         return raw, hit, coalesced
 
     monkeypatch.setattr(store.search_flight, "get_or_compute", publish_uncertainty_before_lookup)
-    result = store.search("value query", use_reranker=False, workspace=workspace)
+    result = store.search("value query", workspace=workspace)
 
     assert interleaved["hit"] is False
     assert result["search_cache"]["hit"] is False

@@ -18,7 +18,7 @@ def test_managed_search_rejects_results_after_query_route_changes(tmp_path, monk
     monkeypatch.setattr(store, "_search_uncached", lambda *_a, **_kw: {
         "success": True, "results": [{"path": "source.py", "text": "fixture"}],
     })
-    result = store.search("fixture", workspace=workspace, use_reranker=False)
+    result = store.search("fixture", workspace=workspace)
     assert result["success"] is False, result
     assert result["results"] == []
     assert result["fully_indexed"] is False

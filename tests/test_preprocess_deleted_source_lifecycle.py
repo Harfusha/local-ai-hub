@@ -56,7 +56,7 @@ def test_deleted_source_leaves_all_indexes_and_can_be_recreated(tmp_path, monkey
             raise AssertionError("Preprocessing did not complete")
 
         def search(marker):
-            return rag.search(marker, workspace=rag.workspace_id(str(root)), lexical_only=True, use_reranker=False)
+            return rag.search(marker, workspace=rag.workspace_id(str(root)), lexical_only=True)
 
         finish()
         assert any("olduniquemarker" in item["text"] for item in search("olduniquemarker")["results"])

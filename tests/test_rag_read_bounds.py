@@ -88,7 +88,7 @@ def test_file_growth_preserves_snapshot_and_suppresses_results_until_retry(
     workspace = "workspace"
     assert store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])["success"]
     assert _indexed_counts(store, workspace,  "module.py") == (1, 1, 1)
-    committed = store.search("value before", use_reranker=False, workspace=workspace)
+    committed = store.search("value before", workspace=workspace)
     assert committed["results"][0]["text"].replace("\r\n", "\n") == "value = 'before'\n"
 
     path.write_text("value = 'changed'\n", encoding="utf-8")
@@ -110,7 +110,7 @@ def test_file_growth_preserves_snapshot_and_suppresses_results_until_retry(
 
     assert result["success"] is True, result
     assert _indexed_counts(store, workspace,  "module.py") == (1, 1, 1)
-    uncertain = store.search("value before", use_reranker=False, workspace=workspace)
+    uncertain = store.search("value before", workspace=workspace)
     assert uncertain["results"] == []
     assert uncertain["fallback"] == "source_read_uncertain"
 
@@ -122,7 +122,7 @@ def test_file_growth_preserves_snapshot_and_suppresses_results_until_retry(
         recovered = store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])
 
     assert recovered["success"] is True
-    refreshed = store.search("value before", use_reranker=False, workspace=workspace)
+    refreshed = store.search("value before", workspace=workspace)
     assert [row["text"].replace("\r\n", "\n") for row in refreshed["results"]] == ["value = 'changed'\n"]
 
 
@@ -171,7 +171,7 @@ def test_read_uncertainty_published_before_mixed_embed_failure(
         )
 
     assert result["success"] is False
-    exposed = store.search("private_old_marker", use_reranker=False, workspace=workspace)
+    exposed = store.search("private_old_marker", workspace=workspace)
     assert all(row["path"] != "unreadable.py" for row in exposed["results"])
     assert all("private_old_marker" not in row.get("text", "") for row in exposed["results"])
 
@@ -204,7 +204,7 @@ def test_full_index_retries_uncertain_path_when_metadata_matches_old_snapshot(
     recovered = store.index(str(root), workspace=workspace)
 
     assert recovered["success"] is True
-    result = store.search("value after", use_reranker=False, workspace=workspace)
+    result = store.search("value after", workspace=workspace)
     assert [row["text"].replace("\r\n", "\n") for row in result["results"]] == ["value = 'after!'\n"]
 
 
@@ -254,8 +254,8 @@ def test_workspace_identity_separates_root_search_results(tmp_path: Path):
 
     assert store.index(str(root_a), workspace=workspace_a)["success"] is True
     assert store.index(str(root_b), workspace=workspace_b)["success"] is True
-    private = store.search("needle", workspace=workspace_a, use_reranker=False)
-    public = store.search("needle", workspace=workspace_b, use_reranker=False)
+    private = store.search("needle", workspace=workspace_a)
+    public = store.search("needle", workspace=workspace_b)
 
     assert any(row["path"] == "secret.py" for row in private["results"])
     assert all(row["path"] != "secret.py" for row in public["results"])
@@ -291,7 +291,7 @@ def test_incremental_index_retries_uncertain_path_when_metadata_matches_old_snap
 
     assert recovered["success"] is True
     assert recovered["processed_files"] == 1
-    result = store.search("value after", use_reranker=False, workspace=workspace)
+    result = store.search("value after", workspace=workspace)
     assert [row["text"].replace("\r\n", "\n") for row in result["results"]] == ["value = 'after!'\n"]
 
 def test_incremental_preemption_publishes_uncertainty_from_prior_read(
@@ -308,7 +308,7 @@ def test_incremental_preemption_publishes_uncertainty_from_prior_read(
     next_path.write_text("next_value = 1\n", encoding="utf-8")
     workspace = "workspace"
     assert store.index_paths_step(str(root), workspace=workspace, paths=["unreadable.py", "next.py"])["success"]
-    initial = store.search("private_old_marker", use_reranker=False, workspace=workspace)
+    initial = store.search("private_old_marker", workspace=workspace)
     assert any(row["path"] == "unreadable.py" for row in initial["results"])
     unreadable.write_text("private_new_marker = 2\n", encoding="utf-8")
     next_path.write_text("next_value = 2\n", encoding="utf-8")
@@ -329,5 +329,5 @@ def test_incremental_preemption_publishes_uncertainty_from_prior_read(
 
     assert result["preempted"] is True
     assert read_failed.is_set()
-    exposed = store.search("private_old_marker", use_reranker=False, workspace=workspace)
+    exposed = store.search("private_old_marker", workspace=workspace)
     assert all(row["path"] != "unreadable.py" for row in exposed["results"])

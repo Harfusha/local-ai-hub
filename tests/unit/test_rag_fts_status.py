@@ -19,7 +19,7 @@ def test_unavailable_fts_keeps_source_evidence_with_degraded_status(tmp_path: Pa
     with closing(store._connect()) as con, con:
         con.execute("DROP TABLE chunk_fts")
 
-    result = store.search("saffron", workspace=workspace, lexical_only=True, use_reranker=False)
+    result = store.search("saffron", workspace=workspace, lexical_only=True)
     assert result["success"] and result["results"][0]["path"] == "bridge.py"
     assert result["component_status"]["fts"] == "FTS_UNAVAILABLE"
     assert result["lexical_backend"] == "token_overlap"

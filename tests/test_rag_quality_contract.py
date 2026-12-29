@@ -178,7 +178,7 @@ def test_vector_search_streams_rows_and_keeps_golden_relevance(tmp_path, monkeyp
 
     connect = store._connect
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))
-    result = store._search_uncached("golden target", workspace,  top_k=3, use_reranker=False)
+    result = store._search_uncached("golden target", workspace,  top_k=3)
 
     assert result["success"] is True, result
     assert [row["chunk_no"] for row in result["results"][:3]] == [2, 3, 1]
@@ -195,7 +195,7 @@ def test_vector_search_skips_redundant_local_sort_for_unique_scores(tmp_path, mo
         raise AssertionError("unique-score batch should not need local candidate ordering")
 
     monkeypatch.setattr(np, "lexsort", unexpected_lexsort)
-    result = store._search_uncached("unique score query", workspace,  top_k=4, use_reranker=False)
+    result = store._search_uncached("unique score query", workspace,  top_k=4)
 
     assert result["success"] is True
     assert [row["chunk_no"] for row in result["results"]] == [0, 1, 2, 3]
@@ -216,7 +216,7 @@ def test_vector_search_reuses_norm_buffer_for_scores(tmp_path, monkeypatch):
         return zeros(shape, *args, **kwargs)
 
     monkeypatch.setattr(np, "zeros", reject_batch_score_buffer)
-    result = store._search_uncached("score buffer query", workspace,  top_k=4, use_reranker=False)
+    result = store._search_uncached("score buffer query", workspace,  top_k=4)
 
     assert result["success"] is True
     assert [row["chunk_no"] for row in result["results"]] == [0, 1, 2, 3]
@@ -229,7 +229,7 @@ def test_vector_search_keeps_deterministic_ties_at_candidate_cutoff(tmp_path):
     _insert_vectors(store, "tie-workspace", vectors)
 
     result = store._search_uncached(
-        "tie query", workspace="tie-workspace", top_k=16, use_reranker=False
+        "tie query", workspace="tie-workspace", top_k=16
     )
 
     assert result["success"] is True
@@ -318,7 +318,7 @@ def test_golden_corpus_keeps_relevant_credentials_above_realistic_distractors(tm
 
     def paired_metrics(workspace: str) -> tuple[list[str], float, float]:
         result = store._search_uncached(
-            "weekly credential rotation", workspace,  top_k=10, use_reranker=False
+            "weekly credential rotation", workspace,  top_k=10
         )
         assert result["success"] is True
         result_paths = [row["path"] for row in result["results"]]
@@ -440,7 +440,7 @@ def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_tie
             return {**super().embed(texts, query=query), "embeddings": vectors}
 
     store.services = _ZeroQueryServices(2)
-    result = store._search_uncached("no lexical match", workspace,  top_k=2, use_reranker=False)
+    result = store._search_uncached("no lexical match", workspace,  top_k=2)
 
     assert result["success"] is True
     assert result["degraded"] is True
@@ -461,7 +461,7 @@ def test_query_embedding_admission_failure_preserves_retryability_without_provid
             )
 
     store.services = _BusyQueryServices()
-    result = store._search_uncached("fixture row", workspace, top_k=2, use_reranker=False)
+    result = store._search_uncached("fixture row", workspace, top_k=2)
 
     assert result["success"] is True
     assert result["degraded"] is True
@@ -722,7 +722,7 @@ def test_subthreshold_query_embedding_returns_degraded_empty_results(tmp_path):
             return super().embed(texts, query=query, **kwargs)
 
     store.services = _ZeroQueryServices(2)
-    result = store._search_uncached("zero query", workspace,  top_k=2, use_reranker=False)
+    result = store._search_uncached("zero query", workspace,  top_k=2)
 
     assert result["success"] is True
     assert result["results"] == []
@@ -753,8 +753,8 @@ def test_public_search_does_not_cache_empty_lexical_fallback(tmp_path):
     services = _ZeroQueryServices(2)
     store.services = services
 
-    first = store.search("zero query", use_reranker=False, workspace="zero-query-cache")
-    second = store.search("zero query", use_reranker=False, workspace="zero-query-cache")
+    first = store.search("zero query", workspace="zero-query-cache")
+    second = store.search("zero query", workspace="zero-query-cache")
 
     assert first["success"] is True
     assert first["results"] == second["results"] == []
@@ -777,7 +777,7 @@ def test_numpy_vector_parse_skips_integer_overflow(tmp_path):
         con.commit()
     _register_files(store, workspace, ["src/overflow.py"])
 
-    result = store._search_uncached("overflow query", workspace,  top_k=1, use_reranker=False)
+    result = store._search_uncached("overflow query", workspace,  top_k=1)
     assert result["success"] is True
     assert result["results"]
     assert np.isfinite(result["results"][0]["embedding_score"])
@@ -797,7 +797,7 @@ def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path):
         con.commit()
     _register_files(store, workspace, ["z-last.py", "m-middle.py", "a-first.py"])
 
-    result = store._search_uncached("no-match-query", workspace,  top_k=3, use_reranker=False)
+    result = store._search_uncached("no-match-query", workspace,  top_k=3)
     assert [row["path"] for row in result["results"]] == ["a-first.py", "m-middle.py", "z-last.py"]
 
 
@@ -809,7 +809,7 @@ def test_configured_candidate_count_has_hard_upper_bound(tmp_path):
     vectors[:, 0] = 1.0
     _insert_vectors(store, workspace,  vectors)
 
-    result = store._search_uncached("no-match-query", workspace,  top_k=600, use_reranker=False)
+    result = store._search_uncached("no-match-query", workspace,  top_k=600)
     assert len(result["results"]) <= 512
 
 
@@ -865,7 +865,7 @@ def test_search_uses_larger_bounded_vector_batches_when_configured(
 
     monkeypatch.setattr(store, "_connect", lambda: _Connection(connect()))
 
-    result = store._search_uncached("larger batch", workspace,  top_k=1, use_reranker=False)
+    result = store._search_uncached("larger batch", workspace,  top_k=1)
 
     assert result["success"] is True
     assert fetch_sizes and max(fetch_sizes) == expected_batch_size
@@ -927,7 +927,7 @@ def test_vector_pages_seek_without_rescanning_earlier_chunks(tmp_path, monkeypat
         vectors[-1] = [1.0, 0.0]
         _insert_vectors(store, workspace, vectors)
         steps = 0
-        result = store._search_uncached("seek", workspace, top_k=1, use_reranker=False)
+        result = store._search_uncached("seek", workspace, top_k=1)
         assert result["success"] is True
         assert result["results"][0]["content_hash"] == f"hash-{size - 1}"
         costs.append(steps)
@@ -988,7 +988,7 @@ def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypa
         return real_dot(*args, **kwargs)
 
     monkeypatch.setattr(np, "dot", checked_dot)
-    result = store._search_uncached("cursor query", "cursor-workspace", top_k=1, use_reranker=False)
+    result = store._search_uncached("cursor query", "cursor-workspace", top_k=1)
     assert result["success"] is True
     assert state["cursor_open_during_dot"] is False
     assert state["fetches"] >= 2
@@ -1021,18 +1021,18 @@ def test_retrieval_latency_and_peak_memory_baseline(tmp_path, monkeypatch):
             peak_bytes = 0
             sample_count = 3
             for _ in range(2):
-                warmup = store._search_uncached("benchmark query", workspace,  top_k=8, use_reranker=False)
+                warmup = store._search_uncached("benchmark query", workspace,  top_k=8)
                 assert warmup["success"] is True
                 assert warmup["results"][0]["chunk_no"] == 0
             for _ in range(sample_count):
                 started = time.perf_counter()
-                result = store._search_uncached("benchmark query", workspace,  top_k=8, use_reranker=False)
+                result = store._search_uncached("benchmark query", workspace,  top_k=8)
                 samples_ms.append((time.perf_counter() - started) * 1000.0)
                 assert result["success"] is True
                 assert result["results"][0]["chunk_no"] == 0
             for _ in range(sample_count):
                 tracemalloc.start()
-                memory_result = store._search_uncached("benchmark query", workspace,  top_k=8, use_reranker=False)
+                memory_result = store._search_uncached("benchmark query", workspace,  top_k=8)
                 _, sample_peak = tracemalloc.get_traced_memory()
                 tracemalloc.stop()
                 peak_bytes = max(peak_bytes, sample_peak)
@@ -1052,7 +1052,7 @@ def test_retrieval_latency_and_peak_memory_baseline(tmp_path, monkeypatch):
             return real_dot(matrix, query)
 
         monkeypatch.setattr(np, "dot", observe_dot)
-        probe = store._search_uncached("benchmark query", workspace,  top_k=8, use_reranker=False)
+        probe = store._search_uncached("benchmark query", workspace,  top_k=8)
         monkeypatch.setattr(np, "dot", real_dot)
         assert probe["success"] is True
         assert probe["results"][0]["chunk_no"] == 0
@@ -1141,7 +1141,7 @@ def test_hybrid_fts_uses_same_bounded_candidate_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_search_fts_candidates", capture)
     for configured, expected in [(16, 16), (32, 32), (100_000, 512)]:
         store.config["rag"]["rerank_candidates"] = configured
-        result = store._search_uncached("needle", workspace, top_k=expected, use_reranker=False)
+        result = store._search_uncached("needle", workspace, top_k=expected)
         assert result["success"] is True and result["hybrid"] is True
         assert observed[-1] == (expected, [c["path"] for c in full["candidates"][:expected]])
         assert len(result["results"]) <= expected

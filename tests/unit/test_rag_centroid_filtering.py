@@ -143,15 +143,15 @@ def test_centroid_filter_is_opt_in_and_preserves_fine_scoring(tmp_path, monkeypa
 
     monkeypatch.setattr(rag_module, "_fine_cosine_scores", count_fine_scores)
     monkeypatch.setattr(store, "_build_centroid_index", count_build)
-    exact_result = store.search("nearest vector exact", top_k=1, use_reranker=False, workspace="workspace-a")
+    exact_result = store.search("nearest vector exact", top_k=1, workspace="workspace-a")
     exact_scored = sum(fine_scored_rows)
     fine_scored_rows.clear()
 
     monkeypatch.setattr(rag_module, "_CENTROID_FILTER_ENABLED", True)
-    result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, workspace="workspace-a")
     first_scored = sum(fine_scored_rows)
     fine_scored_rows.clear()
-    warm_result = store.search("nearest vector warm", top_k=1, use_reranker=False, workspace="workspace-a")
+    warm_result = store.search("nearest vector warm", top_k=1, workspace="workspace-a")
 
     assert exact_result["success"] is True
     assert exact_result["results"][0]["path"] == "cluster/cluster-000/chunk-000.txt"
@@ -182,7 +182,7 @@ def test_small_workspace_keeps_exact_scoring(tmp_path, monkeypatch):
         return original_score(matrix, query_vector)
 
     monkeypatch.setattr(rag_module, "_fine_cosine_scores", count_scores)
-    result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, workspace="workspace-a")
 
     assert result["success"] is True
     assert sum(scored_rows) == 100
@@ -207,7 +207,7 @@ def test_unavailable_numpy_falls_back_to_exact_scoring(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rag_module.importlib, "import_module", unavailable_numpy)
     monkeypatch.setattr(rag_module, "_fine_cosine_scores", count_scores)
-    result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, workspace="workspace-a")
 
     assert result["success"] is True
     assert sum(scored_rows) == 120
@@ -273,7 +273,7 @@ def test_candidate_filter_keeps_embedding_space_and_scope_path_filters(tmp_path,
         con.commit()
     _register_chunk_paths(store, ["outside/best.txt"])
 
-    result = store.search("nearest vector", top_k=1, use_reranker=False, scope_path="allowed", workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, scope_path="allowed", workspace="workspace-a")
     assert result["success"] is True
     assert result["results"][0]["path"] == "allowed/cluster/cluster-000/chunk-000.txt"
     assert "space-b" not in result["results"][0]["path"]
@@ -295,7 +295,7 @@ def test_large_scoped_query_keeps_nearest_outside_global_probe_buckets(tmp_path,
         con.commit()
     _register_chunk_paths(store, ["z-allowed/nearest.txt"])
 
-    result = store.search("nearest vector", top_k=1, use_reranker=False, scope_path="z-allowed", workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, scope_path="z-allowed", workspace="workspace-a")
     assert result["success"] is True
     assert result["results"][0]["path"] == "z-allowed/nearest.txt"
 
@@ -318,7 +318,7 @@ def test_read_uncertainty_uses_exact_search_without_cold_centroid_build(tmp_path
         return original_build(*args, **kwargs)
 
     monkeypatch.setattr(store, "_build_centroid_index", count_build)
-    result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, workspace="workspace-a")
     assert result["success"] is True
     assert result["results"][0]["path"] == "cluster/cluster-000/chunk-000.txt"
     assert build_count == []
@@ -342,7 +342,7 @@ def test_corrupt_vectors_fall_back_to_exact_search(tmp_path, monkeypatch):
         )
         con.commit()
 
-    result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
+    result = store.search("nearest vector", top_k=1, workspace="workspace-a")
     assert result["success"] is True
     assert sum(scored_rows) == 120
 
@@ -370,7 +370,7 @@ def test_literal_scope_is_shared_by_vector_fts_and_token_overlap(tmp_path, monke
     _register_chunk_paths(store, paths)
     expected = {literal, literal + "/child.txt"}
     vector = store.search("scope marker", workspace="workspace-a", top_k=10,
-                          scope_path=scope_path, use_reranker=False, semantic_only=True)
+                          scope_path=scope_path, semantic_only=True)
     assert vector["success"] is True
     assert {row["path"] for row in vector["results"]} == expected
     fts = store._search_fts_candidates("scope marker", "workspace-a", limit=10, scope_path=scope_path)

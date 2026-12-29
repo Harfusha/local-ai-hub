@@ -591,47 +591,6 @@ def test_default_transcription_is_available_without_enabling_weight_downloads():
         assert transcription["allow_model_downloads"] is False
 
 
-def test_reranking_is_available_from_configuration_without_evaluation_receipts():
-    fs = FeatureSet({
-        "features": {"rag": True, "reranker": True},
-        "_assist_manifest": {"capabilities": {"reranking": {
-            "state": "green", "routes": [{
-                "model": "BAAI/bge-reranker-v2-m3", "model_digest": "c" * 64,
-                "receipt_id": "rerank-receipt",
-            }],
-        }}},
-    })
-
-    status = fs.capability_status()["reranking"]
-
-    assert status["state"] == "green"
-    assert "qualification_state" not in status
-    assert status["operational_state"] == "available"
-    assert status["available"] is True
-
-
-@pytest.mark.parametrize(
-    "cell",
-    [
-        {"state": "red", "reason": "tasks_disabled", "routes": []},
-        {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []},
-        {"state": "grey", "reason": "raw evaluator prompt text", "routes": []},
-    ],
-)
-def test_reranking_status_ignores_stale_qualification_diagnostics(cell):
-    status = FeatureSet({
-        "features": {"rag": True, "local_reranking": False},
-        "hardware": {"profile": "high"},
-        "_execution_manifest": {"capabilities": {"reranking": cell}},
-    }).capability_status()["reranking"]
-
-    expected = "red" if cell.get("reason") == "retrieval_evaluation_failed" else "grey"
-    assert status["state"] == expected
-    assert status["available"] is True
-    assert status["operational_state"] == "available"
-    assert status["reason"] is None
-
-
 def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
     from local_ai_hub.operation_contracts import CAPABILITY_REGISTRY
 
@@ -648,7 +607,7 @@ def test_high_and_max_tiers_have_parity_without_qualifying_capabilities():
     assert available == {
         "advisory_text", "code_generation", "semantic_analysis",
         "repository_review", "cross_file_design", "bounded_assistance", "search_summaries",
-        "vision", "transcription", "embedding_retrieval", "reranking", "bounded_local_work",
+        "vision", "transcription", "embedding_retrieval", "bounded_local_work",
     }
 
 
@@ -1056,7 +1015,7 @@ def test_auxiliary_only_default_does_not_promote_text_model_tools(profile,vram):
     cfg=profile_overrides(profile,{"ram":{"total_gb":32},"gpus":[{"vendor":"nvidia","vram_mb":vram}]})
     fs=FeatureSet({**cfg,"hardware":{"profile":profile}})
     assert not fs.tasks and not fs.has_any_model()
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
     assert "assist" not in fs.supported_task_actions()
     assert {"transcribe","browser","status","wait","cancel"}.issubset(fs.supported_task_actions())
 
@@ -1113,10 +1072,10 @@ def test_forced_workstation_profile_cannot_enable_text_defaults_on_aux_only_hard
     assert not {"reason", "assist", "complete_code"}.intersection(fs.supported_task_actions())
     assert not {"delegate", "solve"}.intersection(fs.supported_repo_actions())
     assert "review_diff" in fs.supported_repo_actions()  # AST mode needs no text model.
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
     assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
     assert cfg["background_gpu"]["enabled"] is False and cfg["background_gpu"]["cpu_fallback_enabled"] is True
-    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    assert cfg["models"]["embedding_device"] == "auto"
     assert cfg["ollama"]["enable_vulkan"] is False
     # The normal user/runtime merge must still honor a named per-role choice.
     explicit = deep_merge(cfg, {"models": {"general": "operator-picked"}})

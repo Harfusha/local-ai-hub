@@ -73,7 +73,7 @@ def test_lexical_document_lifecycle_is_workspace_bound(tmp_path):
                                      title="fixture", content=content)
 
     def search(workspace, query):
-        result = store.search(query, workspace=workspace, lexical_only=True, use_reranker=False)
+        result = store.search(query, workspace=workspace, lexical_only=True)
         assert result["success"] is True
         return result["results"]
 
@@ -90,11 +90,11 @@ def test_lexical_document_lifecycle_is_workspace_bound(tmp_path):
     assert search("alpha", "silver meadow")
     assert not search("alpha", "copper glacier")
 
-    fallback = store.search("silver meadow", workspace="alpha", use_reranker=False)
+    fallback = store.search("silver meadow", workspace="alpha")
     assert fallback["success"] is True and fallback["results"]
     assert fallback["degraded"] is True
     assert fallback["embedding_error_code"] == "embedding_backend_unavailable"
-    semantic = store.search("silver meadow", workspace="alpha", semantic_only=True, use_reranker=False)
+    semantic = store.search("silver meadow", workspace="alpha", semantic_only=True)
     assert semantic["success"] is False and not semantic["results"]
 
 def _exercise_mcp_http_sqlite_document_lifecycle(tmp_path, monkeypatch, *, network=False):

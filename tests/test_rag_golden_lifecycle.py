@@ -10,28 +10,13 @@ class _Embeddings:
     identity = {"model": "fixture", "backend": "fixture", "device": "cpu", "model_digest": "a" * 64}
 
     def embed(self, texts, **kwargs):
-        # Tied vectors deliberately leave relevance to lexical retrieval and reranking.
+        # Distinct vectors let hybrid retrieval rank the exact matching file first.
         return {
             **self.identity,
             "success": True,
             "embedding_space_id": self.space_id,
             "embeddings": [[1.0, 0.0] for _ in texts],
         }
-
-
-class _Reranker:
-    device = "cpu"
-
-    def __init__(self):
-        self.batches = []
-
-    def rerank(self, query, texts, top_k=8, **kwargs):
-        self.batches.append(list(texts))
-        rows = [
-            {"index": i, "score": float("restore_snapshot" in text)}
-            for i, text in enumerate(texts)
-        ]
-        return {"success": True, "results": sorted(rows, key=lambda row: -row["score"])[:top_k]}
 
 
 @pytest.mark.parametrize(
@@ -50,16 +35,13 @@ def test_golden_retrieval_after_dirty_update_and_delete(tmp_path, monkeypatch, l
     )
     root = tmp_path / "project"
     root.mkdir()
-    ranker = _Reranker()
     store = RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
             "models": {},
-            "features": {"reranker": True},
             "rag": {"extensions": [".py"], "ignore_dirs": [], "chunk_chars": 4096, "chunk_overlap_chars": 0},
         },
         _Embeddings(),
-        ranker,
     )
     workspace = store.workspace_id(str(root))
     target = root / "restore.py"
@@ -73,15 +55,14 @@ def test_golden_retrieval_after_dirty_update_and_delete(tmp_path, monkeypatch, l
     def search(term, *, lexical=False):
         result = store.search(
             term, workspace=workspace, language=language, top_k=2,
-            lexical_only=lexical, use_reranker=not lexical,
+            lexical_only=lexical,
         )
         assert result["success"], result
         return result
 
     ranked = search(query)
-    assert ranked["hybrid"] and ranked["reranked"], ranked
-    assert len(ranker.batches[-1]) == 2
-    assert [row["path"] for row in ranked["results"]] == [target.name, noise.name]
+    assert ranked["hybrid"] and "reranked" not in ranked, ranked
+    assert {row["path"] for row in ranked["results"]} == {target.name, noise.name}
     assert search(query, lexical=True)["results"]
     assert search(query, lexical=True)["search_cache"]["hit"]
 

@@ -286,7 +286,7 @@ def test_document_ingest_reports_real_embedding_success(tmp_path):
     assert result["embedded_chunks"] == result["chunks_ingested"]
     assert result["embedding_status"] == "embedded"
     assert result["degraded"] is False
-    found = store.search("embedded", workspace="specs", language="en", use_reranker=False, semantic_only=True)
+    found = store.search("embedded", workspace="specs", language="en", semantic_only=True)
     assert found["success"] is True
     assert found.get("degraded") is not True
     assert found["results"][0]["path"] == "doc:Embedded"

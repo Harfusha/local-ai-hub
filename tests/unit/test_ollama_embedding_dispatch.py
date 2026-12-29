@@ -111,17 +111,17 @@ def test_ollama_vectors_index_and_search_with_observed_identity(monkeypatch, tmp
     service.config, service.runtime = config, runtime
     service.scheduler = SimpleNamespace(submit=lambda *args, **kwargs: kwargs["execute"]())
     service.embeddings = SimpleNamespace(embedding_space_id=lambda: "unrelated-local-space")
-    store = RAGStore(config, service, SimpleNamespace())
+    store = RAGStore(config, service)
     indexed = store.index(str(root))
     assert indexed["success"], indexed
-    found = store.search("example", workspace=indexed["workspace"], use_reranker=False, semantic_only=True)
+    found = store.search("example", workspace=indexed["workspace"], semantic_only=True)
     assert found["results"], found
     digest[0] = "b" * 64
-    changed = store.search("example", workspace=indexed["workspace"], use_reranker=False, semantic_only=True)
+    changed = store.search("example", workspace=indexed["workspace"], semantic_only=True)
     assert not changed["results"], changed
     digest[0] = "a" * 64
     dimension[0] = 3
-    resized = store.search("another query", workspace=indexed["workspace"], use_reranker=False, semantic_only=True)
+    resized = store.search("another query", workspace=indexed["workspace"], semantic_only=True)
     assert not resized["results"], resized
 
 

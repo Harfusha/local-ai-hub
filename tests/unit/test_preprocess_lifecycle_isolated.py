@@ -313,7 +313,7 @@ def test_cpu_worker_resumes_persisted_project(tmp_path, monkeypatch, with_rag):
         assert prep.code_index.find_declaration(str(root), "nested_rule", path="src/nested.py")["success"]
         if with_rag:
             workspace = prep.rag.workspace_id(str(root))
-            found = prep.rag.search("can_ship", workspace=workspace, lexical_only=True, use_reranker=False)
+            found = prep.rag.search("can_ship", workspace=workspace, lexical_only=True)
             assert any(row["path"] == "orders.py" for row in found["results"])
         def wait_nested(path, present):
             deadline = time.monotonic() + 30
@@ -415,7 +415,7 @@ def test_cpu_worker_resumes_persisted_project(tmp_path, monkeypatch, with_rag):
         with closing(prep._connect()) as con:
             assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='orders.py'", (str(root),)).fetchone() is None
         if with_rag:
-            found = prep.rag.search("can_ship_settled", workspace=workspace, lexical_only=True, use_reranker=False)
+            found = prep.rag.search("can_ship_settled", workspace=workspace, lexical_only=True)
             assert not any(row["path"] == "orders.py" for row in found["results"])
     finally:
         close(prep)
@@ -565,7 +565,7 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         if with_rag:
             assert "rag" in phases and embeddings.calls > 0
             workspace = prep.rag.workspace_id(str(root))
-            found = prep.rag.search("can_ship", workspace=workspace, lexical_only=True, use_reranker=False)
+            found = prep.rag.search("can_ship", workspace=workspace, lexical_only=True)
             assert any(row["path"] == "orders.py" for row in found["results"])
         with closing(prep._connect()) as con:
             assert con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path='orders.py'", (str(root),)).fetchone()[0]
@@ -597,7 +597,7 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         with closing(prep.deterministic._connect()) as con:
             assert con.execute("SELECT 1 FROM files WHERE root=? AND path='orders.py'", (str(root),)).fetchone() is None
         if with_rag:
-            found = prep.rag.search("can_ship_settled", workspace=workspace, lexical_only=True, use_reranker=False)
+            found = prep.rag.search("can_ship_settled", workspace=workspace, lexical_only=True)
             assert not any(row["path"] == "orders.py" for row in found["results"])
 
         # Simulate a file disappearing after inventory and before its batch read.
