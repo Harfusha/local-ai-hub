@@ -731,8 +731,8 @@ class RAGRetrievalMixin(RAGIndexMixin):
 
         rag_cfg = self.config.get("rag", {})
         configured_candidates = int(rag_cfg.get("hybrid_candidates", rag_cfg.get("candidate_pool", 32)))
-        candidate_limit = max(16, top_k) if managed else max(
-            top_k, min(_MAX_RETRIEVAL_CANDIDATES, max(24, configured_candidates))
+        candidate_limit = max(16, top_k) if managed else min(
+            _MAX_RETRIEVAL_CANDIDATES, max(16, top_k, configured_candidates)
         )
         query_dim = len(query_vec) if isinstance(query_vec, (list, tuple)) else int(getattr(query_vec, "size", 0))
         configured_batch = int(rag_cfg.get("search_batch_size", 512))
