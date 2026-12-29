@@ -80,12 +80,11 @@ def _store(tmp_path, dimension: int = 2) -> RAGStore:
             "workspace_cache": {},
             "rag": {
                 "extensions": [".py"], "ignore_dirs": [], "chunk_chars": 4096,
-                "chunk_overlap_chars": 0, "rerank_candidates": 8,
+                "chunk_overlap_chars": 0, "hybrid_candidates": 8,
             },
-            "features": {"reranker": False},
+            "features": {},
         },
         _QueryServices(dimension),
-        None,
     )
     # Synthetic route evidence is local to these retrieval algorithm fixtures.
     store._embedding_retrieval_route = lambda operation, language=None: {
@@ -100,7 +99,6 @@ def test_missing_capability_evidence_uses_configured_embedding_route(tmp_path):
     store = RAGStore(
         {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
         _QueryServices(2),
-        None,
     )
     route = store._embedding_retrieval_route("query", language="python")
     assert route is not None
@@ -313,7 +311,7 @@ def test_golden_corpus_keeps_relevant_credentials_above_realistic_distractors(tm
             assert {str(row[0]) for row in rows} == revision_hashes
             assert {str(row[1]) for row in rows} == {"quality-space"}
 
-    store.config["rag"]["rerank_candidates"] = 16
+    store.config["rag"]["hybrid_candidates"] = 16
     relevant_paths = {row[0] for row in relevant}
 
     def paired_metrics(workspace: str) -> tuple[list[str], float, float]:
@@ -493,7 +491,7 @@ def test_mcp_rag_search_preserves_bounded_embedding_failure_metadata(tmp_path, m
         "embedding_retryable": True,
         "embedding_failure_kind": "QueueFullError",
     }
-    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(rag=True, reranking_enabled=False))
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(rag=True))
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: response)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
 
@@ -507,128 +505,6 @@ def test_mcp_rag_search_preserves_bounded_embedding_failure_metadata(tmp_path, m
     assert structured["embedding_error_code"] == "gpu_capacity_deferred"
     assert structured["embedding_retryable"] is True
     assert structured["embedding_failure_kind"] == "QueueFullError"
-
-
-@pytest.mark.parametrize("error_code", [None, "reranker_load_timeout", "reranker_load_backoff"])
-def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path, error_code):
-    store = _store(tmp_path)
-    workspace = "gpu-reranker-fallback-workspace"
-    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
-    store.config["features"]["reranker"] = True
-
-    class _UnavailableCudaReranker:
-        active_device = "cuda"
-        device = "cuda"
-
-        def rerank(self, *_args, **_kwargs):
-            return {"success": False, "error": "GPU admission unavailable", "results": [],
-                    **({"error_code": error_code} if error_code else {})}
-
-    store.reranker = _UnavailableCudaReranker()
-    result = store._search_uncached("fixture", workspace, top_k=2, use_reranker=True)
-
-    assert result["success"] is True
-    assert result["results"]
-    assert result["fallback"] == "heuristic_rerank"
-    assert "reranker" in result["fallbacks"]
-    assert "heuristic_rerank" in result["fallbacks"]
-    assert result["reranked"] is False and result["degraded"] is True
-    assert result["component_status"]["reranker"] == (error_code or "BACKEND_UNAVAILABLE")
-
-
-@pytest.mark.parametrize("overrun", [False, True])
-def test_optional_rerank_leaves_time_to_deliver_complete_search(tmp_path, monkeypatch, overrun):
-    store = _store(tmp_path)
-    workspace = "rerank-budget"
-    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
-    store.config["features"]["reranker"] = True
-    clock = [10.0]
-    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
-    cutoff = 15.0
-    observed = []
-
-    class SlowReranker:
-        device = "cuda"
-
-        def rerank(self, query, documents, *, deadline, **kwargs):
-            observed.append(deadline)
-            clock[0] = cutoff if overrun else deadline
-            return {"success": False, "error_code": "deadline_exceeded", "timed_out": True}
-
-    store.reranker = SlowReranker()
-    result = store._search_uncached("fixture", workspace, top_k=2, semantic_only=True, deadline=cutoff)
-    if overrun:
-        assert not result["success"] and result["timed_out"] and not result["results"]
-        assert result["component_status"]["stopped_at"] == "reranker"
-    else:
-        assert result["success"] and result["degraded"] and not result["reranked"]
-        assert len(result["results"]) == 2
-        assert result["component_status"]["reranker"] == "deadline_exceeded"
-        assert "reranker" in result["fallbacks"]
-    assert 10.0 < observed[0] < cutoff
-
-
-def test_search_reports_unsettled_reranker_after_wait_expires(tmp_path, monkeypatch):
-    from local_ai_hub.reranker import Reranker
-
-    store = _store(tmp_path)
-    workspace = "rerank-unsettled"
-    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
-    store.config["features"]["reranker"] = True
-    store.reranker = Reranker({"server": {"state_dir": str(tmp_path)}, "models": {"reranker_device": "cpu"}})
-    started, release, finished = threading.Event(), threading.Event(), threading.Event()
-
-    def slow_load(**kwargs):
-        started.set()
-        try:
-            release.wait(5)
-            return False
-        finally:
-            finished.set()
-
-    monkeypatch.setattr(store.reranker, "_ensure_model", slow_load)
-    try:
-        result = store.search("fixture", workspace=workspace, top_k=2, semantic_only=True,
-                              deadline=time.perf_counter() + 1.0)
-        assert started.is_set() and not finished.is_set()
-        assert not result["success"] and not result["results"]
-        assert result["outcome_unknown"] and result["cleanup_unconfirmed"]
-        assert result["terminal"] is False and result["retryable"] is False
-    finally:
-        release.set()
-        assert finished.wait(5)
-
-
-def test_search_retries_failed_reranker_then_caches_recovered_ranking(tmp_path, monkeypatch):
-    store = _store(tmp_path)
-    workspace = "rerank-recovery"
-    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
-    store.config["features"]["reranker"] = True
-    monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: True)
-    monkeypatch.setattr(store, "_embedding_space_id", lambda result=None: "quality-space")
-
-    class RecoveringReranker:
-        device = "cpu"
-        calls = 0
-
-        def _cache_identity(self, **_kwargs):
-            return "quality-reranker-v1"
-
-        def rerank(self, *_args, **_kwargs):
-            self.calls += 1
-            if self.calls == 1:
-                return {"success": False, "error": "model load failed"}
-            return {"success": True, "results": [{"index": 1, "score": 0.99}]}
-
-    store.reranker = RecoveringReranker()
-    first, second, third = [
-        store.search("fixture", workspace=workspace, top_k=1, semantic_only=True)
-        for _ in range(3)
-    ]
-    assert first["fallback"] == "heuristic_rerank"
-    assert second["reranked"] and second["results"][0]["chunk_no"] == 1
-    assert third["search_cache"]["hit"] and third["results"] == second["results"]
-    assert store.reranker.calls == 2
 
 
 def test_fallback_embedding_reports_identity_of_backend_that_produced_vectors():
@@ -803,7 +679,7 @@ def test_equal_scores_use_semantic_path_order_not_row_order(tmp_path):
 
 def test_configured_candidate_count_has_hard_upper_bound(tmp_path):
     store = _store(tmp_path)
-    store.config["rag"]["rerank_candidates"] = 100_000
+    store.config["rag"]["hybrid_candidates"] = 100_000
     workspace = "bounded-workspace"
     vectors = np.zeros((600, 2), dtype=np.float32)
     vectors[:, 0] = 1.0
@@ -1140,54 +1016,9 @@ def test_hybrid_fts_uses_same_bounded_candidate_budget(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "_search_fts_candidates", capture)
     for configured, expected in [(16, 16), (32, 32), (100_000, 512)]:
-        store.config["rag"]["rerank_candidates"] = configured
+        store.config["rag"]["hybrid_candidates"] = configured
         result = store._search_uncached("needle", workspace, top_k=expected)
         assert result["success"] is True and result["hybrid"] is True
         assert observed[-1] == (expected, [c["path"] for c in full["candidates"][:expected]])
         assert len(result["results"]) <= expected
         assert (twentieth in observed[-1][1]) is (expected >= 20)
-
-
-def test_opt_in_rag_reranks_full_candidate_windows_without_replacing_evidence(tmp_path):
-    from local_ai_hub.reranker_contracts import WINDOW_PROTOCOL
-
-    store = _store(tmp_path)
-    store.config["features"]["reranker"] = True
-    workspace = "window-provenance"
-    text = "x" * 180 + " answer"
-    path = "src/long.py"
-    with closing(store._connect()) as con:
-        con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
-                    (workspace, path, 0, "raw-hash", text, sqlite3.Binary(np.asarray([1.0, 0.0], dtype=np.float32).tobytes()), "quality-space"))
-        con.commit()
-    _register_files(store, workspace, [path])
-
-    class Rerank:
-        active_device = "cpu"
-        max_length = 128
-        calls = []
-        def rag_window_tokenizer(self):
-            return self
-        def rag_window_identity_matches(self):
-            return True
-        def encode(self, query, text_pair=None, add_special_tokens=True, truncation=False):
-            return list(range(len(query) + len(text_pair or "") + 4))
-        def __call__(self, value, **kwargs):
-            return {"offset_mapping": [(i, i+1) for i in range(len(value))]}
-        def rerank(self, query, documents, *, top_k, **kwargs):
-            self.calls.append((documents, top_k))
-            return {"success": True, "results": [{"index": i, "score": 1.0 if "answer" in d else 0.1} for i, d in enumerate(documents)]}
-
-    rr = Rerank()
-    store.reranker = rr
-    before = store._search_uncached("query", workspace, top_k=1, use_reranker=True)
-    assert before["reranked"] and rr.calls == [([text], 1)]
-    assert "rerank_window" not in before["results"][0]
-    store.config["rag"]["reranker_windowing"] = True
-    after = store._search_uncached("query", workspace, top_k=1, use_reranker=True)
-    assert after["reranked"] and len(rr.calls) == 2 and rr.calls[-1][1] is None
-    assert len(rr.calls[-1][0]) > 1
-    result = after["results"][0]
-    assert result["text"] == text and result["content_hash"] == "raw-hash" and result["path"] == path
-    winning = result["rerank_window"]
-    assert winning["protocol"] == WINDOW_PROTOCOL and "answer" in text[winning["start_char"]:winning["end_char"]]

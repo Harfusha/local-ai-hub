@@ -781,7 +781,7 @@ def test_http_git_diff_post_compares_actual_revisions(running_http_hub, tmp_path
 
 
 @pytest.mark.parametrize("configured_timeout", [None, 0.5])
-def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
+def test_http_rag_search_applies_deadline_without_reranker(
     running_http_hub, monkeypatch, tmp_path, configured_timeout
 ):
     base_url, app = running_http_hub
@@ -793,13 +793,6 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
 
     monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
     monkeypatch.setattr(app.rag, "search", search)
-    monkeypatch.setitem(
-        app.config,
-        "features",
-        {**app.config.get("features", {}), "reranker": False},
-    )
-    # The reranker resolves its feature switch at construction time.
-    monkeypatch.setattr(app.rag.reranker, "enabled", False)
     monkeypatch.setitem(app.config, "hardware", {**app.config.get("hardware", {}), "profile": "low"})
     monkeypatch.setitem(app.config, "_hardware", {"profile": "low"})
     if configured_timeout is not None:
@@ -810,7 +803,6 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
         "workspace": "project:test",
         "query": "needle",
         "top_k": 6,
-        "use_reranker": True,
     }
     request = urllib_request.Request(
         f"{base_url}/api/rag/search",
@@ -835,33 +827,11 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
     assert started + semantic_timeout <= deadline <= handled_at + semantic_timeout
     assert (query, options) == (
         "needle",
-        {"workspace": "project:test", "top_k": 6, "use_reranker": False, "semantic_only": True},
+        {"workspace": "project:test", "top_k": 6, "semantic_only": False},
     )
 
 
-def test_http_rerank_reports_candidate_limit_without_dispatch(running_http_hub, monkeypatch):
-    base_url, app = running_http_hub
-    app.config.setdefault("rag", {})["rerank_candidates"] = 2
-    calls = []
-    monkeypatch.setattr(app.reranker, "rerank", lambda *args: calls.append(args))
-    request = urllib_request.Request(
-        f"{base_url}/api/rerank",
-        data=json.dumps({"query": "needle", "documents": ["one", "two", "three"]}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST",
-    )
-
-    with pytest.raises(HTTPError) as exc:
-        urllib_request.urlopen(request)
-    assert exc.value.code == 413
-    response = json.loads(exc.value.read().decode("utf-8"))
-    assert response["error_code"] == "reranker_candidate_limit_exceeded"
-    assert response["candidate_limit"] == 2
-    assert response["results"] == []
-    assert calls == []
-    exc.value.close()
-
-
-@pytest.mark.parametrize("route", ["embed", "rerank"])
+@pytest.mark.parametrize("route", ["embed"])
 def test_http_auxiliary_budget_bounds_cold_load(running_http_hub, monkeypatch, route):
     base_url, app = running_http_hub
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -874,18 +844,13 @@ def test_http_auxiliary_budget_bounds_cold_load(running_http_hub, monkeypatch, r
         finally:
             finished.set()
 
-    if route == "embed":
-        monkeypatch.setitem(app.services.config["models"], "embedding_backend", "auto")
-        monkeypatch.setitem(app.services.config["features"], "rag", True)
-        monkeypatch.setitem(app.services.config["features"], "local_models", True)
-        monkeypatch.setattr(app.services.embeddings, "backend", "sentence-transformers")
-        monkeypatch.setattr(app.services.embeddings, "_model", None)
-        monkeypatch.setattr(app.services.embeddings, "_ensure_model", cold_load)
-        payload = {"texts": ["synthetic text"]}
-    else:
-        monkeypatch.setattr(app.reranker, "_ensure_model", cold_load)
-        payload = {"query": "synthetic query", "documents": ["synthetic document"]}
-    payload["execution_budget"] = {"timeout_seconds": 0.3}
+    monkeypatch.setitem(app.services.config["models"], "embedding_backend", "auto")
+    monkeypatch.setitem(app.services.config["features"], "rag", True)
+    monkeypatch.setitem(app.services.config["features"], "local_models", True)
+    monkeypatch.setattr(app.services.embeddings, "backend", "sentence-transformers")
+    monkeypatch.setattr(app.services.embeddings, "_model", None)
+    monkeypatch.setattr(app.services.embeddings, "_ensure_model", cold_load)
+    payload = {"texts": ["synthetic text"], "execution_budget": {"timeout_seconds": 0.3}}
     request = urllib_request.Request(
         f"{base_url}/api/{route}", data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST",
@@ -1125,7 +1090,7 @@ def test_http_rag_search_skips_adaptive_preflight(
     assert "laya_retrieval_strategy" not in result
 
 
-@pytest.mark.parametrize("route", ["embed", "rerank"])
+@pytest.mark.parametrize("route", ["embed"])
 def test_http_auxiliary_observes_client_disconnect(running_http_hub, monkeypatch, tmp_path, route):
     base_url, app = running_http_hub
     client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
@@ -1141,12 +1106,8 @@ def test_http_auxiliary_observes_client_disconnect(running_http_hub, monkeypatch
         release.wait(2)
         return {"success": True}
 
-    if route == "embed":
-        monkeypatch.setattr(app.services, "embed", work)
-        payload = {"texts": ["synthetic"]}
-    else:
-        monkeypatch.setattr(app.reranker, "rerank", work)
-        payload = {"query": "synthetic", "documents": ["document"]}
+    monkeypatch.setattr(app.services, "embed", work)
+    payload = {"texts": ["synthetic"]}
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(client.post, f"/api/{route}", payload, timeout=8, cancel_event=cancel)
@@ -1775,7 +1736,7 @@ def test_http_get_capabilities_returns_surface_and_features(running_http_hub):
     assert result["success"] is True
     assert result["mcp_surface"] == "compact"
     assert "features" in result
-    for kind in ("embedding_retrieval", "reranking"):
+    for kind in ("embedding_retrieval",):
         detail = result["model_capabilities"]["capabilities"][kind]
         summary = result["capabilities"][kind]
         for field in ("available", "state", "operational_state", "provider_readiness"):
@@ -3837,33 +3798,6 @@ def test_recovery_journal_unavailable_stays_http_200_over_loopback(running_http_
     assert app.recovery.path.read_bytes() == journal_bytes
 
 
-def test_mcp_status_over_loopback_reports_missing_reranker(running_http_hub, monkeypatch, tmp_path):
-    import asyncio
-    from local_ai_hub import mcp_server
-    from local_ai_hub.features import FeatureSet
-
-    base_url, app = running_http_hub
-    monkeypatch.setattr(app, "reranker", None)
-    monkeypatch.setitem(app.config["features"], "rag", True)
-    monkeypatch.setitem(app.config["features"], "reranker", True)
-    monkeypatch.setitem(app.config["features"], "local_models", True)
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
-    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
-    client.base_url = base_url
-    client._http_port = urlsplit(base_url).port
-    monkeypatch.setattr(mcp_server, "CLIENT", client)
-    try:
-        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {"response_profile": "standard"}))[1]
-    finally:
-        client.close()
-    assert result.get("failure_kind") != "output_contract_violation", result.get("error")
-    cell = result["capabilities"]["reranking"]
-    assert cell["available"] is False
-    assert cell["operational_state"] == "backend_unavailable"
-    assert cell["provider_readiness"] == "unavailable"
-    assert cell["reason"] == "reranker_backend_unavailable"
-
-
 def test_http_background_admission_hold_owned_roundtrip(running_http_hub):
     base_url, app = running_http_hub
     def post(payload):
@@ -3977,7 +3911,6 @@ def test_http_structural_route_status_reports_recorded_not_verified_and_stale(ru
 def test_direct_rag_cold_policy_and_actual_client_timeout_header(running_http_hub, monkeypatch, tmp_path):
     from local_ai_hub.search_modes import RAG_CALLER_TIMEOUT_HEADER
     from local_ai_hub.trained_models import TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
-    from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
 
     base_url, app = running_http_hub
     calls = []
@@ -3987,27 +3920,26 @@ def test_direct_rag_cold_policy_and_actual_client_timeout_header(running_http_hu
                         {"success": True, "results": []})
     monkeypatch.setitem(app.config["resilience"], "repository_search_timeout_seconds", 30)
     monkeypatch.setitem(app.config["server"], "request_timeout_seconds", 210)
-    for role, owner, name, revision, digest in (
-        ("embedding", app.embeddings, TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256),
-        ("reranker", app.rag.reranker, BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256),
-    ):
-        monkeypatch.setattr(owner, "enabled", True)
-        monkeypatch.setattr(owner, "model_name", name)
-        monkeypatch.setattr(owner, "backend", "auto")
-        monkeypatch.setattr(owner, "device", "cuda")
-        monkeypatch.setattr(owner, "config", {"models": {role: name, f"{role}_revision": revision,
-                                                        f"{role}_sha256": digest}})
-        monkeypatch.setattr(owner, "_model", object() if role == "embedding" else None)
+    owner = app.embeddings
+    monkeypatch.setattr(owner, "enabled", True)
+    monkeypatch.setattr(owner, "model_name", TRAINED_BGE_EMBEDDER)
+    monkeypatch.setattr(owner, "backend", "auto")
+    monkeypatch.setattr(owner, "device", "cuda")
+    monkeypatch.setattr(owner, "config", {"models": {
+        "embedding": TRAINED_BGE_EMBEDDER,
+        "embedding_revision": TRAINED_BGE_REVISION,
+        "embedding_sha256": TRAINED_BGE_WEIGHT_SHA256,
+    }})
+    monkeypatch.setattr(owner, "_model", object())
     payload = {"root": str(tmp_path.resolve()), "workspace": "project:test", "query": "synthetic needle",
-               "top_k": 2, "use_reranker": True}
+               "top_k": 2}
     client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
     client.base_url = base_url
     client._http_port = urlsplit(base_url).port
     try:
         assert client.post("/api/rag/search", payload, timeout=120)["success"] is True
         handled, kwargs = calls[-1]
-        assert 114.0 < kwargs["deadline"] - handled <= 115.0
-        assert kwargs["use_reranker"] is True
+        assert 24.9 < kwargs["deadline"] - handled <= 25.0
         assert client.post("/api/rag/search", payload, timeout=2)["success"] is True
         handled, kwargs = calls[-1]
         assert 1.0 < kwargs["deadline"] - handled <= 1.6
@@ -4018,20 +3950,14 @@ def test_direct_rag_cold_policy_and_actual_client_timeout_header(running_http_hu
         assert failure.value.code == 400
         assert json.load(failure.value)["error_code"] == "invalid_rag_caller_timeout"
         assert len(calls) == 2  # malformed header never dispatches, no automatic duplicate
-        monkeypatch.setattr(app.rag.reranker, "_model", object())
-        assert client.post("/api/rag/search", payload, timeout=120)["success"] is True
-        handled, kwargs = calls[-1]
-        assert 24.9 < kwargs["deadline"] - handled <= 25.0
-        assert len(calls) == 3
         monkeypatch.setattr(app.embeddings, "_model", None)
-        monkeypatch.setattr(app.rag.reranker, "_model", None)
         assert client.post("/api/rag/search", payload, timeout=360)["success"] is True
         handled, kwargs = calls[-1]
-        assert 204.9 < kwargs["deadline"] - handled <= 205.0
+        assert 144.9 < kwargs["deadline"] - handled <= 145.0
         selected_profile[0] = "structural_e5"
         assert client.post("/api/rag/search", payload, timeout=360)["success"] is True
         handled, kwargs = calls[-1]
-        assert 144.9 < kwargs["deadline"] - handled <= 145.0  # dormant legacy embedder excluded
+        assert 24.9 < kwargs["deadline"] - handled <= 25.0  # dormant legacy embedder excluded
     finally:
         client.close()
 

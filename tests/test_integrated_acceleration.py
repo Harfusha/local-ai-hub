@@ -13,28 +13,8 @@ from local_ai_hub import hardware
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.hardware import _is_integrated_gpu, choose_profile, profile_overrides
 from local_ai_hub.ollama import OllamaRuntime
-from local_ai_hub.reranker import Reranker
 
 
-def _synthetic_reranker_route(reranker: Reranker, backend: str, device: str) -> dict[str, object]:
-    """Synthetic route identity for focused cache/dispatch tests; not evidence."""
-    qualification = {
-        "generation_id": "synthetic-test-generation",
-        "model": reranker.model_name,
-        "model_digest": "a" * 64,
-        "receipt_id": "synthetic-test-receipt",
-        "host_fingerprint": "synthetic-test-host",
-        "runtime_fingerprint": reranker._runtime_fingerprint(backend, device),
-        "backend": backend,
-        "device": device,
-        "max_candidates": 8,
-        "max_length": reranker.max_length,
-    }
-    reranker._configured_qualification = lambda: qualification
-    return qualification
-
-
-@pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object API')
 def test_sandbox_job_enforces_memory_limit():
     import win32job
     from local_ai_hub.process_utils import create_sandboxed_job_object, close_job_object
@@ -85,7 +65,6 @@ def test_builtin_arc_uses_shared_memory_profile_and_auxiliary_gpu_route(name):
     assert profile == "integrated"
     cfg = profile_overrides(profile, {"ram": {"total_gb": 32}, "gpus": [row]})
     assert cfg["models"]["fast_code"] == ""
-    assert cfg["features"]["reranker"] is True
     assert accelerators._gpu_kind("intel", name, []) == "integrated"
 
 
@@ -153,14 +132,12 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     assert cfg["models"]["embedding_backend"] == "auto"
     assert cfg["models"]["embedding_device"] == "auto"
     assert "reranker" not in cfg["models"]
-    assert cfg["models"]["reranker_backend"] == "auto"
-    assert cfg["models"]["reranker_device"] == "auto"
     assert cfg["ollama"]["allow_integrated_gpu"] is False
     assert cfg["ollama"]["enable_vulkan"] is False
     assert cfg["ollama"]["gpu_overhead_bytes"] == 1024 * 1024 * 1024
 
 
-def test_high_nvidia_profile_keeps_embedding_and_reranker_on_auto_routes() -> None:
+def test_high_nvidia_profile_keeps_embedding_on_auto_routes() -> None:
     detected = {
         "gpus": [{"vendor": "nvidia", "name": "RTX", "vram_mb": 16_384, "integrated": False}],
         "npus": [],
@@ -168,7 +145,6 @@ def test_high_nvidia_profile_keeps_embedding_and_reranker_on_auto_routes() -> No
     cfg = profile_overrides("high", detected)
     models = cfg.get("models", {})
     assert models.get("embedding_device", "auto") == "auto"
-    assert models.get("reranker_device", "auto") == "auto"
 
 
 def test_balanced_profile_uses_one_bounded_4b_model() -> None:
@@ -215,16 +191,13 @@ def test_explicit_openvino_device_requires_opt_in_for_cpu_fallback(
     cfg = {
         "models": {
             "embedding_backend": "openvino", "embedding_device": "GPU",
-            "reranker_backend": "openvino", "reranker_device": "GPU",
         },
         "openvino": {"enabled": True, "device_priority": ["NPU", "GPU", "CPU"]},
     }
     assert EmbeddingModel(cfg)._candidate_specs() == []
-    assert Reranker(cfg)._candidate_specs() == []
 
     cfg["openvino"]["cpu_fallback"] = True
     assert EmbeddingModel(cfg)._candidate_specs() == [("sentence-transformers", "cpu")]
-    assert Reranker(cfg)._candidate_specs() == [("torch", "cpu")]
 
 
 def test_managed_ollama_enables_igpu_only_when_profile_requests_it(tmp_path: Path) -> None:
@@ -294,39 +267,6 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
     assert attempts[:2] == [("openvino", "cpu", "npu"), ("openvino", "cpu", "gpu.0")]
 
 
-def test_reranker_openvino_npu_failure_attempts_configured_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs, **_kwargs: {})
-    from contextlib import nullcontext
-    monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
-    attempts: list[str] = []
-    reranker = Reranker({
-        "server": {"state_dir": str(tmp_path)},
-        "models": {"reranker": "test", "reranker_backend": "openvino", "reranker_device": "auto"},
-        "openvino": {"enabled": True, "cpu_fallback": True},
-        "features": {"reranker": True},
-        "cache": {"reranker": False},
-    })
-    monkeypatch.setattr(reranker, "_candidate_specs", lambda: [("openvino", "NPU"), ("openvino", "GPU.0")])
-    qualification = _synthetic_reranker_route(reranker, "openvino", "NPU")
-
-    class NpuModel:
-        def predict(self, _pairs, **_kwargs):
-            attempts.append("NPU")
-            raise RuntimeError("dynamic pair shape rejected")
-
-    reranker._model = NpuModel()
-    reranker.active_backend, reranker.active_device = "openvino", "NPU"
-    reranker._snapshot_digest_value = qualification["model_digest"]
-    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
-    loads: list[str] = []
-    reranker._load_candidate = lambda index, **_kwargs: loads.append(("NPU", "GPU.0")[index]) and False
-
-    result = reranker.rerank("q", ["a", "longer"], qualification=qualification)
-    assert result["success"] is False
-    assert attempts == ["NPU"]
-    assert loads == ["NPU", "GPU.0"]
-
-
 @pytest.mark.parametrize("allow_downloads", [False, True])
 def test_openvino_load_failures_advance_and_then_cool_down(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, allow_downloads: bool) -> None:
     attempts: list[str] = []
@@ -358,40 +298,6 @@ def test_openvino_load_failures_advance_and_then_cool_down(monkeypatch: pytest.M
     assert model._ensure_model() is False
     assert attempts == before
 
-
-def test_reranker_uses_only_current_device_qualified_cache_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    reranker = Reranker({
-        "server": {"state_dir": str(tmp_path)},
-        "models": {"reranker": "cache-test", "reranker_backend": "torch", "reranker_device": "cpu"},
-        "features": {"reranker": True},
-        "cache": {"reranker": True},
-    })
-
-    class Model:
-        config = type("Config", (), {"_commit_hash": "c" * 40})()
-
-        def predict(self, pairs, **_kwargs):
-            return [0.42 for _ in pairs]
-
-    reranker._model = Model()
-    qualification = _synthetic_reranker_route(reranker, "torch", "cpu")
-    reranker.active_backend = "torch"
-    reranker.active_device = "cpu"
-    reranker._snapshot_digest_value = qualification["model_digest"]
-    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
-    unrelated_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash({"q": "q", "d": "doc"})
-    reranker.cache.set(unrelated_key, 0.75)
-
-    result = reranker.rerank("q", ["doc"], qualification=qualification)
-
-    assert result["success"] is True
-    assert result["cache_hits"] == 0
-    assert result["computed"] == 1
-    assert result["results"][0]["score"] == pytest.approx(0.42)
-    current_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash(
-        {"identity": reranker._cache_identity(), "q": "q", "d": "doc"}
-    )
-    assert reranker.cache.get(current_key) == pytest.approx(0.42)
 
 def test_embedding_openvino_npu_uses_static_model_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, object] = {}
@@ -506,68 +412,6 @@ def test_embedding_openvino_npu_accepts_mapping_preprocess_features() -> None:
     assert torch.allclose(torch.linalg.vector_norm(torch.from_numpy(encoded), dim=1), torch.ones(1))
 
 
-def test_reranker_device_switch_caches_only_actual_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs, **_kwargs: {})
-    from contextlib import nullcontext
-    monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
-    class SwitchingModel:
-        config = type("Config", (), {"_commit_hash": "d" * 40})()
-
-        def __init__(self, device: str):
-            self.device = device
-
-        def predict(self, pairs, **_kwargs):
-            if self.device == "NPU":
-                raise RuntimeError("NPU shape unsupported")
-            return [2.0 for _ in pairs]
-
-    reranker = Reranker({
-        "server": {"state_dir": str(tmp_path)},
-        "models": {"reranker": "switch-test", "reranker_backend": "openvino", "reranker_device": "auto"},
-        "openvino": {"enabled": True, "cpu_fallback": False},
-        "features": {"reranker": True},
-        "cache": {"reranker": True},
-    })
-    monkeypatch.setattr(reranker, "_candidate_specs", lambda: [("openvino", "NPU"), ("openvino", "GPU.0")])
-    qualification = _synthetic_reranker_route(reranker, "openvino", "NPU")
-
-    loads: list[str] = []
-
-    def load_candidate(index: int, **_kwargs) -> bool:
-        device = ["NPU", "GPU.0"][index]
-        loads.append(device)
-        if loads.count("NPU") > 1:
-            return False
-        reranker._candidates = [("openvino", "NPU"), ("openvino", "GPU.0")]
-        reranker._candidate_index = index
-        reranker._model = SwitchingModel(device)
-        reranker.active_backend = "openvino"
-        reranker.active_device = device
-        return True
-
-    reranker._model = SwitchingModel("NPU")
-    reranker.active_backend = "openvino"
-    reranker.active_device = "NPU"
-    reranker._snapshot_digest_value = qualification["model_digest"]
-    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
-    monkeypatch.setattr(reranker, "_load_candidate", load_candidate)
-
-    result = reranker.rerank("q", ["doc"], qualification=qualification)
-
-    monkeypatch.setattr(reranker, "active_device", "NPU")
-    npu_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash(
-        {"identity": reranker._cache_identity(allow_cpu_fallback=False), "q": "q", "d": "doc"}
-    )
-    monkeypatch.setattr(reranker, "active_device", "GPU.0")
-    gpu_key = __import__("local_ai_hub.cache", fromlist=["stable_hash"]).stable_hash(
-        {"identity": reranker._cache_identity(allow_cpu_fallback=False), "q": "q", "d": "doc"}
-    )
-    assert reranker.cache.get(npu_key) is None
-    assert reranker.cache.get(gpu_key) == 2.0
-    assert result["success"] is True
-    assert loads == ["NPU", "GPU.0"]
-
-
 def test_automatic_embedding_candidates_order_mixed_hardware_and_gate_directml(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -649,13 +493,8 @@ def test_auto_acceleration_pins_actual_integrated_adapter_before_cuda(monkeypatc
         ("onnx-directml", "DmlExecutionProvider:0"),
     ]
     assert accelerators.automatic_embedding_candidates({}) == expected
-    config = {"models": {"embedding_backend": "auto", "embedding_device": "auto",
-                         "reranker_backend": "auto", "reranker_device": "auto"}}
+    config = {"models": {"embedding_backend": "auto", "embedding_device": "auto"}}
     assert EmbeddingModel(config)._candidate_specs() == expected + [("sentence-transformers", "cpu")]
-    assert Reranker(config)._candidate_specs() == [
-        ("torch" if backend == "sentence-transformers" else backend, device)
-        for backend, device in expected
-    ] + [("torch", "cpu")]
 
 
 def test_openvino_device_type_beats_ambiguous_names(monkeypatch):
@@ -721,7 +560,7 @@ def test_openvino_probe_preserves_driver_device_type(monkeypatch):
     inventory = _openvino_probe.inventory()
     assert inventory["device_types"] == {"GPU.0": "Type.DISCRETE", "GPU.1": "Type.INTEGRATED"}
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 def test_auto_npu_compile_rejection_loads_same_model_on_integrated_gpu(kind, monkeypatch, tmp_path):
     routes = [("openvino", "NPU"), ("openvino", "GPU.0"),
               ("sentence-transformers", "cuda")]
@@ -749,13 +588,11 @@ def test_auto_npu_compile_rejection_loads_same_model_on_integrated_gpu(kind, mon
     monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(
         SentenceTransformer=FakeModel, CrossEncoder=FakeModel))
     monkeypatch.setattr("local_ai_hub.embeddings.automatic_embedding_candidates", lambda _: routes.copy())
-    monkeypatch.setattr("local_ai_hub.reranker.automatic_embedding_candidates", lambda _: routes.copy())
     cfg = {"server": {"state_dir": str(tmp_path)}, "models": {
         "embedding": "BAAI/bge-small-en-v1.5", "embedding_backend": "auto", "embedding_device": "auto",
-        "reranker": "BAAI/bge-reranker-base", "reranker_backend": "auto", "reranker_device": "auto",
     }}
-    instance = EmbeddingModel(cfg) if kind == "embedding" else Reranker(cfg)
-    assert (instance._ensure_st_model() if kind == "embedding" else instance._ensure_model())
+    instance = EmbeddingModel(cfg)
+    assert instance._ensure_st_model()
     assert instance.active_device == "GPU.0"
     assert calls == [(instance.model_name, "npu"), (instance.model_name, "gpu.0")]
 

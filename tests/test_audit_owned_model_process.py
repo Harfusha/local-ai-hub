@@ -47,7 +47,9 @@ def test_owned_model_stderr_reader_stops_after_stream_close():
             raise OSError("stream closed")
 
     process = object.__new__(_ModelProcess)
-    process.process = SimpleNamespace(stderr=ClosedStream())
+    stream = ClosedStream()
+    process.process = SimpleNamespace(stderr=stream)
+    process._stderr = stream
     process._stderr_lock = threading.Lock()
     process._stderr_tail = bytearray()
 
@@ -72,7 +74,7 @@ def test_owned_model_immediate_eof_waits_for_started_stderr_reader(monkeypatch):
             else:
                 super().start()
 
-    child = SimpleNamespace(stdout=BytesIO(), stderr=BytesIO())
+    child = SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(), stderr=BytesIO())
     monkeypatch.setattr(owned_model, "popen_managed", lambda *_a, **_kw: child)
     monkeypatch.setattr(owned_model.threading, "Thread", ImmediateResponseThread)
     process = owned_model._ModelProcess(["fixture"])
@@ -92,7 +94,9 @@ def test_owned_model_stderr_reader_bounds_retained_tail():
             return next(self.chunks)
 
     process = object.__new__(_ModelProcess)
-    process.process = SimpleNamespace(stderr=Stream())
+    stream = Stream()
+    process.process = SimpleNamespace(stderr=stream)
+    process._stderr = stream
     process._stderr_lock = threading.Lock()
     process._stderr_ready = threading.Event()
     process._stderr_tail = bytearray(b"x" * 8192)

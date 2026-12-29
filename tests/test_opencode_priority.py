@@ -153,6 +153,8 @@ def test_idle_ui_does_not_withhold_preprocessing_capacity(tmp_path, monkeypatch)
     monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
     monkeypatch.setattr(psutil, "process_iter", lambda _: iter([process]))
     scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = __import__("threading").Condition()
+    scheduler._internal_gpu_uncertain = False
     scheduler.config = {}
     scheduler._external_gpu_store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
     scheduler._owned_internal_gpu_digest = lambda: None
@@ -235,7 +237,8 @@ def test_laya_yields_idle_session_even_when_idle_unload_disabled():
 
 
 def test_headroom_rejects_stale_unknown_or_insufficient_capacity():
-    resource = {"available": True, "sample_age_seconds": 1, "vram_total_mb": 16384,
+    import time
+    resource = {"available": True, "sample_age_seconds": 1, "timestamp": time.time(), "vram_total_mb": 16384,
                 "vram_available_mb": 8192}
     assert sharing_budget(resource, {}) == (int(16 * 1024**3 * 0.8), int(8 * 1024**3 - 16 * 1024**3 * 0.2))
     assert sharing_budget({**resource, "sample_age_seconds": 10}, {}) is None
@@ -247,7 +250,8 @@ def test_headroom_rejects_stale_unknown_or_insufficient_capacity():
 def test_shared_leases_account_for_concurrent_claims_and_release(tmp_path, monkeypatch):
     import local_ai_hub.gpu_monitor as monitor
 
-    resource = {"available": True, "sample_age_seconds": 1, "vram_total_mb": 16384,
+    import time
+    resource = {"available": True, "sample_age_seconds": 1, "timestamp": time.time(), "vram_total_mb": 16384,
                 "vram_available_mb": 8192}
     monkeypatch.setattr(monitor, "get_gpu_telemetry", lambda: resource)
     store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
@@ -298,9 +302,10 @@ def test_embedding_uses_releasable_shared_lease(tmp_path, monkeypatch):
     import local_ai_hub.gpu_monitor as monitor
     import local_ai_hub.gpu_sharing as sharing
 
+    import time
     monkeypatch.setattr(priority, "opencode_has_priority", lambda: True)
     monkeypatch.setattr(monitor, "get_gpu_telemetry", lambda: {
-        "available": True, "sample_age_seconds": 1, "vram_total_mb": 16384, "vram_available_mb": 8192})
+        "available": True, "sample_age_seconds": 1, "timestamp": time.time(), "vram_total_mb": 16384, "vram_available_mb": 8192})
     monkeypatch.setattr(sharing, "ollama_weight_bytes", lambda *_: 128 * 1024**2)
     store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
     embedding = EmbeddingModel.__new__(EmbeddingModel)
@@ -318,6 +323,8 @@ def test_laya_capacity_keeps_opencode_headroom(tmp_path, monkeypatch):
     import local_ai_hub.scheduler as scheduler_module
 
     scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = __import__("threading").Condition()
+    scheduler._internal_gpu_uncertain = False
     scheduler.config = {}
     scheduler._external_gpu_store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
     scheduler._owned_internal_gpu_digest = lambda: None

@@ -14,7 +14,6 @@ from capability_evidence_support import config as evidence_config, evidence, syn
 from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError, admit_auxiliary, auxiliary_identity
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
-from local_ai_hub.reranker import Reranker
 
 
 def test_embedding_preload_exempts_only_an_empty_input_list():
@@ -164,7 +163,7 @@ def test_embedding_retry_uses_transport_limit_without_requiring_work_budget(monk
 def configured(tmp_path):
     return {**evidence_config(), "_execution_manifest": {},
             "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 30},
-            "models": {}, "cache": {"embeddings": True, "reranker": True}}
+            "models": {}, "cache": {"embeddings": True}}
 
 
 def qualify(config, *, kind, model, purpose, payload, execution, count, domain="retrieval", language="en"):
@@ -178,7 +177,7 @@ def qualify(config, *, kind, model, purpose, payload, execution, count, domain="
     source["host_results"][0]["p95_total_ms"] = 1
     qualification = source["qualifications"][0]
     qualification.update(task_kind=kind, purpose=purpose, domain=domain, language=language,
-        modality={"embedding": "embedding", "reranking": "ranking"}.get(kind, "text"))
+        modality="embedding" if kind == "embedding" else "text")
     sync_host_result_task_identity(source)
     from pathlib import Path
 
@@ -342,110 +341,6 @@ def test_cancelled_embeddings_do_not_load_or_read_cached_outputs(tmp_path, monke
         CURRENT_REQUEST_CANCEL_EVENT.reset(token)
     assert result["error_code"] == "execution_budget_exceeded"
     assert result["budget_reason"] == "cancelled" and backend.calls == []
-
-
-def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts(tmp_path, monkeypatch):
-    monkeypatch.setattr("local_ai_hub.auxiliary_execution.importlib.metadata.version", lambda _package: "test-runtime.1")
-    config = configured(tmp_path)
-    config["models"] = {"reranker": "rank", "reranker_backend": "torch", "reranker_device": "cpu"}
-    model = Reranker(config)
-    calls = []
-    backend = SimpleNamespace(model=SimpleNamespace(config=SimpleNamespace(_commit_hash="a" * 40)),
-        predict=lambda pairs, **_kwargs: calls.append(pairs) or [0.5 for _ in pairs])
-    model._model = backend
-    model.active_backend, model.active_device = "torch", "cpu"
-    admissions = []
-    admit_pairs = model._admit_pairs
-
-    def record_admission(pairs, **kwargs):
-        admissions.append(list(pairs))
-        return admit_pairs(pairs, **kwargs)
-
-    monkeypatch.setattr(model, "_admit_pairs", record_admission)
-    qualification = {
-        "generation_id": "synthetic-test-generation",
-        "model": model.model_name,
-        "model_digest": "b" * 64,
-        "receipt_id": "synthetic-test-receipt",
-        "host_fingerprint": "synthetic-test-host",
-        "runtime_fingerprint": model._runtime_fingerprint("torch", "cpu"),
-        "backend": "torch",
-        "device": "cpu",
-        "max_candidates": 8,
-        "max_length": model.max_length,
-    }
-    model._configured_qualification = lambda: qualification
-    model._snapshot_digest_value = qualification["model_digest"]
-    model._runtime_fingerprint_value = qualification["runtime_fingerprint"]
-    payload = model._prediction_payload([("q", "one"), ("q", "two")])
-    execution = auxiliary_identity(model_digest="a" * 40, provider="torch", device="cpu",
-        runtime_version="test-runtime.1", payload=payload, contract="reranking-v1")
-    path = qualify(config, kind="reranking", model="rank", purpose="relevance", payload=payload,
-        execution=execution, count="candidates")
-    budget = ExecutionBudget.from_request(config)
-    with execution_budget_scope(budget):
-        result = model.rerank("q", ["one", "two", "three"], qualification=qualification)
-        assert result["success"] is True, result
-        assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
-        assert len(admissions) == 2
-        assert model.rerank("q", ["one", "two", "three"], qualification=qualification)["cache_hits"] == 3
-        assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
-        path.write_text("{}", encoding="utf-8")
-        cached = model.rerank("q", ["one"], qualification=qualification)
-        assert cached["success"] and cached["cache_hits"] == 1
-        assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
-        assert len(admissions) == 2
-        assert len(calls) == 2
-
-
-@pytest.mark.parametrize("backend,device,expected_pairs", [("torch", "cpu", 1), ("openvino", "NPU.0", 2)])
-def test_rerank_physical_admission_and_reservation_share_exact_tokenization(tmp_path, monkeypatch, backend, device, expected_pairs):
-    from contextlib import contextmanager
-    import local_ai_hub.reranker as module
-
-    model = Reranker({"server": {"state_dir": str(tmp_path)}, "models": {"reranker": "rank"},
-                      "cpu_retrieval": {"reranker_batch_size": 2, "reranker_max_length": 128}})
-    tokenized, predicted, admitted, reserved = [], [], [], []
-
-    def encode(text, *, text_pair=None, add_special_tokens=True, truncation=False):
-        assert add_special_tokens and not truncation
-        tokenized.append((text, text_pair))
-        return [1] * (len(text.split()) + len((text_pair or "").split()) + 2)
-
-    model._model = SimpleNamespace(tokenizer=SimpleNamespace(encode=encode),
-        predict=lambda pairs, **kwargs: predicted.append((pairs, kwargs)) or [0.75] * len(pairs),
-        config=SimpleNamespace(_commit_hash="a" * 40))
-    model.active_backend, model.active_device = backend, device
-    monkeypatch.setattr(model, "_ensure_model", lambda **kwargs: True)
-    def admit(_cfg, **kwargs):
-        admitted.append(kwargs)
-        return {"qualification": {"qualification_id": "same-admission"}}
-    monkeypatch.setattr(module, "admit_auxiliary", admit)
-    @contextmanager
-    def reserve(**kwargs):
-        reserved.append(kwargs)
-        yield
-    monkeypatch.setattr(module, "auxiliary_call", reserve)
-
-    pairs = [("one", "two three")]
-    assert model._predict(pairs, priority=3) == [0.75]
-    assert tokenized == pairs * expected_pairs  # one exact physical-input traversal, including padding
-    assert predicted[0][0] == pairs * expected_pairs
-    assert len(admitted) == len(reserved) == 1
-    assert admitted[0]["payload"]["input"] == predicted[0][0]
-    assert admitted[0]["input_tokens"] == reserved[0]["input_tokens"] == expected_pairs * 5
-    assert admitted[0]["resource_counts"] == {"candidates": expected_pairs}
-    assert model._execution_local.qualification_id == "same-admission"
-    with pytest.raises(AuxiliaryAdmissionError):
-        model._predict([("one", "word " * 128)], priority=3)
-    assert len(predicted) == len(admitted) == len(reserved) == 1
-
-    def malformed_tokenizer(*_args, **_kwargs):
-        raise ValueError("synthetic tokenizer failure")
-    model._model.tokenizer.encode = malformed_tokenizer
-    with pytest.raises(AuxiliaryAdmissionError):
-        model._predict([("one", "x" * 128)], priority=3)
-    assert len(predicted) == len(admitted) == len(reserved) == 1
 
 
 def test_short_embedding_subscriber_does_not_cancel_long_subscriber(tmp_path, monkeypatch):
