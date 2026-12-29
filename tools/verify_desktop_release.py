@@ -5,6 +5,8 @@ import argparse
 import hashlib
 import io
 import json
+import os
+import tempfile
 from pathlib import Path
 import plistlib
 from pathlib import PurePosixPath
@@ -35,7 +37,7 @@ def release_version(tag: str) -> str:
     return match.group(1)
 
 
-def stage(source: Path, destination: Path, version: str, revision: str) -> None:
+def _stage_into(source: Path, destination: Path, version: str, revision: str) -> None:
     for system, arch in TARGETS:
         name = f"local-ai-hub-desktop-{system}-{arch}.zip"
         matches = list(source.rglob(name))
@@ -69,6 +71,40 @@ def stage(source: Path, destination: Path, version: str, revision: str) -> None:
                 raise ValueError(f"Missing, duplicate or oversized notarized macOS app: {app_name}")
             _verify_mac_app(app_files[0], version=version, binary=_binary)
             shutil.copyfile(app_files[0], destination / app_name)
+
+
+def stage(source: Path, destination: Path, version: str, revision: str) -> None:
+    """Validate all assets before publishing any, without replacing existing files."""
+    destination = destination.absolute()
+    if (not destination.is_dir() or any(
+        path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+        for path in (destination, *destination.parents)
+    )):
+        raise ValueError("Desktop release destination must be an unlinked directory")
+    if destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Desktop release destination cannot be inside the source")
+    with tempfile.TemporaryDirectory(prefix=".desktop-stage-", dir=destination) as temporary:
+        staging = Path(temporary)
+        _stage_into(source, staging, version, revision)
+        assets = sorted(staging.iterdir())
+        for asset in assets:
+            if os.path.lexists(destination / asset.name):
+                raise ValueError(f"Desktop release destination already contains {asset.name}")
+        published: list[tuple[Path, Path]] = []
+        try:
+            for asset in assets:
+                target = destination / asset.name
+                # A hard link publishes a complete file and refuses concurrent replacements.
+                os.link(asset, target)
+                published.append((asset, target))
+        except BaseException as exc:
+            for asset, target in reversed(published):
+                try:
+                    if target.exists() and target.samefile(asset):
+                        target.unlink()
+                except OSError as cleanup_error:
+                    exc.add_note(f"Could not remove published asset {target}: {cleanup_error}")
+            raise
 
 
 def _verify_windows_attestation(evidence: object, binary: bytes) -> None:

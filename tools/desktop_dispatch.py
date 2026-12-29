@@ -210,6 +210,11 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
 
         return dispatch_activity(bridge, control, op, args, progress)
 
+    if op == "laya_curation":
+        from tools.desktop_dispatch_laya import dispatch_laya
+
+        return dispatch_laya(control, args)
+
     if op in {"operator_catalog", "operator_run"}:
         from tools.desktop_operator import build_argv, catalog
         if op == "operator_catalog":

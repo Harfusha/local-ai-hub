@@ -258,6 +258,7 @@ def _load_manifest(snapshot: Path, roots: dict[str, Path], coverage: Iterable[st
             "target": str(target_path),
             "kind": kind,
             "payload": str(payload),
+            "sha256": entry["sha256"],
         })
     return result
 
@@ -274,10 +275,10 @@ def restore_snapshot(
         for entry in entries:
             target = Path(entry["target"])
             staging = target.with_name(f".{target.name}.restore-{uuid.uuid4().hex}")
-            _copy(Path(entry["payload"]), staging, entry["kind"])
-            if _digest(staging, entry["kind"]) != _digest(Path(entry["payload"]), entry["kind"]):
-                raise SnapshotError(f"staged restore integrity check failed for {entry['name']!r}")
             staged.append((target, staging))
+            _copy(Path(entry["payload"]), staging, entry["kind"])
+            if _digest(staging, entry["kind"]) != entry["sha256"]:
+                raise SnapshotError(f"staged restore integrity check failed for {entry['name']!r}")
 
         for target, staging in staged:
             current = None

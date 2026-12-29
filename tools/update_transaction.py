@@ -473,6 +473,7 @@ def stop_existing_runtime(
     runner: Callable[..., Any],
     *,
     env: dict[str, str] | None = None,
+    leave_managed_ollama_running: bool = False,
 ) -> tuple[bool, str]:
     """Require an observed successful stop whenever managed runtime files exist."""
     runtime_present = any(
@@ -494,11 +495,16 @@ def stop_existing_runtime(
     stop_env = os.environ.copy() if env is None else dict(env)
     stop_env["LOCAL_AI_CONFIG"] = str(installed_config)
     try:
-        result = runner([str(python), str(service_script), "stop"], check=False, timeout=45, env=stop_env, capture=True)
+        command = [str(python), str(service_script), "stop"]
+        if leave_managed_ollama_running:
+            command.append("--leave-managed-ollama-running")
+        result = runner(command, check=False, timeout=45, env=stop_env, capture=True)
     except Exception as exc:
         return False, f"managed runtime stop failed: {exc}"
     returncode = getattr(result, "returncode", None)
     if type(returncode) is int and returncode == 0:
+        if leave_managed_ollama_running:
+            return True, "Hub and supervisor stop confirmed; Ollama stop skipped by request and process state unverified"
         return True, "managed runtime stop confirmed"
 
     # Headless installs have no systemd/launchd registration. The service CLI
@@ -592,8 +598,14 @@ def replace_install_payload(
         if source.resolve() != target.resolve():
             entries.append((source, target, True))
     for name in file_names:
+        if not isinstance(name, str) or not name or name in {".", ".."} or any(
+            char in name for char in ("/", "\\", ":")
+        ):
+            return False, f"unsafe update payload filename rejected: {name!r}"
         source, target = source_root / name, install_dir / name
-        if source.is_file() and source.resolve() != target.resolve():
+        if _is_link(source) or not source.is_file():
+            return False, f"required update payload file is missing or linked: {source}"
+        if source.resolve() != target.resolve():
             entries.append((source, target, False))
     if config_source.is_file():
         target = install_dir / "config.toml"

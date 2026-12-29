@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 
 
 def verify_setup_release(artifact: Path, revision: str) -> tuple[Path, Path, Path]:
@@ -44,11 +46,30 @@ def copy_setup_release(artifact: Path, destination: Path, revision: str) -> None
     targets = [destination / asset.name for asset in assets]
     if any(path.exists() or path.is_symlink() for path in targets):
         raise ValueError("Windows setup destination already contains release assets")
-    for asset, target in zip(assets, targets):
-        # Exclusive creation also rejects a target inserted after the preflight.
-        with asset.open("rb") as source, target.open("xb") as output:
-            shutil.copyfileobj(source, output)
-    verify_setup_release(destination, revision)
+
+    created: list[tuple[Path, int, int]] = []
+    try:
+        for asset, target in zip(assets, targets):
+            # Exclusive creation also rejects a target inserted after the preflight.
+            with asset.open("rb") as source, target.open("xb") as output:
+                info = os.fstat(output.fileno())
+                created.append((target, info.st_dev, info.st_ino))
+                shutil.copyfileobj(source, output)
+        verify_setup_release(destination, revision)
+    except BaseException as failure:
+        # Preserve the original failure and identify anything blocking a clean retry.
+        for target, device, inode in reversed(created):
+            try:
+                info = target.lstat()
+                if info.st_dev == device and info.st_ino == inode and stat.S_ISREG(info.st_mode):
+                    target.unlink()
+                else:
+                    failure.add_note(f"Setup rollback preserved a replacement at {target}")
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup_error:
+                failure.add_note(f"Setup rollback could not remove {target}: {cleanup_error}")
+        raise
 
 
 def main() -> None:

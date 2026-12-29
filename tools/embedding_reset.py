@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from pathlib import PurePosixPath
 import sqlite3
+import tempfile
 import time
 from typing import Any
 
@@ -118,16 +119,87 @@ def _backup(state: Path, databases: tuple[Path, ...]) -> Path:
 
 
 def _restore_database(target: Path, source: Path) -> None:
-    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dst:
+    with closing(_connect(source, read_only=True)) as src, closing(sqlite3.connect(target)) as dst:
         src.backup(dst)
         if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise RuntimeError(f"restored database failed quick check: {target.name}")
 
 
+_SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
+
+
+def _file_identity(path: Path) -> list[int] | None:
+    if _is_link(path) or (path.exists() and not path.is_file()):
+        raise RuntimeError(f"invalid restore target: {path}")
+    if not path.exists():
+        return None
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def _recover_interrupted_restore(state: Path, backup: Path, paths: list[PurePosixPath]) -> None:
+    # Only trust paths derived from the validated backup. A previous run may
+    # have stopped during either promotion or rollback, including mid-sidecar.
+    for recovery in state.parent.iterdir():
+        if not recovery.name.startswith(f"{state.name}.restore-") or _is_link(recovery):
+            continue
+        marker = recovery / "pending.json"
+        if not marker.is_file() or _is_link(marker):
+            continue
+        journal = json.loads(marker.read_text(encoding="utf-8"))
+        if journal.get("backup") != backup.name or journal.get("paths") != [str(p) for p in paths]:
+            raise RuntimeError(f"another restore needs recovery at {recovery}")
+        moves = []
+        staged_files = []
+        for relative in paths:
+            for folder in ("original", "staged"):
+                if _path_has_link(recovery, PurePosixPath(folder) / relative):
+                    raise RuntimeError(f"linked restore recovery path: {recovery}")
+            staged = recovery / "staged" / relative
+            expected = journal["staged"][str(relative)]
+            staged_id = _file_identity(staged)
+            if staged_id is not None:
+                if staged_id != expected:
+                    raise RuntimeError(f"staged database changed: {staged}")
+                staged_files.append(staged)
+            for suffix in _SQLITE_SUFFIXES:
+                name = str(relative) + suffix
+                live, saved = state / name, recovery / "original" / name
+                original = journal["original"][name]
+                current, previous = _file_identity(live), _file_identity(saved)
+                if previous is None and current == original:
+                    continue
+                if previous != original or (current is not None and (suffix or current != expected)):
+                    raise RuntimeError(f"restore recovery requires manual inspection: {live}, {recovery}")
+                moves.append((saved if previous is not None else None, live))
+        for saved, live in reversed(moves):
+            if saved is None:
+                live.unlink()
+            else:
+                os.replace(saved, live)
+        marker.unlink()
+        for staged in staged_files:
+            staged.unlink()
+        # Never recursively delete a directory discovered on disk.
+        for folder in ("original", "staged"):
+            for relative in paths:
+                parent = (recovery / folder / relative).parent
+                while parent != recovery:
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+                    parent = parent.parent
+        try:
+            recovery.rmdir()
+        except OSError:
+            pass
+
+
 def restore_embedding_reset_backup(state_dir: Path | str, backup_dir: Path | str) -> None:
     """Restore only databases named by a verified migration backup manifest."""
     state, backup = Path(state_dir).absolute(), Path(backup_dir).absolute()
-    if state.is_symlink() or backup.is_symlink() or backup.parent != state.parent:
+    if _is_link(state) or _is_link(backup) or backup.parent != state.parent:
         raise RuntimeError("embedding reset restore refuses linked paths")
     manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
     names = manifest.get("databases") if manifest.get("format") == 1 else None
@@ -135,16 +207,81 @@ def restore_embedding_reset_backup(state_dir: Path | str, backup_dir: Path | str
             or not isinstance(names, list)):
         raise RuntimeError("embedding reset backup manifest is invalid")
     relative_paths = [_validated_database_relative_path(name) for name in names]
-    if len(set(relative_paths)) != len(relative_paths):
+    if len({Path(*rel.parts) for rel in relative_paths}) != len(relative_paths):
         raise RuntimeError("embedding reset backup manifest contains duplicate databases")
-    for name in names:
-        relative = _validated_database_relative_path(name)
+    databases = []
+    for name, relative in zip(names, relative_paths):
         source, target = backup.joinpath(*relative.parts), state.joinpath(*relative.parts)
         if _path_has_link(backup, relative) or not source.is_file():
             raise RuntimeError(f"embedding reset backup is incomplete: {name}")
         if _path_has_link(state, relative) or not target.parent.is_dir():
             raise RuntimeError(f"embedding reset restore target is invalid: {name}")
-        _restore_database(target, source)
+        # Validate every backup before changing any live database.
+        with closing(_connect(source, read_only=True)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError(f"embedding reset backup failed quick check: {name}")
+        databases.append((target, source))
+    _recover_interrupted_restore(state, backup, relative_paths)
+    if not databases:
+        return
+
+    # Restore runs offline. Keep the original files (including WAL state) until
+    # every staged SQLite copy is in place. A failed rollback needs those files.
+    recovery = Path(tempfile.mkdtemp(prefix=f"{state.name}.restore-", dir=state.parent))
+    marker = recovery / "pending.json"
+    undo: list[tuple[Path | None, Path]] = []
+    try:
+        for target, source in databases:
+            staged = recovery / "staged" / target.relative_to(state)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            _restore_database(staged, source)
+        names = [str(p) for p in relative_paths]
+        journal = {
+            "backup": backup.name,
+            "paths": names,
+            "original": {name + s: _file_identity(state / (name + s))
+                         for name in names for s in _SQLITE_SUFFIXES},
+            "staged": {name: _file_identity(recovery / "staged" / name) for name in names},
+        }
+        draft = recovery / "writing.json"
+        with draft.open("x", encoding="utf-8") as file:
+            json.dump(journal, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(draft, marker)
+        for target, _ in databases:
+            relative = target.relative_to(state)
+            original = recovery / "original" / relative
+            original.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in _SQLITE_SUFFIXES:
+                live = target.with_name(target.name + suffix)
+                if _file_identity(live) is not None:
+                    saved = original.with_name(original.name + suffix)
+                    os.replace(live, saved)
+                    undo.append((saved, live))
+                elif not suffix:
+                    undo.append((None, live))
+            os.replace(recovery / "staged" / relative, target)
+        marker.unlink()
+    except BaseException as exc:
+        failures = []
+        for saved, live in reversed(undo):
+            try:
+                if saved is None:
+                    live.unlink(missing_ok=True)
+                else:
+                    os.replace(saved, live)
+            except OSError as error:
+                failures.append(f"{live}: {error}")
+        if failures:
+            raise RuntimeError(
+                f"restore failed ({exc}), rollback failed ({failures}), "
+                f"recovery files retained at {recovery}, backup at {backup}"
+            ) from exc
+        marker.unlink(missing_ok=True)
+        shutil.rmtree(recovery, ignore_errors=True)
+        raise
+    shutil.rmtree(recovery)
 
 
 def discard_embedding_reset_backup(state_dir: Path | str, backup_dir: Path | str) -> None:

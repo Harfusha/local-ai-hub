@@ -490,6 +490,7 @@ def refresh_owned_json_mcp_entry(
     install_dir: Path, config_path: Path, *, container: str,
     make_entry: Callable[[object], dict],
     backup_file: Callable[[Path], None] | None = None,
+    validate_document: Callable[[dict], bool] | None = None,
 ) -> tuple[bool, str]:
     """Update an existing exact-owned MCP entry, never create a new route."""
     path = Path(config_path).absolute()
@@ -503,6 +504,8 @@ def refresh_owned_json_mcp_entry(
             current_container = current_container[segment]
         if "local-ai" not in current_container:
             return False, "Existing standalone Hub MCP route is absent; no route installed"
+        if validate_document is not None and not validate_document(data):
+            return False, "Standalone Hub route is ambiguous; configuration preserved"
         prior = current_container["local-ai"]
         assert_external_json_key_writable(
             install_dir, path, container=container, key="local-ai", current_value=prior,

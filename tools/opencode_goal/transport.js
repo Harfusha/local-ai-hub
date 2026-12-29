@@ -1,5 +1,6 @@
 import { hasCurrentTaskScope, requireVerifiedExecution, validateBinding } from "./core.js"
 import { createHash, randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 
 const GOAL_STATE_KEY = "_opencode_goal"
 const defaultClientInstanceID = randomUUID().replaceAll("-", "")
@@ -129,6 +130,7 @@ function transport(options, sessionId = options?.sessionId) {
       const fenceContext = { actor, origin: endpoint.origin, clientInstanceID }
       if (httpError) {
         if (result.success === false) adoptRenewedAttemptFence(fenceContext, payload, result)
+        if (result.outcome_unknown === true) httpError.outcome_unknown = true
         return httpError
       }
       return adoptRenewedAttemptFence(fenceContext, payload, result)
@@ -287,14 +289,15 @@ export async function saveGoalState(state, sessionId, options) {
   if (typeof task.checkpoint_revision !== "string" || !/^[a-f0-9]{64}$/.test(task.checkpoint_revision)) {
     return { success: false, error: "Agent OS goal task revision is unavailable" }
   }
-  const stateData = task.checkpoint.state_data ?? {}
+  // TaskStore preserves this field and rejects even unchanged client submissions.
+  const { _verified_execution_critic_review: _criticReview, ...stateData } = task.checkpoint.state_data ?? {}
   const currentRecord = stateData[GOAL_STATE_KEY]
   const revision = state._hubRevision ?? 0
   if (currentRecord === undefined ? revision !== 0 : !validGoalStateRecord(currentRecord, task) || currentRecord.revision !== revision) {
     return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }
   }
   const nextRevision = revision + 1
-  const nextState = storedGoalState(state)
+  const nextState = JSON.parse(JSON.stringify(storedGoalState(state)))
   const checkpoint = {
     phase: task.checkpoint.phase ?? "",
     next_action: task.checkpoint.next_action ?? "",
@@ -313,10 +316,17 @@ export async function saveGoalState(state, sessionId, options) {
     expected_criteria: state.criteria, expected_revision: task.checkpoint_revision,
     idempotency_key: `opencode-goal-${requestId}`,
   }, true, requestId)
-  if (saved?.status_code === 409) return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }
-  if (saved?.success !== true || !validGoalStateRecord(saved?.task?.checkpoint?.state_data?.[GOAL_STATE_KEY], saved.task) ||
-      saved.task.checkpoint.state_data[GOAL_STATE_KEY].revision !== nextRevision) {
-    return { success: false, outcome_unknown: saved?.outcome_unknown === true, error: "Agent OS goal checkpoint was not confirmed" }
+  if (saved?.status_code === 409 && saved.outcome_unknown !== true) {
+    return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }
+  }
+  const confirmed = saved?.task
+  const record = confirmed?.checkpoint?.state_data?.[GOAL_STATE_KEY]
+  if (saved?.success !== true || saved.outcome_unknown === true ||
+      !hasGoalTaskBinding(confirmed, state.taskId, state.root, sessionId, actor) ||
+      !validGoalStateRecord(record, confirmed) ||
+      record.revision !== nextRevision || !isDeepStrictEqual(record.state, nextState)) {
+    return { success: false, outcome_unknown: saved?.success === true || saved?.outcome_unknown === true,
+      error: "Agent OS goal checkpoint was not confirmed" }
   }
   return { success: true, revision: nextRevision }
 }

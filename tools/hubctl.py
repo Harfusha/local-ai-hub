@@ -7,14 +7,18 @@ import os
 import subprocess
 import sys
 import time
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from local_ai_hub.client import HubClient
+from local_ai_hub import __version__
+from local_ai_hub.client import HubClient, _is_connection_refused
+from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME, read_install_identity
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
 from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state
@@ -244,7 +248,40 @@ def stop() -> bool:
         c.close()
 
 
+def _running_hub_ready() -> bool | None:
+    """Only a refused connection permits a new start. Session hooks run concurrently."""
+    with contextlib.closing(HubClient(config_path=_config_arg(), auto_start=False)) as probe:
+        endpoint = urlsplit(probe.base_url)
+    # No proxies or redirects. A refusal must come from the configured listener.
+    try:
+        with contextlib.closing(HTTPConnection(endpoint.netloc, timeout=2.0)) as connection:
+            connection.request("GET", "/ready")
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    print(f"Hub readiness returned HTTP {response.status}. No service changes made.", file=sys.stderr)
+                    return False
+                ready = json.loads(response.read(8192))
+    except (HTTPException, OSError, ValueError) as exc:
+        if _is_connection_refused(exc):
+            return None
+        print(f"Hub readiness unknown ({type(exc).__name__}). No service changes made.", file=sys.stderr)
+        return False
+    try:
+        expected = read_install_identity(ROOT).install_id if (ROOT / INSTALL_MANIFEST_NAME).exists() else None
+    except (OSError, ValueError):
+        print("Cannot verify Hub installation identity.", file=sys.stderr)
+        return False
+    if (not isinstance(ready, dict) or ready.get("ready") is not True or ready.get("success") is not True
+            or ready.get("version") != __version__ or ready.get("install_id") != expected):
+        print("Hub readiness, version or installation identity mismatch. No service changes made.", file=sys.stderr)
+        return False
+    return True
+
+
 def start(verbose: bool = True) -> bool:
+    ready = _running_hub_ready()
+    if ready is not None:
+        return ready
     if _service("start"):
         deadline = time.time() + _startup_wait_seconds()
         c = client()
@@ -384,7 +421,7 @@ def main() -> int:
             parser.error("changes requires --root and a supported subcommand")
         common = {"--root", "--config", "--json"}
         paged = common | {"--change-limit", "--change-offset", "--expected-revision", "--changed-path", "--base", "--head"}
-        sequence = common | {"--expected-revision", "--expected-tree", "--record-file", "--changed-path", "--allow-mixed-staged", "--preview-digest"}
+        sequence = common | {"--expected-revision", "--expected-tree", "--record-file", "--changed-path", "--allow-mixed-staged"}
         allowed_options = {
             None: paged | {"--continuation-token"},
             "summary": paged | {"--continuation-token"},
@@ -394,19 +431,20 @@ def main() -> int:
             "pr": paged,
             "release": paged,
             "artifact": paged,
-            "delta": paged | {"--continuation-revision", "--current-observation-revision"},
+            "delta": common | {"--change-limit", "--change-offset", "--expected-revision",
+                               "--continuation-revision", "--current-observation-revision"},
             "verification-policy": common,
             "sequence-suggest": common | {"--expected-revision"},
             "annotate": common | {"--apply", "--expected-revision", "--record-file"},
-            "stage-preview": common | {"--expected-revision", "--expected-tree", "--changed-path", "--hunk-id"},
+            "stage-preview": common | {"--expected-revision", "--changed-path", "--hunk-id"},
             "stage-apply": common | {"--apply", "--expected-revision", "--expected-tree", "--changed-path", "--hunk-id"},
             "commit-inspect": common | {"--operation-id"},
             "commit-list": common | {"--limit"},
             "commit-reconcile": common | {"--operation-id", "--apply"},
             "sequence-preview": sequence,
             "sequence-verify": sequence | {"--verification-file", "--rerun-checks"},
-            "sequence-status": sequence | {"--verification-file"},
-            "sequence-apply": sequence | {"--apply", "--verification-file"},
+            "sequence-status": sequence | {"--verification-file", "--preview-digest"},
+            "sequence-apply": sequence | {"--apply", "--verification-file", "--preview-digest"},
         }[args.sub_arg]
         supplied_options = {item.split("=", 1)[0] for item in raw_args if item.startswith("-")}
         unsupported_options = sorted(supplied_options - allowed_options)
@@ -414,6 +452,15 @@ def main() -> int:
             parser.error(f"changes {args.sub_arg or 'summary'} does not accept " + ", ".join(unsupported_options))
         if args.sub_arg == "verification-policy" and (args.apply or args.base or args.changed_path or args.record_file or args.verification_file):
             parser.error("verification-policy is a read-only local manifest template")
+        if "--head" in supplied_options and not args.base:
+            parser.error("--head requires --base")
+        if args.change_offset > 0:
+            if args.continuation_token is not None:
+                parser.error("--continuation-token cannot be combined with a nonzero --change-offset")
+            if args.sub_arg == "delta" and not args.continuation_revision:
+                parser.error("changes delta with a nonzero --change-offset requires --continuation-revision")
+            if not args.expected_revision:
+                parser.error("a nonzero --change-offset requires --expected-revision")
         if args.continuation_revision is not None and args.sub_arg != "delta":
             parser.error("--continuation-revision requires changes delta")
         if args.current_observation_revision is not None and args.sub_arg != "delta":

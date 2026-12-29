@@ -442,6 +442,19 @@ def check_gemini_cli_extension(extension_dir: Path) -> tuple[str, str]:
         return "INVALID_CONFIG", f"Gemini CLI extension manifest JSON error: {exc}"
     if not isinstance(data, dict) or data.get("name") != "local-ai-hub":
         return "INVALID_CONFIG", "Gemini CLI extension manifest does not identify local-ai-hub"
+    hooks_path = extension_dir / "hooks" / "hooks.json"
+    if hooks_path.is_file():
+        try:
+            hooks_data = json.loads(hooks_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            return "INVALID_CONFIG", f"Gemini CLI extension hooks JSON error: {exc}"
+        if not isinstance(hooks_data, dict) or not isinstance(hooks_data.get("hooks"), dict):
+            return "INVALID_CONFIG", f'Gemini CLI extension hooks missing "hooks" object: {hooks_path}'
+    marker_path = extension_dir / "capability-generation.json"
+    if marker_path.exists() or marker_path.is_symlink():
+        marker, detail = verified_plugin_generation(extension_dir)
+        if marker is None:
+            return "INVALID_CONFIG", f"Gemini CLI extension capability payload is unverified: {detail}"
     return "EXTENSION_MANIFEST_PRESENT", f"Gemini CLI Hub extension manifest present: {manifest_path}"
 
 

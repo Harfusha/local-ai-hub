@@ -75,7 +75,7 @@ def project_shadow_observation(
     proposal_status = proposal.get("status")
     reason_code = proposal.get("reason_code")
     if proposal_status == "proposed":
-        if proposal_action not in {"recommend_pause", "recommend_continue"}:
+        if proposal_action not in ("recommend_pause", "recommend_continue"):
             raise ValueError("invalid proposed action")
     elif proposal_status == "not_proposed":
         if proposal_action != "none":
@@ -91,7 +91,12 @@ def project_shadow_observation(
     status = source_state.get("task_status")
     has_blockers = source_state.get("has_blockers")
     has_next_action = source_state.get("has_next_action")
-    if status not in TASK_STATUSES or type(has_blockers) is not bool or type(has_next_action) is not bool:
+    if (
+        not isinstance(status, str)
+        or status not in TASK_STATUSES
+        or type(has_blockers) is not bool
+        or type(has_next_action) is not bool
+    ):
         raise ValueError("invalid task signal metadata")
 
     permission_check = payload.get("permission_check")
@@ -164,13 +169,17 @@ def _validate_exported_observation(row: Any) -> dict[str, Any]:
         raise ValueError("invalid exported observation id")
     proposal = row.get("proposal")
     source_state = row.get("source_state")
-    if not isinstance(proposal, dict) or proposal.get("status") not in {"proposed", "not_proposed"}:
+    if not isinstance(proposal, dict) or proposal.get("status") not in ("proposed", "not_proposed"):
         raise ValueError("invalid exported proposal")
-    if proposal.get("action") not in {"recommend_pause", "recommend_continue", "none"}:
+    if proposal.get("action") not in ("recommend_pause", "recommend_continue", "none"):
         raise ValueError("invalid exported proposal action")
     if (proposal["status"] == "not_proposed") != (proposal["action"] == "none"):
         raise ValueError("exported proposal status and action disagree")
-    if not isinstance(source_state, dict) or source_state.get("task_status") not in TASK_STATUSES:
+    if (
+        not isinstance(source_state, dict)
+        or not isinstance(source_state.get("task_status"), str)
+        or source_state["task_status"] not in TASK_STATUSES
+    ):
         raise ValueError("invalid exported source state")
     if type(source_state.get("has_blockers")) is not bool or type(source_state.get("has_next_action")) is not bool:
         raise ValueError("invalid exported source signals")

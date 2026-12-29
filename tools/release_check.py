@@ -51,22 +51,47 @@ def _constraint_pin_errors(path: Path) -> list[str]:
     return errors
 
 
+def normalize_scope_paths(paths: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Accept distinct exact Git-relative file names only."""
+    if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= 512:
+        raise ValueError("Select between 1 and 512 exact scope paths")
+    if any(type(path) is not str or not path or "\\" in path or ":" in path or "\x00" in path
+           or any(part in {"", ".", ".."} for part in path.split("/")) for path in paths):
+        raise ValueError("Scope paths must be exact Git-relative file names")
+    if len(set(paths)) != len(paths):
+        raise ValueError("Duplicate scope path")
+    return tuple(sorted(paths))
+
+
 def candidate_identity(
     root: Path, *, include_file_fingerprints: bool = False, include_content_hashes: bool = False,
+    scope_paths: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
     """Fingerprint the index and physical Git-visible files without publishing contents."""
     root = root.resolve()
 
     def git(*args: str) -> bytes:
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        env["GIT_OPTIONAL_LOCKS"] = "0"
         return subprocess.run(
             ["git", "-c", "core.quotepath=false", *args], cwd=root,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=60, env=env,
         ).stdout
 
     if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve() != root:
         raise ValueError("candidate root must be the Git checkout root")
     head = git("rev-parse", "HEAD").decode("ascii").strip()
-    index_entries = list(filter(None, git("ls-files", "--stage", "-z").split(b"\0")))
+    scope = normalize_scope_paths(scope_paths) if scope_paths is not None else None
+    pathspec = tuple(f":(literal){path}" for path in scope) if scope else ()
+
+    def index_inventory() -> list[bytes]:
+        return list(filter(None, git("ls-files", "--stage", "-z", *(("--", *pathspec) if scope else ())).split(b"\0")))
+
+    def untracked_inventory() -> list[bytes]:
+        return git("ls-files", "--others", "--exclude-standard", "-z",
+                   *(("--", *pathspec) if scope else ())).split(b"\0")
+
+    index_entries = index_inventory()
     tracked = []
     for entry in index_entries:
         metadata, name = entry.split(b"\t", 1)
@@ -83,6 +108,10 @@ def candidate_identity(
         digest.update(data)
 
     add(head.encode("ascii"))
+    if scope:
+        add(b"local-ai-hub-scoped-candidate/1")
+        for path in scope:
+            add(os.fsencode(path))
     for entry in index_entries:
         add(entry)
 
@@ -156,14 +185,18 @@ def candidate_identity(
         if file_fingerprints is not None:
             file_fingerprints[os.fsdecode(name)] = file_digest.hexdigest()
 
+    untracked = untracked_inventory()
+    if scope:
+        visible = {os.fsdecode(name) for name in (*tracked, *filter(None, untracked))}
+        if visible != set(scope):
+            raise ValueError("Scope must name exact Git-visible files")
     for name in sorted(tracked):
         fingerprint_file(name, allow_missing=True)
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
     for name in sorted(filter(None, untracked)):
         fingerprint_file(name, allow_missing=False)
     if (git("rev-parse", "HEAD").decode("ascii").strip() != head
-            or list(filter(None, git("ls-files", "--stage", "-z").split(b"\0"))) != index_entries
-            or git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0") != untracked):
+            or index_inventory() != index_entries
+            or untracked_inventory() != untracked):
         raise ValueError("candidate Git state changed during fingerprinting")
     identity: dict[str, object] = {"head": head, "sha256": digest.hexdigest()}
     if file_fingerprints is not None:

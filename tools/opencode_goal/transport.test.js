@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import { createGoal } from "./core.js"
-import { cancelTask, completeTask, createTask, getCompletedTask } from "./transport.js"
+import { cancelTask, completeTask, createTask, getCompletedTask, saveGoalState } from "./transport.js"
 
 function taskScope(repoRoot) {
   return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }
@@ -19,6 +19,51 @@ function confirmedFence({ task_id, session_id, client_instance_id }) {
     scope_id: `project:${session_id}`,
   }
 }
+
+test("checkpoint accepts only a confirmed write for the submitted state and session", async () => {
+  const root = "C:\\workspace"
+  const sessionId = "checkpoint-session"
+  const clientInstanceID = "e".repeat(32)
+  const state = createGoal({ goal: "Keep progress", taskId: "checkpoint-task", root, criteria: ["verified"] })
+  const task = {
+    task_id: state.taskId, owner: "opencode-local", repo_root: root, context: { session_id: sessionId },
+    contract: { goal: state.goal, acceptance_criteria: state.criteria },
+    checkpoint_revision: "0".repeat(64), checkpoint: { state_data: {
+      _agent_task_scope: taskScope(root), _verified_execution_critic_review: { findings: [] },
+    } },
+  }
+  async function save(change) {
+    return saveGoalState(state, sessionId, {
+      clientInstanceID,
+      goalMcpCall: async payload => {
+        if (payload.action === "get") return { structuredContent: { success: true, task } }
+        if (payload.action === "claim") return { structuredContent: { success: true, attempt_fence: confirmedFence({
+          task_id: state.taskId, session_id: sessionId, client_instance_id: clientInstanceID,
+        }) } }
+        assert.equal(Object.hasOwn(payload.checkpoint.state_data, "_verified_execution_critic_review"), false)
+        const saved = { ...task, checkpoint_revision: "1".repeat(64), checkpoint: structuredClone(payload.checkpoint) }
+        return { structuredContent: change(saved) }
+      },
+    })
+  }
+  assert.deepEqual(await save(task => ({ success: true, task })), { success: true, revision: 1 })
+  const conflict = await save(() => ({ success: false, status_code: 409, mutation_applied: false }))
+  assert.equal(conflict.conflict, true)
+  for (const change of [
+    () => ({ success: false, status_code: 409, outcome_unknown: true }),
+    saved => ({ success: true, task: { ...saved, context: { session_id: "other" } } }),
+    saved => ({ success: true, task: { ...saved, owner: "other" } }),
+    saved => {
+      saved.checkpoint.state_data._opencode_goal.state.turns++
+      return { success: true, task: saved }
+    },
+  ]) {
+    const result = await save(change)
+    assert.equal(result.outcome_unknown, true)
+    assert.equal(result.success, false)
+    assert.equal(result.conflict, undefined)
+  }
+})
 
 test("task creation rejects a response without the v4 task-scope binding", async () => {
   const root = "C:\\workspace"

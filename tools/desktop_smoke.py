@@ -6,11 +6,15 @@ production state.
 Both modes measure idle, active F5 input and minimized use. Online mode confirms
 the native Overview read and one keyboard refresh through the live status bridge.
 Samples include Rust desktop and separately bounded child data.
+The report identifies the executable by SHA-256 and path layout. Supply
+--expected-binary-sha256 from a trusted build to check byte identity.
+Neither the path nor the Hub checkout establishes source freshness.
 """
 from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -638,15 +642,41 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
         return report
 
 
+def _binary_layout(binary: Path) -> str:
+    """Describe the resolved path without exposing workstation directories."""
+    if binary.name not in {"local-ai-hub-desktop", "local-ai-hub-desktop.exe"}:
+        return "other"
+    parts = binary.parent.parts
+    if parts[-3:] == ("desktop", "target", "release"):
+        return "release_build_path"
+    if parts[-3:-1] == ("bin", "desktop") and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", parts[-1]):
+        return "versioned_install_path"
+    return "other"
+
+
+def _binary_digest(binary: Path) -> str:
+    with binary.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--sample-seconds", type=float, default=60.0)
     parser.add_argument("--online-hub-root", type=Path)
+    parser.add_argument("--expected-binary-sha256", help="Require an exact match to this trusted build digest")
     args = parser.parse_args()
     if args.sample_seconds <= 0:
         parser.error("--sample-seconds must be positive")
     binary = args.binary.resolve(strict=True)
+    if not binary.is_file():
+        parser.error("binary must be a regular file")
+    expected = args.expected_binary_sha256
+    if expected is not None and not re.fullmatch(r"[a-fA-F0-9]{64}", expected):
+        parser.error("--expected-binary-sha256 requires 64 hexadecimal digits")
+    digest = _binary_digest(binary)
+    if expected is not None and digest != expected.lower():
+        parser.error("desktop binary SHA-256 does not match the expected build")
     with tempfile.TemporaryDirectory(prefix="lah-desktop-smoke-") as directory:
         temp = Path(directory)
         env = os.environ.copy()
@@ -666,6 +696,11 @@ def main() -> int:
                 report = measure(binary, temp, env, args.sample_seconds, online=online)
         else:
             report = measure(binary, temp, env, args.sample_seconds)
+        if _binary_digest(binary) != digest:
+            raise RuntimeError("Desktop binary changed during smoke measurement")
+        report["desktop_binary_sha256"] = digest
+        report["desktop_binary_layout"] = _binary_layout(binary)
+        report["expected_binary_sha256_verified"] = expected is not None
         print(json.dumps(report, indent=2))
     return 0
 

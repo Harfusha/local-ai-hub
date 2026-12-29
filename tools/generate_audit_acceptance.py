@@ -64,7 +64,7 @@ def _output_preserves_candidate(output_path: Path) -> bool:
 def _has_assertion_evidence(receipt: dict[str, Any]) -> bool:
     passed = receipt.get("passed_assertions")
     total = receipt.get("assertion_count")
-    return type(passed) is int and type(total) is int and 0 < passed <= total
+    return type(passed) is int and type(total) is int and 0 < passed == total
 
 
 AUDIT_ITEMS: list[dict[str, Any]] = [
@@ -248,7 +248,7 @@ AUDIT_ITEMS: list[dict[str, Any]] = [
         "category": "Evidence & Safety",
         "status": "SOURCE_VERIFIED",
         "verification_command": "python -m pytest -q tests/unit/test_evidence_merge.py",
-        "evidence_receipt": "_safe_line_number and _safe_score reject NaN, Inf, booleans, and negative values",
+        "evidence_receipt": "Both parsers reject NaN, infinities and booleans. Line numbers reject negative values. Scores preserve finite signed rankings.",
         "files": ["src/local_ai_hub/evidence_merge.py", "tests/unit/test_evidence_merge.py"],
     },
     {

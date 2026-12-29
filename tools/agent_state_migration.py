@@ -854,6 +854,22 @@ def _resume_project_migration_batch(
     marker.unlink()
 
 
+def _has_pending_bootstrap(marker: Path, project_id: str) -> bool:
+    if marker.is_symlink() or getattr(marker, "is_junction", lambda: False)():
+        raise RepoPlanValidationError("Project bootstrap marker is not a regular file")
+    if not marker.exists():
+        return False
+    if not marker.is_file() or marker.stat().st_size > 1024:
+        raise RepoPlanValidationError("Project bootstrap marker is invalid")
+    try:
+        bootstrap = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RepoPlanValidationError("Project bootstrap marker is corrupt") from exc
+    if bootstrap != {"schema_version": 1, "project_id": project_id}:
+        raise RepoPlanConflictError("Project identity changed during bootstrap")
+    return True
+
+
 def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
@@ -864,15 +880,13 @@ def migrate_project_state_on_update(
     root = Path(repo_root).resolve(strict=True)
     store = RepoKnowledgeStore(root)
     manifest_path = root / ".local-ai-hub" / "project.json"
-    legacy_repository_keys: tuple[str, ...] = ()
+    db = state / "agent_state.sqlite"
+    # Bootstrap changes the incident scope key. Remember which checkout had
+    # path-scoped incidents even if the updater exits before the first batch.
+    root_digest = hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
+    checkout_key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+    bootstrap_marker = state / f"project_state_bootstrap_v1_{checkout_key}.json"
     if not manifest_path.exists():
-        from local_ai_hub.agent_incidents import _incident_scope_key
-
-        path_identity = "local:" + hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
-        legacy_repository_keys = tuple(dict.fromkeys((
-            _incident_scope_key("repository", str(root)),
-            hashlib.sha256(f"agent-incident:repository\0{path_identity}".encode("utf-8")).hexdigest(),
-        )))
         origin = _git_origin_identity(root)
         if not origin:
             raise RepoPlanValidationError(
@@ -881,6 +895,8 @@ def migrate_project_state_on_update(
         project_id = read_git_project_id(root) or str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub-project:{origin}")
         )
+        if db.exists() and not _has_pending_bootstrap(bootstrap_marker, project_id):
+            _write_project_migration_marker(bootstrap_marker, {"schema_version": 1, "project_id": project_id})
         try:
             store.bootstrap(
                 project_id, mode="shared", owner="release-update",
@@ -919,9 +935,15 @@ def migrate_project_state_on_update(
     else:
         saved = {"schema_version": 1, "projects": {}}
 
-    db = state / "agent_state.sqlite"
     if not db.exists():
         return {"status": "no_legacy_state", "project_id": project_id, "records": 0}
+
+    legacy_repository_keys: tuple[str, ...] = ()
+    if _has_pending_bootstrap(bootstrap_marker, project_id):
+        legacy_repository_keys = tuple(
+            hashlib.sha256(f"agent-incident:repository\0{identity}".encode("utf-8")).hexdigest()
+            for identity in (os.path.normcase(str(root)), f"local:{root_digest}")
+        )
 
     source_identity = _identity(db)
     source_snapshot = _database_snapshot(db)
@@ -969,7 +991,7 @@ def migrate_project_state_on_update(
                     state, store, limit=16,
                     **{cursor_name: cursor, "expected_snapshot": source_snapshot, "repository_roots": root_batch},
                     **({"repository_key_aliases": legacy_repository_keys}
-                       if kind == "incident" and legacy_repository_keys else {}),
+                       if kind == "incident" and legacy_repository_keys and str(root) in root_batch else {}),
                 )
                 states = batch["states"]
                 record_field = {"task": "task_id", "memory": "record_id", "incident": "incident_id"}[kind]
@@ -1044,6 +1066,8 @@ def migrate_project_state_on_update(
         }
     saved["projects"][project_id] = {"status": "complete", "records": counts}
     _write_project_migration_marker(marker, saved)
+    if legacy_repository_keys:
+        bootstrap_marker.unlink(missing_ok=True)
     return {"status": "migrated", "project_id": project_id, "records": counts}
 
 

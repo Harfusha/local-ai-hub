@@ -368,6 +368,74 @@ def validate_laya_dataset_pair(train_path: Path | str, evaluation_path: Path | s
     }
 
 
+def _publish_laya_split(train_path: Path, evaluation_path: Path, train_rows: list[dict[str, Any]],
+                        evaluation_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate both staged outputs before replacing either destination."""
+    import tempfile
+    from .dataset import _write_jsonl_atomic
+
+    destinations = (train_path, evaluation_path)
+    staged: list[Path] = []
+    backups: dict[Path, Path] = {}
+    published: list[Path] = []
+    complete = False
+    failure: BaseException | None = None
+    try:
+        for destination, rows in zip(destinations, (train_rows, evaluation_rows), strict=True):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            fd, name = tempfile.mkstemp(prefix=f".{destination.name}.laya-stage-", suffix=".jsonl",
+                                        dir=destination.parent)
+            os.close(fd)
+            stage = Path(name)
+            staged.append(stage)
+            _write_jsonl_atomic(stage, rows)
+        summary = validate_laya_dataset_pair(*staged)
+        for destination in destinations:
+            if destination.exists():
+                fd, name = tempfile.mkstemp(prefix=f".{destination.name}.laya-backup-", dir=destination.parent)
+                os.close(fd)
+                backup = Path(name)
+                try:
+                    os.replace(destination, backup)
+                except BaseException as backup_error:
+                    try:
+                        backup.unlink(missing_ok=True)
+                    except OSError as cleanup_error:
+                        backup_error.add_note(f"Laya split cleanup pending for {backup}: {cleanup_error}")
+                    raise
+                backups[destination] = backup
+        for stage, destination in zip(staged, destinations, strict=True):
+            os.replace(stage, destination)
+            published.append(destination)
+        complete = True
+        return summary
+    except BaseException as error:
+        failure = error
+        for destination in reversed(destinations):
+            backup = backups.get(destination)
+            try:
+                if backup is not None:
+                    os.replace(backup, destination)
+                    backups.pop(destination)
+                elif destination in published:
+                    destination.unlink(missing_ok=True)
+            except OSError as rollback_error:
+                error.add_note(f"Laya split rollback failed for {destination}; backup {backup}: {rollback_error}")
+        raise
+    finally:
+        pending: list[str] = []
+        cleanup = [*staged, *(backups.values() if complete else ())]
+        for path in cleanup:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                pending.append(str(path))
+                if failure is not None:
+                    failure.add_note(f"Laya split cleanup pending for {path}: {cleanup_error}")
+        if complete and pending:
+            summary["cleanup_pending"] = pending
+
+
 def split_laya_dataset(
     source_path: Path | str,
     train_path: Path | str,
@@ -429,10 +497,7 @@ def split_laya_dataset(
     evaluation_groups = {group for key in evaluation_components for group in components[key]}
     train_rows = [row for row in rows if row["group_id"] not in evaluation_groups]
     evaluation_rows = [row for row in rows if row["group_id"] in evaluation_groups]
-    from .dataset import _write_jsonl_atomic
-    _write_jsonl_atomic(train_output, train_rows)
-    _write_jsonl_atomic(evaluation_output, evaluation_rows)
-    summary = validate_laya_dataset_pair(train_output, evaluation_output)
+    summary = _publish_laya_split(train_output, evaluation_output, train_rows, evaluation_rows)
     return {
         **summary,
         "seed": seed,

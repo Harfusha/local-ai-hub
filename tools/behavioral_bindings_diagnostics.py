@@ -21,6 +21,11 @@ REVIEWED = {
         "/api/diagnostics/export",
         "Returns an encrypted support archive containing a consistent SQLite snapshot.",
     ),
+    "HTTP POST::/api/doctor": (
+        "tests/test_http_route_operation_acceptance.py::test_http_post_doctor_requires_detailed_diagnostics",
+        "/api/doctor",
+        "Rejects doctor requests while detailed diagnostics are disabled.",
+    ),
     "HTTP POST::/api/bundle/export": (
         "tests/test_http_route_operation_acceptance.py::test_http_bundle_export_finishes_trace_with_binary_response_metadata",
         "/api/bundle/export",

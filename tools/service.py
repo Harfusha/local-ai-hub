@@ -507,7 +507,11 @@ def _windows_service_manager() -> tuple[str, int]:
     return "schtasks", returncode
 
 
-def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
+def native_stop(
+    *,
+    force_managed_ollama: bool = False,
+    leave_managed_ollama_running: bool = False,
+) -> dict[str, object]:
     errors: list[str] = []
     manager: dict[str, object] = {"supported": True, "success": False, "timed_out": False}
     try:
@@ -564,10 +568,17 @@ def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
         hub_stopped = _role_stopped("hub")
     if not hub_stopped:
         errors.append("hub_stop_unverified")
-    ollama_stopped = stop_managed_ollama(force=True) if force_managed_ollama else stop_managed_ollama()
-    if not ollama_stopped:
-        errors.append("managed_ollama_stop_unverified")
-    stopped = supervisor_stopped and hub_stopped and listener is None and ollama_stopped
+    ollama_left_running = leave_managed_ollama_running
+    if leave_managed_ollama_running and force_managed_ollama:
+        errors.append("conflicting_managed_ollama_stop_policy")
+        ollama_stopped = False
+    elif leave_managed_ollama_running:
+        ollama_stopped = False
+    else:
+        ollama_stopped = stop_managed_ollama(force=True) if force_managed_ollama else stop_managed_ollama()
+        if not ollama_stopped:
+            errors.append("managed_ollama_stop_unverified")
+    stopped = supervisor_stopped and hub_stopped and listener is None and (ollama_stopped or ollama_left_running)
     return {
         "success": stopped and not errors,
         "stopped": stopped,
@@ -575,6 +586,8 @@ def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
         "supervisor_stopped": supervisor_stopped,
         "hub_stopped": hub_stopped,
         "managed_ollama_stopped": ollama_stopped,
+        "ollama_left_running": ollama_left_running,
+        "ollama_left_running_verified": False if ollama_left_running else None,
         "port_listener_pid": listener,
         "errors": errors,
     }
@@ -835,7 +848,15 @@ def uninstall() -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Install/control Local AI Hub headless supervisor")
     parser.add_argument("action", choices=["install", "start", "stop", "restart", "status", "uninstall"])
-    action = parser.parse_args().action
+    parser.add_argument(
+        "--leave-managed-ollama-running",
+        action="store_true",
+        help="Stop Hub and supervisor but do not attempt to stop Ollama",
+    )
+    args = parser.parse_args()
+    action = args.action
+    if args.leave_managed_ollama_running and action != "stop":
+        parser.error("--leave-managed-ollama-running is valid only with stop")
     _record_service_request(action)
     if action == "install": print(install()); return 0
     if action == "uninstall":
@@ -846,7 +867,7 @@ def main() -> int:
         print("uninstalled")
         return 0
     if action == "stop":
-        result = native_stop()
+        result = native_stop(leave_managed_ollama_running=args.leave_managed_ollama_running)
         if not result.get("success"):
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 1

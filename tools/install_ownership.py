@@ -33,6 +33,13 @@ def _has_link_component(path: Path) -> bool:
     return any(_is_link_or_reparse(component) for component in (absolute, *absolute.parents))
 
 
+def _checked_external_target(path: Path) -> Path:
+    target = _canonical(Path(path))
+    if _has_link_component(target):
+        raise ValueError(f"external target contains a link or reparse point: {target}")
+    return target
+
+
 def _relative_paths(paths: list[str] | None) -> list[str]:
     result: set[str] = set()
     for raw in paths or []:
@@ -332,7 +339,7 @@ def record_external_block(
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     key = (str(target), begin, end)
     entries = list(prior["external_ownership"])
     matching = next((entry for entry in entries if entry["kind"] == "text_block"
@@ -402,13 +409,13 @@ def assert_external_block_writable(
     install_dir: Path, path: Path, *, owner_marker: dict[str, str], current_block: str | None,
 ) -> None:
     """Fail closed when a marked block is absent from ownership or was edited."""
+    target = _checked_external_target(path)
     if current_block is None:
         return
     root = _canonical(Path(install_dir))
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
     begin, end = owner_marker.get("begin"), owner_marker.get("end")
     for entry in prior["external_ownership"]:
         if entry["kind"] != "text_block":
@@ -429,7 +436,7 @@ def assert_external_json_key_writable(
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     for entry in prior["external_ownership"]:
         marker = entry["owner_marker"]
         if (entry["kind"] == kind and entry["path"] == str(target)
@@ -572,7 +579,7 @@ def record_external_json_key(
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     key_id = (str(target), container, key)
     entries = list(prior["external_ownership"])
     matching = next((entry for entry in entries if entry["kind"] == kind
@@ -619,7 +626,7 @@ def record_external_json_list_item(
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     marker = {"container": container, "item": item}
     key_id = (str(target), container, item)
     entries = list(prior["external_ownership"])
@@ -646,7 +653,7 @@ def record_external_json_container(install_dir: Path, path: Path, *, container_p
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     marker = {"path": container_path, "container_type": container_type}
     key_id = (str(target), container_path, container_type)
     entries = list(prior["external_ownership"])
@@ -670,7 +677,7 @@ def assert_external_file_writable(install_dir: Path, path: Path, current_text: s
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     for entry in prior["external_ownership"]:
         if entry["kind"] == "whole_file" and entry["path"] == str(target):
             current_digest = hashlib.sha256(current_text).hexdigest() if isinstance(current_text, bytes) else _digest(current_text)
@@ -685,7 +692,7 @@ def record_external_file(install_dir: Path, path: Path, content: str | bytes) ->
     prior = _read_valid_manifest(root)
     if prior is None:
         raise ValueError("ownership marker is missing")
-    target = _canonical(Path(path))
+    target = _checked_external_target(path)
     entries = list(prior["external_ownership"])
     matching = next((entry for entry in entries if entry["kind"] == "whole_file" and entry["path"] == str(target)), None)
     content_digest = hashlib.sha256(content).hexdigest() if isinstance(content, bytes) else _digest(content)

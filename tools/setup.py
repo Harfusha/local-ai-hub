@@ -1249,16 +1249,9 @@ def json_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enable
     json_server_merge(path, servers, backup_enabled, container_key="mcpServers")
 
 
-def opencode_mcp_merge(
-    path: Path,
-    install_dir: Path,
-    hub_python: Path,
-    cfg: dict[str, Any],
-    backup_enabled: bool,
-) -> None:
-    """Merge Hub MCP into OpenCode's current `mcp.servers` configuration."""
+def opencode_mcp_servers(install_dir: Path, hub_python: Path, cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     configured = build_mcp_entries(install_dir, hub_python, None, "opencode", cfg)
-    servers = {
+    return {
         name: {
             "type": "local",
             "command": [entry["command"], *entry.get("args", [])],
@@ -1267,6 +1260,17 @@ def opencode_mcp_merge(
         }
         for name, entry in configured.items()
     }
+
+
+def opencode_mcp_merge(
+    path: Path,
+    install_dir: Path,
+    hub_python: Path,
+    cfg: dict[str, Any],
+    backup_enabled: bool,
+) -> None:
+    """Merge Hub MCP into OpenCode's current `mcp.servers` configuration."""
+    servers = opencode_mcp_servers(install_dir, hub_python, cfg)
     json_server_merge(path, servers, backup_enabled, container_key="mcp.servers")
 
 
@@ -6272,6 +6276,11 @@ def main() -> int:
     parser.add_argument("--skip-tools", action="store_true", default=None, help="Do not install Serena")
     parser.add_argument("--skip-agent-config", action="store_true", default=None)
     parser.add_argument("--skip-service", action="store_true", default=None)
+    parser.add_argument(
+        "--leave-managed-ollama-running",
+        action="store_true",
+        help="For this update only, stop Hub and supervisor without stopping Ollama",
+    )
     parser.add_argument("--skip-desktop", action="store_true", help="Keep installation headless; do not fetch native desktop asset")
     parser.add_argument("--with-desktop", action="store_true", help="Install the verified desktop and reset the headless preference after success")
     parser.add_argument("--skip-ollama-install", action="store_true")
@@ -6511,7 +6520,13 @@ def install_managed_runtime(
 
     def stop_before_commit() -> tuple[bool, str]:
         if runtime_stop_result[0] is None:
-            runtime_stop_result[0] = stop_existing_runtime(install_dir, old_python, old_service, run)
+            runtime_stop_result[0] = stop_existing_runtime(
+                install_dir,
+                old_python,
+                old_service,
+                run,
+                leave_managed_ollama_running=args.leave_managed_ollama_running,
+            )
         return runtime_stop_result[0]
 
     if args.full_reinstall:
@@ -6843,6 +6858,7 @@ def install_managed_runtime(
                 hub_python,
                 install_dir / "tools" / "service.py",
                 run,
+                leave_managed_ollama_running=args.leave_managed_ollama_running,
             )
             if not stopped:
                 return False, f"candidate service stop could not be confirmed: {detail}"

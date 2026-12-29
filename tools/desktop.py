@@ -208,6 +208,9 @@ class HubControl:
                 if type(offset) is not int or not 0 <= offset < (1 << 63):
                     raise ValueError("Trace index offset is invalid")
                 path += "&offset=" + str(offset)
+            elif view == "Activity":
+                if type(limit) is not int or not 1 <= limit <= 1000 or offset is not None:
+                    raise ValueError("Invalid Activity page size")
             elif view == "Active requests":
                 if type(limit) is not int or not 1 <= limit <= 24 or type(offset) is not int or not 0 <= offset <= 1_000_000:
                     raise ValueError("Invalid active request page")
@@ -237,7 +240,7 @@ class HubControl:
                 raise ValueError("Activity cursor is invalid")
             cursor_key = "before" if before is not None else "after"
             cursor_value = before if before is not None else after
-            path = "/api/live?" + urlencode({cursor_key: cursor_value, "limit": 50})
+            path = "/api/live?" + urlencode({cursor_key: cursor_value, "limit": limit if limit is not None else 50})
         elif view == "Commands":
             path = "/api/live/status?" + urlencode({"scope": period})
         elif path.startswith("/api/live/status?"):
@@ -315,6 +318,15 @@ class HubControl:
                     if reason:
                         raise RuntimeError(reason)
                 raise RuntimeError(str(data.get("error") or data.get("error_code") or "Hub request failed"))
+            if view == "Activity":
+                events = data.get("events")
+                cursor, oldest = data.get("cursor"), data.get("oldest")
+                if (data.get("success") is not True or not isinstance(events, list)
+                        or type(cursor) is not int or not 0 <= cursor < (1 << 63)
+                        or type(oldest) is not int or not 0 <= oldest <= cursor
+                        or any(not isinstance(event, dict) or type(event.get("seq")) is not int
+                               or not 1 <= event["seq"] <= cursor for event in events)):
+                    raise RuntimeError("Activity history is incomplete. Refresh the activity view.")
             if view in {"Model statistics", "Agent statistics", "Cache layers", "Execution routes"}:
                 # Light status deliberately never loads historical SQLite reports.
                 # An explicitly opened metrics view needs the scoped aggregate.
@@ -668,6 +680,14 @@ def checked_post(control: HubControl, route: str, payload: dict[str, Any],
         result = client.post(route, payload, timeout=timeout, **post_options)
         if result.get("outcome_unknown"):
             raise DesktopOutcomeUnknownError(str(result.get("error") or "Hub did not confirm the outcome"))
+        # Preserve the reset rejection only when base config failed before any write.
+        if (route == "/api/config/update" and payload.get("action") == "reset"
+                and result.get("success") is False and result.get("status_code") == 400
+                and result.get("error_code") == "config_update_rejected"
+                and result.get("failure_stage") == "reload"
+                and result.get("terminal") is True and result.get("retryable") is False
+                and result.get("outcome_unknown", False) is False):
+            return {**result, "action": "reset"}
         if result.get("success") is False:
             raise RuntimeError(str(result.get("error") or "Hub did not confirm the outcome"))
         return result

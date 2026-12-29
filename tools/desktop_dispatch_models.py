@@ -106,12 +106,16 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
                 raise ValueError("Resident model preparation supports only the configured vision role")
             # Keep the load explicitly user-initiated. The Hub owns exact model
             # selection, scheduler admission, and proof that it is resident.
-            return _result_post(
+            result = _result_post(
                 control,
                 "/api/models/resident/prepare",
                 {"role": "vision"},
                 timeout=900.0,
             )
+            if result.get("success") is False:
+                result.setdefault("role", "vision")
+                result.setdefault("error_code", "resident_vision_prepare_failed")
+            return result
         if action not in ("pull", "delete"):
             raise ValueError("Unsupported model operation")
         name = bridge.text_field(args, "model", 256)
@@ -131,11 +135,19 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             matches = [row for row in rows if isinstance(row, dict) and row.get("name") == name] if isinstance(rows, list) else []
             if len(matches) != 1 or inventory.get("running_status_available") is not True or matches[0].get("running") is not False:
                 raise RuntimeError("Delete requires an exact installed model with verified non-resident status")
-        result = bridge.checked_post(control, "/api/models/manage", {"action": action, "model": name},
+        result = _result_post(control, "/api/models/manage", {"action": action, "model": name},
                               timeout=630.0 if action == "pull" else 30.0)
+        if result.get("outcome_unknown") is True or result.get("in_progress") is True:
+            return {**result, "success": False, "outcome_unknown": True, "retryable": False}
+        if result.get("success") is False:
+            return result
         field = "pulled" if action == "pull" else "deleted"
         if result.get("success") is not True or result.get(field) != name:
-            raise RuntimeError("Model receipt incomplete; reload inventory before retrying")
+            return {
+                "success": False, "outcome_unknown": True, "retryable": False,
+                "error_code": "model_receipt_incomplete",
+                "error": "Model receipt incomplete; reload inventory before retrying",
+            }
         return result
 
     if op == "compare":

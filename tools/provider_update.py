@@ -264,9 +264,37 @@ def refresh_updated_provider_generation(
             if cfg.get("agents", {}).get("devin_plugin_route") is True:
                 return False, "Devin plugin cache is client-managed; verify client refresh before route cutover"
             return json_route(provider, profile / "mcp_config.json" if provider in configured else setup.devin_mcp_config_path())
-        # OpenCode accepts plugin and direct configurations including JSONC.
-        # Do not turn a different/legacy route name into a second active alias.
-        return False, "OpenCode route requires exact client configuration/activation verification; no duplicate route installed"
+        if provider == "opencode":
+            # Setup records plugin selection separately from MCP, skills and instructions.
+            integration = report.get("provider_integration")
+            prior = integration.get(provider) if isinstance(integration, dict) else None
+            companion = profile / "opencode.jsonc"
+            if (not isinstance(prior, dict) or prior.get("plugin") != "not_selected"
+                    or cfg["agents"].get("opencode_plugin_route") is not False
+                    or companion.exists() or _has_link_component(companion)):
+                return False, "OpenCode plugin or JSONC profile requires separate verification; preserved"
+
+            def standalone(data: dict) -> bool:
+                servers = data["mcp"]["servers"]
+                return ("local-ai-hub" not in servers and not data.get("plugin")
+                        and not data.get("plugins") and not companion.exists()
+                        and not _has_link_component(companion))
+
+            def current_server(prior):
+                entry = setup.opencode_mcp_servers(install_dir, hub_python, cfg).get("local-ai")
+                if not entry or not isinstance(prior, dict):
+                    return {}
+                command = prior.get("command")
+                if (isinstance(command, list) and command[1:] == ["-I", "-m", "local_ai_hub.mcp_server"]
+                        and entry["command"][1:] == ["-m", "local_ai_hub.mcp_server"]):
+                    entry["command"].insert(1, "-I")
+                return entry
+
+            return refresh_owned_json_mcp_entry(
+                install_dir, profile / "opencode.json", container="mcp.servers",
+                make_entry=current_server, backup_file=backup_file, validate_document=standalone,
+            )
+        return False, "Provider route requires separate verification"
 
     pending = False
     for provider, components in selected.items():

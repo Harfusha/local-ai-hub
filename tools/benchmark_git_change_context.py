@@ -242,17 +242,28 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
     service.config = {"server": {"state_dir": str(state_dir)}}
     service.deterministic = engine
 
-    def plan() -> dict[str, Any]:
+    def plan(*, include_detail_pages: bool) -> tuple[dict[str, Any], int]:
         started = time.perf_counter()
-        result = service.split_changes(str(root), mode="summary", limit=8)
+        cost = 0
+        accounting_ms = 0.0
+
+        def summary(**kwargs: Any) -> dict[str, Any]:
+            nonlocal cost, accounting_ms
+            page = service.split_changes(str(root), mode="summary", limit=8, **kwargs)
+            accounting_started = time.perf_counter()
+            cost += request_tokens("compact", "local_ai_repo", {
+                "action": "split_changes", "root": str(root), "mode": "summary", "limit": 8, **kwargs,
+            }) + tool_response_tokens(page)
+            accounting_ms += _elapsed_ms(accounting_started)
+            return page
+
+        result = summary()
         continuations = 0
         while result.get("continuation_token"):
             continuations += 1
             if continuations > 4096:
                 raise RuntimeError("Snapshot session exceeded the continuation bound")
-            result = service.split_changes(
-                str(root), mode="summary", limit=8, continuation_token=result["continuation_token"],
-            )
+            result = summary(continuation_token=result["continuation_token"])
         observation_ms.append(_elapsed_ms(started))
         if result.get("success") is not True or result.get("git_visible_observation_complete") is not True:
             raise RuntimeError("Incomplete fixture observation: " + repr({
@@ -265,22 +276,20 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
         cluster_count = int(result.get("cluster_count", len(result.get("clusters", []))))
         clusters = list(result.get("clusters", []))
         offset = len(clusters)
-        while offset < cluster_count:
-            page = service.split_changes(
-                str(root), mode="summary", expected_revision=result["observed_change_set_id"],
-                limit=8, offset=offset,
-            )
+        while include_detail_pages and offset < cluster_count:
+            page = summary(expected_revision=result["observed_change_set_id"], offset=offset)
             if page.get("success") is not True or not page.get("clusters"):
                 raise RuntimeError("Snapshot session page was incomplete")
             clusters.extend(page["clusters"])
             offset += len(page["clusters"])
-        if len(clusters) != cluster_count:
+        if include_detail_pages and len(clusters) != cluster_count:
             raise RuntimeError("Snapshot session projection did not return every changed path")
         result["clusters"] = clusters
         result["cluster_count"] = cluster_count
         if result.get("baseline_stored") is not True:
             raise RuntimeError("Complete fixture observation did not retain a delta baseline")
-        return result
+        compact_page_ms.append(round(accounting_ms, 3))
+        return result, cost
 
     def delta_pages(previous: str, current: str) -> list[dict[str, Any]]:
         pages = []
@@ -326,7 +335,7 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
     measuring = True
     started = time.perf_counter()
     cpu_started = time.process_time()
-    first = plan()
+    first, initial_compact = plan(include_detail_pages=True)
     previous = first["observed_change_set_id"]
     warm_cache_hits_before = cache.hits
     warm_delta_started = time.perf_counter()
@@ -345,24 +354,11 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
         raw_diff_ms.append(_elapsed_ms(raw_started))
         return request_tokens("raw", "git_diff", {"root": str(root)}) + tool_response_tokens({"diff": diff})
 
-    def page_cost(result: dict[str, Any]) -> int:
-        page_started = time.perf_counter()
-        total = 0
-        for offset in range(0, max(1, result["cluster_count"]), 8):
-            page = service.split_changes(
-                str(root), mode="summary", expected_revision=result["observed_change_set_id"],
-                limit=8, offset=offset,
-            )
-            total += request_tokens("compact", "local_ai_repo", {"action": "split_changes", "root": str(root),
-                                                                  "mode": "summary", "limit": 8, "offset": offset})
-            total += tool_response_tokens(page)
-        compact_page_ms.append(_elapsed_ms(page_started))
-        return total
-
     initial_raw = raw_cost()
-    initial_compact = page_cost(first)
     write_file(0, 2)
-    second = plan()
+    # Pin the current revision before querying the delta. Its initial summary
+    # and continuation exchanges also cross the transport boundary.
+    second, refresh_cost = plan(include_detail_pages=False)
     second_raw = raw_cost()
     delta_started = time.perf_counter()
     delta_responses = delta_pages(previous, second["observed_change_set_id"])
@@ -374,10 +370,10 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
         request_tokens("compact", "local_ai_repo", {
             "action": "split_changes", "root": str(root), "mode": "delta",
             "expected_revision": previous, "current_observed_change_set_id": second["observed_change_set_id"],
-            "offset": int(page.get("offset", 0)),
-            **({"continuation_revision": page["continuation_revision"]} if page.get("continuation_revision") else {}),
+            "limit": 8, "offset": int(delta_responses[index - 1]["next_offset"]) if index else 0,
+            **({"continuation_revision": delta_responses[index - 1]["continuation_revision"]} if index else {}),
         }) + tool_response_tokens(page)
-        for page in delta_responses
+        for index, page in enumerate(delta_responses)
     )
     # Include one explicit raw targeted inspection in the compact scenario;
     # actual review may require every changed path and cannot be assumed away.
@@ -387,7 +383,7 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
     targeted_cost = request_tokens("compact", "git_diff", {"root": str(root), "path": "component_00.txt"})
     targeted_cost += tool_response_tokens({"diff": targeted})
     git("add", "--", ".")
-    commit_plan_started = time.perf_counter()
+    commit_plan_ms = None
     if files > 16:
         sequence = {
             "success": False, "error": "Dependency order unavailable or exceeds sequence step budget",
@@ -398,15 +394,16 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
         staged_started = time.perf_counter()
         staged_plan = observe_engine(str(root), None)
         staged_observation_ms = _elapsed_ms(staged_started)
+        commit_plan_started = time.perf_counter()
         sequence = suggest_sequence(staged_plan, staged_plan.get("observed_change_set_id"))
-    commit_plan_ms = _elapsed_ms(commit_plan_started)
+        commit_plan_ms = _elapsed_ms(commit_plan_started)
     raw_total = initial_raw + second_raw
-    compact_total = initial_compact + delta_cost + targeted_cost
+    compact_total = initial_compact + refresh_cost + delta_cost + targeted_cost
     return {
         "fixture": {"files": files, "lines_per_file": lines},
-        "observed_files": len(second["clusters"]),
+        "observed_files": second["inventory_file_count"],
         "estimated_tokens": {"raw_initial": initial_raw, "raw_repeat": second_raw, "compact_initial": initial_compact,
-                             "delta_repeat": delta_cost, "targeted_raw_followup": targeted_cost,
+                             "summary_refresh": refresh_cost, "delta_repeat": delta_cost, "targeted_raw_followup": targeted_cost,
                              "raw_total": raw_total, "compact_scenario_total": compact_total},
         "estimated_net_difference": raw_total - compact_total,
         "changed_groups": delta["changed_group_count"],
@@ -432,7 +429,8 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
             "staged_observation_ms": staged_observation_ms,
             "warm_delta_ms": warm_delta_ms, "warm_cache_hits": warm_cache_hits,
             "raw_diff_initial_ms": raw_diff_ms[0], "raw_diff_repeat_ms": raw_diff_ms[1],
-            "compact_initial_ms": compact_page_ms[0], "delta_ms": delta_ms,
+            "compact_initial_ms": compact_page_ms[0], "compact_refresh_ms": compact_page_ms[1],
+            "delta_ms": delta_ms,
             "commit_plan_ms": commit_plan_ms,
             "snapshot_continuations": max(snapshot_continuations, default=0),
             "targeted_raw_followup_ms": targeted_raw_ms, "total_ms": _elapsed_ms(started),

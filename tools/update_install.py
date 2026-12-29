@@ -106,10 +106,13 @@ def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhou
 
 
 def install_runtime(python: Path, requirements: Path, wheel: Path, wheelhouse: Path, version: str) -> None:
-    run([str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-input",
-         "--disable-pip-version-check", "--find-links", str(wheelhouse), "-r", str(requirements)], timeout=300)
-    run([str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-input",
-         "--disable-pip-version-check", "--find-links", str(wheelhouse), str(wheel)], timeout=300)
+    # The copied environment can already satisfy a version range with a
+    # different release. Match the same constraints used for the wheelhouse.
+    constraints = requirements.parent / "tools" / "release-runtime-constraints.txt"
+    install = [str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-input",
+               "--disable-pip-version-check", "--find-links", str(wheelhouse), "--constraint", str(constraints)]
+    run([*install, "-r", str(requirements)], timeout=300)
+    run([*install, str(wheel)], timeout=300)
     run([str(python), "-I", "-m", "pip", "check"], timeout=90)
     actual = run([str(python), "-I", "-B", "-m", "local_ai_hub", "--version"], capture=True, timeout=30).stdout.strip()
     if actual != f"Local AI Hub {version}":

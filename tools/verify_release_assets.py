@@ -29,6 +29,10 @@ def expected_assets(version: str) -> frozenset[str]:
 
 
 def verify_assets(directory: Path, version: str) -> None:
+    directory = directory.absolute()
+    if (any(path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+            for path in (directory, *directory.parents)) or not directory.is_dir()):
+        raise ValueError("Release asset directory contains a link or is not a directory")
     expected = expected_assets(version)
     entries = list(directory.iterdir())
     invalid = [p.name for p in entries if p.is_symlink() or not p.is_file() or p.stat().st_size == 0]

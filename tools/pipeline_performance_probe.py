@@ -12,6 +12,7 @@ from contextlib import closing
 import ctypes
 from functools import lru_cache
 import json
+import hashlib
 import sys
 import shutil
 import tempfile
@@ -93,6 +94,52 @@ def _sample(process: psutil.Process) -> dict[str, int | None]:
     return {"rss_bytes": process.memory_info().rss, "read_bytes": read, "write_bytes": written}
 
 
+def _fixture_content(index: int) -> bytes:
+    return f"def symbol_{index}():\n    return {index}\n".encode("utf-8")
+
+
+def _manifest_entry(digest: Any, path: str, content_hash: str) -> None:
+    name = path.encode("utf-8")
+    digest.update(len(name).to_bytes(4, "big"))
+    digest.update(name)
+    digest.update(bytes.fromhex(content_hash))
+
+
+def _indexed_workload(con: Any, root: Path, files: int, check_budget: Any) -> str:
+    """Verify every indexed path and raw-byte hash against the generated fixture."""
+    digest = hashlib.sha256()
+    count = 0
+    for path, content_hash in con.execute(
+        "SELECT path,content_hash FROM file_refs WHERE root=? ORDER BY path", (str(root),)
+    ):
+        if count % 1024 == 0:
+            check_budget()
+        if not isinstance(path, str) or not path.startswith("module_") or not path.endswith(".py"):
+            raise RuntimeError("Indexed workload contains an unexpected path")
+        try:
+            index = int(path[7:-3])
+        except ValueError as exc:
+            raise RuntimeError("Indexed workload contains an invalid path") from exc
+        if not 0 <= index < files or path != f"module_{index}.py":
+            raise RuntimeError("Indexed workload contains an unexpected path")
+        expected = hashlib.sha256(_fixture_content(index)).hexdigest()
+        if content_hash != expected:
+            raise RuntimeError(f"Indexed workload content changed: {path}")
+        _manifest_entry(digest, path, content_hash)
+        count += 1
+    if count != files:
+        raise RuntimeError("Indexed workload file count differs from the fixture")
+    return digest.hexdigest()
+
+
+def _phase_deltas(before: dict[str, int | None], after: dict[str, int | None]) -> dict[str, int | None]:
+    result = {}
+    for key in ("read_bytes", "write_bytes"):
+        first, last = before[key], after[key]
+        result[key] = last - first if first is not None and last is not None and last >= first else None
+    return result
+
+
 def run_probe(files: int, timeout: float = 120, *, allow_large: bool = False,
               min_free_mib: int = 1024, max_rss_mib: int = 1024,
               synthetic_vectors: bool = False) -> dict[str, Any]:
@@ -171,12 +218,19 @@ def _run_probe(files: int, timeout: float, *, allow_large: bool, min_free_mib: i
         _progress["resources"]["disk_free_bytes"] = disk_free
         if disk_free < (512 * 1024**2 + files * 16384):
             raise RuntimeError("Insufficient free disk for probe")
+        fixture_digest = hashlib.sha256()
+        fixture_bytes = 0
         for i in range(files):
             if i % 100 == 0:
                 check_budget()
-            (root / f"module_{i}.py").write_text(
-                f"def symbol_{i}():\n    return {i}\n", encoding="utf-8"
-            )
+            name, content = f"module_{i}.py", _fixture_content(i)
+            (root / name).write_bytes(content)
+            fixture_bytes += len(content)
+            _manifest_entry(fixture_digest, name, hashlib.sha256(content).hexdigest())
+        workload = {"fixture": "python-symbol-files-v1", "files": files, "source_bytes": fixture_bytes,
+                    "generated_manifest_sha256": fixture_digest.hexdigest(),
+                    "manifest_order": "numeric_file_index",
+                    "vector_mode": "synthetic" if synthetic_vectors else "disabled"}
         config = {
             "server": {"state_dir": str(base / "state"), "auto_start_ollama": False},
             # This isolated corpus may exceed the ordinary repository scan limit.
@@ -248,6 +302,7 @@ def _run_probe(files: int, timeout: float, *, allow_large: bool, min_free_mib: i
                     steps += 1
                     _progress["phase_steps"] = steps
                 elapsed = round(time.monotonic() - phase_started, 6)
+                after = _sample(process)
                 workspace = str(pre._project_row(str(root))["workspace"])
                 stats = rag.workspace_stats([workspace], include_vector_coverage=False).get(workspace, {})
                 with pre._db_lock, closing(pre._connect()) as con:
@@ -255,6 +310,12 @@ def _run_probe(files: int, timeout: float, *, allow_large: bool, min_free_mib: i
                         "SELECT COUNT(*), SUM(CASE WHEN needs_hash=0 AND content_hash<>'' THEN 1 ELSE 0 END) "
                         "FROM file_refs WHERE root=?", (str(root),),
                     ).fetchone()
+                    indexed_digest = _indexed_workload(con, root, files, check_budget)
+                if label == "cold":
+                    workload["indexed_manifest_sha256"] = indexed_digest
+                elif indexed_digest != workload["indexed_manifest_sha256"]:
+                    raise RuntimeError("Cold and warm indexed workloads differ")
+                check_budget()
                 coverage = {"expected_files": files, "source_files": int(refs[0]),
                             "hashed_files": int(refs[1] or 0), "rag_files": stats.get("files", 0),
                             "rag_chunked_files": stats.get("chunked_files", 0),
@@ -274,7 +335,8 @@ def _run_probe(files: int, timeout: float, *, allow_large: bool, min_free_mib: i
                         warm_embedding_count = encoder.texts_embedded
                     check_budget()
                 phases[label] = {"elapsed_seconds": elapsed, "steps": steps, "step_metrics": step_metrics, **coverage,
-                                 "before": before, "after": _sample(process)}
+                                 "indexed_manifest_sha256": indexed_digest,
+                                 "before": before, "after": after, "io_delta": _phase_deltas(before, after)}
         finally:
             cleanup_errors = []
             for name, close in (("preprocessor", pre.close), ("index", index.close),
@@ -287,14 +349,19 @@ def _run_probe(files: int, timeout: float, *, allow_large: bool, min_free_mib: i
             _progress["cleanup_errors"] = cleanup_errors
         if cleanup_errors:
             raise RuntimeError("Probe cleanup unconfirmed")
+    # Include coverage verification, shutdown and temporary-directory cleanup
+    # in the total budget. Individual operations remain non-interruptible.
+    check_budget()
     return {"scope": "synthetic_cpu_indexing", "synthetic_vectors": synthetic_vectors,
+            "workload": workload,
             "files": files, "phases": phases,
             "resources": _progress["resources"],
             "limitations": ["Real repository profile/map and lexical RAG storage are exercised",
                             ("Synthetic fixture vectors measure storage/retrieval only, not model quality" if synthetic_vectors
                              else "Vector embeddings are disabled"),
                             "Model synthesis, live services and external tools are disabled",
-                            "Process RSS and I/O include probe overhead",
+                            "Phase timing and I/O cover indexing; verification and cleanup are outside phase timing",
+                            "Process RSS and I/O include probe overhead and other process threads",
                             "Budgets are checked between steps; an individual step may exceed the deadline"]}
 
 

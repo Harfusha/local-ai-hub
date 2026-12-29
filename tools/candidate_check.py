@@ -18,17 +18,80 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .release_check import ROOT, candidate_identity
+    from .release_check import ROOT, candidate_identity, normalize_scope_paths
 else:
-    from release_check import ROOT, candidate_identity
+    from release_check import ROOT, candidate_identity, normalize_scope_paths
 
 
 CHECKS = {
+    "concurrent_mutation_contracts": (
+        "tests/test_plan_concurrent_edit_regression.py",
+        "tests/test_settings_concurrent_http_acceptance.py",
+    ),
+    "telemetry_reopen": (
+        "tests/unit/test_mcp_retry_telemetry_reopen.py",
+        "tests/test_telemetry_writer_recovery.py",
+        "tests/unit/test_telemetry_recovery_reopen.py",
+    ),
+    "task_checkpoint_reopen": (
+        "tests/test_receipt_timestamp_ambiguity_regression.py",
+        "tests/test_task_checkpoint_reopen_regression.py",
+    ),
+    "gpu_freshness_and_sharing": (
+        "tests/unit/test_gpu_capacity_budget_freshness.py",
+        "tests/unit/test_gpu_sharing_sample_expiry.py",
+    ),
+    "laya_annotation_contracts": (
+        "tests/test_desktop_laya_annotation.py",
+        "tests/test_laya_operator_annotation_auth.py",
+        "tests/test_laya_decision_input_mutability_regression.py",
+    ),
+    "desktop_release_staging": (
+        "tests/test_desktop_release_stage_atomic.py",
+    ),
+    "model_lifecycle": (
+        "tests/test_desktop_model_lifecycle_outcomes.py",
+        "tests/test_retired_model_http_route.py",
+        "tests/test_client_model_delivery.py",
+    ),
+    "home_activity_freshness": (
+        "tests/unit/test_home_activity_freshness.py",
+    ),
+    "rag_source_recovery": (
+        "tests/unit/test_rag_fts_status.py",
+        "tests/unit/test_rag_disabled_embedding_route.py",
+        "tests/test_managed_structural_search.py",
+        "tests/test_rag_lexical_lifecycle.py",
+        "tests/test_rag_http_source_freshness.py",
+        "tests/test_rag_idle_chunk_recovery.py",
+        "tests/test_rag_maintenance_publish_rollback.py",
+        "tests/test_rag_preempted_delete.py",
+        "tests/unit/test_watcher_rag_retry_lifecycle.py",
+    ),
+    "mcp_project_and_rag_wire": (
+        "tests/test_mcp_all_projects_http_paging.py",
+        "tests/test_mcp_rag_result_projection.py",
+    ),
+    "project_read_pagination": (
+        "tests/test_project_missing_pagination.py",
+        "tests/unit/test_reference_http_pagination.py",
+    ),
+    "evidence_and_source_bounds": (
+        "tests/unit/test_evidence_merge.py",
+        "tests/unit/test_source_outline.py",
+        "tests/test_audit_acceptance_truth.py",
+        "tests/test_mcp_search_budget_provenance.py",
+    ),
     "search_provenance": (
+        "tests/test_search_pagination_budget_acceptance.py",
+        "tests/test_search_snapshot.py",
         "tests/test_search_count_projection.py", "tests/test_search_response_provenance.py",
         "tests/unit/test_search_pagination_contract_edges.py",
     ),
     "project_configuration": (
+        "tests/test_settings_agent_sync_http_acceptance.py",
+        "tests/test_settings_persistence_http_acceptance.py",
+        "tests/test_settings_refresh_recovery_http_acceptance.py",
         "tests/test_project_config_sync_failure.py",
         "tests/test_project_verification_rules.py",
 
@@ -38,21 +101,33 @@ CHECKS = {
 
         "tests/test_project_config_write.py", "tests/test_config_runtime_override_toml.py",
         "tests/test_project_config_inventory_refresh.py",
+        "tests/test_config_numeric_limits.py",
     ),
     "release_contracts": (
+        "tests/test_package_artifact_parity.py",
+        "tests/test_config_recovery_cli.py",
+        "tests/test_release_assets_ancestor_escape_acceptance.py",
         "tests/test_prepare_release.py",
         "tests/test_release_asset_set.py",
         "tests/test_install_update_surface_behavior.py",
         "tests/test_auto_update.py",
 
         "tests/test_release_hygiene_diagnostics.py", "tests/test_release_toolchain.py",
-        "tests/test_release_setup_copy.py", "tests/test_audit_critical_coverage_contract.py",
+        "tests/test_release_setup_copy.py",
+        "tests/test_release_setup_copy_failure_rollback.py",
+        "tests/test_install_bootstrap.py",
+        "tests/test_release_assets_root_policy.py",
+        "tests/test_service_cooperative_shutdown.py", "tests/unit/test_update_transaction.py",
+        "tests/test_release_candidate_status.py",
+        "tests/test_audit_critical_coverage_contract.py",
     ),
     "reachability": (
         "tests/unit/test_reachability_analysis.py",
         "tests/unit/test_reachability_traversal.py",
     ),
     "git_change_evidence": (
+        "tests/test_change_commit_execution.py",
+        "tests/test_split_changes_status_drift.py",
         "tests/test_git_change_benchmark.py::test_historical_corpus_pins_deleted_evidence_to_base",
         "tests/test_git_change_benchmark.py::test_corpus_evaluation_rejects_result_drift",
         "tests/test_git_change_benchmark.py::test_checked_in_corpus_has_synthetic_and_historical_adjudicated_cases",
@@ -65,6 +140,7 @@ CHECKS = {
         "tests/test_release_candidate_identity.py",
     ),
     "business_evidence": (
+        "tests/unit/test_business_writer_failure_codes.py",
         "tests/unit/test_evaluate_business_evidence.py",
         "tests/test_source_business_guards.py",
         "tests/test_business_source_quality_matrix.py",
@@ -74,12 +150,17 @@ CHECKS = {
         "tests/test_business_logic_query_projection.py",
     ),
     "deterministic_preprocessing": (
+        "tests/unit/test_preprocess_hash_replacement.py",
+        "tests/unit/test_hot_query_source_verification.py",
         "tests/unit/test_project_hash_safe_open.py",
 
         "tests/unit/test_deterministic_fact_blob_retention.py",
         "tests/unit/test_deterministic_file_card_batch.py",
         "tests/test_snapshot_memory_budget.py", "tests/unit/test_code_index_parse_blobs.py",
         "tests/test_preprocess_watcher_recovery.py",
+        "tests/test_preprocess_watchdog_daemon.py",
+        "tests/test_preprocess_inventory_cache_identity.py",
+        "tests/unit/test_preprocess_unknown_recovery.py",
     ),
     "basalt_identity": (
         "tests/unit/test_basalt_change_identity.py",
@@ -87,6 +168,7 @@ CHECKS = {
         "tests/unit/test_basalt_switch_identity.py",
     ),
     "ollama_native_identity": (
+        "tests/test_process_utils_startup_cleanup_regression.py",
         "tests/test_windows_model_digest.py",
         "tests/test_auxiliary_startup_cleanup.py",
 
@@ -96,8 +178,11 @@ CHECKS = {
         "tests/unit/test_http_ollama_compat.py",
         "tests/unit/test_ollama_transport_deadline.py",
         "tests/test_proxy_execution_admission.py",
+        "tests/acceptance/test_ollama_business_loopback.py::test_ollama_metadata_and_chat_cross_http_boundary",
     ),
     "project_transport_lifecycle": (
+        "tests/acceptance/test_http_project_unregister_restart.py",
+        "tests/acceptance/test_http_project_lifecycle_restart.py",
         "tests/test_project_lifecycle_journey.py",
 
         "tests/test_project_restart_journey.py",
@@ -107,6 +192,7 @@ CHECKS = {
         "tests/test_desktop_mcp_projects_parity.py",
         "tests/test_preprocess_unregister_fence.py::test_step_recovery_cannot_clear_a_new_checkpoint",
         "tests/test_preprocessor_and_deterministic.py::test_successful_preprocess_step_clears_stale_error_state",
+        "tests/acceptance/test_preprocess_cross_surface_lifecycle.py",
     ),
     "all_projects_wire": (
         "tests/test_registered_catalog_wire.py",
@@ -124,6 +210,16 @@ CHECKS = {
         "tests/test_cold_task_reads.py::test_scoped_task_pages_reuse_warm_projection_generation",
     ),
     "business_record_pages": ("tests/test_business_logic_record_pages.py", "tests/test_business_page_dependencies.py"),
+    "checkpoint_and_lifecycle": (
+        "tests/test_http_checkpoint_cas.py",
+        "tests/test_mcp_checkpoint_replay.py",
+        "tests/test_mcp_task_idempotent_retry_http_acceptance.py",
+        "tests/test_agent_task_query.py::test_opencode_cached_fence_expiry",
+        "tests/test_agent_task_query.py::test_opencode_mcp_reclaims_expired_cached_attempt_fence",
+        "tests/test_rag_golden_lifecycle.py",
+        # Each selector must pass at least one test. Junctions require Windows.
+        *(("tests/test_project_junction_status.py",) if os.name == "nt" else ()),
+    ),
     "registered_lifecycle": (
         "tests/unit/test_lost_watch_content_recheck_generation.py",
         "tests/unit/test_preprocess_metadata_alias_status.py",
@@ -131,6 +227,8 @@ CHECKS = {
         "tests/unit/test_preprocess_rag_pending.py",
 
         "tests/test_rag_atomic_rescan.py",
+        "tests/test_rag_index_recovery_injections.py",
+        "tests/test_rag_work_operation_acceptance.py",
         "tests/unit/test_rag_integrity_safe_open.py",
 "tests/test_preprocess_rag_lexical_integration.py",
                              "tests/test_preprocess_registered_lifecycle.py",
@@ -210,7 +308,9 @@ CHECKS = {
         "tests/test_rag_reranker_uncertainty.py",
         "tests/test_reranker_idle_reclaim.py",
 
-        "tests/test_client_transport.py", "tests/unit/test_fast_reranker_output_integrity.py",
+        "tests/test_client_transport.py",
+        "tests/test_native_fallback_loopback.py",
+        "tests/unit/test_fast_reranker_output_integrity.py",
         "tests/test_async_jobs.py", "tests/test_rag_route_reauthorization.py",
     ),
     "agent_reads": (
@@ -223,28 +323,53 @@ CHECKS = {
         "tests/test_auxiliary_action_policy.py",
     ),
     "qualification": (
+        "tests/test_task_qualification_producer_routing.py",
         "tests/test_benchmark_embedding_metrics.py",
         "tests/test_benchmark_failure_receipt.py",
         "tests/test_benchmark_suite.py",
         "tests/test_magnitude_provider.py",
 
         "tests/test_prepared_benchmark_runtime.py",
-"tests/test_task_qualification.py", "tests/test_qualification_harness_integration.py",
-                      "tests/test_magnitude_qualification_deadlines.py",
-                      "tests/test_magnitude_benchmark_scheduler.py",
-                      "tests/test_magnitude_benchmark_owned_identity.py",
-                      "tests/test_magnitude_benchmark_payload.py",
-                      "tests/test_magnitude_benchmark_preverification.py"),
+        "tests/test_task_qualification.py",
+        "tests/test_qualification_harness_integration.py",
+        "tests/test_magnitude_qualification_deadlines.py",
+        "tests/test_magnitude_benchmark_scheduler.py",
+        "tests/test_magnitude_benchmark_owned_identity.py",
+        "tests/test_magnitude_benchmark_payload.py",
+        "tests/test_magnitude_benchmark_preverification.py",
+        "tests/test_models_resident_benchmark_behavior.py",
+        "tests/test_resident_vision_contract.py",
+        "tests/test_resident_vision_prepare.py",
+        "tests/test_http_route_operation_acceptance.py",
+        "tests/unit/test_feature_manifest_not_dispatch_gate.py::test_missing_green_evaluation_manifest_does_not_disable_configured_model_routes",
+        "tests/unit/test_feature_status_evidence.py::test_missing_task_qualification_does_not_disable_configured_model_actions",
+        "tests/unit/test_mcp_status_adapter_capabilities.py::test_advisory_status_omits_qualification_fields_when_no_quality_gate",
+    ),
+    "status_and_qualification": (
+        "tests/test_task_qualification_restart_selection.py",
+        "tests/unit/test_brief_status_authority.py",
+        "tests/unit/test_preprocess_qualification_comparison.py",
+        "tests/test_task_qualification.py::test_persist_insufficient_evidence_keeps_registry_unchanged",
+        "tests/test_task_qualification.py::test_persist_short_verified_failure_still_revokes_route",
+    ),
+    "qualification_advisory": (
+        "tests/unit/test_feature_manifest_not_dispatch_gate.py::test_missing_green_evaluation_manifest_does_not_disable_configured_model_routes",
+        "tests/unit/test_feature_status_evidence.py::test_missing_task_qualification_does_not_disable_configured_model_actions",
+        "tests/unit/test_mcp_status_adapter_capabilities.py::test_advisory_status_omits_qualification_fields_when_no_quality_gate",
+        "tests/test_features.py::test_capability_status_reports_profile_ceiling_and_non_quality_gates",
+    ),
     "laya": (
-        "tests/test_laya_source_provenance_integration.py",
-        "tests/test_behavioral_selector_concurrency.py",
-        "tests/test_behavioral_surface_gate.py",
-
+        "tests/test_laya_split_publication.py",
+        "tests/test_laya_decisions.py::test_direct_decision_input_construction_uses_validation_and_redaction",
+        "tests/test_laya_decisions.py::test_direct_decision_input_construction_rejects_untyped_state",
         "tests/test_laya_label_event_binding.py",
         "tests/test_laya_snapshot_all_split_integrity.py",
-"tests/test_laya_candidates.py", "tests/test_laya_mcp_contract.py",
-             "tests/test_laya_evaluation_policy.py"),
+        "tests/test_laya_evaluation_policy.py",
+    ),
     "execution_budget": (
+        "tests/test_nested_execution_admission_budget.py",
+        "tests/test_nested_request_budget_limits.py",
+        "tests/unit/test_scheduler_capacity_restart_fence.py",
         "tests/test_scheduler_unknown_gpu_reaps_expired_external_reservation.py",
         "tests/test_generation_subsecond_deadline.py",
         "tests/test_client_error_receipts.py",
@@ -252,9 +377,16 @@ CHECKS = {
 
         "tests/test_cli_mode_validation.py",
         "tests/test_scheduler_worker_cancellation.py",
+        "tests/unit/test_scheduler_cpu_capacity.py",
+        "tests/test_agent_task_budget_increase.py",
 "tests/test_request_budget.py", "tests/test_generation_execution_policy.py",
                          "tests/test_review_claim_grounding.py"),
+    "status_staleness": (
+        "tests/test_status_snapshot_quality.py::test_expired_status_cache_returns_stale_snapshot_while_refresh_runs",
+    ),
     "diagnostics": (
+        "tests/unit/test_sqlite_contention_recovery.py",
+        "tests/test_browser_bridge_capture_failure_privacy.py",
         "tests/unit/test_diagnostic_config_redaction_segments.py",
         "tests/unit/test_diagnostic_state_export_fence.py",
         "tests/unit/test_telemetry_writer_accounting.py",
@@ -264,7 +396,9 @@ CHECKS = {
         "tests/unit/test_telemetry_reset_serialization.py",
 "tests/test_diagnostics_http_roundtrip.py", "tests/test_desktop_diagnostics_roundtrip.py",
                     "tests/test_desktop_archive_receipts.py", "tests/unit/test_diagnostics_import.py",
-                    "tests/test_diagnostics_real_http_export.py", "tests/unit/test_telemetry_minimal_reset.py"),
+                    "tests/test_diagnostics_real_http_export.py", "tests/unit/test_telemetry_minimal_reset.py",
+        "tests/test_agent_diagnostic_surface.py",
+    ),
     "migration": ("tests/test_state_migration_registry.py", "tests/test_state_migration_composition.py"),
     "execution": (
         "tests/test_agentos_behavioral_bindings.py",
@@ -272,6 +406,7 @@ CHECKS = {
         "tests/test_agent_verification.py",
         "tests/test_verification_rules.py",
         "tests/test_async_lifecycle_availability.py",
+        "tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_session_briefing_forwards_scope_and_selection",
 
         "tests/test_git_first_verified_execution.py", "tests/unit/test_verified_execution.py",
         "tests/test_verified_execution_handoff.py", "tests/unit/test_verified_execution_host_stop.py",
@@ -301,6 +436,8 @@ CHECKS = {
 
 MAX_CHANGED_PATHS = 20
 MAX_RECEIPT_BYTES = 65536
+MAX_DIAGNOSTIC_CHECKS = 8
+MAX_DIAGNOSTIC_TAIL_BYTES = 65536
 
 
 def _identity_error(exc: Exception, root: Path) -> dict[str, str]:
@@ -415,11 +552,25 @@ def _selector_coverage(report: Path, selectors: tuple[str, ...]) -> bool:
         return False
 
 
-def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
+def _scope_for_checks(names: list[str], paths: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Bind the runner and selected tests automatically. Callers must name other dependencies."""
+    extra = normalize_scope_paths(paths)
+    if not names or len(set(names)) != len(names) or any(name not in CHECKS for name in names):
+        raise ValueError("Select distinct known checks")
+    required = {"tools/candidate_check.py", "tools/release_check.py", "tools/checkout_source.py",
+                "tools/__init__.py", "tests/conftest.py", "pyproject.toml", *extra}
+    required.update(selector.split("::", 1)[0] for name in names for selector in CHECKS[name])
+    return normalize_scope_paths(tuple(sorted(required)))
+
+
+def run_candidate_checks(root: Path, names: list[str], scope_paths: list[str] | None = None,
+                         failure_diagnostics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if not names or len(set(names)) != len(names) or any(name not in CHECKS for name in names):
         raise ValueError("Select distinct known checks")
     root = root.resolve()
-    before = candidate_identity(root, include_file_fingerprints=True)
+    scope = _scope_for_checks(names, scope_paths) if scope_paths is not None else None
+    identity_options = {"scope_paths": scope} if scope else {}
+    before = candidate_identity(root, include_file_fingerprints=True, **identity_options)
     results = []
     for name in names:
         # Pin the checkout package before collection. Desktop imports may later
@@ -464,7 +615,12 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
             locations = []
             if status == "failed":
                 output.seek(max(0, size - 65536))
-                locations = _failure_locations(output.read(65536), CHECKS[name])
+                tail = output.read(MAX_DIAGNOSTIC_TAIL_BYTES)
+                locations = _failure_locations(tail, CHECKS[name])
+                if failure_diagnostics is not None and len(failure_diagnostics) < MAX_DIAGNOSTIC_CHECKS:
+                    failure_diagnostics.append({"check": name, "output_sha256": digest.hexdigest(),
+                                                "tail_truncated": size > len(tail),
+                                                "output_tail": tail.decode("utf-8", errors="replace")})
         results.append({"check": name, "status": status, "exit_code": code,
                         "test_counts": counts,
                         **({"failure_locations": locations} if locations else {}),
@@ -472,7 +628,7 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
                         "output_sha256": digest.hexdigest(), "output_bytes": size})
     identity_error = None
     try:
-        after = candidate_identity(root, include_file_fingerprints=True)
+        after = candidate_identity(root, include_file_fingerprints=True, **identity_options)
         unchanged = after == before
         changed_paths = _changed_paths(before, after) if not unchanged else []
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -485,13 +641,15 @@ def run_candidate_checks(root: Path, names: list[str]) -> dict[str, Any]:
     if after is not None:
         candidate_after = {key: value for key, value in after.items() if key not in {"file_fingerprints", "index_entries"}}
     return {"success": unchanged and all(item["status"] == "passed" for item in results),
-            "candidate": {**candidate, "unchanged": unchanged, "scope": "git-index-and-physical-visible-content"},
+            "candidate": {**candidate, "unchanged": unchanged,
+                          "scope": "explicit-git-visible-files" if scope else "git-index-and-physical-visible-content",
+                          **({"scope_paths": list(scope)} if scope else {})},
             "candidate_after": candidate_after,
             **({"candidate_after_error": identity_error} if identity_error else {}),
             "changed_path_count": len(changed_paths) if changed_paths is not None else None,
             "changed_paths": changed_paths[:MAX_CHANGED_PATHS] if changed_paths is not None else None,
             "changed_paths_truncated": bool(changed_paths and len(changed_paths) > MAX_CHANGED_PATHS),
-            "evidence_scope": "local_focused_checks", "checks": results}
+            "evidence_scope": "scoped_local_focused_checks" if scope else "local_focused_checks", "checks": results}
 
 
 def _receipt_destination(path: Path, root: Path) -> Path:
@@ -506,18 +664,31 @@ def _receipt_destination(path: Path, root: Path) -> Path:
     return destination
 
 
+def write_failure_diagnostics(path: Path, root: Path, failures: list[dict[str, Any]]) -> None:
+    """Create an opt-in local file. Raw test output may contain sensitive data."""
+    destination = _receipt_destination(path, root)
+    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump({"failures": failures[:MAX_DIAGNOSTIC_CHECKS]}, stream, ensure_ascii=True)
+
+
 def write_candidate_receipt(path: Path, root: Path, result: dict[str, Any]) -> None:
     """Publish a local receipt only for a successful, unchanged candidate."""
     destination = _receipt_destination(path, root)
     if result.get("success") is not True:
         raise ValueError("Cannot issue a receipt for a failed check")
-    validate_candidate_receipt({"schema_version": 2, "result": result})
+    schema = 3 if result.get("candidate", {}).get("scope") == "explicit-git-visible-files" else 2
+    receipt = {"schema_version": schema, "result": result}
+    if schema == 3:
+        validate_scoped_candidate_receipt(receipt)
+    else:
+        validate_candidate_receipt(receipt)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
                                          delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump({"schema_version": 2, "result": result}, stream, sort_keys=True)
+            json.dump(receipt, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, destination)
@@ -562,23 +733,60 @@ def validate_candidate_receipt(receipt: Any) -> dict[str, Any]:
     return result
 
 
-def verify_candidate_receipt(path: Path, root: Path, required_checks: tuple[str, ...] = ()) -> dict[str, Any]:
+def validate_scoped_candidate_receipt(receipt: Any) -> dict[str, Any]:
+    """Validate scoped evidence separately. Full-release receipt validation rejects schema 3."""
+    if not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 3:
+        raise ValueError("Unsupported scoped candidate receipt")
+    result = receipt.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("candidate"), dict):
+        raise ValueError("Invalid scoped candidate receipt")
+    candidate = result["candidate"]
+    paths = candidate.get("scope_paths")
+    if candidate.get("scope") != "explicit-git-visible-files":
+        raise ValueError("Invalid scoped candidate scope")
+    normalized = normalize_scope_paths(paths)
+    # Reuse the full receipt's structural validation without making this a full receipt.
+    full_shape = {**result, "candidate": {key: value for key, value in candidate.items() if key != "scope_paths"}}
+    if result.get("evidence_scope") != "scoped_local_focused_checks":
+        raise ValueError("Invalid scoped evidence scope")
+    full_shape["evidence_scope"] = "local_focused_checks"
+    full_shape["candidate"]["scope"] = "git-index-and-physical-visible-content"
+    validate_candidate_receipt({"schema_version": 2, "result": full_shape})
+    names = [item["check"] for item in result["checks"]]
+    if list(normalized) != paths or not set(_scope_for_checks(names, list(normalized))).issubset(normalized):
+        raise ValueError("Scoped candidate omits required paths")
+    return result
+
+
+def verify_candidate_receipt(path: Path, root: Path, required_checks: tuple[str, ...] = (),
+                             scope_paths: list[str] | None = None) -> dict[str, Any]:
     """Check local receipt shape and current identity. This does not authenticate its author."""
     source = _receipt_destination(path, root)
     with source.open("rb") as stream:
         raw = stream.read(MAX_RECEIPT_BYTES + 1)
     if len(raw) > MAX_RECEIPT_BYTES:
         raise ValueError("Candidate receipt exceeds size limit")
-    result = validate_candidate_receipt(json.loads(raw))
-    current = candidate_identity(root.resolve())
+    receipt = json.loads(raw)
+    if scope_paths is None:
+        result = validate_candidate_receipt(receipt)
+    else:
+        result = validate_scoped_candidate_receipt(receipt)
     checks = [item["check"] for item in result["checks"]]
+    if scope_paths is None:
+        current = candidate_identity(root.resolve())
+    else:
+        scope = _scope_for_checks(checks, scope_paths)
+        if list(scope) != result["candidate"]["scope_paths"]:
+            raise ValueError("Requested scope does not match receipt")
+        current = candidate_identity(root.resolve(), scope_paths=scope)
     if len(set(required_checks)) != len(required_checks) or any(name not in CHECKS for name in required_checks):
         raise ValueError("Select distinct known required checks")
     missing = sorted(set(required_checks) - set(checks))
     return {"success": current == result["candidate_after"] and not missing, "candidate": current,
             "receipt_candidate": result["candidate_after"],
             "checks": checks, "missing_checks": missing,
-            "evidence_scope": "local_focused_checks", "authenticated": False}
+            "evidence_scope": "scoped_local_focused_checks" if scope_paths is not None else "local_focused_checks",
+            **({"scope_paths": list(scope)} if scope_paths is not None else {}), "authenticated": False}
 
 
 def main() -> int:
@@ -587,21 +795,34 @@ def main() -> int:
     mode.add_argument("--check", action="append", choices=sorted(CHECKS))
     mode.add_argument("--verify-receipt", type=Path)
     parser.add_argument("--receipt", type=Path, help="Publish a new local receipt outside the checkout after success")
+    parser.add_argument("--failure-diagnostics", type=Path,
+                        help="Create a new external file with bounded raw pytest failure tails. Output may contain sensitive data.")
+    parser.add_argument("--scope-path", action="append",
+                        help="Exact extra dependency file for scoped evidence; repeat as needed. "
+                             "Selected tests and checker files are included automatically. "
+                             "Other dependencies must be listed explicitly.")
     parser.add_argument("--require-check", action="append", choices=sorted(CHECKS),
                         help="Require a named check in the verified receipt")
     args = parser.parse_args()
-    if args.verify_receipt and args.receipt:
-        parser.error("--receipt requires --check")
+    if args.verify_receipt and (args.receipt or args.failure_diagnostics):
+        parser.error("--receipt and --failure-diagnostics require --check")
     if args.require_check and not args.verify_receipt:
         parser.error("--require-check requires --verify-receipt")
     try:
         if args.verify_receipt:
-            result = verify_candidate_receipt(args.verify_receipt, ROOT, tuple(args.require_check or ()))
+            result = verify_candidate_receipt(args.verify_receipt, ROOT, tuple(args.require_check or ()), args.scope_path)
         else:
             if args.receipt:
                 if _receipt_destination(args.receipt, ROOT).exists():
                     raise FileExistsError("Receipt already exists")
-            result = run_candidate_checks(ROOT, args.check)
+            if args.failure_diagnostics:
+                destination = _receipt_destination(args.failure_diagnostics, ROOT)
+                if destination.exists() or (args.receipt and destination == _receipt_destination(args.receipt, ROOT)):
+                    raise FileExistsError("Diagnostics destination already exists or conflicts with receipt")
+            failures = [] if args.failure_diagnostics else None
+            result = run_candidate_checks(ROOT, args.check, args.scope_path, failure_diagnostics=failures)
+            if args.failure_diagnostics and failures:
+                write_failure_diagnostics(args.failure_diagnostics, ROOT, failures)
             if args.receipt and result["success"]:
                 write_candidate_receipt(args.receipt, ROOT, result)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
