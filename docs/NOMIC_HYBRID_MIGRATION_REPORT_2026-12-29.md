@@ -8,7 +8,7 @@
 - **Deleted production modules:** `src/local_ai_hub/reranker.py`, `reranker_contracts.py`, `reranker_evaluation.py`, `reranker_npu.py`, `fast_reranker.py`.
 - **Deleted obsolete training & benchmark scripts:** `tools/model_training/run_reranker_train.py`, `train_reranker.py`, `reranker_judged.py`, `tools/benchmark_rag_reranker.py`, `tools/benchmark_reranker.py`.
 - **Removed HTTP/MCP/capability surface:** `/api/rerank` removed from `http_route_registry.py` and `http_routes_post.py`; `reranker` / `local_reranking` / `reranking_enabled` / `prewarm.reranker` / `rag.rerank_candidates` removed from `defaults.toml`, `src/local_ai_hub/defaults.toml`, `hardware.py`, `config.py`, `features.py`, `static_capability_surface.py`, `model_capability_matrix.py`, `operation_contracts.py`, `generator.py`, `mcp_tools_rag.py`, `http_admin_modes.py`, and Desktop Rust views/i18n.
-- **Preserved intentionally:** `src/local_ai_hub/laya_crosslingual_reranker.py` (deterministic Czech↔English developer lexicon query expander used by `repo_knowledge.py` and `laya_unified_coordinator.py` — **not** a neural cross-encoder).
+- **Removed `laya_crosslingual_reranker.py`:** Deleted `src/local_ai_hub/laya_crosslingual_reranker.py` and `tests/test_laya_crosslingual_reranker.py` (including dead `rerank()`, `RerankResult`, and `DocumentCandidate`). Extracted only the deterministic Czech↔English query-expansion helper into `src/local_ai_hub/laya_query_expansion.py` (`LayaCrossLingualQueryExpander`, `CrossLingualExpansion`) and rewired `laya_unified_coordinator.py` and `repo_knowledge.py`. Zero reranker code, classes, methods, or attributes remain anywhere in `src/`.
 - **Removed obsolete tests:** 35 reranker-only test files (`tests/test_benchmark_embedding_metrics.py`, `tests/unit/test_rag_direct_cpu_bypass.py`, `tests/unit/test_model_snapshot_revision.py`, plus 32 previously removed reranker-only files).
 
 ### Nomic v2 MoE (256d Matryoshka) + Deterministic Hybrid Retrieval
@@ -74,7 +74,7 @@ Verified via `python tools/model_training/train_nomic_v2_moe.py --dry-run`:
   - `test_t11_rag_ingestion_contract.py`: all tests passed (verified with zero reranker imports).
   - `test_auxiliary_execution.py`: cleaned and verified zero reranker imports.
   - `test_http_route_operation_acceptance.py`: targeted HTTP deadline/disconnect/cold-load tests cleaned (`semantic_only=False` default hybrid).
-  - **Repository-wide check:** `0` remaining imports of deleted `local_ai_hub.reranker*`, `0` remaining `use_reranker=`, `0` remaining `/api/rerank` calls across `tests/` (excluding intentional `test_nomic_hybrid_retrieval.py` negative assertion and deterministic `test_laya_crosslingual_reranker.py`).
+  - **Repository-wide check:** `0` remaining imports of deleted `local_ai_hub.reranker*` or `laya_crosslingual_reranker`, `0` remaining `use_reranker=`, `0` remaining `/api/rerank` calls across `tests/` (excluding intentional `test_nomic_hybrid_retrieval.py` negative assertion).
 - **Desktop Rust check (`cargo +stable-x86_64-pc-windows-msvc check --manifest-path desktop/Cargo.toml --tests`):** **`exit 0` — 0 errors** after fixing pre-existing `desktop/src/main.rs:2179` (`self.refresh(ctx)` → `self.reconnect_refresh_due = true;` matching line 1549).
 - **Operation contracts (`test_operation_contracts.py`):** `103 passed, 1 failed` (only pre-existing schema-size assertion `102665 < 100000` driven by `local_ai_coord` 38.8 KB + `local_ai_repo` 37.4 KB / `steps` 11.6 KB; `local_ai_rag` is 2.9 KB).
 - **Reference benchmark & training manifest dry-run:** both succeeded (`exit 0`).

@@ -915,9 +915,9 @@ def query_declared_knowledge(
     if overview_intent:
         expanded: set[str] = set()
     else:
-        from .laya_crosslingual_reranker import LayaCrossLingualReranker
+        from .laya_query_expansion import LayaCrossLingualQueryExpander
 
-        expanded = set(LayaCrossLingualReranker().expand_query(lexical).expanded_terms[:64]) - terms
+        expanded = set(LayaCrossLingualQueryExpander().expand_query(lexical).expanded_terms[:64]) - terms
     path_scores: dict[tuple[str, str], int] = {}
     if changed_paths:
         from .repo_knowledge_quality import knowledge_impact

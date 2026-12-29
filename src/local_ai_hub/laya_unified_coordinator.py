@@ -3,7 +3,7 @@
 Orchestrates all specialized Laya neural decision engines into one unified,
 high-performance entrypoint (<5ms latency):
 - Active Gateway (Retrieval & Model routing)
-- Cross-Lingual Semantic Reranker & Query Expander
+- Cross-Lingual Query Expander
 - Edit Intent & Blast-Radius Classifier
 - Token-Budget Predictive Allocator
 - Negative-Knowledge & Anti-Pattern Detector
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from .laya_active_gateway import LayaActiveGateway, RetrievalRecommendation, ModelRouteRecommendation
-from .laya_crosslingual_reranker import LayaCrossLingualReranker, CrossLingualExpansion
+from .laya_query_expansion import LayaCrossLingualQueryExpander, CrossLingualExpansion
 from .laya_edit_intent import LayaEditIntentClassifier, IntentAnalysisResult
 from .laya_budget_allocator import LayaBudgetAllocator, BudgetAllocationPlan
 from .laya_antipattern_detector import LayaAntiPatternDetector, AntiPatternScanResult
@@ -73,7 +73,7 @@ class LayaUnifiedCoordinator:
             laya_runtime_adapter=laya_runtime_adapter,
             model_roles=model_roles,
         )
-        self.reranker = LayaCrossLingualReranker()
+        self.query_expander = LayaCrossLingualQueryExpander()
         self.intent_classifier = LayaEditIntentClassifier()
         self.budget_allocator = LayaBudgetAllocator(default_budget=default_budget)
         self.antipattern_detector = LayaAntiPatternDetector()
@@ -168,7 +168,7 @@ class LayaUnifiedCoordinator:
         )
 
         # 1. Cross-Lingual expansion
-        expansion = self.reranker.expand_query(effective_query)
+        expansion = self.query_expander.expand_query(effective_query)
 
         # 2. Retrieval routing
         retrieval_rec = self.gateway.route_retrieval(expansion.composite_query)
