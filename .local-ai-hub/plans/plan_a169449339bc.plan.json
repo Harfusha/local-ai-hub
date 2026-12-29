@@ -29,7 +29,7 @@
       "depends_on": [],
       "description": "Implement installation-wide support ZIP with retained Hub records, redacted effective configuration, Hub-owned operational state, streaming encryption, one-time password delivery, and a user-visible sensitivity warning.",
       "kind": "code",
-      "next_action": "3 HTTP tests passed with synthetic session marker absent after decryption of all AES-256 ZIP entries, configuration and URL redaction, credentials.json exclusion and WAL restoration. Earlier 47 checks passed. Verify installed UI with a controlled isolated session, no live archive collected. Cancellation after first 64 KiB written into encrypted ZIP removed partial archive and SQLite snapshot. Verified original bytes and unrelated directory intact. 7 focused tests passed with synthetic data.",
+      "next_action": "3 HTTP tests passed with synthetic session marker absent after decryption of all AES-256 ZIP entries, configuration and URL redaction, credentials.json exclusion and WAL restoration. Earlier 47 checks passed. Verify installed UI with a controlled isolated session, no live archive collected. Cancellation after first 64 KiB written into encrypted ZIP removed partial archive and SQLite snapshot. Verified original bytes and unrelated directory intact. 7 focused tests passed with synthetic data. Two isolated HTTP tests passed. Compared fresh download passwords and checked absence in temporary installation, logs, progress, ZIP and decoded members. Native completed receipt warning reviewed in archive_results_tests.rs. Current Rust binary pending.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-09-encrypted-diagnostic-export-design.md",
