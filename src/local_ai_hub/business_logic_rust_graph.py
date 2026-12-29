@@ -67,6 +67,8 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
         return unavailable(batch["status"])
     if len(batch["results"]) != len(pending):
         return unavailable("parser_unavailable")
+    # Even an unparseable alternate module file makes the Rust path ambiguous.
+    indexed_paths = {path for path, _, _ in pending}
     files, unparsed, parser_failed = {}, 0, 0
     for (path, text, digest), parsed in zip(pending, batch["results"]):
         if parsed.get("status") == "unavailable":
@@ -153,8 +155,8 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
             for declaration in files[path][2]["modules"]:
                 name = declaration["name"]
                 candidates = [str(directory / (name + ".rs")), str(directory / name / "mod.rs")]
-                found = [candidate for candidate in candidates if candidate in files]
-                if len(found) == 1:
+                found = [candidate for candidate in candidates if candidate in indexed_paths]
+                if len(found) == 1 and found[0] in files:
                     child = found[0]
                     module_visible[(crate, (*parts, name))] = declaration["crate_visible"]
                     queue.append(((*parts, name), child, directory / name))
@@ -274,7 +276,7 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
     source_error = graph_source_error(root, stamps, deadline)
     if source_error:
         return unavailable(source_error)
-    revision = hashlib.sha256(json.dumps(["rust-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
+    revision = hashlib.sha256(json.dumps(["rust-graph-v2", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

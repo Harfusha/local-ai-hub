@@ -86,6 +86,29 @@ def test_module_graph_excludes_ambiguous_paths_and_syntax_errors(tmp_path):
         assert project_js_graph(con, str(root), deadline=time.monotonic() - 1)["status"] == "scan_limit"
 
 
+def test_directory_import_never_resolves_to_adjacent_file(tmp_path):
+    pytest.importorskip("tree_sitter_language_pack")
+    root, con = store(tmp_path, {
+        "rules.ts": "export function check() { return false; }",
+        "rules/index.ts": "export function check() { return true; }",
+        "other.ts": "export function check() { return false; }",
+        "index.ts": "export function check() { return true; }",
+        "root.ts": "import { check } from './'; function run() { return check(); }",
+        "orders.ts": "import { check } from './rules/'; function create() { return check(); }",
+        "invalid.ts": "import { check } from './other/'; function create() { return check(); }",
+    })
+    with closing(con):
+        graph = project_js_graph(con, str(root), deadline=time.monotonic() + 15)
+    assert graph["status"] == "available", graph
+    assert [(edge["source_entity"], edge["target_entity"]) for edge in graph["relationships"]] == [
+        ("orders.ts:create", "rules/index.ts:check"),
+        ("root.ts:run", "index.ts:check"),
+    ]
+    assert {item["source"]["path"] for item in graph["evidence"]} == {
+        "orders.ts", "rules/index.ts", "root.ts", "index.ts",
+    }
+
+
 def test_module_parser_returns_explicit_failure_for_invalid_source():
     pytest.importorskip("tree_sitter_language_pack")
     batch = parse_module_links_batch([("export function (", "typescript")], timeout=15)

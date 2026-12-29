@@ -189,8 +189,22 @@ def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict[str, A
                 shadowed |= names(node.child_by_field_name("name") or node.child_by_field_name("parameter"))
             elif node.type in {"assignment_expression", "augmented_assignment_expression", "update_expression"}:
                 shadowed |= names(node.child_by_field_name("left") or node.child_by_field_name("argument"))
-        calls = []
+        calls: list[dict[str, Any]] = []
+        loop_end: dict[str, int] = {}
         for node in walk(body, skip_scopes=True):
+            # Tree-sitter stores for-in/of bindings directly on the loop, without a declarator.
+            if node.type == "for_in_statement":
+                kind = node.child_by_field_name("kind")
+                bound = names(node.child_by_field_name("left"))
+                if kind is None or kind.type == "var":
+                    # An assignment is uncertain; a var binding shadows even earlier calls.
+                    shadowed.update(bound)
+                else:
+                    # Preorder visits the full loop before its siblings. Keep the outer
+                    # boundary if nested loops bind the same name.
+                    for local in bound:
+                        loop_end[local] = max(loop_end.get(local, 0), node.end_byte)
+                continue
             if node.type != "call_expression":
                 continue
             callee = node.child_by_field_name("function")
@@ -201,10 +215,12 @@ def extract_module_calls(root: Any, source: bytes) -> dict[str, list[dict[str, A
                 obj, prop = callee.child_by_field_name("object"), callee.child_by_field_name("property")
                 if obj is not None and obj.type == "identifier" and prop is not None and prop.type == "property_identifier":
                     call_local, call_member = text(obj), text(prop)
-            if call_local in by_local and call_local not in shadowed:
+            if (call_local is not None and call_local in by_local and call_local not in shadowed
+                    and node.start_byte >= loop_end.get(call_local, 0)):
                 imported = by_local[call_local]
                 if (not imported["name"] and call_member) or imported["name"]:
                     calls.append({"local": call_local, "member": call_member, "line": line(callee),
                                   "end_line": callee.end_point.row + 1})
-        callers.append({"name": name, "line": declaration_line, "calls": calls})
+        callers.append({"name": name, "line": declaration_line,
+                        "calls": [call for call in calls if call["local"] not in shadowed]})
     return {"imports": imports, "exports": exports, "callers": callers, "reexports": reexports}

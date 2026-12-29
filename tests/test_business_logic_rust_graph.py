@@ -127,6 +127,26 @@ def test_rust_graph_rejects_stale_sources_and_conditional_modules(tmp_path):
         assert project_rust_graph(con, str(root), deadline=time.monotonic() + 15)["status"] == "source_unavailable"
 
 
+@pytest.mark.parametrize("alternate", ["pub fn valid() {}\n", "pub fn broken(\n"])
+def test_rust_ambiguous_module_paths_do_not_produce_edges(tmp_path, alternate):
+    pytest.importorskip("tree_sitter_language_pack")
+    root, con = store(tmp_path, {
+        "Cargo.toml": '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod orders;\n",
+        "src/orders.rs": "mod rules;\nmod audit;\npub fn create() { self::rules::valid(); self::audit::log(); }\n",
+        "src/orders/rules.rs": "pub fn valid() {}\n",
+        "src/orders/rules/mod.rs": alternate,
+        "src/orders/audit/mod.rs": "pub fn log() {}\n",
+    })
+    with closing(con):
+        graph = project_rust_graph(con, str(root), deadline=time.monotonic() + 15)
+        assert graph["status"] == "available", graph
+        assert [(r["source_entity"], r["target_entity"]) for r in graph["relationships"]] == [
+            ("src/orders.rs:create", "src/orders/audit/mod.rs:log")
+        ]
+        assert all(not e["source"]["path"].startswith("src/orders/rules") for e in graph["evidence"])
+
+
 def test_rust_private_module_visibility_is_scoped(tmp_path):
     pytest.importorskip("tree_sitter_language_pack")
     root, con = store(tmp_path, {

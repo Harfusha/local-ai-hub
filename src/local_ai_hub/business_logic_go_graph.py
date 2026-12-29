@@ -16,6 +16,20 @@ from .repo_task_handoff import _safe_relative_path
 from .treesitter_parser import parse_module_links_batch
 
 
+def _module_directive(text: str) -> tuple[str, int] | None:
+    """Accept a single simple module directive and retain its exact citation line."""
+    found = None
+    for number, line in enumerate(text.splitlines(), 1):
+        directive = line.partition("//")[0].strip()
+        if not re.match(r"module\b", directive):
+            continue
+        match = re.fullmatch(r'module[ \t]+("?)((?:[\w.~+-]+/)*[\w.~+-]+)\1', directive, re.ASCII)
+        if found is not None or not match:
+            return None
+        found = (match.group(2), number)
+    return found
+
+
 def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     def unavailable(status: str) -> dict[str, Any]:
         return {"status": status, "relationships": [], "evidence": []}
@@ -30,7 +44,9 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     ).fetchall()
     if len(rows) > 4096:
         return unavailable("scan_limit")
-    pending, stamps, revisions, module_paths, manifest_digests = [], [], [], {}, {}
+    pending, stamps, revisions = [], [], []
+    module_paths: dict[str, tuple[str, int] | None] = {}
+    manifests: dict[str, tuple[str, str]] = {}
     total_bytes = 0
     for row in rows:
         if time.monotonic() >= deadline:
@@ -56,17 +72,14 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             text = raw.decode("utf-8-sig")
         except (OSError, UnicodeError):
             return unavailable("source_unavailable")
-        if path.rsplit("/", 1)[-1] == "go.mod":
-            match = re.search(r"(?m)^module\s+(\S+)\s*$", text)
-            if match:
-                module_paths[path.rsplit("/", 1)[0] if "/" in path else ""] = (match.group(1), path, text)
-                manifest_digests[path] = digest
-                stamps.append((path, source, stat, digest))
-                revisions.append((path, digest))
-            continue
-        pending.append((path, text, digest))
         stamps.append((path, source, stat, digest))
         revisions.append((path, digest))
+        if path.rsplit("/", 1)[-1] == "go.mod":
+            # Even an unsupported directive blocks inheritance from an outer module.
+            module_paths[path.rpartition("/")[0]] = _module_directive(text)
+            manifests[path] = (text, digest)
+            continue
+        pending.append((path, text, digest))
     parsed = parse_module_links_batch([(text, "go") for _, text, _ in pending],
                                       timeout=deadline - time.monotonic())
     if parsed["status"] != "ok" or len(parsed["results"]) != len(pending):
@@ -87,15 +100,16 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
 
     # One module prefix per file, chosen by the nearest enclosing go.mod.
     module_for = {}
-    manifests = {}
     for path in files:
         directory = path.rsplit("/", 1)[0] if "/" in path else ""
         parents = ["/".join(directory.split("/")[:i]) for i in range(len(directory.split("/")), -1, -1)]
         for parent in parents:
             if parent in module_paths:
-                prefix, manifest, text = module_paths[parent]
-                module_for[path] = (parent, prefix, manifest)
-                manifests[manifest] = text
+                directive = module_paths[parent]
+                if directive is not None:
+                    prefix, module_line = directive
+                    manifest = f"{parent}/go.mod" if parent else "go.mod"
+                    module_for[path] = (parent, prefix, manifest, module_line)
                 break
     package_names_by_dir: dict[tuple[str, str], set[str]] = {}
     exported_functions: dict[tuple[str, str, str, str], list[tuple[str, dict[str, Any]]]] = {}
@@ -119,8 +133,8 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
 
     def reference(path: str, start: int, end: int) -> str | None:
         if path in manifests:
-            lines = manifests[path].splitlines()
-            digest = manifest_digests[path]
+            manifest_text, digest = manifests[path]
+            lines = manifest_text.splitlines()
         elif path in files:
             lines, digest, _ = files[path]
         else:
@@ -145,7 +159,7 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             continue
         for caller in (*module.get("functions", []), *module.get("methods", [])):
             for call in caller["calls"]:
-                base, prefix, manifest = current
+                base, prefix, manifest, module_line = current
                 resolved = []
                 for imported in module["imports"]:
                     if imported["path"] != prefix and not imported["path"].startswith(prefix + "/"):
@@ -167,9 +181,6 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
                     continue
                 ids = [reference(path, *caller["line"]), reference(path, *call["line"]),
                        reference(target, *function["line"]), reference(path, *imported["line"])]
-                manifest_lines = manifests[manifest].splitlines()
-                module_line = next((i for i, line in enumerate(manifest_lines, 1)
-                                    if line.startswith("module ")), 0)
                 ids.append(reference(manifest, module_line, module_line))
                 if not all(ids):
                     continue
@@ -181,7 +192,7 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     source_error = graph_source_error(root, stamps, deadline)
     if source_error:
         return unavailable(source_error)
-    revision = hashlib.sha256(json.dumps(["go-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
+    revision = hashlib.sha256(json.dumps(["go-graph-v2", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}

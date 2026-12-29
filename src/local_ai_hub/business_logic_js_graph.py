@@ -98,7 +98,11 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
         ext = posixpath.splitext(base)[1].lower()
         substitutions = {".js": (".js", ".ts", ".tsx"), ".jsx": (".jsx", ".tsx"),
                          ".mjs": (".mjs", ".mts"), ".cjs": (".cjs", ".cts")}
-        if ext in _LANGUAGES:
+        # normpath removes directory markers. Such imports can only name an index.
+        if module.rsplit("/", 1)[-1] in {"", ".", ".."}:
+            directory = "" if base == "." else base
+            candidates = [posixpath.join(directory, "index" + suffix) for suffix in _LANGUAGES]
+        elif ext in _LANGUAGES:
             stem = base[:-len(ext)]
             candidates = [stem + suffix for suffix in substitutions.get(ext, (ext,))]
         else:
@@ -200,7 +204,7 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     source_error = graph_source_error(root, stamps, deadline)
     if source_error:
         return unavailable(source_error)
-    revision = hashlib.sha256(json.dumps(["js-graph-v2", revision_rows], separators=(",", ":")).encode()).hexdigest()
+    revision = hashlib.sha256(json.dumps(["js-graph-v3", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(paths), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,
             "relationships": relationships, "evidence": evidence}
