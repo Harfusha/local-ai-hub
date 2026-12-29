@@ -38,7 +38,7 @@
         "Natural capture remains local, scoped, bounded, redacted and attributable; human labels and local-model reviews remain distinct.",
         "The user's explicit request authorizes active integration; model training, benchmarks, model downloads/publication and broad rollout remain separately authorized."
       ],
-      "blocker": "Hub reports no active model and all relevant model routes unqualified; Laya model_resident=false and category quality remains NOT_EVALUATED. Model download is opt-in. End-to-end inference remains unverified.",
+      "blocker": "One-day advisory outcomes observed. No proof of current residency or model quality, no installation of the telemetry fix. Verify a fresh provider event after update. No download requested.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -75,7 +75,7 @@
       ],
       "description": "User explicitly steered away from a shadow-only Laya rollout and requested full active integration. Route eligible low-risk Hub decisions through the local Laya service during normal operation, apply valid typed recommendations centrally, and retain deterministic validation/fallback. Keep permission grants, host approvals, tool execution, task/receipt mutation, completion approval, and destructive actions outside Laya authority. Local review and provenance remain; training, benchmarking, downloads and publication retain separate authorization.",
       "kind": "code",
-      "next_action": "2026-12-08: Source confirms app_runtime wires evaluate_laya_decision into LocalAIServices; pipeline, context, code-assist, and delegation callers consume typed advice with deterministic fallback. Six focused Laya route/contract files pass 167 tests. Next: verify end-to-end decisions once an authorized qualified Laya model is resident; preserve active routing gates and do not pull models without explicit opt-in.",
+      "next_action": "2026-12-08: Source confirms app_runtime wires evaluate_laya_decision into LocalAIServices; pipeline, context, code-assist, and delegation callers consume typed advice with deterministic fallback. Six focused Laya route/contract files pass 167 tests. Next: verify end-to-end decisions once an authorized qualified Laya model is resident; preserve active routing gates and do not pull models without explicit opt-in. Live /api/telemetry/report?days=1 c65cbf58e7ed4f478dac21fd4b58d2dc at 2026-12-29 08:51 UTC: 43 request-scoped model_route advisory decisions, 34 successful (13 matched, 21 diverged), 9 MODEL_UNAVAILABLE. Usage counted 21 applied, 13 unchanged, 9 invalid suggestions. Confirmed incorrect usage reason on unavailable model. Source now reports runtime_unavailable while retaining invalid_suggestion for unlisted answers. 30 checks passed, Ruff clean. No production inference requested.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -160,12 +160,12 @@
         "Capture only existing natural requests. This task initiates no synthetic inference, model installation, training, benchmark, activation or data export.",
         "Useful natural examples capture minimum necessary request/context, baseline, Laya result, outcomes, provenance, runtime metrics and failures; storage remains local, bounded, redacted, scoped, revalidatable and deletable."
       ],
-      "blocker": "Runtime is online at v8.2.1 but active_model is null; semantic routes remain unqualified and Laya quality is NOT_EVALUATED. Historical capture counts were not refreshed, so recurrence of the 113 ValueError cases cannot be confirmed until a real eligible inference is available.",
+      "blocker": "No task-scoped capture events in the observed one-day window. Cannot establish recurrence or resolution of historical 113 ValueError events from request-scoped decisions. No synthetic traffic.",
       "clarifications": [],
       "depends_on": [],
       "description": "Capture useful task- and evidence-scoped examples from all existing eligible shadow decision paths: context-source retrieval; automatic model route and context budget; adaptive pipeline delegation, next-step and redundant-stage decisions; task completion outcomes; and watchdog lifecycle. Add a next-step shadow decision after verified Agent OS completion validation, using bounded task acceptance context and typed passed/rejected result. Preserve the existing completion outcome event with task/session scope. Keep deterministic behavior authoritative, inference local and shadow-only, examples redacted, and source evidence verifiable. Exclude unrelated unscoped conversations, raw command output and fabricated identities.",
       "kind": "code",
-      "next_action": "Source fix for missing server-bound session is applied; all 45 focused tests across four relevant files pass and the managed service restarted. After a naturally occurring eligible Laya decision, verify fresh laya_capture telemetry and compare against the historical ValueError count; do not synthesize requests.",
+      "next_action": "Source fix for missing server-bound session is applied; all 45 focused tests across four relevant files pass and the managed service restarted. After a naturally occurring eligible Laya decision, verify fresh laya_capture telemetry and compare against the historical ValueError count; do not synthesize requests. On 2026-12-29 c65cbf58e7ed4f478dac21fd4b58d2dc daily aggregate shows 43 request-scoped advisory decisions and zero task-scoped ones. Capture stages and reasons both empty. Wait for eligible natural task evidence.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-10-laya-active-decision-service-training-capture.md",

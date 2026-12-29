@@ -757,7 +757,14 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             or not isinstance(options, list)
             or suggestion not in options
         ):
-            record_laya_usage(self, category, "unavailable", "invalid_suggestion")
+            unavailable = (
+                isinstance(decision, Mapping)
+                and decision.get("status") == "error"
+                and decision.get("reason_codes") == ["MODEL_UNAVAILABLE"]
+            )
+            record_laya_usage(
+                self, category, "unavailable", "runtime_unavailable" if unavailable else "invalid_suggestion",
+            )
             return None
         # A receipt is only bound to an executed, fresh advisory. Cache reuse is
         # not a new inference and carries no fresh decision identity.
