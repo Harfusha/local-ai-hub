@@ -229,6 +229,78 @@ fn case_filters_reach_evidence_after_the_visible_limit_and_keep_quality_failures
 }
 
 #[test]
+fn suite_case_evidence_distinguishes_empty_results_and_localizes_ui_owned_copy() {
+    use crate::settings::Locale;
+
+    for locale in [Locale::English, Locale::Czech] {
+        let czech = locale == Locale::Czech;
+        for cases in [Value::Null, json!({}), json!([])] {
+            let mut data = suite();
+            data["cases"] = cases;
+            let mut screen = app("Run evaluation suite", data);
+            screen.locale = locale;
+            let (text, _) = render(&mut screen, 1000.0, false);
+            assert!(text.contains(translations::text(locale, "Case evidence unavailable")));
+            assert!(text.contains(translations::text(locale, "The Hub did not return per-case results for this run.")));
+            assert!(!text.contains(translations::text(locale, "No case matches these filters.")));
+            assert!(!text.contains(translations::text(locale, "Search cases")));
+            assert!(text.contains("1 / 2 · 50.0%"));
+            assert!(screen.operations.is_empty());
+            assert!(screen.pending.is_none());
+        }
+
+        let mut data = suite();
+        // Raw captured text remains literal, even when it resembles a UI label.
+        data["cases"][0]["response_preview"] = json!("Raw model sentinel Pass");
+        data["cases"][0]["response_chars"] = json!(0);
+        data["cases"][0]["response_tokens_est"] = Value::Null;
+        let mut screen = app("Run evaluation suite", data);
+        screen.locale = locale;
+        let (text, _) = render(&mut screen, 1000.0, false);
+        for label in [
+            translations::text(locale, "Model output"),
+            translations::text(locale, "Pass"),
+            translations::text(locale, "Fail"),
+            "Raw model sentinel Pass",
+            if czech { "Počet znaků odpovědi: 0" } else { "Response characters: 0" },
+            if czech { "Odhad tokenů odpovědi: Nezadáno" } else { "Estimated response tokens: Not reported" },
+            if czech { "Odpovídá: 2 · Vráceno záznamů: 2" } else { "2 matching · 2 case records returned" },
+        ] {
+            assert!(text.contains(label), "missing case evidence copy: {label}");
+        }
+        if czech {
+            assert!(!text.contains("Model output"));
+            assert!(!text.contains("Estimated response tokens: Not reported"));
+        }
+
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut filter = CaseFilter { query: "no-possible-match".into(), attention_only: false };
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO, egui::vec2(1000.0, 3000.0),
+            )),
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&context, input(), |ui| {
+            assert!(suite_result(ui, &suite(), &mut filter, false, locale).is_none());
+        });
+        let filtered = crate::run_ui_frame(&context, input(), |ui| {
+            assert!(suite_result(ui, &suite(), &mut filter, false, locale).is_none());
+        });
+        let filtered_text = filtered.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect::<Vec<_>>().join("\n");
+        assert!(filtered_text.contains(translations::text(locale, "No case matches these filters.")));
+        assert!(filtered_text.contains(if czech { "Odpovídá: 0 · Vráceno záznamů: 2" } else { "0 matching · 2 case records returned" }));
+        assert!(!filtered_text.contains(translations::text(locale, "Case evidence unavailable")));
+        assert!(screen.operations.is_empty());
+        assert!(screen.pending.is_none());
+    }
+}
+
+#[test]
 fn prompt_preview_is_explicitly_estimated_and_does_not_claim_model_inference() {
     let (text, _) = render(
         &mut app("Evaluate prompt template", prompt()),

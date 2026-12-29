@@ -125,6 +125,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Inspect failures, captured output and the checks behind each result", "Prohlédněte si chyby, zachycený výstup a kontroly jednotlivých výsledků"),
     ("Search cases", "Hledat případy"),
     ("Needs attention", "Vyžaduje pozornost"),
+    ("{matching} matching · {returned} case records returned", "Odpovídá: {matching} · Vráceno záznamů: {returned}"),
     ("No case matches these filters.", "Žádný případ neodpovídá filtrům."),
     ("Showing the first 32 matching cases. Narrow the search to inspect another case.", "Zobrazeno prvních 32 odpovídajících případů. Zpřesněte hledání pro zobrazení dalších."),
     ("Estimated prompt tokens", "Odhad tokenů promptu"),

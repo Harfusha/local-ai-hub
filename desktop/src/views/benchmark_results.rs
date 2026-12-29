@@ -746,15 +746,23 @@ fn case_card(
                 } else {
                     case["response_preview_truncated"] == true
                 };
-                text_block(ui, locale, "Model output", text, truncated, "case_output");
+                text_block(
+                    ui, locale, translations::text(locale, "Model output"), text, truncated, "case_output",
+                );
+                let case_count = |value: &Value| {
+                    value.as_u64().map_or_else(
+                        || translations::text(locale, "Not reported").to_owned(),
+                        |count| count.to_string(),
+                    )
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.small(
                         translations::text(locale, "Response characters: {}")
-                            .replace("{}", &count(&case["response_chars"])),
+                            .replace("{}", &case_count(&case["response_chars"])),
                     );
                     ui.small(
                         translations::text(locale, "Estimated response tokens: {}")
-                            .replace("{}", &count(&case["response_tokens_est"])),
+                            .replace("{}", &case_count(&case["response_tokens_est"])),
                     );
                 });
                 if case["style_quality"].is_object() {
@@ -782,11 +790,10 @@ fn case_card(
                                 ui,
                                 locale,
                                 title,
-                                if value != inverted {
-                                    "Pass".into()
-                                } else {
-                                    "Fail".into()
-                                },
+                                translations::text(
+                                    locale,
+                                    if value != inverted { "Pass" } else { "Fail" },
+                                ).to_owned(),
                             );
                         }
                     }
@@ -809,7 +816,7 @@ fn suite_result(
     locale: crate::settings::Locale,
 ) -> Option<Destination> {
     suite_summary(ui, &result["summary"], locale);
-    let Some(cases) = result["cases"].as_array() else {
+    let Some(cases) = result["cases"].as_array().filter(|cases| !cases.is_empty()) else {
         theme::empty_state(
             ui,
             translations::text(locale, "Case evidence unavailable"),
@@ -850,11 +857,11 @@ fn suite_result(
         .enumerate()
         .filter(|(_, case)| case_matches(case, filter))
         .collect();
-    ui.small(format!(
-        "{} matching · {} case records returned",
-        matches.len(),
-        cases.len()
-    ));
+    ui.small(
+        translations::text(locale, "{matching} matching · {returned} case records returned")
+            .replace("{matching}", &matches.len().to_string())
+            .replace("{returned}", &cases.len().to_string()),
+    );
     let mut destination = None;
     for (index, case) in matches.iter().take(MAX_CASES) {
         let link = ui
