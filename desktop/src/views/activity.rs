@@ -138,6 +138,25 @@ fn activity_timestamp(event: &Value) -> Option<f64> {
     Some((days * 86_400 + hour * 3_600 + minute * 60 + second) as f64)
 }
 
+fn recent_activity_time_label(
+    locale: crate::settings::Locale,
+    event: &Value,
+    now_epoch_seconds: Option<f64>,
+) -> String {
+    let raw = &event["created_at"];
+    // Keep the shared numeric path. For the UTC ISO strings already accepted
+    // by activity sorting and time filters, format that same parsed timestamp.
+    records::localized_relative_time(locale, "created_at", raw, now_epoch_seconds)
+        .or_else(|| {
+            raw.as_str()?;
+            let timestamp = activity_timestamp(event)?;
+            records::localized_relative_time(
+                locale, "created_at", &json!(timestamp), now_epoch_seconds,
+            )
+        })
+        .unwrap_or_else(|| translations::text(locale, "Not available").to_owned())
+}
+
 fn recent_event_order(event: &Value) -> f64 {
     activity_timestamp(event)
         .or_else(|| event["seq"].as_f64())
@@ -459,9 +478,7 @@ fn render_recent_activity(
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
         for (index, event) in ordered.into_iter().enumerate() {
             let source = event["agent"].as_str().filter(|s| !s.is_empty());
-            let created_at = records::localized_relative_time(
-                app.locale, "created_at", &event["created_at"], now_epoch_seconds,
-            ).unwrap_or_else(|| translations::text(app.locale, "Not available").to_owned());
+            let created_at = recent_activity_time_label(app.locale, event, now_epoch_seconds);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if event_link(ui, app, event, index, restore) {
@@ -593,13 +610,7 @@ fn render_recent_activity(
     ui.add_space(1.0);
     ui.separator();
     for (index, event) in ordered.into_iter().enumerate() {
-        let created_at = records::localized_relative_time(
-            app.locale,
-            "created_at",
-            &event["created_at"],
-            now_epoch_seconds,
-        )
-        .unwrap_or_else(|| translations::text(app.locale, "Not available").to_owned());
+        let created_at = recent_activity_time_label(app.locale, event, now_epoch_seconds);
         let agent = event["agent"]
             .as_str()
             .filter(|value| !value.trim().is_empty())
@@ -1321,6 +1332,85 @@ mod tests {
                 activity_timestamp(&json!({"created_at":invalid})).is_none(),
                 "accepted invalid timestamp {invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn recent_activity_formats_supported_iso_timestamps_like_numeric_seconds() {
+        use crate::settings::Locale;
+
+        let accepted = [
+            ("2031-02-03T04:05:06Z", 1_927_857_906.0),
+            ("1970-01-01T00:00:00Z", 0.0),
+            ("2000-02-29T00:00:00Z", 951_782_400.0),
+        ];
+        for locale in [Locale::English, Locale::Czech] {
+            for (iso, timestamp) in accepted {
+                let event = json!({"created_at":iso});
+                let numeric = json!({"created_at":timestamp});
+                assert_eq!(activity_timestamp(&event), Some(timestamp));
+                for delta in [-86_400.0, -60.0, -0.5, 0.0, 0.5, 1.0, 60.0, 3600.0, 86_400.0] {
+                    let now = Some(timestamp + delta);
+                    let expected = records::localized_relative_time(
+                        locale, "created_at", &numeric["created_at"], now,
+                    ).unwrap();
+                    assert_eq!(recent_activity_time_label(locale, &event, now), expected);
+                    assert_eq!(recent_activity_time_label(locale, &numeric, now), expected);
+                }
+                assert_eq!(recent_activity_time_label(locale, &event, None),
+                    translations::text(locale, "Not available"));
+            }
+            for invalid in [Value::Null, json!(true), json!({}), json!(""), json!("0"),
+                json!("2031-02-30T04:05:06Z"), json!("2031-02-03T04:05:06+00:00"),
+                json!("2031-02-03T04:05:06.000Z"), json!("2031-02-03T-1:05:06Z")]
+            {
+                assert_eq!(recent_activity_time_label(locale, &json!({"created_at":invalid}),
+                    Some(1_927_857_907.0)), translations::text(locale, "Not available"));
+            }
+        }
+    }
+
+    #[test]
+    fn recent_activity_shows_iso_age_in_both_layouts() {
+        use crate::settings::Locale;
+
+        for locale in [Locale::English, Locale::Czech] {
+            for width in [400.0, 1300.0] {
+                let context = egui::Context::default();
+                theme::install(&context);
+                context.enable_accesskit();
+                let mut app = Desktop::ready_for_test();
+                app.auto_probe = false;
+                app.locale = locale;
+                app.recent_activity_period = "all".into();
+                let snapshot = json!({"success":true,"events":[
+                    {"seq":1,"created_at":"2000-02-29T00:00:00Z",
+                    "event_type":"system","agent":"fixture"}
+                ]});
+                let input = || egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(width, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = crate::run_ui_frame(&context, input(), |ui| {
+                    let _ = render_recent_activity(ui, &app, &snapshot, false);
+                });
+                let output = crate::run_ui_frame(&context, input(), |ui| {
+                    let _ = render_recent_activity(ui, &app, &snapshot, false);
+                });
+                let labels: Vec<_> = output.platform_output.accesskit_update.unwrap().nodes
+                    .into_iter().filter_map(|(_, node)| {
+                        node.label().or_else(|| node.value()).map(str::to_owned)
+                    }).collect();
+                assert!(labels.iter().any(|label| if locale == Locale::Czech {
+                    label.contains("Před ") && label.contains(" dny")
+                } else {
+                    label.contains(" days ago")
+                }), "ISO age missing at {width}: {labels:?}");
+                assert!(app.operations.is_empty());
+                assert!(app.pending.is_none());
+            }
         }
     }
 
