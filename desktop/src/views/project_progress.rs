@@ -190,7 +190,7 @@ fn facts(
 }
 
 fn step_activity(ui: &mut egui::Ui, locale: Locale, project: &Value) {
-    let Some(detail) = preprocessing_step_detail(project, locale) else { return };
+    let Some(detail) = preprocessing_step_detail(project, locale, true) else { return };
     let activity = &project["step_activity"];
     let state = activity["state"].as_str().unwrap_or_default();
     let czech = locale == Locale::Czech;

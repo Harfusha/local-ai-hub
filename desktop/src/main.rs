@@ -595,7 +595,8 @@ struct RunningOperation {
 }
 fn request_operation_key(payload: &Value) -> (String, bool) {
     let operation = payload["op"].as_str().unwrap_or("unknown");
-    let read = matches!(
+    let read = (operation == "operator_run" && payload["args"]["name"] == "Client status")
+        || matches!(
         operation,
         "read"
             | "probe"
@@ -646,6 +647,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
     ) || matches!(
         (operation, payload["args"]["action"].as_str()),
         ("task", Some("get"))
+            | ("laya_curation", Some("list" | "get"))
             | ("async_job", Some("inventory" | "status" | "result"))
             | ("work_order", Some("inventory" | "status" | "get"))
             | ("instruction_manifest", Some("inspect"))
@@ -679,6 +681,7 @@ fn operation_result_label(
         _ => None,
     });
     match operation {
+        Some("laya_curation") => "Laya capture".into(),
         Some("trace_content") => translations::text(locale, "Trace content").into(),
         Some("preprocess_business_progress") => translations::text(locale, "Read cached business progress").into(),
         Some("vision_artifact_list") => translations::text(locale, "Vision captures").into(),
@@ -693,6 +696,9 @@ fn operation_result_label(
             "Knowledge query" => translations::text(locale, "Knowledge query").into(),
             "Export project business logic" => translations::text(locale, "Export project business logic").into(),
             "Knowledge catalog" => translations::text(locale, "Knowledge catalog").into(),
+            "Load the configured vision model" => {
+                translations::text(locale, "Load the configured vision model").into()
+            }
             knowledge_workflow::editor::PREVIEW => translations::text(locale, knowledge_workflow::editor::PREVIEW).into(),
             knowledge_workflow::editor::SAVE => translations::text(locale, knowledge_workflow::editor::SAVE).into(),
             knowledge_workflow::editor::RECOVER => translations::text(locale, knowledge_workflow::editor::RECOVER).into(),
@@ -716,10 +722,15 @@ fn operation_result_label(
     }
 }
 
+fn resident_vision_prepare_succeeded(operation_key: &str, value: &Value) -> bool {
+    operation_key == "mutation:model_manage:prepare_resident_vision" && value["success"] == true
+}
+
 #[derive(Clone, Copy)]
 enum GeneratedResponseStatus {
     DegradedHub,
     Failed,
+    Completed,
     Received,
 }
 
@@ -734,7 +745,13 @@ fn generated_response_status(
             "degraded Hub state received — review the reported dependencies"
         }
         GeneratedResponseStatus::Failed => "operation failed — inspect details",
+        GeneratedResponseStatus::Completed => "operation completed",
         GeneratedResponseStatus::Received => "response received",
+    };
+    let label = if matches!(kind, GeneratedResponseStatus::Completed) {
+        "Load the configured vision model"
+    } else {
+        label
     };
     format!(
         "{}: {}{}",
@@ -760,16 +777,23 @@ fn relocalize_cached_response_status(
     let response_labels = [
         Some(view),
         (view == "Trace index").then_some("Trace detail"),
+        Some("Load the configured vision model"),
     ];
     for response_label in response_labels.into_iter().flatten() {
         for kind in [
             GeneratedResponseStatus::DegradedHub,
             GeneratedResponseStatus::Failed,
+            GeneratedResponseStatus::Completed,
             GeneratedResponseStatus::Received,
         ] {
             for display_capped in [false, true] {
                 if status
-                    == generated_response_status(source_locale, response_label, kind, display_capped)
+                    == generated_response_status(
+                        source_locale,
+                        response_label,
+                        kind,
+                        display_capped,
+                    )
                 {
                     return Some(generated_response_status(
                         locale,
@@ -1073,6 +1097,7 @@ struct Desktop {
     knowledge_limit: i64,
     rows: Vec<Row>,
     snapshot: Option<Value>,
+    resident_vision_prepare_result: Option<Value>,
     project_vector_coverage: BTreeMap<String, StoredVectorCoverageReceipt>,
     // Explicit, per-root cached business reads; never a primary inventory result.
     project_business_progress: BTreeMap<String, (u64, u64, u64, Option<Value>)>,
@@ -1383,6 +1408,7 @@ impl Desktop {
             knowledge_limit: KNOWLEDGE_QUERY_MAX_RESULTS,
             rows: Vec::new(),
             snapshot: None,
+            resident_vision_prepare_result: None,
             project_vector_coverage: BTreeMap::new(),
             project_business_progress: BTreeMap::new(),
             response_error: None,
@@ -2128,6 +2154,32 @@ impl Desktop {
             self.status = identity_mismatch_status(self.locale, &label);
             return;
         }
+        if operation.key == "mutation:model_manage:prepare_resident_vision" {
+            let result = match &done.result {
+                Ok(value) => value.clone(),
+                Err(error) => json!({
+                    "success": false,
+                    "error": error,
+                    "outcome_unknown": true,
+                }),
+            };
+            let should_refresh = result["success"] == true
+                || result["load_attempted"] == true
+                || result["outcome_unknown"] == true;
+            self.resident_vision_prepare_result = Some(result);
+            self.response_error = None;
+            self.status.clear();
+            if should_refresh
+                && operation.scope_id == self.scope_id
+                && operation_view_id == self.view_id
+                && self.current() == "Resident inventory"
+            {
+                self.invalidate_inventory_reads();
+                self.refresh(ctx);
+            }
+            self.retain_background_result(done);
+            return;
+        }
         if operation.key.starts_with("preprocess_business_progress:") {
             if operation.scope_id == self.scope_id && operation_view_id == self.view_id {
                 let root = &operation.conflict_scope;
@@ -2782,8 +2834,15 @@ impl Desktop {
                     !self.raw_view,
                     &value,
                 );
+                let resident_vision_prepared =
+                    resident_vision_prepare_succeeded(&operation.key, &value);
                 self.snapshot = Some(value);
-                self.snapshot_view = views::execution::result_view(&done.label).to_owned();
+                if resident_vision_prepared {
+                    self.snapshot_view = "Resident inventory".to_owned();
+                    self.invalidate_inventory_reads();
+                } else {
+                    self.snapshot_view = views::execution::result_view(&done.label).to_owned();
+                }
                 self.request_history_page_authority = if self.snapshot_view == "Requests"
                     && self.snapshot.as_ref().is_some_and(|snapshot| snapshot["success"] == true
                         && snapshot["timeline"].is_array() && snapshot["has_more"].is_boolean())
@@ -2817,6 +2876,8 @@ impl Desktop {
                     .is_some_and(|v| v["success"] == false)
                 {
                     GeneratedResponseStatus::Failed
+                } else if resident_vision_prepared {
+                    GeneratedResponseStatus::Completed
                 } else {
                     GeneratedResponseStatus::Received
                 };
@@ -4118,6 +4179,85 @@ mod bounded_adapter_tests {
 #[cfg(test)]
 mod async_status_tests {
     use super::*;
+
+    #[test]
+    fn resident_vision_prepare_completion_uses_stable_operation_identity() {
+        let key = "mutation:model_manage:prepare_resident_vision";
+        assert!(resident_vision_prepare_succeeded(
+            key,
+            &serde_json::json!({"success":true}),
+        ));
+        assert!(!resident_vision_prepare_succeeded(
+            key,
+            &serde_json::json!({"success":false}),
+        ));
+        assert!(!resident_vision_prepare_succeeded(
+            "operation:model_manage:prepare_resident_vision",
+            &serde_json::json!({"success":true}),
+        ));
+    }
+
+    #[test]
+    fn completed_vision_status_relocalizes_in_both_directions() {
+        for (source, target) in [
+            (settings::Locale::English, settings::Locale::Czech),
+            (settings::Locale::Czech, settings::Locale::English),
+        ] {
+            for display_capped in [false, true] {
+                let source_label = translations::text(source, "Load the configured vision model");
+                let status = generated_response_status(
+                    source,
+                    source_label,
+                    GeneratedResponseStatus::Completed,
+                    display_capped,
+                );
+                assert_eq!(
+                    relocalize_cached_response_status(&status, source, target, "Model inventory",),
+                    Some(generated_response_status(
+                        target,
+                        "Load the configured vision model",
+                        GeneratedResponseStatus::Completed,
+                        display_capped,
+                    )),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_cached_status_relocalizes_in_both_directions_and_rejects_unrelated_text() {
+        for (source, target) in [
+            (settings::Locale::English, settings::Locale::Czech),
+            (settings::Locale::Czech, settings::Locale::English),
+        ] {
+            for display_capped in [false, true] {
+                let status = generated_response_status(
+                    source,
+                    "Trace index",
+                    GeneratedResponseStatus::Failed,
+                    display_capped,
+                );
+                assert_eq!(
+                    relocalize_cached_response_status(&status, source, target, "Trace index",),
+                    Some(generated_response_status(
+                        target,
+                        "Trace index",
+                        GeneratedResponseStatus::Failed,
+                        display_capped,
+                    )),
+                );
+            }
+        }
+        assert_eq!(
+            relocalize_cached_response_status(
+                "unrelated status text",
+                settings::Locale::English,
+                settings::Locale::Czech,
+                "Trace index",
+            ),
+            None,
+        );
+    }
 
     #[test]
     fn restored_trace_index_relocalizes_only_exact_cached_trace_detail_status() {

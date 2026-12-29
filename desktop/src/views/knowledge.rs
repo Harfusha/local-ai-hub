@@ -2353,7 +2353,7 @@ impl Desktop {
         if search.is_none() && !self.knowledge_workflow.editor.loaded {
             return;
         }
-        ui.add_space(4.0);
+        ui.add_space(0.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(if search.is_some() { translations::text(self.locale, "Search results") } else { translations::text(self.locale, "Repository declarations") }, 17.0));
             ui.small(translations::text(self.locale, "{count} loaded").replace("{count}", &rows.len().to_string()))
@@ -3793,7 +3793,13 @@ impl Desktop {
         clicked
     }
 
-    fn knowledge_search_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) -> bool {
+    fn knowledge_search_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        ready: bool,
+        browse_reason: Option<&'static str>,
+    ) -> bool {
         let clicked = ui
             .add_enabled_ui(ready, |ui| {
                 self.knowledge_button(
@@ -3838,11 +3844,20 @@ impl Desktop {
                 }
             }
         });
+        let inline_reason = ctx.input(|input| {
+            let size = input.content_rect().size();
+            size.x >= 520.0 && size.y < 560.0
+        });
+        if inline_reason {
+            if let Some(reason) = browse_reason {
+                ui.small(translations::text(self.locale, reason));
+            }
+        }
         clicked
     }
 
     fn knowledge_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let margin = if compact_knowledge_search(ctx) { 4 } else { 12 };
+        let margin = if compact_knowledge_search(ctx) { 0 } else { 8 };
         theme::card(ui).inner_margin(margin).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             self.knowledge_search_content(ui, ctx);
@@ -3904,7 +3919,7 @@ impl Desktop {
                 );
                 if !indexed {
                     ui.add_space(4.0);
-                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready);
+                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready, browse_reason);
                 }
             });
         } else {
@@ -3920,14 +3935,17 @@ impl Desktop {
             if !indexed {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready);
+                    browse_clicked = self.knowledge_search_actions(ui, ctx, ready, browse_reason);
                 });
             }
         }
         ctx.data_mut(|data| data.insert_temp(source_id, indexed));
         if !indexed && self.operator_catalog.is_empty() && root_ready {
             ui.horizontal_wrapped(|ui| self.knowledge_catalog_loading(ui, ctx));
-        } else if !indexed {
+        } else if !indexed && !ctx.input(|input| {
+            let size = input.content_rect().size();
+            size.x >= 520.0 && size.y < 560.0
+        }) {
             if let Some(reason) = browse_reason {
                 ui.small(translations::text(self.locale, reason));
             }
@@ -4228,8 +4246,10 @@ impl Desktop {
             (Section::Handoffs, "Task handoffs"),
             (Section::Advanced, "Advanced"),
         ];
-        let compact_sections = ctx.input(|input| input.content_rect().width()) < 520.0
-            || ui.available_width() < 520.0;
+        let compact_sections = ctx.input(|input| {
+            let size = input.content_rect().size();
+            size.x < 520.0 || size.y < 560.0
+        }) || ui.available_width() < 520.0;
         if compact_sections {
             let selected = sections
                 .iter()
@@ -4237,25 +4257,31 @@ impl Desktop {
                     (*section == self.knowledge_workflow.section).then_some(*label)
                 })
                 .unwrap_or("Search");
-            let label = ui.label(translations::text(self.locale, "Knowledge section"));
-            egui::ComboBox::from_id_salt(("knowledge_section", self.scope_id))
-                .selected_text(translations::text(self.locale, selected))
-                .width(ui.available_width().min(300.0))
-                .show_ui(ui, |ui| {
-                    for (section, label) in sections {
-                        if ui
-                            .selectable_label(
-                                self.knowledge_workflow.section == section,
-                                translations::text(self.locale, label),
-                            )
-                            .clicked()
-                        {
-                            self.knowledge_workflow.section = section;
+            ui.horizontal(|ui| {
+                let row_width = ui.available_width();
+                let label = ui.label(translations::text(self.locale, "Knowledge section"));
+                let selector_width = (row_width - label.rect.width() - ui.spacing().item_spacing.x)
+                    .min(300.0)
+                    .max(64.0);
+                egui::ComboBox::from_id_salt(("knowledge_section", self.scope_id))
+                    .selected_text(translations::text(self.locale, selected))
+                    .width(selector_width)
+                    .show_ui(ui, |ui| {
+                        for (section, label) in sections {
+                            if ui
+                                .selectable_label(
+                                    self.knowledge_workflow.section == section,
+                                    translations::text(self.locale, label),
+                                )
+                                .clicked()
+                            {
+                                self.knowledge_workflow.section = section;
+                            }
                         }
-                    }
-                })
-                .response
-                .labelled_by(label.id);
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
         } else {
             ui.horizontal_wrapped(|ui| {
                 for (section, label) in sections {
@@ -4271,7 +4297,7 @@ impl Desktop {
                 }
             });
         }
-        ui.add_space(4.0);
+        ui.add_space(if compact_sections { 0.0 } else { 4.0 });
         let section = self.knowledge_workflow.section;
         let advanced_key = knowledge_advanced_panel_id(self.scope_id);
         let mut advanced_panel = ui.data(|data| data.get_temp::<usize>(advanced_key).unwrap_or(0));
@@ -5272,24 +5298,40 @@ mod tests {
 
             let context = egui::Context::default();
             theme::install(&context);
-            let output = crate::run_ui_frame(
-                &context,
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 1000.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.knowledge_catalog_results(ui),
-            );
+            let frame = |app: &mut Desktop, offset: f32, events| {
+                let mut bottom = 0.0;
+                let output = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 1000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let scroll = egui::ScrollArea::vertical()
+                            .vertical_scroll_offset(offset)
+                            .show(ui, |ui| app.knowledge_catalog_results(ui));
+                        bottom = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+                    },
+                );
+                (output, bottom)
+            };
+            // The final relationship can be below the fold. Verify it after
+            // scrolling, then return to the first source-backed review action.
+            let (_, bottom) = frame(&mut app, 0.0, vec![]);
+            let (end, _) = frame(&mut app, bottom, vec![]);
+            for statement in ["Order has a shipping status.", "Order belongs to shipment."] {
+                assert!(rendered_text_bounds(&end, statement).is_some(), "{statement}");
+            }
+            let (output, _) = frame(&mut app, 0.0, vec![]);
             let visible = rendered_text(&output);
             assert!(visible.contains(translations::text(locale, "Generated business logic draft")));
             assert!(visible.contains(translations::text(locale, "Source observations and AI drafts are incomplete and not runtime-verified.")));
             assert!(visible.contains("Paid orders can be shipped."));
             assert!(visible.contains("Paid orders may be shipped."));
-            assert!(visible.contains("Order has a shipping status."));
-            assert!(visible.contains("Order belongs to shipment."));
             assert!(visible.contains(translations::text(locale, "Source guard scan was limited to a sample of files.")));
             assert!(visible.contains(translations::text(locale, "Document requirement scan was limited to a sample of files.")));
             assert!(visible.contains(translations::text(locale, "Source rechecks reached their limit; some candidates were not checked.")));
@@ -5306,25 +5348,18 @@ mod tests {
                 .expect("visible source-backed review action")
                 .center();
             for pressed in [true, false] {
-                let _ = crate::run_ui_frame(
-                    &context,
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(800.0, 1000.0),
-                        )),
-                        events: vec![
-                            egui::Event::PointerMoved(position),
-                            egui::Event::PointerButton {
-                                pos: position,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                        ..Default::default()
-                    },
-                    |ui| app.knowledge_catalog_results(ui),
+                let _ = frame(
+                    &mut app,
+                    0.0,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
                 );
             }
             let reviewed = app.knowledge_workflow.editor.draft.as_ref().unwrap();
@@ -5376,16 +5411,21 @@ mod tests {
             };
             let output = frame(&mut app, vec![]);
             let label = translations::text(locale, "Review this declaration");
+            let statement = rendered_text_bounds(&output, "Refunds are allowed within thirty days.")
+                .expect("refund declaration statement");
+            // Both rows have a review button. Tree order is not visual order.
             let target = output
                 .platform_output
                 .accesskit_update
                 .expect("accessible overview controls")
                 .nodes
                 .into_iter()
-                .find(|(_, node)| {
+                .filter(|(_, node)| {
                     node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
                 })
-                .and_then(|(_, node)| node.bounds())
+                .filter_map(|(_, node)| node.bounds())
+                .filter(|rect| rect.y0 >= f64::from(statement.bottom()))
+                .min_by(|a, b| a.y0.total_cmp(&b.y0))
                 .expect("review action for source-backed declaration");
             let position = egui::pos2(
                 ((target.x0 + target.x1) / 2.0) as f32,
@@ -5413,6 +5453,7 @@ mod tests {
                 .draft
                 .as_ref()
                 .expect("overview action selects a declaration draft");
+            assert_eq!(draft.record["id"], app.knowledge_workflow.editor.records[0]["record"]["id"]);
             assert_eq!(
                 draft.record["payload"]["title"],
                 "Refund eligibility"
@@ -5956,7 +5997,9 @@ mod tests {
         for (size, compact_sections) in [
             (egui::vec2(390.0, 700.0), true),
             (egui::vec2(530.0, 700.0), true),
-            (egui::vec2(800.0, 500.0), false),
+            (egui::vec2(800.0, 500.0), true),
+            (egui::vec2(1200.0, 559.0), true),
+            (egui::vec2(1200.0, 560.0), false),
             (egui::vec2(1200.0, 760.0), false),
         ] {
             let mut app = browse_fixture();
@@ -6092,7 +6135,7 @@ mod tests {
                 );
                 let menu = frame(&mut app, vec![]);
                 let menu_text = rendered_text(&menu);
-                for section in ["Search", "Editor", "Task handoffs", "Advanced"] {
+                for section in ["Search", "Chat", "Editor", "Task handoffs", "Advanced"] {
                     assert!(menu_text.contains(section), "Missing visible compact section option {section}: {menu_text}");
                 }
             }
@@ -6965,14 +7008,14 @@ mod tests {
                 };
                 if !root_ready {
                     let recovery = match locale {
-                        crate::settings::Locale::English => "Select registered project…",
-                        crate::settings::Locale::Czech => "Vybrat registrovaný projekt…",
+                        crate::settings::Locale::English => "Select registered project",
+                        crate::settings::Locale::Czech => "Vybrat registrovaný projekt",
                     };
                     assert!(tree.nodes.iter().any(|(_, node)| {
                         node.role() == egui::accesskit::Role::Button
-                            && node.label() == Some(recovery)
+                            && node.label().is_some_and(|label| label.starts_with(recovery))
                             && !node.is_disabled()
-                    }));
+                    }), "expected enabled registered-project recovery action");
                     assert!(!tree.nodes.iter().any(|(_, node)| {
                         node.label() == Some(translations::text(locale, action_unavailable))
                     }));

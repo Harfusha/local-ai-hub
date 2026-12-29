@@ -1,4 +1,6 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("One or more files exceed the configured preprocessing inventory size limit.", "Jeden nebo více souborů překračuje nakonfigurovaný limit velikosti inventáře preprocessingu."),
+    ("Review the configured file-size limit or exclude oversized files, then use Indexing controls > Reindex to rebuild the inventory.", "Zkontrolujte nakonfigurovaný limit velikosti souborů nebo příliš velké soubory vylučte, potom v části Ovládání indexování zvolte Znovu indexovat a obnovte inventář."),
     ("The saved retry time is invalid. Inspect project diagnostics before resuming to recheck inventory.", "Uložený čas opakování je neplatný. Před obnovením zkontrolujte diagnostiku projektu; inventář se znovu ověří."),
     ("The project checkpoint cannot be read. Inspect Hub state storage before resuming.", "Kontrolní bod projektu nelze přečíst. Před obnovením zkontrolujte úložiště stavu Hubu."),
     ("Indexing was interrupted. Inspect the checkpoint before resuming.", "Indexování bylo přerušeno. Před obnovením zkontrolujte poslední uložený stav."),

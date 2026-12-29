@@ -230,12 +230,39 @@ fn settings_revision(value: &Value) -> Option<&str> {
 }
 
 pub(super) fn save_notice(response: &Value) -> Option<&'static str> {
+    if response["action"] == "reset"
+        && response["success"] == false
+        && response["status_code"] == 400
+        && response["error_code"] == "config_update_rejected"
+        && response["failure_stage"] == "reload"
+        && response["terminal"] == true
+        && response["retryable"] == false
+        && response["outcome_unknown"] != true
+    {
+        return Some("Reset failed. Check the base configuration. Your overrides were kept.");
+    }
     if response["success"] != true
         || response["outcome_unknown"] == true
         || settings_revision(&response["revision"]).is_none()
         || (!response["settings"].is_object() && response["reset"] != true)
     {
         return None;
+    }
+    let assets = &response["agent_assets_refresh"];
+    let refresh_failed = assets["success"] == false
+        || assets["skills"]["success"] == false
+        || assets["skills"]["error"].as_str().is_some_and(|error| !error.is_empty())
+        || (assets["policy"]["skipped"] != true
+            && (assets["policy"]["success"] == false || assets["policy"]["complete"] == false
+                || assets["policy"]["error"].as_str().is_some_and(|error| !error.is_empty())));
+    if refresh_failed {
+        return Some(if response["restart_required"] == true {
+            "Overrides saved. Restart the Hub to load them. Agent instruction refresh incomplete; review agent setup."
+        } else if response["applied_live"] == true {
+            "Settings applied live. Agent instruction refresh incomplete; review agent setup."
+        } else {
+            "Settings saved. Reload configuration to check application status. Agent instruction refresh incomplete; review agent setup."
+        });
     }
     if response["restart_required"] == true {
         Some("Overrides saved. Restart the Hub to load them.")
@@ -867,6 +894,27 @@ mod tests {
     }
 
     #[test]
+    fn save_notice_preserves_restart_and_reports_agent_refresh_failure() {
+        let saved = json!({"success":true,"revision":"c".repeat(64),
+            "settings":{},"restart_required":true});
+        assert_eq!(save_notice(&saved), Some("Overrides saved. Restart the Hub to load them."));
+        for refresh in [
+            json!({"success":false,"error":"PermissionError"}),
+            json!({"skills":{"skipped":false,"error":"PermissionError"}}),
+            json!({"policy":{"skipped":false,"success":false}}),
+            json!({"policy":{"skipped":false,"success":true,"complete":false}}),
+        ] {
+            let mut receipt = saved.clone();
+            receipt["agent_assets_refresh"] = refresh;
+            let notice = save_notice(&receipt).unwrap();
+            assert!(notice.contains("Restart the Hub") && notice.contains("refresh incomplete"));
+        }
+        let mut skipped = saved;
+        skipped["agent_assets_refresh"] = json!({"policy":{"skipped":true}});
+        assert_eq!(save_notice(&skipped), Some("Overrides saved. Restart the Hub to load them."));
+    }
+
+    #[test]
     fn acknowledged_overrides_remain_editable_and_separate_from_active_settings() {
         let response = |saved| {
             json!({"success":true,"config":{
@@ -1059,6 +1107,20 @@ mod tests {
 mod write_outcome_tests {
     use super::{write_disposition, WriteDisposition};
     use serde_json::json;
+
+    #[test]
+    fn reset_rejection_before_persistence_preserves_draft_authority() {
+        let mut rejection = json!({
+            "action":"reset", "success":false, "status_code":400,
+            "error_code":"config_update_rejected", "failure_stage":"reload",
+            "terminal":true, "retryable":false
+        });
+        assert_eq!(write_disposition(&Ok(rejection.clone())), WriteDisposition::Rejected);
+        assert_eq!(super::save_notice(&rejection), Some("Reset failed. Check the base configuration. Your overrides were kept."));
+        rejection["outcome_unknown"] = json!(true);
+        assert_eq!(super::save_notice(&rejection), None);
+        assert_eq!(write_disposition(&Ok(rejection)), WriteDisposition::NeedsReload);
+    }
 
     #[test]
     fn settings_write_outcomes_preserve_retryable_drafts_and_fence_stale_revisions() {

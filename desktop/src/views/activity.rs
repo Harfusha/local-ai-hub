@@ -57,6 +57,13 @@ fn reported_outcome(event: &Value) -> Option<bool> {
     if status_failed { Some(false) } else { success }
 }
 
+fn reported_activity_duration(event: &Value) -> Option<f64> {
+    if event["duration_measured"] == false {
+        return None;
+    }
+    event["duration_ms"].as_f64().filter(|duration| duration.is_finite() && *duration >= 0.0)
+}
+
 fn recent_event_result(locale: crate::settings::Locale, event: &Value) -> &'static str {
     match reported_outcome(event) {
         Some(false) => translations::text(locale, "Failed"),
@@ -73,9 +80,66 @@ fn event_color(ui: &egui::Ui, outcome: Option<bool>) -> egui::Color32 {
     }
 }
 
+fn activity_timestamp(event: &Value) -> Option<f64> {
+    if let Some(timestamp) = event["created_at"].as_f64() {
+        return timestamp.is_finite().then_some(timestamp);
+    }
+    let value = event["created_at"].as_str()?;
+    // Agent telemetry emits UTC ISO seconds (YYYY-MM-DDTHH:MM:SSZ).
+    if value.len() != 20
+        || value.get(4..5)? != "-"
+        || value.get(7..8)? != "-"
+        || value.get(10..11)? != "T"
+        || value.get(13..14)? != ":"
+        || value.get(16..17)? != ":"
+        || value.get(19..20)? != "Z"
+    {
+        return None;
+    }
+    let numeric_fields = [
+        value.get(..4)?,
+        value.get(5..7)?,
+        value.get(8..10)?,
+        value.get(11..13)?,
+        value.get(14..16)?,
+        value.get(17..19)?,
+    ];
+    if numeric_fields
+        .iter()
+        .any(|field| !field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let year = numeric_fields[0].parse::<i64>().ok()?;
+    let month = numeric_fields[1].parse::<i64>().ok()?;
+    let day = numeric_fields[2].parse::<i64>().ok()?;
+    let hour = numeric_fields[3].parse::<i64>().ok()?;
+    let minute = numeric_fields[4].parse::<i64>().ok()?;
+    let second = numeric_fields[5].parse::<i64>().ok()?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if year < 1 || !(1..=max_day).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Gregorian civil date to days since Unix epoch.
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let shifted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some((days * 86_400 + hour * 3_600 + minute * 60 + second) as f64)
+}
+
 fn recent_event_order(event: &Value) -> f64 {
-    event["created_at"]
-        .as_f64()
+    activity_timestamp(event)
         .or_else(|| event["seq"].as_f64())
         .or_else(|| event["id"].as_f64())
         .unwrap_or(f64::NEG_INFINITY)
@@ -89,9 +153,10 @@ fn recent_event_in_period(event: &Value, period: &str, now_epoch_seconds: f64) -
     }) else {
         return true;
     };
-    event["created_at"]
-        .as_f64()
-        .is_some_and(|created_at| created_at >= now_epoch_seconds - window_seconds)
+    activity_timestamp(event)
+        .is_some_and(|created_at| {
+            created_at >= now_epoch_seconds - window_seconds && created_at <= now_epoch_seconds
+        })
 }
 
 fn linked_trace_button(
@@ -272,7 +337,7 @@ fn render_recent_activity(
     } else {
         filtered_by_event
             .iter()
-            .filter(|event| event["created_at"].as_f64().is_none())
+            .filter(|event| activity_timestamp(event).is_none())
             .count()
     };
     let mut ordered: Vec<_> = filtered_by_event
@@ -314,7 +379,7 @@ fn render_recent_activity(
             None => 2,
         };
         outcomes[index].1 += 1;
-        if let Some(duration) = event["duration_ms"].as_f64() {
+        if let Some(duration) = reported_activity_duration(event) {
             longest_ms = longest_ms.max(duration);
         }
     }
@@ -403,7 +468,7 @@ fn render_recent_activity(
                     selected = Some(event.clone());
                 }
                 ui.colored_label(event_color(ui, reported_outcome(event)), recent_event_result(app.locale, event));
-                if let Some(duration) = event["duration_ms"].as_f64() {
+                if let Some(duration) = reported_activity_duration(event) {
                     ui.label(format!("{duration:.0} ms"));
                 }
                 if activity_has_exact_trace(event) {
@@ -585,7 +650,7 @@ fn render_recent_activity(
         });
         x += column_widths[3] + spacing;
         activity_table_cell(ui, rect(x, column_widths[4]), row_id.with("duration"), |cell| {
-            if let Some(duration) = event["duration_ms"].as_f64() {
+            if let Some(duration) = reported_activity_duration(event) {
                 let label = format!("{duration:.0} ms");
                 let response = cell.add(egui::Label::new(label.as_str()).truncate());
                 if longest_ms > 0.0 && duration >= 0.0 {
@@ -1213,14 +1278,10 @@ mod tests {
     }
 
     #[test]
-    fn recent_activity_uses_numeric_live_timestamps_and_prefers_http_failure_status() {
+    fn recent_activity_prefers_http_failure_status() {
         let newer = json!({"created_at":1_731_000_002.5,"seq":4});
         let older = json!({"created_at":1_731_000_001.5,"seq":5});
         assert!(recent_event_order(&newer) > recent_event_order(&older));
-        assert_eq!(
-            recent_event_order(&json!({"created_at":"2031-02-03T04:05:06Z","seq":6})),
-            6.0
-        );
         let locale = crate::settings::Locale::English;
         assert_eq!(
             recent_event_result(locale, &json!({"success":1,"status_code":200})),
@@ -1234,6 +1295,43 @@ mod tests {
             recent_event_result(locale, &json!({"success":0,"status_code":503})),
             translations::text(locale, "Failed")
         );
+    }
+
+    #[test]
+    fn recent_activity_orders_and_filters_utc_iso_timestamps() {
+        let iso_newer = json!({"created_at":"2031-02-03T04:05:06Z","seq":6});
+        let iso_older = json!({"created_at":"2031-02-03T04:05:05Z","seq":7});
+        assert_eq!(activity_timestamp(&iso_newer), Some(1_927_857_906.0));
+        assert!(recent_event_order(&iso_newer) > recent_event_order(&iso_older));
+        assert!(recent_event_in_period(&iso_newer, "day", 1_927_857_907.0));
+        assert!(!recent_event_in_period(&iso_older, "hour", 1_927_861_507.0));
+        let future = json!({"created_at":"2031-02-03T04:05:07Z"});
+        assert!(!recent_event_in_period(&future, "hour", 1_927_857_906.0));
+        assert!(!recent_event_in_period(&future, "day", 1_927_857_906.0));
+        assert!(recent_event_in_period(&future, "all", 1_927_857_906.0));
+        assert!(activity_timestamp(&json!({"created_at":"2031-02-03T04:05:06Z"})).is_some());
+        assert!(activity_timestamp(&json!({"created_at":"2031-02-30T04:05:06Z"})).is_none());
+        for invalid in [
+            "2031-02-03T-1:05:06Z",
+            "2031-02-03T04:-1:06Z",
+            "2031-02-03T04:05:-1Z",
+            "2031-02-03T+4:05:06Z",
+        ] {
+            assert!(
+                activity_timestamp(&json!({"created_at":invalid})).is_none(),
+                "accepted invalid timestamp {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_duration_preserves_unmeasured_and_measured_zero() {
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": 0, "duration_measured": false})), None);
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": 12, "duration_measured": false})), None);
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": null, "duration_measured": true})), None);
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": 0, "duration_measured": true})), Some(0.0));
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": 12})), Some(12.0));
+        assert_eq!(reported_activity_duration(&json!({"duration_ms": -1})), None);
     }
 
     #[test]

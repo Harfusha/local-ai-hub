@@ -996,8 +996,9 @@ impl Desktop {
                 ))
                 .clicked()
                 {
-                    self.confirm(
-                        translations::text(self.locale, "Load the configured vision model"),
+                    self.submit(
+                        ctx,
+                        translations::text(self.locale, "Load the configured vision model").into(),
                         request(
                             "model_manage",
                             json!({
@@ -1022,6 +1023,74 @@ impl Desktop {
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == view);
+        let resident_prepare_pending = self.operations.iter().any(|operation| {
+            operation.key == "mutation:model_manage:prepare_resident_vision"
+                && operation.scope_id == self.scope_id
+        });
+        if resident_prepare_pending {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(translations::text(self.locale, "Loading vision model into GPU memory…"));
+            });
+        }
+        if let Some(result) = self.resident_vision_prepare_result.as_ref() {
+            ui.add_space(4.0);
+            if result["success"] == true && result["resident"] == true {
+                let model = result["model"].as_str().unwrap_or_else(|| {
+                    translations::text(self.locale, "Model not reported")
+                });
+                let inventory_provider = snapshot
+                    .and_then(|data| data["loaded_model_details"].as_array())
+                    .and_then(|rows| rows.iter().find(|row| {
+                        ["name", "model", "served_model"].iter().any(|key| {
+                            row[*key].as_str() == Some(model)
+                        })
+                    }))
+                    .and_then(|row| row["backend"].as_str().or_else(|| row["provider"].as_str()));
+                let provider = result["provider"].as_str().or(inventory_provider).unwrap_or_else(|| {
+                    translations::text(self.locale, "Provider not reported")
+                });
+                let resident_color = theme::status_color(ui, Some(true));
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(translations::text(self.locale, "Vision preparation"));
+                    ui.label(format!(
+                        "{}: {model}",
+                        translations::text(self.locale, "Selected model"),
+                    ));
+                    ui.label(format!(
+                        "{}: {provider}",
+                        translations::text(self.locale, "Provider"),
+                    ));
+                    ui.colored_label(
+                        resident_color,
+                        translations::text(self.locale, "Resident at last check"),
+                    );
+                    let load_state = if result["load_performed"] == true {
+                        "Loaded and verified"
+                    } else {
+                        "Already resident"
+                    };
+                    ui.label(translations::text(self.locale, load_state));
+                });
+            } else {
+                let unknown = result["outcome_unknown"] == true;
+                let title = if unknown {
+                    "Load outcome unknown"
+                } else {
+                    "Vision model preparation failed"
+                };
+                let detail = result["error"]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                    .or_else(|| result["error_code"].as_str())
+                    .unwrap_or_else(|| translations::text(self.locale, "No diagnostic was returned"));
+                let detail = detail.chars().take(240).collect::<String>();
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("{}: {detail}", translations::text(self.locale, title)),
+                );
+            }
+        }
         if let Some(data) = snapshot {
             let state = if data["snapshot_stale"] == true || self.response_error.is_some()
                 || self.service == Some(false) || data["outcome_unknown"] == true {
@@ -1035,7 +1104,28 @@ impl Desktop {
             } else {
                 "Unknown"
             };
-            if matches!(state, "Unknown" | "Unavailable" | "Stale") {
+            let resident_prepare_failed =
+                resident && data["role"] == "vision" && data["success"] == false;
+            if resident_prepare_failed {
+                theme::empty_state(
+                    ui,
+                    translations::text(self.locale, "Vision model could not be loaded"),
+                    translations::text(
+                        self.locale,
+                        "The Hub could not confirm the configured vision model as resident. Review the diagnostic and model/context settings.",
+                    ),
+                );
+                if let Some(code) = data["error_code"].as_str().filter(|value| !value.is_empty()) {
+                    ui.small(format!(
+                        "{}: {}",
+                        translations::text(self.locale, "Diagnostic"),
+                        code
+                    ));
+                }
+                if let Some(error) = data["error"].as_str().filter(|value| !value.trim().is_empty()) {
+                    ui.add(egui::Label::new(error).wrap());
+                }
+            } else if matches!(state, "Unknown" | "Unavailable" | "Stale") {
                 theme::empty_state(
                     ui,
                     if state == "Stale" {

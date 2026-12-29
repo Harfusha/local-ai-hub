@@ -664,11 +664,17 @@ impl Desktop {
             ));
             return;
         }
-        let filter_response = ui.add(egui::TextEdit::singleline(&mut state.filter).hint_text(tr(
-            locale,
-            "Filter project, package or route",
-            "Filtrovat projekt, balíček nebo trasu",
-        )));
+        let filter_label = ui.label(tr(locale, "Filter connections", "Filtrovat vazby"));
+        let filter_response = ui
+            .add(
+                egui::TextEdit::singleline(&mut state.filter)
+                    .hint_text(tr(
+                        locale,
+                        "Filter project, package or route",
+                        "Filtrovat projekt, balíček nebo trasu",
+                    )),
+            )
+            .labelled_by(filter_label.id);
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             filter_response.request_focus();
             filter_response.scroll_to_me(None);
@@ -950,6 +956,7 @@ mod tests {
     #[test]
     fn populated_graph_keyboard_filter_receives_text() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.service = Some(false);
@@ -978,7 +985,33 @@ mod tests {
                 },
             );
         };
-        frame(&mut app, vec![]);
+        let initial = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(900.0, 600.0),
+                )),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.render_architecture(ui, &ctx);
+            },
+        )
+        .platform_output
+        .accesskit_update
+        .expect("accessibility tree");
+        assert!(initial.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::TextInput
+                && node.labelled_by().iter().any(|label_id| {
+                    initial.nodes.iter().any(|(id, label)| {
+                        id == label_id
+                            && label.role() == egui::accesskit::Role::Label
+                            && label.value() == Some("Filter connections")
+                    })
+                })
+        }), "connections filter must have an explicit accessible name");
         frame(&mut app, vec![egui::Event::Key {
             key: egui::Key::F,
             physical_key: None,

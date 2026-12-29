@@ -399,6 +399,33 @@ fn compact_heading_controls_width(
     width + ui.spacing().item_spacing.x * controls.saturating_sub(1) as f32
 }
 
+fn should_reveal_sidebar_row(reveal_active: bool, selected: bool, gained_focus: bool) -> bool {
+    gained_focus || (reveal_active && selected)
+}
+
+fn compact_navigation_scroll(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("compact_primary_navigation")
+        .auto_shrink([false, false])
+        .show(ui, contents);
+}
+
+fn navigation_rail_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    page: usize,
+    selected: bool,
+    compact: bool,
+    locale: crate::settings::Locale,
+) -> egui::Response {
+    let response = theme::nav_button(ui, label, page, selected, compact, locale);
+    // Reveal on focus transitions only, so manual scrolling remains possible.
+    if compact && response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
+}
+
 fn sync_navigation_search(
     state: &mut State,
     page: usize,
@@ -1096,23 +1123,28 @@ impl Desktop {
                         });
                         ui.add_space(10.0);
                     }
-                    for (page, (name, _)) in PAGES.iter().enumerate() {
-                        ui.set_max_width(column_width);
-                        let label = localized_page_label(self.locale, name);
-                        let primary_view = PAGES[page].1[default_view(page)];
-                        let hint = format!(
-                            "{} · {}\n{}",
-                            label,
-                            localized_view_label(self.locale, primary_view),
-                            localized_view_description(self.locale, primary_view),
-                        );
-                        if theme::nav_button(ui, label, page, self.page == page, compact, self.locale)
-                            .on_hover_text(hint)
-                            .clicked()
-                            && (self.page != page || self.view != default_view(page))
-                        {
-                            self.open_destination(ctx, page, default_view(page));
+                    let mut primary_navigation = |ui: &mut egui::Ui| {
+                        for (page, (name, _)) in PAGES.iter().enumerate() {
+                            ui.set_max_width(column_width);
+                            let label = localized_page_label(self.locale, name);
+                            let primary_view = PAGES[page].1[default_view(page)];
+                            let hint = format!(
+                                "{} · {}\n{}",
+                                label,
+                                localized_view_label(self.locale, primary_view),
+                                localized_view_description(self.locale, primary_view),
+                            );
+                            let response = navigation_rail_button(ui, label, page, self.page == page, compact, self.locale)
+                                .on_hover_text(hint);
+                            if response.clicked() && (self.page != page || self.view != default_view(page)) {
+                                self.open_destination(ctx, page, default_view(page));
+                            }
                         }
+                    };
+                    if compact {
+                        compact_navigation_scroll(ui, |ui| primary_navigation(ui));
+                    } else {
+                        primary_navigation(ui);
                     }
 
                     if !compact && PAGES[self.page].1.len() > 1 {
@@ -1303,6 +1335,9 @@ impl Desktop {
                             egui::Role::Button, ui.is_enabled(), self.view == index,
                             localized_view_label(self.locale, view),
                         ));
+                        if should_reveal_sidebar_row(reveal_active_group, self.view == index, response.gained_focus()) {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                        }
                         if response.clicked() {
                             self.open_destination(ctx, self.page, index);
                         }
@@ -1323,6 +1358,9 @@ impl Desktop {
                             response.widget_info(|| egui::WidgetInfo::labeled(
                                 egui::Role::Button, ui.is_enabled(), localized_view_label(self.locale, name),
                             ));
+                            if response.gained_focus() {
+                                response.scroll_to_me(Some(egui::Align::Center));
+                            }
                             if response.clicked() {
                                 self.open_destination(ctx, page, view);
                             }
@@ -5461,6 +5499,43 @@ mod tests {
         assert_eq!(state.recent_repositories[0], "/repo/7");
         assert_eq!(repository_name(r"C:\Users\operator\project\"), "project");
         assert_eq!(repository_name("/home/operator/project/"), "project");
+    }
+
+    #[test]
+    fn compact_navigation_scrolls_focused_buttons_into_view() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut last_rect = egui::Rect::NOTHING;
+        let mut clip = egui::Rect::NOTHING;
+        for frame in 0..60 {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO, egui::vec2(180.0, 300.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| compact_navigation_scroll(ui, |ui| {
+                    for page in 0..12 {
+                        let button = navigation_rail_button(
+                            ui, "Section", page, false, true, crate::settings::Locale::English,
+                        );
+                        if page == 11 {
+                            last_rect = button.rect;
+                            clip = ui.clip_rect();
+                            if frame == 0 {
+                                button.request_focus();
+                            }
+                        }
+                    }
+                }),
+            );
+            if frame == 0 {
+                assert!(last_rect.bottom() > clip.bottom());
+            }
+        }
+        assert!(last_rect.bottom() <= clip.bottom() + 1.0, "focused section must be visible");
     }
 
     #[test]

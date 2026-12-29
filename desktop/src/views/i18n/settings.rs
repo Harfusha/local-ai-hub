@@ -1,4 +1,7 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Overrides saved. Restart the Hub to load them. Agent instruction refresh incomplete; review agent setup.", "Přepisy uloženy. Pro načtení restartujte Hub. Aktualizace pokynů agentů není úplná, zkontrolujte nastavení agentů."),
+    ("Settings applied live. Agent instruction refresh incomplete; review agent setup.", "Nastavení použito za běhu. Aktualizace pokynů agentů není úplná, zkontrolujte nastavení agentů."),
+    ("Settings saved. Reload configuration to check application status. Agent instruction refresh incomplete; review agent setup.", "Nastavení uloženo. Načtěte konfiguraci a ověřte stav použití. Aktualizace pokynů agentů není úplná, zkontrolujte nastavení agentů."),
     (
         "Start Local AI Hub at login",
         "Spouštět Local AI Hub při přihlášení",
@@ -274,6 +277,10 @@ const CATALOG: &[(&str, &str)] = &[
         "Remove configuration overrides and return to the Hub's default settings.",
         "Odebere přepsaná nastavení a obnoví výchozí nastavení Hubu.",
     ),
+    (
+        "Reset failed. Check the base configuration. Your overrides were kept.",
+        "Obnovení selhalo. Zkontrolujte základní konfiguraci. Přepsaná nastavení zůstala zachována.",
+    ),
     ("Reset configuration overrides", "Zrušit přepsaná nastavení"),
     (
         "Change activity mode from the top toolbar.",
@@ -285,6 +292,13 @@ const CATALOG: &[(&str, &str)] = &[
     ("Last installation could not be verified", "Poslední instalaci se nepodařilo ověřit"),
     ("Last installation failed", "Poslední instalace selhala"),
     ("Update details", "Podrobnosti aktualizace"),
+    (
+        "Hub updated with incomplete components",
+        "Hub je aktualizovaný, některé součásti ještě nejsou připravené",
+    ),
+    ("Restore error", "Chyba při obnovení"),
+    ("Desktop update error", "Chyba aktualizace desktopové aplikace"),
+    ("Provider update error", "Chyba aktualizace integrací"),
     ("Update attempt directory", "Složka pokusu o aktualizaci"),
     ("Recovery directory", "Složka pro obnovení"),
     (

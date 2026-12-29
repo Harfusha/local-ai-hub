@@ -471,11 +471,12 @@ mod tests {
         context.enable_accesskit();
         let title = "Long entity title ".repeat(30);
         let entities = json!([{"id": "long", "title": title.clone()}]);
-        let output = context.run_ui(egui::RawInput::default(), |ctx| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_graph_canvas(ui, entities.as_array().unwrap(), &[]);
             });
         });
+        output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(
             &shape.shape, egui::Shape::Text(text) if text.galley.elided
         )));

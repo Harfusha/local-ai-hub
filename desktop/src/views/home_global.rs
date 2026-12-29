@@ -304,6 +304,34 @@ pub(super) fn measured_summary(observability: Option<&Value>) -> Option<&Value> 
     })
 }
 
+#[test]
+fn home_resident_cache_keeps_direct_and_independent_inventory_distinct() {
+    use serde_json::json;
+    let loaded = |sample: Value| model_metric_values(settings::Locale::English, Some(&sample), None).0;
+    assert_eq!(loaded(json!({"snapshot_cached": true, "loaded_models": ["M"]})), "M · Last reported");
+    assert_eq!(loaded(json!({"hub_online": false, "loaded_models": []})), "None loaded · Last reported");
+    assert_eq!(loaded(json!({"snapshot_cached": true, "overview_resident_models": {
+        "success": true, "loaded_models": ["M"]
+    }})), "M");
+    assert_eq!(loaded(json!({"overview_resident_models": {
+        "snapshot_cached": true, "loaded_model_details": [{"name": "M"}]
+    }})), "M · Last reported");
+}
+
+#[test]
+fn home_stale_resident_inventory_rejects_malformed_rows() {
+    use serde_json::json;
+    for mut sample in [
+        json!({"loaded_model_details": [{}]}),
+        json!({"loaded_models": ["M", null]}),
+        json!({"loaded_models": [], "loaded_model_details": "invalid"}),
+        json!({"loaded_model_details": [{"name": "   "}]}),
+    ] {
+        sample["snapshot_stale"] = json!(true);
+        assert_eq!(model_metric_values(settings::Locale::English, Some(&sample), None).0, "Not reported");
+    }
+}
+
 fn model_metric_values(
     locale: settings::Locale,
     snapshot: Option<&Value>,
@@ -314,13 +342,18 @@ fn model_metric_values(
     let loaded = snapshot.and_then(|sample| {
         let inventory = sample.get("overview_resident_models").unwrap_or(sample);
         let details_status = &sample["dependency_status"]["runtime.loaded_model_details"];
+        // A fresh, independently fetched inventory can accompany a cached overview.
         let stale = sample["snapshot_stale"] == true
+            || sample["hub_online"] == false
+            || inventory["hub_online"] == false
+            || inventory["snapshot_cached"] == true
             || sample["loaded_model_inventory_stale"] == true
             || inventory["snapshot_stale"] == true
             || inventory["loaded_model_inventory_stale"] == true
             || inventory["stale"] == true
             || details_status["stale"] == true;
         if details_status["degraded"] == true
+            || sample["snapshot_warming"] == true || inventory["snapshot_warming"] == true
             || sample["success"] == false
             || inventory["success"] == false
             || sample["outcome_unknown"] == true || inventory["outcome_unknown"] == true
@@ -334,6 +367,18 @@ fn model_metric_values(
                 || inventory["model_inventory_available"] == false
             {
                 return None;
+            }
+            // Reject malformed historical evidence before filtering rows. Only an
+            // actual empty list can support a last-known "None loaded" claim.
+            for field in ["loaded_models", "loaded_model_details"] {
+                if let Some(rows) = inventory.get(field) {
+                    for row in rows.as_array()? {
+                        let name = if field == "loaded_models" { row } else { &row["name"] };
+                        if name.as_str()?.trim().is_empty() {
+                            return None;
+                        }
+                    }
+                }
             }
             let names = inventory["loaded_models"]
                 .as_array()
@@ -374,14 +419,6 @@ fn model_metric_values(
         }
         match resident_state {
             "Partial" => {
-                // A separately read resident receipt may accompany a cached
-                // light aggregate; a cached direct inventory is not current.
-                if sample["hub_online"] == false || sample["snapshot_warming"] == true
-                    || inventory["snapshot_cached"] == true || inventory["snapshot_warming"] == true
-                    || (sample["snapshot_cached"] == true && sample.get("overview_resident_models").is_none())
-                {
-                    return None;
-                }
                 let mut models = inventory["loaded_model_details"].as_array()?.iter()
                     .filter_map(|row| row["name"].as_str())
                     .filter(|name| !name.trim().is_empty());
@@ -2564,7 +2601,7 @@ fn project_row(
                     )
                 })
                 .inner;
-            if let Some(percent) = overview_progress(project, status_stale) {
+            if let Some(percent) = overview_progress(project, status_stale || live_progress_stale) {
                 let title = match locale {
                     settings::Locale::Czech => "Celkový postup",
                     settings::Locale::English => "Overall progress",
@@ -3652,6 +3689,15 @@ impl Desktop {
         if let Some(note) = cached_snapshot_note(self.locale, snapshot) {
             ui.small(egui::RichText::new(note).color(theme::muted(ui)));
         }
+        let mut refresh_missing_snapshot = false;
+        if snapshot.is_none() && !read_pending && connection.online == Some(true) {
+            let label = translations::text(self.locale, "Refresh overview");
+            let response = ui.add_enabled(can_navigate, egui::Button::new(label));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, can_navigate, label)
+            });
+            refresh_missing_snapshot = response.clicked();
+        }
         match panel {
             HomePanel::Live => {
                 action = current_work(
@@ -3799,6 +3845,14 @@ impl Desktop {
             }
             Some(Action::RequestHistory) => self.open_home_request_history(ctx),
             None => {}
+        }
+        if refresh_missing_snapshot
+            && self.current() == "Overview"
+            && self.snapshot_view == "Overview"
+            && connection.online == Some(true)
+            && !self.current_read_is_pending()
+        {
+            self.refresh(ctx);
         }
         let refresh_safe = snapshot_warming
             && self.current() == "Overview"

@@ -3606,7 +3606,11 @@ mod tests {
         for _ in 0..3 {frame(&mut app,vec![]);}
         let tree=frame(&mut app,vec![]);
         let business_label="Business declarations in sample: 1; with review marker: 0";
-        assert_eq!(tree.nodes.iter().filter(|(_,node)|node.label().or_else(||node.value())==Some(business_label)).count(),2);
+        // AccessKit also exposes the text runs belonging to each label.
+        assert_eq!(tree.nodes.iter().filter(|(_,node)|
+            node.role()!=egui::accesskit::Role::TextRun &&
+            node.label().or_else(||node.value())==Some(business_label)
+        ).count(),roots.len());
         let mut buttons:Vec<_>=tree.nodes.iter().filter(|(_,node)|
             node.role()==egui::accesskit::Role::Button && node.label()==Some("Open project knowledge") && !node.is_disabled())
             .filter_map(|(_,node)|node.bounds()).collect();
@@ -3623,6 +3627,14 @@ mod tests {
         let expected=request("operator_catalog",json!({}));
         assert!(app.operations.iter().all(|op|!op.mutating));
         assert!(app.operations.iter().any(|op|op.key==request_operation_key(&expected).0));
+
+        // Render the destination too. A query queued on entry would be invisible
+        // to assertions limited to the catalog's pointer-release frame.
+        frame(&mut app,vec![]);
+        assert_eq!(app.current(),"Knowledge");
+        assert_eq!(app.repo,roots[1]);
+        assert!(app.operations.iter().all(|op|!op.mutating));
+        assert!(app.operations.iter().all(|op|op.key==request_operation_key(&expected).0));
     }
 
     fn managed_metadata_fixture(root: &str) -> Value {

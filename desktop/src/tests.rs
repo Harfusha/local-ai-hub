@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn client_status_is_read_only_without_relaxing_other_operator_actions() {
+    let status = contracts::operator_request("Client status", "root", json!({"client":"codex"}), false);
+    let inject = contracts::operator_request("Inject client instructions", "root", json!({"client":"codex"}), true);
+    let unknown = contracts::operator_request("Unknown", "root", json!({}), false);
+    let (status_key, status_mutating) = request_operation_key(&status);
+    let (inject_key, inject_mutating) = request_operation_key(&inject);
+    assert!(!status_mutating);
+    assert!(inject_mutating);
+    assert!(request_operation_key(&unknown).1);
+    assert_ne!(status_key, inject_key);
+}
+
 fn queue_completion(app: &mut Desktop, label: &str, result: Result<Value, String>, mutating: bool) {
     app.next_request_id = app.next_request_id.wrapping_add(1);
     let request_id = app.next_request_id;

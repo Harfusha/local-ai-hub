@@ -1976,6 +1976,9 @@ impl Desktop {
             if self.render_model_evaluation(ui) {
                 return;
             }
+            if self.render_laya_annotation_panel(ui) {
+                return;
+            }
             self.render_laya_capture_summary(ui);
             self.render_retrieval_review(ui, ctx);
             if self.snapshot_view == "Operator catalog" && !self.raw_view {
@@ -4108,11 +4111,14 @@ impl Desktop {
                     });
                 }
                 let reading_trace = payload["op"] == "trace_content";
+                let resident_vision_prepare = payload["op"] == "model_manage"
+                    && args["action"] == "prepare_resident_vision";
                 let consequence = match transfer_operation {
                     Some("export") => "Export this project's indexes and file cards to a ZIP archive. Source files stay unchanged.",
                     Some("import") => "Restore indexes and file cards for this project. Source files stay unchanged.",
                     _ if knowledge_initialization => "Initialize the selected project's knowledge index using this mode.",
                     _ if incident_record => "Record this reviewed incident for the selected project.",
+                    _ if resident_vision_prepare => "This can load the configured vision model and use GPU memory. The Hub may unload another model to make room. It does not send an image or run inference.",
                     _ if known_activity_mode.is_some() => known_activity_mode.unwrap(),
                     _ if reading_trace => "Display the selected retained content. It may contain sensitive data.",
                     _ => "This operation may change Hub state. Verify the selected repository and target.",

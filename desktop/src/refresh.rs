@@ -94,20 +94,23 @@ impl Desktop {
                 .result
                 .as_ref()
                 .is_ok_and(|value| value["success"] != false && value["outcome_unknown"] != true);
-        if operation.mutating || !observed_success {
-            // An unknown/failed outcome never arms an automatic follow-up.
+        let Some(queued) = self.deferred_read_refresh.as_mut() else {
+            return;
+        };
+        // Completion runs before the view's stale-response check. An unrelated
+        // read cannot arm or cancel the refresh owned by this request.
+        if !operation.mutating && queued.request_id != operation.request_id {
+            return;
+        }
+        if !operation.mutating
+            && observed_success
+            && queued.key == operation.key
+            && queued.scope_id == operation.scope_id
+            && queued.view_id == operation_view_id
+        {
+            queued.ready = true;
+        } else {
             self.deferred_read_refresh = None;
-        } else if let Some(queued) = self.deferred_read_refresh.as_mut() {
-            if queued.request_id == operation.request_id {
-                if queued.key == operation.key
-                    && queued.scope_id == operation.scope_id
-                    && queued.view_id == operation_view_id
-                {
-                    queued.ready = true;
-                } else {
-                    self.deferred_read_refresh = None;
-                }
-            }
         }
     }
 
@@ -266,6 +269,32 @@ mod tests {
                 "no obsolete read for context {change}"
             );
             assert_eq!(app.next_request_id, original_id);
+        }
+    }
+
+    #[test]
+    fn stale_read_failure_cannot_cancel_or_arm_a_newer_queued_refresh() {
+        for failure in [
+            Err("worker disconnected".to_owned()),
+            Ok(json!({"success": false, "error": "old request failed"})),
+        ] {
+            let mut app = Desktop::new();
+            let old = running_read(&mut app);
+            app.operations[0].key = "read:previous-filter".into();
+            let current = running_read(&mut app);
+            let owner = app.next_request_id;
+            app.latest_view_read = Some((app.scope_id, app.view_id, owner));
+            let payload = app.current_read_request();
+            let key = app.operations[1].key.clone();
+            assert!(app.queue_read_refresh(&key, app.current(), &payload));
+
+            complete_read(&mut app, &old, failure);
+            let queued = app.deferred_read_refresh.as_ref().unwrap();
+            assert_eq!(queued.request_id, owner);
+            assert!(!queued.ready);
+
+            complete_read(&mut app, &current, Ok(json!({"success": true})));
+            assert!(app.deferred_read_refresh.as_ref().unwrap().ready);
         }
     }
 

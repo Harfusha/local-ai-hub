@@ -2265,7 +2265,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("Missing chart value {expected} at {width}pt / {locale:?}"))
             };
             let full_labels = [
-                translations::text(locale, "Total HTTP events since Hub restart").to_owned(),
+                translations::text(locale, "HTTP events since Hub restart").to_owned(),
                 translations::text(locale, "Response time · p95").to_owned(),
                 translations::text(locale, "Average queue wait").to_owned(),
             ];

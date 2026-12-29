@@ -1776,7 +1776,7 @@ impl Desktop {
 #[cfg(test)]
 mod plan_navigation_tests {
     use super::super::super::{egui, view_destination, Desktop, PlanDraft};
-    use super::{add_plan_task_request, create_plan_request, new_plan_identity, NewPlanItem};
+    use super::{add_plan_task_request, create_plan_request, new_plan_identity, plan_task_criteria_fits, NewPlanItem};
     use serde_json::json;
 
     #[test]

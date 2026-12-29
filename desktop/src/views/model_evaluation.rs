@@ -9,6 +9,157 @@ fn count(value: &Value) -> String {
     count_for(crate::settings::Locale::English, value)
 }
 
+fn laya_annotation_sources(candidate: &Value) -> Vec<(&'static str, String)> {
+    let state = &candidate["state"];
+    let fields = if state.is_string() {
+        vec![("state", state)]
+    } else {
+        vec![("task_input", &state["raw_task_input"]), ("context_excerpt", &state["raw_context_excerpt"])]
+    };
+    fields.into_iter().filter_map(|(name, value)| {
+        let text = value.as_str().filter(|text| !text.trim().is_empty())?;
+        // Only captured inputs are eligible. Model responses, options and labels stay blinded.
+        let lower = text.to_ascii_lowercase();
+        if ["bearer ", "password=", "password:", "api_key=", "api-key=", "access_token=",
+            "token=", "secret=", "-----begin ", "github_pat_", "ghp_"].iter().any(|marker| lower.contains(marker))
+        {
+            return None;
+        }
+        // Structured text may carry blinded answer fields. Omit it entirely.
+        // Structured fragments can appear inside prose as well as at its start.
+        // Fail closed rather than exposing embedded labels or model responses.
+        if text.chars().any(|character| matches!(character, '{' | '}' | '[' | ']')) {
+            return None;
+        }
+        let safe = inspector::sanitized_record(&json!(text));
+        let text = safe.as_str()?.to_owned();
+        if text.trim().is_empty() || text.starts_with("[redacted") {
+            return None;
+        }
+        let mut chars = text.chars();
+        let mut excerpt: String = chars.by_ref().take(2048).collect();
+        if chars.next().is_some() { excerpt.push('…'); }
+        Some((name, excerpt))
+    }).collect()
+}
+
+fn valid_laya_language(language: &str) -> bool {
+    let mut parts = language.split('-');
+    let Some(primary) = parts.next() else { return false; };
+    (2..=3).contains(&primary.len())
+        && primary.bytes().all(|byte| byte.is_ascii_lowercase())
+        && !matches!(primary, "und" | "mul" | "zxx")
+        && parts.all(|part| (2..=8).contains(&part.len())
+            && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+}
+
+fn laya_annotation_request(root: &str, candidate: &str, language: &str, evidence: &Value) -> Option<Value> {
+    let ids = evidence.as_array()?;
+    if root.trim().is_empty() || candidate.is_empty() || !valid_laya_language(language)
+        || ids.is_empty() || ids.iter().any(|id| id.as_str().is_none_or(|id| id.is_empty()))
+    {
+        return None;
+    }
+    Some(request("laya_curation", json!({
+        "root": root, "action": "annotate_language", "candidate_id": candidate,
+        "language": language, "evidence_ids": evidence, "confirmed": true,
+    })))
+}
+
+#[cfg(test)]
+mod laya_annotation_tests {
+    use super::*;
+
+    #[test]
+    fn language_field_has_an_accessible_label_and_rendering_never_confirms() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.installation_open = false;
+        app.auto_probe = false;
+        app.locale = crate::settings::Locale::English;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Laya capture").unwrap();
+        app.snapshot_view = "Laya capture".into();
+        app.snapshot = Some(json!({
+            "desktop_laya_curation": true, "desktop_laya_action": "get", "success": true,
+            "candidate_id": "candidate-1",
+            "candidate": {"state": {"raw_task_input": "Přečti soubor."}, "evidence_ids": ["ev-1"]}
+        }));
+        let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+            assert!(app.render_laya_annotation_panel(ui));
+        });
+        let tree = output.platform_output.accesskit_update.expect("accessibility tree");
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::accesskit::Role::TextInput
+                && node.labelled_by().iter().any(|label_id| {
+                    tree.nodes.iter().any(|(id, label)| id == label_id
+                        && label.label() == Some("Language identifier (lowercase)"))
+                })
+        }));
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn annotation_sources_expose_only_bounded_captured_inputs() {
+        let candidate = json!({
+            "state": {
+                "raw_task_input": "Přečti soubor.",
+                "raw_context_excerpt": "Kontext.",
+                "raw_model_response": "hidden answer",
+                "target": "hidden target",
+                "category_code": "typed signal"
+            },
+            "options": ["hidden option"],
+            "targets": {"answer": "hidden label"}
+        });
+        let sources = laya_annotation_sources(&candidate);
+        assert_eq!(sources, vec![
+            ("task_input", "Přečti soubor.".to_owned()),
+            ("context_excerpt", "Kontext.".to_owned()),
+        ]);
+        assert!(laya_annotation_sources(&json!({"state":{"category_code":"only_code"}})).is_empty());
+        let structured = r#"{"target":"smart","model_response":"smart"}"#;
+        assert!(laya_annotation_sources(&json!({"state":{"raw_task_input":structured}})).is_empty());
+        assert!(laya_annotation_sources(&json!({"state":structured})).is_empty());
+        let embedded = r#"Task: {"target":"smart","model_response":"smart"}"#;
+        assert!(laya_annotation_sources(&json!({"state":{"raw_task_input":embedded}})).is_empty());
+        assert!(laya_annotation_sources(&json!({"state":embedded})).is_empty());
+        assert_eq!(laya_annotation_sources(&json!({"state":"Přečti soubor."})),
+            vec![("state", "Přečti soubor.".to_owned())]);
+        let long = laya_annotation_sources(&json!({"state":{"raw_task_input":"č".repeat(3000)}}));
+        assert_eq!(long[0].1.chars().count(), 2049);
+        let secret = laya_annotation_sources(&json!({"state":{"raw_task_input":"password=private_value"}}));
+        assert!(secret.iter().all(|(_, text)| !text.contains("private_value")));
+    }
+
+    #[test]
+    fn annotation_requires_explicit_language_and_exact_captured_evidence() {
+        let evidence = json!(["ev-2", "ev-1"]);
+        let payload = laya_annotation_request("/repo", "candidate", "cs", &evidence).unwrap();
+        assert_eq!(payload["op"], "laya_curation");
+        assert_eq!(payload["args"]["root"], "/repo");
+        assert_eq!(payload["args"]["candidate_id"], "candidate");
+        assert_eq!(payload["args"]["confirmed"], true);
+        assert_eq!(payload["args"]["evidence_ids"], evidence);
+        assert_eq!(payload["args"]["language"], "cs");
+        for language in ["", "und", "und-us", "mul", "zxx", "CS", "c", "cs_XX"] {
+            assert!(laya_annotation_request("/repo", "candidate", language, &evidence).is_none());
+        }
+        assert!(laya_annotation_request("/repo", "candidate", "cs", &json!([])).is_none());
+        assert!(laya_annotation_request("/repo", "candidate", "cs", &json!(["ev-1", null])).is_none());
+        assert!(laya_annotation_request("", "candidate", "cs", &evidence).is_none());
+    }
+}
+
+fn laya_annotation_text(locale: crate::settings::Locale, english: &'static str, czech: &'static str) -> &'static str {
+    match locale {
+        crate::settings::Locale::English => english,
+        crate::settings::Locale::Czech => czech,
+    }
+}
+
 fn count_for(locale: crate::settings::Locale, value: &Value) -> String {
     value.as_u64().map_or_else(
         || translations::text(locale, "Not reported").into(),
@@ -386,6 +537,140 @@ impl Desktop {
         });
         ui.small(translations::text(self.locale, "Pass rates use only tasks with a recorded quality or test outcome. Unevaluated tasks are excluded from that rate, and the measured counts are shown for each cohort."));
         true
+    }
+
+    pub(crate) fn render_laya_annotation_panel(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.current() != "Laya capture" || self.snapshot_view != "Laya capture" || self.raw_view {
+            return false;
+        }
+        let t = |english, czech| laya_annotation_text(self.locale, english, czech);
+        let receipt = self.snapshot.as_ref()
+            .filter(|value| value["desktop_laya_curation"] == true).cloned();
+        let enabled = self.can_edit_context() && !self.current_read_is_pending()
+            && !self.operations.iter().any(|operation| operation.mutating && operation.scope_id == self.scope_id)
+            && !self.repo.trim().is_empty();
+        let mut read = None;
+        let mut annotation = None;
+        let mut return_to_collector = false;
+        ui.separator();
+        ui.label(egui::RichText::new(t("Candidate language review", "Kontrola jazyka kandidátů")).strong());
+        ui.small(t("Confirm language manually from captured evidence. No language is inferred.",
+            "Jazyk potvrďte ručně podle zachycených důkazů. Jazyk se neodhaduje."));
+        if let Some(receipt) = receipt.as_ref() {
+            if ui.add_enabled(enabled, egui::Button::new(t("Return to collector", "Zpět ke sběru"))).clicked() {
+                return_to_collector = true;
+            }
+            if receipt["success"] != true || receipt["outcome_unknown"] == true {
+                ui.colored_label(ui.visuals().warn_fg_color, t(
+                    "Review request failed or was unconfirmed. Reload candidates before continuing.",
+                    "Požadavek selhal nebo není potvrzen. Před pokračováním znovu načtěte kandidáty."));
+                if ui.add_enabled(enabled, egui::Button::new(t("Reload candidates", "Znovu načíst kandidáty"))).clicked() {
+                    read = Some(json!({"root":self.repo,"action":"list"}));
+                }
+            } else {
+                match receipt["desktop_laya_action"].as_str() {
+                    Some("list") => {
+                        if let Some(rows) = receipt["candidates"].as_array() {
+                            if rows.is_empty() {
+                                ui.label(t("No candidates in this project.", "V projektu nejsou kandidáti."));
+                            }
+                            for row in rows {
+                                if let Some(id) = row["candidate_id"].as_str() {
+                                    let label = format!("{} · {} · {}", id,
+                                        row["task_id"].as_str().unwrap_or("—"), row["status"].as_str().unwrap_or("—"));
+                                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                        read = Some(json!({"root":self.repo,"action":"get","candidate_id":id}));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(next) = receipt["next_candidate_id"].as_str() {
+                            if ui.add_enabled(enabled, egui::Button::new(t("Next candidates", "Další kandidáti"))).clicked() {
+                                read = Some(json!({"root":self.repo,"action":"list","after_candidate_id":next}));
+                            }
+                        }
+                    }
+                    Some("get") => {
+                        if let Some(id) = receipt["candidate_id"].as_str() {
+                            let candidate = &receipt["candidate"];
+                            ui.label(format!("ID: {id}"));
+                            let sources = laya_annotation_sources(candidate);
+                            if sources.is_empty() {
+                                ui.colored_label(ui.visuals().warn_fg_color, t(
+                                    "No captured input is available for language confirmation.",
+                                    "Pro potvrzení jazyka není dostupný zachycený vstup."));
+                            }
+                            for (name, text) in &sources {
+                                let label = match *name {
+                                    "task_input" => t("Task input", "Vstup úkolu"),
+                                    "context_excerpt" => t("Context excerpt", "Výňatek kontextu"),
+                                    _ => t("Captured state", "Zachycený stav"),
+                                };
+                                ui.label(egui::RichText::new(label).strong());
+                                ui.add(egui::Label::new(text).wrap());
+                            }
+                            let evidence = &candidate["evidence_ids"];
+                            if let Some(ids) = evidence.as_array() {
+                                for id in ids.iter().filter_map(Value::as_str) {
+                                    ui.add(egui::Label::new(format!("Evidence: {id}")).wrap());
+                                }
+                            }
+                            if let Some(language) = candidate["language_annotation"]["language"].as_str() {
+                                ui.label(format!("{}: {language}", t("Confirmed language", "Potvrzený jazyk")));
+                            }
+                            let key = egui::Id::new(("laya_annotation_language", self.scope_id, id));
+                            let mut language = ui.data_mut(|data| data.get_temp::<String>(key)).unwrap_or_default();
+                            let label = ui.label(t("Language identifier (lowercase)", "Kód jazyka (malá písmena)"));
+                            ui.add(egui::TextEdit::singleline(&mut language).id(key.with("edit")))
+                                .labelled_by(label.id);
+                            ui.data_mut(|data| data.insert_temp(key, language.clone()));
+                            if self.response_error.is_some() && ui.add_enabled(enabled,
+                                egui::Button::new(t("Reload candidate", "Znovu načíst kandidáta"))).clicked()
+                            {
+                                read = Some(json!({"root":self.repo,"action":"get","candidate_id":id}));
+                            }
+                            let payload = if sources.is_empty() { None } else {
+                                laya_annotation_request(&self.repo, id, language.trim(), evidence)
+                            };
+                            if ui.add_enabled(enabled && self.response_error.is_none() && payload.is_some(),
+                                egui::Button::new(t("Confirm language annotation", "Potvrdit anotaci jazyka"))).clicked()
+                            {
+                                annotation = payload;
+                            }
+                        }
+                    }
+                    Some("annotate_language") => {
+                        ui.label(t("Language annotation recorded.", "Anotace jazyka zaznamenána."));
+                        if let Some(id) = receipt["candidate_id"].as_str() {
+                            if ui.add_enabled(enabled, egui::Button::new(t("Reload candidate", "Znovu načíst kandidáta"))).clicked() {
+                                read = Some(json!({"root":self.repo,"action":"get","candidate_id":id}));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if !matches!(receipt["desktop_laya_action"].as_str(), Some("list")) {
+                    if ui.add_enabled(enabled, egui::Button::new(t("Candidate list", "Seznam kandidátů"))).clicked() {
+                        read = Some(json!({"root":self.repo,"action":"list"}));
+                    }
+                }
+            }
+        } else if ui.add_enabled(enabled, egui::Button::new(t("Load candidates", "Načíst kandidáty"))).clicked() {
+            read = Some(json!({"root":self.repo,"action":"list"}));
+        }
+        if return_to_collector {
+            self.refresh(ui.ctx());
+        } else if let Some(payload) = annotation {
+            let label = format!("{} · {} · {} · {}",
+                laya_annotation_text(self.locale, "Annotate Laya language", "Anotovat jazyk Laya"),
+                payload["args"]["root"].as_str().unwrap_or_default(),
+                payload["args"]["candidate_id"].as_str().unwrap_or_default(),
+                payload["args"]["language"].as_str().unwrap_or_default());
+            self.confirm(&label, payload);
+        } else if let Some(args) = read {
+            self.submit(ui.ctx(), "Laya capture".into(), request("laya_curation", args));
+        }
+        receipt.is_some()
     }
 
     pub(crate) fn render_laya_capture_summary(&self, ui: &mut egui::Ui) -> bool {

@@ -58,6 +58,65 @@ fn overview_warming_retry_waits_for_the_next_interval() {
 }
 
 #[test]
+fn overview_missing_snapshot_exposes_accessible_refresh_action() {
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let mut desktop = app(observed());
+        desktop.locale = locale;
+        desktop.snapshot = None;
+        let ctx = context();
+        let size = egui::vec2(1000.0, 700.0);
+        let output = frame(&mut desktop, &ctx, size, vec![], false);
+        let label = translations::text(locale, "Refresh overview");
+        let empty_state = translations::text(locale, "Overview not loaded. Refresh to try again.");
+        assert!(labels(&output).contains(&empty_state));
+
+        let button = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::Role::Button
+                    && node.label().or_else(|| node.value()) == Some(label)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing accessible Home retry button for {locale:?}"));
+        let pos = egui::pos2(
+            ((button.x0 + button.x1) / 2.0) as f32,
+            ((button.y0 + button.y1) / 2.0) as f32,
+        );
+
+        for pressed in [true, false] {
+            frame(
+                &mut desktop,
+                &ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+        }
+        assert_eq!(
+            desktop
+                .operations
+                .iter()
+                .filter(|operation| operation.label == "Overview")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn overview_warming_refresh_guard_survives_a_missing_snapshot() {
     let (attempted, refresh_due) = overview_warming_refresh_state(Some(true), false);
     assert!(!attempted);
@@ -1391,7 +1450,7 @@ fn overview_does_not_treat_disabled_sources_as_reported_zero() {
     );
     let api_labels = labels(&output);
     assert!(api_labels.contains(&"Current work partially reported"));
-    assert!(api_labels.contains(&"The active request count is missing."));
+    assert!(api_labels.contains(&"Active requests · Not reported"), "{api_labels:?}");
     assert!(!api_labels.contains(&"No current work reported"));
 
     let mut scheduler_disabled = observed();
@@ -1412,7 +1471,8 @@ fn overview_does_not_treat_disabled_sources_as_reported_zero() {
     );
     let scheduler_labels = labels(&output);
     assert!(scheduler_labels.contains(&"Current work partially reported"));
-    assert!(scheduler_labels.contains(&"Running or queued job counts are missing."));
+    assert!(scheduler_labels.contains(&"Running jobs · Not reported"));
+    assert!(scheduler_labels.contains(&"Queued jobs · Not reported"));
     assert!(!scheduler_labels.contains(&"No current work reported"));
 }
 
@@ -1753,6 +1813,7 @@ fn recent_requests_without_roots_align_the_row_at_535pt_and_keep_missing_root_in
         "enabled":true,
         "recent_http":[{
             "request_id":"request-535",
+            "debug_trace_id":"53535353535353535353535353535353",
             "action":"local_ai_repo",
             "created_at":now,
             "success":true,
@@ -1798,7 +1859,7 @@ fn recent_requests_without_roots_align_the_row_at_535pt_and_keep_missing_root_in
             .and_then(|(_, node)| node.bounds())
             .unwrap_or_else(|| panic!("Missing recent request control {label}"))
     };
-    let trace = bounds("Find request trace · request-535");
+    let trace = bounds("Find request trace · 53535353535353535353535353535353");
     let nearest = |label: &str| {
         output
             .platform_output
@@ -2236,13 +2297,18 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
     let prep = component(Some(&snapshot), "preprocessing", "preprocessing.status");
     assert_eq!(project_inventory(prep).total, Some(3));
     assert_eq!(
-        count(
-            component(Some(&snapshot), "scheduler", "scheduler"),
+        super::super::metric(
+            Some(&snapshot),
+            "scheduler",
+            "scheduler",
             "pending_jobs_total"
         ),
         "0"
     );
-    assert_eq!(count(None, "pending_jobs_total"), "—");
+    assert_eq!(
+        super::super::metric(None, "scheduler", "scheduler", "pending_jobs_total"),
+        "—"
+    );
     for patch in [
         json!({"success":false, "projects":[]}),
         json!({"success":true}),
@@ -2287,7 +2353,11 @@ fn global_counts_require_observed_sources_and_unique_registered_roots() {
         .total,
         None
     );
-    assert_eq!(count(component(Some(&degraded), "scheduler", "scheduler"), "inflight"), "2", "An unrelated failed dependency must not discard separately verified scheduler observations");
+    assert_eq!(
+        super::super::metric(Some(&degraded), "scheduler", "scheduler", "inflight"),
+        "2",
+        "An unrelated failed dependency must not discard separately verified scheduler observations"
+    );
 }
 
 #[test]
@@ -3111,6 +3181,8 @@ fn recent_request_actions_are_humanized_until_technical_details_expand() {
         json!("req_0123456789abcdef0123456789abcdef0123456789abcdef");
     snapshot["observability"]["recent_http"][0]["debug_trace_id"] =
         json!("0123456789abcdef0123456789abcdef");
+    snapshot["observability"]["recent_http"][2]["debug_trace_id"] =
+        json!("cccccccccccccccccccccccccccccccc");
     snapshot["observability"]["recent_http"][2]["action"] = json!("future_internal_action");
     snapshot["observability"]["recent_http"][0]["action"] = json!("<path>");
     snapshot["observability"]["recent_http"][0]["route"] = json!("/api/reason");
@@ -3130,7 +3202,7 @@ fn recent_request_actions_are_humanized_until_technical_details_expand() {
     assert!(visible_labels.contains(&"Reasoning request"));
     assert!(request_row_has_accessible_label(
         &output,
-        "request-unknown",
+        "cccccccccccccccccccccccccccccccc",
         "Hub request"
     ));
     assert!(!visible_labels.contains(&"/api/reason"));
@@ -3211,6 +3283,8 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
         snapshot["observability"]["recent_http"][0]["route"] = json!("/api/reason");
         snapshot["observability"]["recent_http"][1]["route"] = json!("/api/reason");
         snapshot["observability"]["recent_http"][1]["action"] = json!("local_ai_work");
+        snapshot["observability"]["recent_http"][2]["debug_trace_id"] =
+            json!("cccccccccccccccccccccccccccccccc");
         snapshot["observability"]["recent_http"][2]["action"] = json!("future_internal_action");
         snapshot["observability"]["recent_http"][2]["route"] = json!("<path>");
         let mut app = app(snapshot);
@@ -3225,7 +3299,7 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
         assert!(visible.contains(&preferred_action));
         assert!(request_row_has_accessible_label(
             &output,
-            "request-unknown",
+            "cccccccccccccccccccccccccccccccc",
             fallback
         ));
         assert!(!visible.contains(&"/api/reason"));
@@ -3275,6 +3349,13 @@ fn recent_request_route_fallback_and_details_are_bilingual() {
 #[test]
 fn recent_request_actions_use_czech_human_labels_and_unknown_fallback() {
     let mut snapshot = observed();
+    for (index, id) in [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccc",
+    ].into_iter().enumerate() {
+        snapshot["observability"]["recent_http"][index]["debug_trace_id"] = json!(id);
+    }
     snapshot["observability"]["recent_http"][2]["action"] = json!("future_internal_action");
     let mut app = app(snapshot);
     app.locale = settings::Locale::Czech;
@@ -3287,13 +3368,17 @@ fn recent_request_actions_use_czech_human_labels_and_unknown_fallback() {
     assert!(visible_labels.contains(&"Nástroje repozitáře"));
     assert!(visible_labels.contains(&"Delegovaná práce"));
     assert!(visible_labels.contains(&"Požadavek Hubu"));
-    for request_id in ["request-common-prefix-aaaaaaaa", "request-common-prefix-bbbbbbbb", "request-unknown"] {
-        let trace_name = format!("Najít stopu požadavku · {request_id}");
+    for trace_id in [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "cccccccccccccccccccccccccccccccc",
+    ] {
+        let trace_name = format!("Najít stopu požadavku · {trace_id}");
         assert!(visible_labels.contains(&trace_name.as_str()));
         assert_eq!(
-            visible_labels.iter().filter(|label| label.contains(request_id)).copied().collect::<Vec<_>>(),
+            visible_labels.iter().filter(|label| label.contains(trace_id)).copied().collect::<Vec<_>>(),
             [trace_name.as_str()],
-            "request ID should appear only in its exact trace action before details expand"
+            "debug trace ID should appear only in its exact trace action before details expand"
         );
     }
     assert!(!visible_labels
@@ -4034,6 +4119,13 @@ fn home_requests_and_projects_tabs_keep_their_content_separate_at_common_widths(
             .enumerate()
         {
             request["created_at"] = json!(now.saturating_sub(index as u64 * 10));
+            if index < 2 {
+                request["debug_trace_id"] = json!(if index == 0 {
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                } else {
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                });
+            }
         }
         snapshot["preprocessing"]["projects"]
             .as_array_mut()
@@ -4089,8 +4181,11 @@ fn home_requests_and_projects_tabs_keep_their_content_separate_at_common_widths(
         let requests = render_home(&mut app);
         let request_update = requests.platform_output.accesskit_update.as_ref().unwrap();
         let request_labels = labels(&requests);
-        for request_id in ["request-common-prefix-aaaaaaaa", "request-common-prefix-bbbbbbbb"] {
-            let trace_action = format!("Find request trace · {request_id}");
+        for trace_id in [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ] {
+            let trace_action = format!("Find request trace · {trace_id}");
             assert!(request_labels.contains(&trace_action.as_str()), "{width}: missing {trace_action}");
         }
         assert!(!request_labels.contains(&"Project groups"), "Projects leaked into Requests at {width}");
@@ -4117,8 +4212,8 @@ fn home_requests_and_projects_tabs_keep_their_content_separate_at_common_widths(
         let viewport_right = f64::from(width) * requests.pixels_per_point as f64;
         if width == 636.0 || width >= 760.0 {
             for (request_id, status_label, action_label) in [
-                ("request-common-prefix-aaaaaaaa", "Succeeded · HTTP 200", "Repository tools"),
-                ("request-common-prefix-bbbbbbbb", "Failed · HTTP 200", "Delegated work"),
+                ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Succeeded · HTTP 200", "Repository tools"),
+                ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Failed · HTTP 200", "Delegated work"),
             ] {
                 let trace = request_bounds(&format!("Find request trace · {request_id}"));
                 let identity = request_bounds_near(action_label, trace);
@@ -4732,10 +4827,10 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
                 .unwrap_or_else(|| panic!("Missing {label}"))
         };
         let title = section_bounds("Current work");
-        let zero = section_bounds("No current work reported");
+        let zero = section_bounds("No API or scheduler work reported");
         assert!(
             ((title.y0 + title.y1) / 2.0 - (zero.y0 + zero.y1) / 2.0).abs() <= 6.0,
-            "Known zero state should sit beside Current work title: {title:?}, {zero:?}"
+            "Known API/scheduler zero with background unknown should sit beside Current work title: {title:?}, {zero:?}"
         );
         assert!(
             output.shapes.iter().any(|clipped| match &clipped.shape {

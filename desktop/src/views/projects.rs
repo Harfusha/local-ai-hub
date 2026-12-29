@@ -589,6 +589,39 @@ fn project_waiting_reason_summary(
     }
 }
 
+fn project_inventory_has_oversized_file(project: &Value) -> bool {
+    project["error_code"].as_str() == Some("inventory_incomplete")
+        && project["active_detail"]
+            .as_str()
+            .and_then(|detail| detail.strip_prefix("Inventory incomplete ("))
+            .and_then(|detail| detail.split_once(')').map(|(causes, _)| causes))
+            .is_some_and(|causes| {
+                causes
+                    .split(|character| matches!(character, ',' | ';' | '|'))
+                    .any(|cause| cause.trim() == "oversized_file")
+            })
+}
+
+fn project_index_error_explanation_for_project(
+    locale: crate::settings::Locale,
+    code: &str,
+    project: &Value,
+) -> Option<&'static str> {
+    if code == "inventory_incomplete" && project_inventory_has_oversized_file(project) {
+        return Some(translations::text(
+            locale,
+            "One or more files exceed the configured preprocessing inventory size limit.",
+        ));
+    }
+    project_index_error_explanation(locale, code)
+}
+
+fn project_inventory_recovery_guidance(project: &Value) -> Option<&'static str> {
+    project_inventory_has_oversized_file(project).then_some(
+        "Review the configured file-size limit or exclude oversized files, then use Indexing controls > Reindex to rebuild the inventory.",
+    )
+}
+
 fn project_index_error_explanation(locale: crate::settings::Locale, code: &str) -> Option<&'static str> {
     let message = match code {
         "rag_outcome_unknown" => "Embedding outcome unconfirmed. Check the GPU reservation and runtime before resuming.",
@@ -953,7 +986,7 @@ impl Desktop {
             theme::empty_state(
                 ui, translations::text(locale, title), translations::text(locale, description),
             );
-            if !self.repo.trim().is_empty()
+            if self.selected_indexing_actions().0
                 && theme::primary_button(
                     ui,
                     translations::text(locale, "Register selected project"),
@@ -1325,6 +1358,38 @@ impl Desktop {
         }
     }
 
+    fn selected_indexing_actions(&self) -> (bool, bool) {
+        if self.repo.trim().is_empty() || self.response_error.is_some() {
+            return (false, false);
+        }
+        // Selection survives paging and filtering. Check the full inventory,
+        // never the visible page or the previously cached picker rows.
+        if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Projects") {
+            let Some(projects) = snapshot["projects"].as_array() else {
+                return (false, false);
+            };
+            if snapshot["success"] != true
+                || snapshot.get("partial").is_some_and(|flag| flag != false)
+                || snapshot.get("complete").is_some_and(|flag| flag != true)
+                || snapshot.get("has_more").is_some_and(|flag| flag != false)
+                || snapshot.get("total_projects").is_some_and(|n| n.as_u64() != Some(projects.len() as u64))
+                || !snapshot["next_offset"].is_null()
+                || snapshot.get("offset").is_some_and(|offset| offset.as_u64() != Some(0))
+                || snapshot["desktop_read_source"] == "local_registry_hub_unavailable"
+                || records::preprocessing_status_stale(snapshot)
+            {
+                return (false, false);
+            }
+            let mut selected = projects.iter().filter(|row| row["root"].as_str() == Some(self.repo.as_str()));
+            if let Some(row) = selected.next() {
+                let available = selected.next().is_none() && !project_is_missing(row);
+                return (available, available);
+            }
+        }
+        // A local folder can still be registered after unregistering it.
+        (std::path::Path::new(&self.repo).is_dir(), false)
+    }
+
     fn project_library_toolbar(&mut self, ui: &mut egui::Ui) {
         if theme::primary_button(ui, translations::text(self.locale, "Open folder…")).clicked() {
             self.choose_repository();
@@ -1343,7 +1408,8 @@ impl Desktop {
             } else {
                 ui.add(egui::Label::new(egui::RichText::new(&self.repo).small()).wrap());
             }
-            ui.add_enabled_ui(!self.repo.trim().is_empty(), |ui| {
+            let (can_register, can_manage) = self.selected_indexing_actions();
+            ui.add_enabled_ui(can_register || can_manage, |ui| {
                 for (title, action) in [
                     ("Register", "register"),
                     ("Reindex", "refresh"),
@@ -1353,7 +1419,8 @@ impl Desktop {
                     ("Unregister (keep data)", "unregister"),
                 ] {
                     let title = translations::text(self.locale, title);
-                    if ui.button(title).clicked() {
+                    let enabled = if action == "register" { can_register } else { can_manage };
+                    if ui.add_enabled(enabled, egui::Button::new(title)).clicked() {
                         self.confirm(
                             title,
                             request(
@@ -1365,10 +1432,10 @@ impl Desktop {
                     }
                 }
                 if ui
-                    .button(translations::text(
-                        self.locale,
-                        "Unregister and purge project data",
-                    ))
+                    .add_enabled(
+                        can_manage,
+                        egui::Button::new(translations::text(self.locale, "Unregister and purge project data")),
+                    )
                     .clicked()
                 {
                     self.confirm(
@@ -1575,7 +1642,9 @@ impl Desktop {
                 let preview = previews.get(root.as_str()).map(String::as_str).unwrap_or(&root);
                 let mut visible_progress = PreprocessingProgressVisible {
                     overall: progress.is_some(),
-                    ..Default::default()
+                    // Both layouts render measured counts in phase_summary.
+                    phase: measured.is_some(),
+                    phase_files: measured.is_some(),
                 };
                 let mut identity = |ui: &mut egui::Ui| {
                     if let Some(recorded) = &recorded_status {
@@ -1906,13 +1975,10 @@ impl Desktop {
                                     let color = project_status_color(ui, state);
                                     theme::progress_track(ui, progress as f32 / 100.0, 72.0, color);
                                 }
-                            } else if state == "running" {
+                            } else if state == "running" && measured.is_none() {
                                 let (label, _) = preprocessing_phase_display(locale, phase);
                                 visible_progress.phase = true;
-                                if let Some(count) = phase_files(project) {
-                                    visible_progress.phase_files = true;
-                                    ui.small(format!("{label} · {count}"));
-                                } else if project["phase"].as_str().is_some() {
+                                if project["phase"].as_str().is_some() {
                                     ui.small(label);
                                 } else {
                                     ui.small(translations::text(locale, "Phase not reported"));
@@ -2010,19 +2076,21 @@ impl Desktop {
                     // still carry a specific, actionable indexing failure.
                     if current_detail.is_none_or(|(label, _)| label != "Last indexing error") {
                         if let Some(message) = project["error_code"].as_str()
-                            .and_then(|code| project_index_error_explanation(self.locale, code)) {
+                            .and_then(|code| project_index_error_explanation_for_project(self.locale, code, project)) {
                             ui.small(message);
                         }
                     }
-                    let recovery = match project["recovery_action"].as_str() {
-                        Some("preprocess_resume") => Some("Fix the cause, then use Resume to retry preprocessing."),
-                        Some("wait_for_retry") => Some("Preprocessing will retry automatically."),
-                        Some("inspect_unknown_outcome") => Some("Previous outcome is unknown. Inspect diagnostics before retrying."),
-                        Some("inspect_cleanup_pending") => Some("Project cleanup is incomplete. Inspect cleanup diagnostics before retrying removal."),
-                        Some("restore_project_access") => Some("Restore project access, then reload projects."),
-                        Some("preprocess_refresh") => Some("Index inventory is incomplete. Use Indexing controls > Reindex to rebuild missing data."),
-                        _ => None,
-                    };
+                    let recovery = project_inventory_recovery_guidance(project).or_else(|| {
+                        match project["recovery_action"].as_str() {
+                            Some("preprocess_resume") => Some("Fix the cause, then use Resume to retry preprocessing."),
+                            Some("wait_for_retry") => Some("Preprocessing will retry automatically."),
+                            Some("inspect_unknown_outcome") => Some("Previous outcome is unknown. Inspect diagnostics before retrying."),
+                            Some("inspect_cleanup_pending") => Some("Project cleanup is incomplete. Inspect cleanup diagnostics before retrying removal."),
+                            Some("restore_project_access") => Some("Restore project access, then reload projects."),
+                            Some("preprocess_refresh") => Some("Index inventory is incomplete. Use Indexing controls > Reindex to rebuild missing data."),
+                            _ => None,
+                        }
+                    });
                     if let Some(message) = recovery {
                         ui.small(translations::text(self.locale, message));
                     }
@@ -2033,7 +2101,7 @@ impl Desktop {
                         *label != "Waiting" && !(live_progress.is_some() && label.is_empty())
                     }) {
                         let text = if label == "Last indexing error" {
-                            project_index_error_explanation(self.locale, detail)
+                            project_index_error_explanation_for_project(self.locale, detail, project)
                                 .map(|message| format!("{}: {message}", translations::text(self.locale, label)))
                                 .unwrap_or_else(|| format!("{}: {detail}", translations::text(self.locale, label)))
                         } else if label.is_empty() {
@@ -3030,6 +3098,41 @@ mod project_context_tests {
     use serde_json::json;
 
     #[test]
+    fn oversized_inventory_error_shows_limit_guidance_in_both_languages() {
+        use crate::settings::Locale;
+        for (locale, full_error, guidance) in [
+            (
+                Locale::English,
+                "Last indexing error: One or more files exceed the configured preprocessing inventory size limit.",
+                "Review the configured file-size limit or exclude oversized files, then use Indexing controls > Reindex to rebuild the inventory.",
+            ),
+            (
+                Locale::Czech,
+                "Poslední chyba indexování: Jeden nebo více souborů překračuje nakonfigurovaný limit velikosti inventáře preprocessingu.",
+                "Zkontrolujte nakonfigurovaný limit velikosti souborů nebo příliš velké soubory vylučte, potom v části Ovládání indexování zvolte Znovu indexovat a obnovte inventář.",
+            ),
+        ] {
+            let mut app = fixture();
+            app.locale = locale;
+            app.snapshot.as_mut().unwrap()["projects"][0] = json!({
+                "project":"Shared", "root":"/repo/alpha/shared", "status":"error",
+                "error_code":"inventory_incomplete",
+                "active_detail":"Inventory incomplete (oversized_file); check limits and refresh preprocessing",
+                "recovery_action":"preprocess_refresh"
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = frame(&mut app, &ctx, egui::vec2(1200.0, 760.0), false, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            assert!(labels.contains(&full_error), "{labels:?}");
+            assert!(labels.contains(&guidance), "{labels:?}");
+            assert!(!labels.iter().any(|label| label.contains("inventory_incomplete")), "{labels:?}");
+        }
+    }
+
+    #[test]
     fn structural_route_actions_are_selected_and_not_pending_or_active_stage() {
         assert!(rag_stage_permitted(&json!({"active_profile":"legacy","recorded_status":"not_requested"})));
         assert!(rag_stage_permitted(&json!({"active_profile":"legacy","recorded_status":"ready","readiness":"stale"})));
@@ -3257,7 +3360,17 @@ mod project_context_tests {
                 ctx.enable_accesskit();
                 let output = frame(&mut app, &ctx, size, false, vec![]);
                 let tree = output.platform_output.accesskit_update.unwrap();
-                let labels:Vec<_> = tree.nodes.iter().filter_map(|(_,node)| node.label().or_else(||node.value())).collect();
+                use egui::accesskit::Role;
+                // Count whole labels separately from wrapped text runs and the progress bar.
+                let indicators = tree.nodes.iter().filter(|(_, node)| {
+                    node.role() == Role::ProgressIndicator
+                        && node.label().is_some_and(|s| s.contains("24/120"))
+                }).count();
+                assert_eq!(indicators, 1, "{locale:?} at {size:?}");
+                let labels: Vec<_> = tree.nodes.iter()
+                    .filter(|(_, node)| !matches!(node.role(), Role::ProgressIndicator | Role::TextRun))
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                    .collect();
                 for part in [step, eta, "24/120", "20.0 files/s"] {
                     assert_eq!(labels.iter().filter(|label| label.contains(part)).count(), 1, "{part}: {labels:?}");
                 }
@@ -4037,6 +4150,61 @@ mod project_context_tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn paged_refresh_rechecks_selected_registration_before_indexing() {
+        let mut app = fixture();
+        let selected = std::env::temp_dir().to_string_lossy().into_owned();
+        app.repo = selected.clone();
+        app.project_page = 1;
+        let mut projects: Vec<_> = (0..PROJECT_PAGE_SIZE)
+            .map(|index| json!({"root":format!("/repo/project-{index:03}"), "status":"ready"}))
+            .collect();
+        projects.push(json!({"root":selected, "status":"ready", "root_available":true}));
+        app.snapshot = Some(json!({"success":true, "projects":projects}));
+        assert_eq!(app.selected_indexing_actions(), (true, true));
+        app.project_page = 0;
+        assert_eq!(app.selected_indexing_actions(), (true, true));
+
+        app.snapshot.as_mut().unwrap()["next_offset"] = json!(101);
+        assert_eq!(app.selected_indexing_actions(), (false, false));
+        app.snapshot.as_mut().unwrap()["next_offset"] = Value::Null;
+        app.snapshot.as_mut().unwrap()["projects"][PROJECT_PAGE_SIZE]["status"] = json!("missing");
+        assert_eq!(app.selected_indexing_actions(), (false, false));
+        app.snapshot.as_mut().unwrap()["projects"].as_array_mut().unwrap().pop();
+        assert_eq!(app.selected_indexing_actions(), (true, false));
+        assert_eq!(app.repo, selected);
+        assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn incomplete_inventory_and_failed_reads_do_not_enable_selected_actions() {
+        let mut app = fixture();
+        app.repo = std::env::temp_dir().to_string_lossy().into_owned();
+        for (field, value) in [
+            ("partial", json!(true)),
+            ("complete", json!(false)),
+            ("has_more", json!(true)),
+            ("total_projects", json!(2)),
+            ("success", json!(false)),
+        ] {
+            for projects in [json!([]), json!([{"root":app.repo, "status":"ready"}])] {
+                let mut snapshot = json!({"success":true, "projects":projects});
+                snapshot[field] = value.clone();
+                app.snapshot = Some(snapshot);
+                assert_eq!(app.selected_indexing_actions(), (false, false), "{field}");
+            }
+        }
+        app.snapshot = Some(json!({"success":true}));
+        assert_eq!(app.selected_indexing_actions(), (false, false));
+        app.snapshot = None;
+        app.response_error = Some(feedback::Failure::new("Projects", "Read failed"));
+        assert_eq!(app.selected_indexing_actions(), (false, false));
+
+        // A newly chosen local folder has no inventory or failed read yet.
+        app.response_error = None;
+        assert_eq!(app.selected_indexing_actions(), (true, false));
     }
 
     #[test]

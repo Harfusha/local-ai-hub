@@ -45,6 +45,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("degraded Hub state received — review the reported dependencies", "přijat zhoršený stav Hubu — zkontrolujte uvedené závislosti"),
     ("operation failed — inspect details", "operace selhala — prohlédněte si podrobnosti"),
     ("response received", "odpověď přijata"),
+    ("operation completed", "operace dokončena"),
     ("Knowledge query", "Hledání v deklaracích"),
     ("Private chat list", "Výpis soukromých konverzací"),
     ("Private chat get", "Načtení soukromé konverzace"),
@@ -118,6 +119,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Restart Hub", "Restartovat Hub"),
     ("Stop Hub", "Zastavit Hub"),
     ("Start Hub", "Spustit Hub"),
+    ("This can load the configured vision model and use GPU memory. The Hub may unload another model to make room. It does not send an image or run inference.", "Tímto se může načíst nastavený vision model a využít paměť GPU. Hub může kvůli místu uvolnit jiný model. Obrázek se neodesílá a inference neběží."),
 ];
 
 pub(super) fn text(locale: crate::settings::Locale, english: &'static str) -> &'static str {

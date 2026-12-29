@@ -15,6 +15,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Endpoint counts are unavailable.", "Počty operací API a MCP nejsou dostupné."),
     ("No current measurements for this period.", "Pro toto období nejsou dostupná aktuální měření."),
     ("Open telemetry report", "Otevřít přehled telemetrie"),
+    ("Refresh overview", "Obnovit přehled"),
     ("Right now", "Právě teď"),
     ("Now", "Teď"),
     ("Usage & estimates", "Spotřeba a odhady"),

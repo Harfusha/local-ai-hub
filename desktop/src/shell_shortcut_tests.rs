@@ -39,6 +39,14 @@ fn shortcuts_do_not_open_over_another_dialog() {
 }
 
 #[test]
+fn short_sidebar_reveals_selected_view_on_navigation_and_keyboard_focus() {
+    assert!(should_reveal_sidebar_row(true, true, false));
+    assert!(!should_reveal_sidebar_row(true, false, false));
+    assert!(!should_reveal_sidebar_row(false, true, false));
+    assert!(should_reveal_sidebar_row(false, false, true));
+}
+
+#[test]
 fn section_search_only_opens_a_single_explicit_match() {
     assert_eq!(section_search_target("queue", &[3]), Some(3));
     assert_eq!(section_search_target(" ", &[3]), None);

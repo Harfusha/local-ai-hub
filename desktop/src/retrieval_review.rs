@@ -405,6 +405,9 @@ impl State {
     pub(super) fn dirty(&self) -> bool {
         self.candidate.as_ref().is_some_and(Candidate::dirty)
     }
+    fn can_confirm_delete(&self) -> bool {
+        self.confirm_delete && self.running.is_none() && !self.dirty()
+    }
     fn clear_detail(&mut self, ctx: &egui::Context) {
         self.focus_row = self.selected.as_ref().map(|row| row.id.clone());
         self.selected = None;
@@ -862,8 +865,9 @@ impl State {
             return;
         };
         let idle = self.running.is_none();
+        let editable = idle && !self.confirm_delete;
         let back = ui.add_enabled(
-            idle,
+            editable,
             egui::Button::new(tr(locale, "Back to examples", "Zpět na příklady")),
         );
         if self.focus_back {
@@ -899,14 +903,14 @@ impl State {
         }
         let mut save = None;
         if let Some(candidate) = &mut self.candidate {
-            ui.label(tr(locale, "Search query", "Vyhledávací dotaz"));
+            let label = ui.label(tr(locale, "Search query", "Vyhledávací dotaz"));
             ui.add_enabled(
-                idle,
+                editable,
                 egui::TextEdit::singleline(&mut candidate.query)
                     .id(egui::Id::new(QUERY_ID))
                     .char_limit(512)
                     .desired_width(f32::INFINITY),
-            );
+            ).labelled_by(label.id);
             candidate.sync_query_judgments();
             if candidate.labels_reset_for_query && !candidate.complete() {
                 ui.small(tr(
@@ -934,7 +938,7 @@ impl State {
                         {
                             if ui
                                 .add_enabled(
-                                    idle,
+                                    editable,
                                     egui::Button::new(judgment.label(locale)).selected(
                                         candidate.judgments.get(&doc.id) == Some(&judgment),
                                     ),
@@ -949,7 +953,7 @@ impl State {
             }
             if ui
                 .add_enabled(
-                    idle && candidate.complete(),
+                    editable && candidate.complete(),
                     egui::Button::new(tr(locale, "Save review", "Uložit kontrolu")),
                 )
                 .clicked()
@@ -963,7 +967,7 @@ impl State {
         }
         if ui
             .add_enabled(
-                idle && !self.dirty() && row.status != Status::Rejected,
+                editable && !self.dirty() && row.status != Status::Rejected,
                 egui::Button::new(tr(locale, "Reject example", "Vyřadit příklad")),
             )
             .clicked()
@@ -978,7 +982,7 @@ impl State {
         }
         if ui
             .add_enabled(
-                idle && !self.dirty(),
+                editable && !self.dirty(),
                 egui::Button::new(tr(locale, "Delete example", "Smazat příklad")),
             )
             .clicked()
@@ -994,7 +998,7 @@ impl State {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
-                        idle,
+                        self.can_confirm_delete(),
                         egui::Button::new(tr(locale, "Delete permanently", "Smazat trvale")),
                     )
                     .clicked()
@@ -1108,6 +1112,23 @@ mod tests {
         let mut bad = page;
         bad["items"][0]["query"] = json!("leaked marker");
         assert!(Page::parse(&bad, "personal-synthetic", Status::Pending).is_none());
+    }
+    #[test]
+    fn delete_confirmation_requires_clean_idle_review() {
+        let (row, candidate) = reviewed_reservation_example();
+        let mut state = State {
+            selected: Some(row),
+            candidate: Some(candidate),
+            confirm_delete: true,
+            ..Default::default()
+        };
+        assert!(state.can_confirm_delete());
+        state.candidate.as_mut().unwrap().query.push_str(" changed");
+        assert!(!state.can_confirm_delete());
+        state.candidate.as_mut().unwrap().query.pop();
+        assert!(state.can_confirm_delete());
+        state.confirm_delete = false;
+        assert!(!state.can_confirm_delete());
     }
     fn reviewed_reservation_example() -> (Row, Candidate) {
         let mut row = row_json();

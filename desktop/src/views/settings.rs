@@ -3,6 +3,51 @@ use super::super::*;
 #[path = "i18n/settings.rs"]
 mod translations;
 
+fn update_outcome(report: &Value) -> Option<(&'static str, bool)> {
+    match (report["status"].as_str(), report["success"].as_bool()) {
+        (Some("installed"), Some(true)) => {
+            let pending = report.pointer("/desktop/success") == Some(&Value::Bool(false))
+                || report
+                    .pointer("/provider_generation/status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status != "published");
+            if pending {
+                Some(("Hub updated with incomplete components", true))
+            } else {
+                Some(("Last installation completed", false))
+            }
+        }
+        (Some("failed"), _) if report["outcome_unknown"] == true => {
+            Some(("Last installation could not be verified", true))
+        }
+        (Some("failed"), _) => Some(("Last installation failed", true)),
+        _ => None,
+    }
+}
+
+fn update_details(report: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ {
+    [
+        ("/target_version", "Version", 50),
+        ("/error", "Update details", 600),
+        ("/message", "Update details", 600),
+        ("/restore_error", "Restore error", 600),
+        ("/desktop/error", "Desktop update error", 600),
+        ("/provider_generation/error", "Provider update error", 600),
+        ("/attempt_directory", "Update attempt directory", 600),
+        ("/recovery_directory", "Recovery directory", 600),
+    ]
+    .into_iter()
+    .filter_map(move |(path, label, limit)| {
+        let raw = report.pointer(path)?.as_str()?;
+        let value: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(limit)
+            .collect();
+        (!value.trim().is_empty()).then_some((label, value))
+    })
+}
+
 const ACTIVITY_MODES: &[(&str, &str, &str)] = &[
     (
         "active",
@@ -1262,45 +1307,22 @@ impl Desktop {
             .map(|(version, revision)| (version.to_owned(), revision.to_owned()));
 
         if let Some(report) = snapshot.and_then(|value| value.get("report")) {
-            let outcome = match (report["status"].as_str(), report["success"].as_bool()) {
-                (Some("installed"), Some(true)) => Some("Last installation completed"),
-                (Some("failed"), _) if report["outcome_unknown"] == true => {
-                    Some("Last installation could not be verified")
-                }
-                (Some("failed"), _) => Some("Last installation failed"),
-                _ => None,
-            };
-            if let Some(outcome) = outcome {
+            if let Some((outcome, warning)) = update_outcome(report) {
                 let heading = translations::text(self.locale, outcome);
-                if report["success"] == true {
-                    ui.strong(heading);
-                } else {
+                if warning {
                     ui.colored_label(ui.visuals().warn_fg_color, heading);
+                } else {
+                    ui.strong(heading);
                 }
-                for (field, label, limit) in [
-                    ("target_version", "Version", 50),
-                    ("error", "Update details", 600),
-                    ("attempt_directory", "Update attempt directory", 600),
-                    ("recovery_directory", "Recovery directory", 600),
-                ] {
-                    if let Some(value) = report[field]
-                        .as_str()
-                        .filter(|value| !value.trim().is_empty())
-                    {
-                        let value: String = value
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .take(limit)
-                            .collect();
-                        ui.add(
-                            egui::Label::new(format!(
-                                "{} · {value}",
-                                translations::text(self.locale, label)
-                            ))
-                            .wrap()
-                            .selectable(true),
-                        );
-                    }
+                for (label, value) in update_details(report) {
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{} · {value}",
+                            translations::text(self.locale, label)
+                        ))
+                        .wrap()
+                        .selectable(true),
+                    );
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -1402,6 +1424,38 @@ impl Desktop {
                 self.confirm(translations::text(self.locale, "Updates"), update_check_request());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod update_report_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn distinguishes_partial_component_updates_from_runtime_failure() {
+        let mut report = json!({"status":"installed", "success":true, "desktop":{"skipped":true}});
+        assert_eq!(update_outcome(&report), Some(("Last installation completed", false)));
+        report["desktop"] = json!({"success":false, "error":"binary unavailable"});
+        assert_eq!(update_outcome(&report), Some(("Hub updated with incomplete components", true)));
+        assert_eq!(update_details(&report).next().unwrap().1, "binary unavailable");
+        report["desktop"] = json!({"success":true});
+        report["provider_generation"] = json!({"status":"pending", "error":"refresh failed"});
+        assert!(update_outcome(&report).unwrap().1);
+        assert_eq!(update_details(&report).next().unwrap().1, "refresh failed");
+    }
+
+    #[test]
+    fn retains_rollback_reason_and_bounds_recovery_details() {
+        let report = json!({
+            "status":"failed", "success":false, "message":"rollback\n failed",
+            "restore_error":"x".repeat(610), "recovery_directory":"recovery"
+        });
+        let lines: Vec<_> = update_details(&report).collect();
+        assert_eq!(lines[0].1, "rollback failed");
+        assert_eq!(lines[1].1.len(), 600);
+        assert_eq!(lines[2].1, "recovery");
+        assert_eq!(update_outcome(&report), Some(("Last installation failed", true)));
     }
 }
 
