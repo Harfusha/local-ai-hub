@@ -73,6 +73,15 @@ class StateMigration:
         self.verify = verify
 
 
+class StateMigrationPreflightError(ValueError):
+    """Known non-mutating setup refusal before any service or payload change."""
+
+    def __init__(self, reason_code: str, message: str, *, state_owner_status: str | None = None) -> None:
+        self.reason_code = reason_code
+        self.state_owner_status = state_owner_status
+        super().__init__(message)
+
+
 class StateMigrationError(RuntimeError):
     """A migration failed after creating a verified backup."""
 
@@ -3536,7 +3545,11 @@ def inspect_state_migration_path(
                 f"state version {current} still contains unmigrated durable databases {remaining}; "
                 "run the supported offline update migration or follow docs/INSTALLER_RECOVERY.md"
             )
-        return {"status": "current", "version": current, "backups": []}
+        # Read-only inspection may accept verified opaque external model links.
+        # The current backup format cannot represent them without traversal or
+        # omission. Preserve that distinction for an installing caller.
+        return {"status": "current", "version": current, "backups": [],
+                **({"opaque_external_model_links": True} if opaque_models else {})}
     if opaque_models:
         raise ValueError("state migration refuses external models junction; state unchanged")
     missing = [version for version in range(replay_from, target_version) if version not in by_source]
@@ -3551,6 +3564,31 @@ def inspect_state_migration_path(
         "migration_count": target_version - replay_from,
         **({"replay_from_version": replay_from} if replay_from < current else {}),
     }
+
+
+def require_state_backup_compatible_plan(
+    state_dir: Path | str, plan: dict[str, object], *, state_owner_status: str | None = None,
+) -> None:
+    """Refuse known backup-incompatible state before an update stops its service.
+
+    The caller must reuse the read-only migration plan for this exact state root.
+    An opaque external store is valid to inspect, but the verified backup format
+    cannot represent its links. The existing strict backup and lease checks
+    remain mandatory later; this observation does not authorize migration.
+    """
+    if plan.get("opaque_external_model_links") is True:
+        raise StateMigrationPreflightError(
+            "state_backup_opaque_links_unsupported",
+            "Verified state backup cannot preserve opaque external model links; "
+            "preserve the state and use the supported installer recovery guide.",
+            state_owner_status=state_owner_status,
+        )
+    if (Path(state_dir) / "manifest.json").exists():
+        raise StateMigrationPreflightError(
+            "state_backup_reserved_manifest_present",
+            "State root contains reserved backup manifest.json; state is unchanged.",
+            state_owner_status=state_owner_status,
+        )
 
 
 def run_state_migrations(

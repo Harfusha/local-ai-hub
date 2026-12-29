@@ -35,22 +35,29 @@ def _install_fixture(
     fail_owner_restore: bool = False,
     install_identity_present: bool = True,
     activation_should_succeed: bool = True,
+    opaque_backup: bool = False,
+    claim_initial_state: bool = False,
 ):
     install = tmp_path / "install"
     state = tmp_path / "state"
     install.mkdir()
     state.mkdir()
     (install / "config.toml").write_text("[server]\n", encoding="utf-8")
-    (state / "service.managed").write_text("enabled\n", encoding="utf-8")
-    (state / "previous-data.txt").write_text("before\n", encoding="utf-8")
-    (state / "state_version.json").write_text('{"version": 3}\n', encoding="utf-8")
     manifest_path = install / setup.INSTALL_MANIFEST_NAME
     previous_manifest = None
     if install_identity_present:
         manifest_path = setup.write_install_manifest(install)
         previous_manifest = manifest_path.read_bytes()
+    if claim_initial_state:
+        identity = setup.read_install_identity(install)
+        assert identity is not None
+        with setup.state_directory_lease(state) as lease:
+            setup.transfer_state_owner(lease, expected_owner=None, new_owner=identity)
+    (state / "service.managed").write_text("enabled\n", encoding="utf-8")
+    (state / "previous-data.txt").write_text("before\n", encoding="utf-8")
+    (state / "state_version.json").write_text('{"version": 3}\n', encoding="utf-8")
     previous_owner = setup.read_state_owner_identity(state)
-    assert previous_owner is None
+    assert (previous_owner is not None) == claim_initial_state
     original_state = {
         path.name: path.read_bytes()
         for path in state.iterdir()
@@ -63,9 +70,13 @@ def _install_fixture(
     (backup / "previous-data.txt").write_text("before\n", encoding="utf-8")
     (backup / "state_version.json").write_text('{"version": 3}\n', encoding="utf-8")
 
+    if claim_initial_state:
+        owner_file = ".local-ai-hub-state-owner.json"
+        (backup / owner_file).write_bytes((state / owner_file).read_bytes())
     config = {"server": {"state_dir": str(state)}, "setup": {}}
     stopped = []
     starts = []
+    migration_reports = []
     args = SimpleNamespace(
         skip_companion_skills=True,
         full_reinstall=False,
@@ -74,13 +85,18 @@ def _install_fixture(
         confirm_full_reinstall=None,
         progress_events=False,
         skip_ollama_install=True,
+        leave_managed_ollama_running=False,
+        skip_model_pull=True,
     )
 
     monkeypatch.setattr(setup, "install_phase", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "venv_python", lambda _path: Path(sys.executable))
-    monkeypatch.setattr(setup, "stop_existing_runtime", lambda *_args: (stopped.append(True) is None, "stopped"))
-    monkeypatch.setattr(setup, "inspect_state_migration_path", lambda _state: {"status": "ready", "version": 3})
+    monkeypatch.setattr(setup, "stop_existing_runtime", lambda *_args, **_kwargs: (stopped.append(True) is None, "stopped"))
+    monkeypatch.setattr(setup, "inspect_state_migration_path", lambda _state: {
+        "status": "ready", "version": 3,
+        **({"opaque_external_model_links": True} if opaque_backup else {}),
+    })
     monkeypatch.setattr(setup, "_has_existing_project_migration_state", lambda _state: False)
     monkeypatch.setattr(setup, "SetupRuntimeTransaction", _RuntimeTransaction)
     monkeypatch.setattr(setup, "prepare_state_migration_runtime", lambda _install: Path(sys.executable))
@@ -88,6 +104,7 @@ def _install_fixture(
     monkeypatch.setattr(setup, "verify_installed_runtime", lambda *_args: None)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "pull_ollama_models", lambda *_args: {})
+    monkeypatch.setattr(setup, "provision_native_preprocessing_models", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(setup, "llama_cpp_managed_selected", lambda *_args: False)
     monkeypatch.setattr(setup, "ensure_llama_cpp_for_setup", lambda *_args: True)
     monkeypatch.setattr(setup, "install_persistent_service", lambda *_args: True)
@@ -100,7 +117,8 @@ def _install_fixture(
         "migrate_release_state",
         lambda *_args, **_kwargs: {"status": "migrated", "version": 3, "backups": [str(backup)]},
     )
-    monkeypatch.setattr(setup, "write_migration_failure_report", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "write_migration_failure_report",
+                        lambda *_args, **kwargs: migration_reports.append(kwargs))
     monkeypatch.setattr(setup, "write_setup_failure_report", lambda *_args, **_kwargs: None)
     if fail_owner_restore:
         def fail_restore(_lease, _transfer):
@@ -110,6 +128,7 @@ def _install_fixture(
 
     transfer_observations = []
     rollback_observations = []
+    rollback_finish_errors = []
     activation_observations = []
     original_transfer = setup.transfer_state_owner
 
@@ -128,7 +147,11 @@ def _install_fixture(
         rollback_allowed, rollback_detail = before_rollback()
         rollback_observations.append((rollback_allowed, rollback_detail))
         if rollback_allowed:
-            after_rollback()
+            try:
+                after_rollback()
+            except setup.InstallIdentityError as exc:
+                # The real transaction retains recovery when its completion callback fails.
+                rollback_finish_errors.append(str(exc))
         return False
 
     monkeypatch.setattr(setup, "copy_install_tree", run_transaction)
@@ -146,6 +169,8 @@ def _install_fixture(
         "activation_observations": activation_observations,
         "transfer_observations": transfer_observations,
         "rollback_observations": rollback_observations,
+        "rollback_finish_errors": rollback_finish_errors,
+        "migration_reports": migration_reports,
     }
 
 
@@ -159,6 +184,8 @@ def test_install_managed_runtime_claims_state_owner_under_lease_after_verified_s
     assert stop_verified is True
     assert legacy_owner == setup.read_install_identity(outcome["install"])
     assert setup.read_state_owner_identity(outcome["state"]) is None
+    assert outcome["rollback_finish_errors"] == ["restored service state ownership is unverified"]
+    assert not any(command[-1:] == ["start"] for command in outcome["starts"])
 
 
 def test_install_managed_runtime_rollback_restores_manifest_owner_and_state(tmp_path, monkeypatch):
@@ -172,6 +199,17 @@ def test_install_managed_runtime_rollback_restores_manifest_owner_and_state(tmp_
     assert setup.read_state_owner_identity(outcome["state"]) == outcome["previous_owner"] is None
     assert (outcome["state"] / "previous-data.txt").read_text(encoding="utf-8") == "before\n"
     assert (outcome["state"] / "service.managed").read_text(encoding="utf-8") == "enabled\n"
+    assert outcome["rollback_finish_errors"] == ["restored service state ownership is unverified"]
+    assert not any(command[-1:] == ["start"] for command in outcome["starts"])
+
+
+def test_install_managed_runtime_rollback_restarts_matching_claimed_owner(tmp_path, monkeypatch):
+    outcome = _install_fixture(tmp_path, monkeypatch, claim_initial_state=True)
+    assert outcome["result"] == 1
+    assert outcome["rollback_observations"][0][0] is True
+    assert outcome["rollback_finish_errors"] == []
+    assert setup.read_state_owner_identity(outcome["state"]) == outcome["previous_owner"]
+    assert outcome["previous_owner"] is not None
     assert any(command[-1:] == ["start"] for command in outcome["starts"])
 
 
@@ -195,19 +233,36 @@ def test_fresh_install_refuses_unowned_nonempty_state_without_starting_service(t
     )
 
     assert outcome["result"] == 1
-    assert outcome["activation_observations"]
-    activated, detail = outcome["activation_observations"][0]
-    assert activated is False
-    assert "non-empty markerless state has no verified prior installation identity" in detail
-    assert outcome["rollback_observations"]
-    rollback_verified, rollback_detail = outcome["rollback_observations"][0]
-    assert rollback_verified, rollback_detail
+    assert outcome["activation_observations"] == []
+    assert outcome["rollback_observations"] == []
+    assert outcome["stopped"] == []
     assert outcome["transfer_observations"] == []
+    report, = outcome["migration_reports"]
+    assert report["stage"] == "preflight"
+    assert report["error"].reason_code == "state_owner_missing_prior_install"
+    assert report["error"].state_owner_status == "legacy_unclaimed"
     assert setup.read_state_owner_identity(outcome["state"]) is None
     for name, content in outcome["original_state"].items():
         assert (outcome["state"] / name).read_bytes() == content
     assert not any(command[-1:] == ["start"] for command in outcome["starts"])
     assert not (outcome["install"] / setup.INSTALL_MANIFEST_NAME).exists()
+
+
+
+def test_legacy_unclaimed_opaque_backup_refuses_before_service_stop(tmp_path, monkeypatch):
+    outcome = _install_fixture(tmp_path, monkeypatch, opaque_backup=True)
+    assert outcome["result"] == 1
+    assert outcome["stopped"] == outcome["starts"] == []
+    assert outcome["activation_observations"] == outcome["rollback_observations"] == []
+    assert outcome["transfer_observations"] == []
+    report, = outcome["migration_reports"]
+    assert report["stage"] == "preflight"
+    assert report["error"].reason_code == "state_backup_opaque_links_unsupported"
+    assert report["error"].state_owner_status == "legacy_unclaimed"
+    assert setup.read_state_owner_identity(outcome["state"]) is None
+    assert (outcome["install"] / setup.INSTALL_MANIFEST_NAME).read_bytes() == outcome["previous_manifest"]
+    for name, content in outcome["original_state"].items():
+        assert (outcome["state"] / name).read_bytes() == content
 
 
 def test_staged_state_migration_swaps_state_while_preserving_lease_exclusion(tmp_path):

@@ -41,8 +41,8 @@ from tools.embedding_reset import (  # noqa: E402
     discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
 from tools.state_migrations import (  # noqa: E402
-    StateMigrationError, inspect_state_migration_path,
-    restore_state_backup, run_state_migrations,
+    StateMigrationError, StateMigrationPreflightError, inspect_state_migration_path,
+    require_state_backup_compatible_plan, restore_state_backup, run_state_migrations,
 )
 from tools.update_transaction import (  # noqa: E402
     PAYLOAD_DIRECTORIES, PAYLOAD_FILES, RETIRED_INSTALL_FILES,
@@ -211,6 +211,8 @@ def install_candidate(source: Path, install: Path, state: Path, wheel: Path, ver
         plan = inspect_state_migration_path(state)
         if plan["status"] == "initialize":
             raise ValueError("automatic updates require an existing versioned state directory")
+        # Managed release updates always require a verified rollback snapshot.
+        require_state_backup_compatible_plan(state, plan)
 
         with tempfile.TemporaryDirectory(prefix="local-ai-hub-wheels-") as temporary:
             wheelhouse = Path(temporary)
@@ -594,6 +596,10 @@ def main() -> int:
                 result["desktop"] = {"success": False, "error": str(exc)}
     except KeyboardInterrupt:
         result = {"success": False, "error": "Update interrupted. Review the installation and retained recovery files."}
+    except StateMigrationPreflightError as exc:
+        result = {"success": False, "error": str(exc), "stage": "preflight", "reason_code": exc.reason_code}
+        if exc.state_owner_status is not None:
+            result["state_owner_status"] = exc.state_owner_status
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         result = {"success": False, "error": str(exc)}
     recovery = update_recovery_path(args.install.absolute())

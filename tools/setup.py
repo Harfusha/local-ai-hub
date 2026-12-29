@@ -195,6 +195,8 @@ _state_migrations_module = importlib.util.module_from_spec(_state_migrations_spe
 _state_migrations_spec.loader.exec_module(_state_migrations_module)
 run_state_migrations = _state_migrations_module.run_state_migrations
 inspect_state_migration_path = _state_migrations_module.inspect_state_migration_path
+require_state_backup_compatible_plan = _state_migrations_module.require_state_backup_compatible_plan
+StateMigrationPreflightError = _state_migrations_module.StateMigrationPreflightError
 discard_stale_migration_artifacts = _state_migrations_module.discard_stale_migration_artifacts
 
 MARKER_BEGIN = "# BEGIN LOCAL AI HUB MANAGED"
@@ -232,6 +234,10 @@ def write_migration_failure_report(
         ],
         "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
     }
+    if isinstance(error, StateMigrationPreflightError):
+        report["migration"].update(reason_code=error.reason_code)
+        if error.state_owner_status is not None:
+            report["migration"]["state_owner_status"] = error.state_owner_status
     try:
         report_path = write_setup_report(install_dir, report)
         log(f"Migration recovery report: {report_path}")
@@ -6529,6 +6535,35 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
         return install_managed_runtime(args, prepared, effective, install_dir, setup_choices)
 
 
+def inspect_setup_state_ownership(state_dir: Path, expected_identity: Any) -> str:
+    """Advisory read-only preflight; actual ownership remains fenced by the state lease."""
+    if not state_dir.is_dir():
+        return "not_initialized"
+    try:
+        owner = read_state_owner_identity(state_dir)
+        nonempty = next(state_dir.iterdir(), None) is not None
+    except (OSError, ValueError) as exc:
+        raise StateMigrationPreflightError(
+            "state_owner_unverified", "Existing state ownership could not be verified.",
+            state_owner_status="unverified",
+        ) from exc
+    if owner is not None:
+        if expected_identity is None or owner != expected_identity:
+            raise StateMigrationPreflightError(
+                "state_owner_conflict", "State is owned by a different or unverifiable installation.",
+                state_owner_status="claimed_conflict",
+            )
+        return "claimed"
+    if not nonempty:
+        return "empty_unclaimed"
+    if expected_identity is None:
+        raise StateMigrationPreflightError(
+            "state_owner_missing_prior_install", "Non-empty markerless state has no verified prior installation identity.",
+            state_owner_status="legacy_unclaimed",
+        )
+    return "legacy_unclaimed"
+
+
 def verify_previous_service_owner(install_dir: Path, state_dir: Path, expected_identity: Any) -> None:
     """Require matching restored install and state ownership before restarting a service."""
     if expected_identity is None:
@@ -6601,8 +6636,12 @@ def install_managed_runtime(
         old_state_dir = expand(str(old_config.get("server", {}).get("state_dir", install_dir / "state")))
         if old_state_dir != state_dir:
             raise InstallIdentityError("configured state path changed; owner transfer is refused")
+    state_backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     try:
         migration_preflight = inspect_state_migration_path(state_dir)
+        owner_status = inspect_setup_state_ownership(state_dir, previous_install_identity)
+        if state_backup_enabled:
+            require_state_backup_compatible_plan(state_dir, migration_preflight, state_owner_status=owner_status)
         log(
             "State migration preflight passed: "
             f"{migration_preflight.get('status')} (version {migration_preflight.get('version')})."
@@ -6622,7 +6661,6 @@ def install_managed_runtime(
     state_owner_transfer = None
     state_was_empty = False
     state_migration_attempted = False
-    state_backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     install_manifest_touched = False
     token_economy_selected = not getattr(args, "skip_token_economy", False)
     selected_main = selected_main_dependency_manifests(cfg, setup_choices, token_economy=token_economy_selected)

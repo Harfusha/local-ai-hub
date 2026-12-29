@@ -723,6 +723,30 @@ def test_update_preflight_stops_on_retired_memory_identity_without_touching_inst
     assert not list(tmp_path.glob("state.backup-v*"))
 
 
+
+def test_auto_update_opaque_backup_preflight_runs_before_dependencies_or_service_stop(tmp_path, monkeypatch):
+    install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
+    layout(install, "6.1.1")
+    layout(source, "6.1.2")
+    state.mkdir()
+    write_state_version(state, version=CURRENT_STATE_VERSION)
+    old = (state / "state_version.json").read_bytes()
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "inspect_state_migration_path", lambda _root: {
+        "status": "current", "version": CURRENT_STATE_VERSION, "backups": [],
+        "opaque_external_model_links": True,
+    })
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: pytest.fail("no dependencies"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: pytest.fail("no stop"))
+    monkeypatch.setattr(update_install, "_activate", lambda *_args, **_kwargs: pytest.fail("no activation"))
+    with pytest.raises(state_migrations.StateMigrationPreflightError) as error:
+        update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
+    assert error.value.reason_code == "state_backup_opaque_links_unsupported"
+    assert (state / "state_version.json").read_bytes() == old
+    assert (install / "tools/version.txt").read_text(encoding="utf-8") == "6.1.1"
+    assert not list(tmp_path.glob("state.backup-v*"))
+
+
 @pytest.mark.parametrize("asset_directory", ["browser_bridge", "docs"])
 def test_update_rejects_state_inside_newly_managed_asset_directories(tmp_path, monkeypatch, asset_directory):
     install, source = tmp_path / "install", tmp_path / "source"

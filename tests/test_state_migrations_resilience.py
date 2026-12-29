@@ -483,3 +483,61 @@ def test_independent_legacy_states_can_migrate_restore_and_reopen(tmp_path: Path
     assert reopen(states[0]) == [current_version, "node-a"]
     assert reopen(states[1]) == [current_version, "node-b"]
 
+
+
+def test_read_only_current_state_accepts_opaque_models_but_backup_preflight_refuses(tmp_path):
+    from tools import state_migrations as migrations
+    from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=CURRENT_STATE_VERSION)
+    outside = tmp_path / "external"
+    models = outside / "models"
+    experiment = outside / "candidate"
+    models.mkdir(parents=True)
+    experiment.mkdir()
+    (experiment / "weights.bin").write_bytes(b"synthetic-not-a-model")
+    root = state / "experiments" / "embedding-retrieval"
+    root.mkdir(parents=True)
+    try:
+        (state / "models").symlink_to(models, target_is_directory=True)
+        (root / "candidate").symlink_to(experiment, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory link fixture unavailable")
+    before = (state / "state_version.json").read_bytes()
+    plan = migrations.inspect_state_migration_path(state, migrations=())
+    assert plan == {"status": "current", "version": CURRENT_STATE_VERSION,
+                    "backups": [], "opaque_external_model_links": True}
+    with pytest.raises(migrations.StateMigrationPreflightError) as error:
+        migrations.require_state_backup_compatible_plan(
+            state, plan, state_owner_status="legacy_unclaimed")
+    assert error.value.reason_code == "state_backup_opaque_links_unsupported"
+    assert error.value.state_owner_status == "legacy_unclaimed"
+    assert (state / "state_version.json").read_bytes() == before
+    assert (state / "models").is_symlink() and (root / "candidate").is_symlink()
+    assert (experiment / "weights.bin").read_bytes() == b"synthetic-not-a-model"
+    assert not list(tmp_path.glob("state.backup-v*"))
+    # The existing backup path is still strictly fail-closed.
+    with pytest.raises(ValueError, match="symlink or junction"):
+        migrations._reject_links(state)
+    assert not list(tmp_path.glob("state.backup-v*"))
+
+
+def test_backup_preflight_ordinary_current_and_reserved_manifest(tmp_path):
+    from tools import state_migrations as migrations
+    from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=CURRENT_STATE_VERSION)
+    plan = migrations.inspect_state_migration_path(state, migrations=())
+    assert plan == {"status":"current", "version":CURRENT_STATE_VERSION, "backups":[]}
+    migrations.require_state_backup_compatible_plan(state, plan)
+    reserved = state / "manifest.json"
+    reserved.write_bytes(b"preserve")
+    with pytest.raises(migrations.StateMigrationPreflightError) as error:
+        migrations.require_state_backup_compatible_plan(state, plan)
+    assert error.value.reason_code == "state_backup_reserved_manifest_present"
+    assert reserved.read_bytes() == b"preserve"
+    assert not list(tmp_path.glob("state.backup-v*"))
