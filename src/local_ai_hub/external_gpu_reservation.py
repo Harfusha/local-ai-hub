@@ -21,6 +21,7 @@ from .file_locks import exclusive_file_update, replace_with_windows_retry
 
 
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_NOMIC_CAPACITY_FIELDS = frozenset({"nomic_launch_intent", "nomic_launch_binding", "nomic_terminal_receipt"})
 GPU_CAPACITY_SNAPSHOT_REASONS = frozenset({
     "expired_internal_reservation", "internal_reservation_in_use",
     "expired_reservation_cleanup_unconfirmed", "internal_reservation_mismatch",
@@ -86,6 +87,9 @@ class ExternalGpuReservationStore:
         self.operator_release_path = self.path.with_name(self.path.name + ".operator-release.json")
         self.ttl_seconds = float(ttl_seconds)
         self._clock = clock
+        self._operation_local = threading.local()
+        self._nomic_witnesses: dict[tuple[str, str], Any] = {}
+        self._nomic_terminal_observations: dict[tuple[str, str], dict[str, Any]] = {}
 
     def operator_release_marker(self) -> str | None:
         """Return the latest durable consented-release marker for scheduler reconciliation."""
@@ -377,6 +381,8 @@ class ExternalGpuReservationStore:
         """Atomically reserve residency budget without unloading another model."""
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 256:
             raise ValueError("owner must be a non-empty bounded string")
+        if owner.strip().startswith("nomic-runtime:"):
+            return None  # Only the dedicated store-owned intent producer.
         _validate_capacity_bytes(requested_bytes, "requested_bytes")
         _validate_capacity_bytes(total_bytes, "total_bytes")
         if (isinstance(available_bytes, bool) or not isinstance(available_bytes, int)
@@ -433,7 +439,8 @@ class ExternalGpuReservationStore:
             capacity = self._read_capacity_leases_unlocked()
             if capacity is not None:
                 capacity = self._reap_dead_auxiliary_capacity_leases_unlocked(capacity)
-            if capacity is None or available_bytes < requested_bytes + protected_free_bytes:
+            if (capacity is None or capacity.get("schema_version") == 2
+                    or available_bytes < requested_bytes + protected_free_bytes):
                 return None
             if any(item["reservation_generation"] != reservation_generation
                    for item in capacity["leases"]):
@@ -478,6 +485,257 @@ class ExternalGpuReservationStore:
             }):
                 return None
             return dict(lease)
+
+
+    def _nomic_operation_record_unlocked(self, token: str, generation: str, *, terminal_only: bool = False):
+        """Use only the original same-thread owned keepalive, never a busy-lock inference."""
+        authority = getattr(self._operation_local, "authority", None)
+        if (not isinstance(authority, tuple) or len(authority) != 4
+                or authority[:3] != (token, generation, "active")
+                or not isinstance(authority[3], threading.Event)
+                or (authority[3].is_set() and not terminal_only)):
+            return None
+        record = self._read_unlocked()
+        owner = self._current_process_identity()
+        if (not self._matches(record, token, generation) or owner is None
+                or not re.fullmatch(r"embedding:" + str(os.getpid()) + r":[1-9][0-9]*", record["owner"])
+                or record["state"] != "active"
+                or (not terminal_only and (record["expires_at"] <= self._clock() or authority[3].is_set()))):
+            return None
+        return record, owner
+
+    def begin_nomic_capacity_lease(
+        self, token_digest: str, parent_generation: str, *, launch_id: str, engine: str,
+        requested_bytes: int, total_bytes: int, available_bytes: int,
+        free_sample_timestamp: float, capacity_gpu_identity: str, protected_free_bytes: int,
+    ) -> dict[str, Any] | None:
+        """Persist the sole dedicated intent BEFORE caller is permitted to launch."""
+        from .nomic_terminal_evidence import build_launch_intent, validate_nomic_capacity_row, windows_host_identity
+        if (os.name != "nt" or not isinstance(token_digest, str) or not _DIGEST_RE.fullmatch(token_digest)
+                or not isinstance(parent_generation, str) or not re.fullmatch(r"[0-9a-f]{32}", parent_generation)
+                or not isinstance(launch_id, str) or not re.fullmatch(r"[0-9a-f]{32}", launch_id)
+                or not isinstance(capacity_gpu_identity, str) or not _DIGEST_RE.fullmatch(capacity_gpu_identity)
+                or type(requested_bytes) is not int or requested_bytes <= 0
+                or type(total_bytes) is not int or total_bytes <= 0
+                or type(available_bytes) is not int or not 0 <= available_bytes <= total_bytes
+                or type(protected_free_bytes) is not int or not 0 <= protected_free_bytes <= total_bytes
+                or available_bytes < requested_bytes + protected_free_bytes
+                or type(free_sample_timestamp) not in (int, float)):
+            return None
+        try:
+            if not math.isfinite(free_sample_timestamp):
+                return None
+            with self._locked():
+                active = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                capacity = self._read_capacity_leases_unlocked()
+                if (active is None or capacity is None or capacity["leases"]
+                        or not 0 <= self._clock() - free_sample_timestamp <= 5.0):
+                    return None
+                parent, owner = active
+                row = {"lease_id": uuid.uuid4().hex, "generation": uuid.uuid4().hex,
+                       "owner": f"nomic-runtime:{os.getpid()}:{launch_id}", "requested_bytes": requested_bytes,
+                       "reservation_generation": parent_generation, "created_at": self._clock(),
+                       "capacity_gpu_identity": capacity_gpu_identity}
+                host = windows_host_identity()
+                if host is None:
+                    return None
+                intent = build_launch_intent(parent, row, owner, engine, launch_id, host)
+                if intent is None:
+                    return None
+                row["nomic_launch_intent"] = intent
+                current = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                if (not validate_nomic_capacity_row(row) or current != active
+                        or windows_host_identity() != host
+                        or not 0 <= self._clock() - free_sample_timestamp <= 5.0):
+                    return None
+                ledger = {"schema_version": 2, "leases": [row]}
+                if not self._write_capacity_leases(ledger) or self._read_capacity_leases_unlocked() != ledger:
+                    return None
+                # A lost heartbeat after publication never grants launch; the
+                # now-persisted intent stays fenced for explicit reconciliation.
+                return dict(row) if (self._nomic_operation_record_unlocked(token_digest, parent_generation) == active
+                                     and windows_host_identity() == host
+                                     and 0 <= self._clock() - free_sample_timestamp <= 5.0) else None
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return None
+
+    def _nomic_row_unlocked(self, active: Any, lease_id: str, lease_generation: str):
+        from .nomic_terminal_evidence import parent_matches_nomic_intent, windows_host_identity
+        ledger = self._read_capacity_leases_unlocked()
+        if (os.name != "nt" or active is None or ledger is None or ledger.get("schema_version") != 2 or len(ledger["leases"]) != 1):
+            return None
+        row = ledger["leases"][0]
+        if (row["lease_id"] != lease_id or row["generation"] != lease_generation
+                or not parent_matches_nomic_intent(active[0], row)
+                or row["nomic_launch_intent"]["owner_identity"] != active[1]
+                or row["nomic_launch_intent"]["host_identity"] != windows_host_identity()):
+            return None
+        return row
+
+    def authorize_pending_nomic_launch(
+        self, token_digest: str, parent_generation: str, expected_row: dict[str, Any], *,
+        requested_bytes: int, total_bytes: int, available_bytes: int,
+        free_sample_timestamp: float, capacity_gpu_identity: str, protected_free_bytes: int,
+    ) -> bool:
+        """Read-only final admission for the original pending intent, under its keepalive.
+
+        This does not create, bind, release or recover capacity. A refusal
+        leaves the durable Nomic fence exactly as observed.
+        """
+        from .nomic_terminal_evidence import validate_nomic_capacity_row, windows_host_identity
+        try:
+            if (not validate_nomic_capacity_row(expected_row)
+                    or "nomic_launch_binding" in expected_row or "nomic_terminal_receipt" in expected_row
+                    or type(requested_bytes) is not int or requested_bytes <= 0
+                    or requested_bytes != expected_row["requested_bytes"]
+                    or capacity_gpu_identity != expected_row["capacity_gpu_identity"]
+                    or type(total_bytes) is not int or total_bytes <= 0
+                    or type(available_bytes) is not int or not 0 <= available_bytes <= total_bytes
+                    or type(protected_free_bytes) is not int or not 0 <= protected_free_bytes <= total_bytes
+                    or available_bytes < requested_bytes + protected_free_bytes
+                    or type(free_sample_timestamp) not in (int, float)
+                    or not math.isfinite(free_sample_timestamp)
+                    or not 0 <= self._clock() - free_sample_timestamp <= 5.0):
+                return False
+            lease_id, generation = expected_row["lease_id"], expected_row["generation"]
+            key = (lease_id, generation)
+            with self._locked():
+                active = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                row = self._nomic_row_unlocked(active, lease_id, generation)
+                if (row is None or row != expected_row or key in self._nomic_witnesses
+                        or key in self._nomic_terminal_observations):
+                    return False
+                # Both the exact parent/owner and pending ledger must remain
+                # coherent across the bounded identity/readback observation.
+                latest = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                if (latest != active or self._nomic_row_unlocked(latest, lease_id, generation) != expected_row
+                        or windows_host_identity() != expected_row["nomic_launch_intent"]["host_identity"]):
+                    return False
+                # Last operation heartbeat/expiry and fresh sample checks
+                # happen after potentially slow host/ledger observations.
+                return (self._nomic_operation_record_unlocked(token_digest, parent_generation) == latest
+                        and 0 <= self._clock() - free_sample_timestamp <= 5.0)
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return False
+
+    def bind_nomic_capacity_launch(self, token_digest: str, parent_generation: str, lease_id: str,
+                                   lease_generation: str, process: Any) -> bool:
+        """Persist binding from the actual original live Popen/Job; no caller receipt."""
+        from .nomic_terminal_evidence import NomicTerminalWitness, validate_nomic_capacity_row
+        try:
+            with self._locked():
+                active = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                row = self._nomic_row_unlocked(active, lease_id, lease_generation)
+                key = (lease_id, lease_generation)
+                if row is None or "nomic_launch_binding" in row or key in self._nomic_witnesses:
+                    return False
+                intent = row["nomic_launch_intent"]
+                witness = NomicTerminalWitness(process, parent=active[0], capacity=row,
+                            gpu=intent["gpu_identity"], launch_id=intent["launch_id"], engine=intent["engine_path"])
+                updated = {**row, "nomic_launch_binding": witness.launch_binding()}
+                latest = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                if (not validate_nomic_capacity_row(updated) or latest != active
+                        or self._nomic_row_unlocked(latest, lease_id, lease_generation) != row):
+                    return False
+                ledger = {"schema_version": 2, "leases": [updated]}
+                if not self._write_capacity_leases(ledger) or self._read_capacity_leases_unlocked() != ledger:
+                    return False
+                self._nomic_witnesses[key] = witness
+                latest = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                # Retain this actual witness even on HOLD. A successful bind
+                # return must still identify the exact durable row and host.
+                return latest == active and self._nomic_row_unlocked(latest, lease_id, lease_generation) == updated
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return False
+
+    def record_nomic_terminal(self, token_digest: str, parent_generation: str,
+                              lease_id: str, lease_generation: str) -> bool:
+        """Persist positive root exit AND empty still-retained Job before handle close.
+
+        A lost heartbeat never authorizes release. It may still persist positive
+        terminal evidence under the identical owned operation and store record.
+        """
+        from .nomic_terminal_evidence import validate_nomic_capacity_row
+        try:
+            with self._locked():
+                active = self._nomic_operation_record_unlocked(token_digest, parent_generation, terminal_only=True)
+                row = self._nomic_row_unlocked(active, lease_id, lease_generation)
+                key = (lease_id, lease_generation)
+                witness = self._nomic_witnesses.get(key)
+                if (row is None or witness is None or "nomic_launch_binding" not in row
+                        or witness.launch_binding() != row["nomic_launch_binding"]):
+                    return False
+                if "nomic_terminal_receipt" in row:
+                    # An earlier actual observation from this exact store
+                    # instance is required, not just receipt-shaped bytes.
+                    return self._nomic_terminal_observations.get(key) == row["nomic_terminal_receipt"]
+                receipt = witness.terminal_receipt()
+                if receipt is None:
+                    return False
+                updated = {**row, "nomic_terminal_receipt": receipt}
+                latest = self._nomic_operation_record_unlocked(token_digest, parent_generation, terminal_only=True)
+                if (not validate_nomic_capacity_row(updated) or latest != active
+                        or self._nomic_row_unlocked(latest, lease_id, lease_generation) != row):
+                    return False
+                self._nomic_terminal_observations[key] = dict(receipt)
+                ledger = {"schema_version": 2, "leases": [updated]}
+                return self._write_capacity_leases(ledger) and self._read_capacity_leases_unlocked() == ledger
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return False
+
+    def release_nomic_terminal_capacity(self, token_digest: str, parent_generation: str,
+                                        lease_id: str, lease_generation: str) -> bool:
+        """Same live owner only, after the exact store-owned terminal receipt CAS."""
+        from .nomic_terminal_evidence import terminal_row_matches_parent
+        try:
+            with self._locked():
+                active = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                row = self._nomic_row_unlocked(active, lease_id, lease_generation)
+                key = (lease_id, lease_generation)
+                witness = self._nomic_witnesses.get(key)
+                if (row is None or witness is None or not terminal_row_matches_parent(active[0], row)
+                        or row["nomic_launch_binding"] != witness.launch_binding()
+                        or self._nomic_terminal_observations.get(key) != row["nomic_terminal_receipt"]):
+                    return False
+                self._append_audit({"action": "nomic_terminal_capacity_release_authorized",
+                                    "lease_id": lease_id, "generation": lease_generation,
+                                    "reservation_generation": parent_generation, "released_at": self._clock()})
+                latest = self._nomic_operation_record_unlocked(token_digest, parent_generation)
+                if latest != active or self._nomic_row_unlocked(latest, lease_id, lease_generation) != row:
+                    return False
+                if (not self._write_capacity_leases({"schema_version": 1, "leases": []})
+                        or self._read_capacity_leases_unlocked() != {"schema_version": 1, "leases": []}):
+                    return False
+                self._nomic_witnesses.pop(key, None)
+                self._nomic_terminal_observations.pop(key, None)
+                return True  # Parent release remains its original caller's responsibility.
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return False
+
+    def recover_nomic_terminal_capacity(self, lease_id: str, lease_generation: str, *,
+                                        consent: bool, audit_reason: str) -> bool:
+        """Explicit orphan recovery after a positively persisted terminal receipt only."""
+        from .nomic_terminal_evidence import terminal_recovery_row_locked
+        if (type(consent) is not bool or not consent or not isinstance(audit_reason, str)
+                or not audit_reason.strip() or len(audit_reason) > 1000):
+            return False
+        try:
+            # Operation mutex is nonblocking; no reverse-order wait on the
+            # normal operation -> metadata order. Keep both until removal.
+            with self._locked(), self._operation_guard():
+                row = terminal_recovery_row_locked(self, lease_id, lease_generation)
+                if row is None:
+                    return False
+                self._append_audit({"action": "consented_nomic_terminal_capacity_recovery_authorized",
+                                    "lease_id": lease_id, "generation": lease_generation,
+                                    "reservation_generation": row["reservation_generation"],
+                                    "reason": audit_reason.strip(), "released_at": self._clock()})
+                if terminal_recovery_row_locked(self, lease_id, lease_generation) != row:
+                    return False
+                return (self._write_capacity_leases({"schema_version": 1, "leases": []})
+                        and self._read_capacity_leases_unlocked() == {"schema_version": 1, "leases": []})
+        except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError):
+            return False
 
     @staticmethod
     def _current_process_identity() -> dict[str, Any] | None:
@@ -655,7 +913,7 @@ class ExternalGpuReservationStore:
                 and item["owner"] == owner
                 and item["generation"] == generation
             )]
-            if len(matched) != 1:
+            if len(matched) != 1 or matched[0]["owner"].startswith("nomic-runtime:"):
                 return False
             remaining = [item for item in leases if item not in matched]
             if not self._write_capacity_leases({"schema_version": 1, "leases": remaining}):
@@ -957,7 +1215,14 @@ class ExternalGpuReservationStore:
                 yield lost
                 return
             with self._heartbeat(token_digest, generation, state) as lost:
-                yield lost
+                # Same instance + caller thread + exact live mutex scope.
+                # A merely occupied mutex is not proof of Nomic ownership.
+                previous = getattr(self._operation_local, "authority", None)
+                self._operation_local.authority = (token_digest, generation, state, lost)
+                try:
+                    yield lost
+                finally:
+                    self._operation_local.authority = previous
 
     def _operation_guard(self) -> contextlib.AbstractContextManager[None]:
         return exclusive_file_update(self.path.with_name(self.path.name + ".operation"), timeout=0)
@@ -1087,8 +1352,8 @@ class ExternalGpuReservationStore:
             return False
         with self._locked():
             capacity = self._read_capacity_leases_unlocked()
-            if capacity is None:
-                return False
+            if capacity is None or capacity.get("schema_version") == 2:
+                return False  # Dedicated Nomic rows require their positive terminal CAS.
             if self.metadata_path.is_symlink() or self.path.is_symlink():
                 return False
 
@@ -1359,13 +1624,43 @@ class ExternalGpuReservationStore:
                 raw_bytes = stream.read(32_769)
             if len(raw_bytes) > 32_768:
                 return None
-            payload = json.loads(raw_bytes.decode("utf-8"))
+            # Reject an ambiguous top-level version/lease list before
+            # choosing its schema. V2 additionally rejects every nested
+            # duplicate. Keep the prior nested schema-1 decoding behavior.
+            duplicates = []
+            def observe_pairs(pairs):
+                result = {}
+                repeated = False
+                for key, value in pairs:
+                    if key in result:
+                        repeated = True
+                    result[key] = value
+                if repeated:
+                    duplicates.append(result)
+                return result
+            payload = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=observe_pairs)
+            if any(payload is item for item in duplicates):
+                return None
+            if isinstance(payload, dict) and payload.get("schema_version") == 2 and duplicates:
+                return None
         except FileNotFoundError:
             return {"schema_version": 1, "leases": []}
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (OSError, UnicodeError, ValueError):
             return None
-        if (not isinstance(payload, dict) or payload.get("schema_version") != 1
+        if (not isinstance(payload, dict) or payload.get("schema_version") not in (1, 2)
                 or not isinstance(payload.get("leases"), list) or len(payload["leases"]) > 64):
+            return None
+        # A v2 ledger is deliberately unreadable by old runtimes. Only the
+        # Nomic lane uses it, and only while its sole durable row is present.
+        if payload.get("schema_version") == 2:
+            from .nomic_terminal_evidence import validate_nomic_capacity_row
+            if (type(payload["schema_version"]) is not int or set(payload) != {"schema_version", "leases"}
+                    or len(payload["leases"]) != 1 or not validate_nomic_capacity_row(payload["leases"][0])):
+                return None
+        elif any(isinstance(item, dict) and (
+            (isinstance(item.get("owner"), str) and item["owner"].strip().startswith("nomic-runtime:"))
+            or _NOMIC_CAPACITY_FIELDS.intersection(item)
+        ) for item in payload["leases"]):
             return None
         lease_ids: set[str] = set()
         generations: set[str] = set()
@@ -1414,6 +1709,17 @@ class ExternalGpuReservationStore:
 
     def _write_capacity_leases(self, payload: dict[str, Any]) -> bool:
         if self.capacity_leases_path.is_symlink():
+            return False
+        dedicated = [row for row in payload["leases"] if isinstance(row, dict)
+                     and isinstance(row.get("owner"), str) and row["owner"].strip().startswith("nomic-runtime:")]
+        if dedicated:
+            from .nomic_terminal_evidence import validate_nomic_capacity_row
+            if (payload.get("schema_version") != 2 or len(payload["leases"]) != 1
+                    or not validate_nomic_capacity_row(dedicated[0])):
+                return False
+        elif (payload.get("schema_version") == 2
+                or any(isinstance(row, dict) and _NOMIC_CAPACITY_FIELDS.intersection(row)
+                       for row in payload["leases"])):
             return False
         if not payload["leases"]:
             try:
