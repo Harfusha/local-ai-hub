@@ -44,6 +44,83 @@ def test_offline_recovery_preserves_original_and_verified_backup(tmp_path, recre
         assert con.execute("SELECT value FROM items").fetchall() == [("retained",)]
 
 
+def test_offline_recovery_retains_quarantined_sqlite_sidecars(tmp_path):
+    state, original = _interrupted(tmp_path)
+    name = "agent.sqlite.corrupt-123"
+    evidence = {name: b"SQLite format 3\0damaged", name + "-wal": b"pending", name + "-shm": b"metadata"}
+    for filename, data in evidence.items():
+        (original / filename).write_bytes(data)
+    result = recover_interrupted_state(state, original, apply=True)
+    backup = Path(result["verified_backup"])
+    assert set(evidence) <= _verify_backup_manifest(backup)["files"].keys()
+    for folder in (state, original, backup):
+        for filename, data in evidence.items():
+            assert (folder / filename).read_bytes() == data
+
+
+@pytest.mark.parametrize("condition", ["damaged", "exclusive", "pending_journal"])
+def test_cli_refuses_unreadable_sqlite_without_activating(tmp_path, condition):
+    state, original = _interrupted(tmp_path)
+    database = original / "example.sqlite"
+    if condition == "damaged":
+        database.write_bytes(b"not a database" * 50)
+    before = database.read_bytes()
+    with closing(sqlite3.connect(database)) as writer:
+        if condition != "damaged":
+            writer.execute("BEGIN EXCLUSIVE")
+        if condition == "pending_journal":
+            writer.execute("INSERT INTO items VALUES ('pending')")
+            assert (original / "example.sqlite-journal").stat().st_size > 0
+        result = subprocess.run(
+            [sys.executable, "-B", "tools/recover_state.py", "--state", str(state),
+             "--original-swap", str(original), "--apply"],
+            capture_output=True, text=True, timeout=12, check=False,
+        )
+    assert result.returncode == 1
+    assert json.loads(result.stderr)["status"] == "refused"
+    assert "example.sqlite" in result.stderr
+    assert database.read_bytes() == before
+    assert not list(tmp_path.glob("*.backup-v*"))
+    assert not (state / "example.sqlite").exists()
+
+
+def test_cli_restores_committed_wal_after_writer_exits_abruptly(tmp_path):
+    state, original = _interrupted(tmp_path)
+    database = original / "example.sqlite"
+    writer = """
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+assert con.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+con.execute("PRAGMA wal_autocheckpoint=0")
+con.execute("INSERT INTO items VALUES ('committed')")
+con.commit()
+con.execute("INSERT INTO items VALUES ('uncommitted')")
+os._exit(73)
+"""
+    child = subprocess.run([sys.executable, "-B", "-c", writer, str(database)], timeout=10)
+    assert child.returncode == 73
+    wal = original / "example.sqlite-wal"
+    pending = wal.read_bytes()
+    assert pending
+    result = subprocess.run(
+        [sys.executable, "-B", "tools/recover_state.py", "--state", str(state),
+         "--original-swap", str(original), "--apply"],
+        capture_output=True, text=True, timeout=12, check=True,
+    )
+    report = json.loads(result.stdout)
+    assert report["status"] == "restored"
+    assert wal.read_bytes() == pending
+    backup = Path(report["verified_backup"])
+    _verify_backup_manifest(backup)
+    for folder in (state, backup):
+        assert not (folder / wal.name).exists()
+        with closing(sqlite3.connect((folder / database.name).as_uri() + "?immutable=1", uri=True)) as con:
+            assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            assert con.execute("SELECT value FROM items ORDER BY rowid").fetchall() == [
+                ("retained",), ("committed",),
+            ]
+
+
 def test_recovery_refuses_active_or_populated_state(tmp_path):
     state, original = _interrupted(tmp_path)
     with StateDirectoryLease(original, timeout=0):

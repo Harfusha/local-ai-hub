@@ -3193,6 +3193,28 @@ def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
     return digest.hexdigest()
 
 
+def _backup_sqlite_file(source: Path, destination: Path) -> None:
+    def check_progress(status: int, remaining: int, total: int) -> None:
+        # sqlite3_backup_step otherwise retries BUSY/LOCKED indefinitely.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise OSError(f"SQLite backup locked: {source}; stop all state writers before retrying")
+
+    # A rollback-mode database must honor exclusive locks even before the
+    # first journal write. For checkpointed WAL, avoid creating new sidecars.
+    with source.open("rb") as stream:
+        wal_mode = stream.read(20)[18:20] == b"\x02\x02"
+    uri = _read_only_uri(source) if wal_mode else source.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as src_con, \
+             closing(sqlite3.connect(destination)) as dst_con:
+            src_con.backup(dst_con, progress=check_progress)
+            row = dst_con.execute("PRAGMA quick_check").fetchone()
+            if row != ("ok",):
+                raise OSError(f"SQLite backup failed quick check: {source} ({row})")
+    except sqlite3.Error as exc:
+        raise OSError(f"SQLite backup failed: {source} ({exc})") from exc
+
+
 def _make_backup(source: Path, version: int) -> Path:
     _reject_link_components(source)
     _reject_links(source)
@@ -3221,25 +3243,18 @@ def _make_backup(source: Path, version: int) -> Path:
                 if fn == STATE_GUARD_NAME:
                     continue
 
-                # SQLite WAL sidecars (-wal, -shm) are integrated via backup API into main DB, skip loose sidecars
-                if fn.endswith("-wal") or fn.endswith("-shm"):
-                    base_db = Path(root_dir) / fn.removesuffix("-wal").removesuffix("-shm")
+                # Quarantined databases are copied as evidence, so their
+                # sidecars have not been folded into a SQLite snapshot.
+                if ".corrupt-" in fn.casefold():
+                    shutil.copy2(src_file, dst_file)
+                    continue
+                if fn.endswith(("-wal", "-shm")):
+                    base_db = Path(root_dir) / fn[:-4]
                     if base_db.is_file() and _is_sqlite_database(base_db):
                         continue
 
                 if _is_sqlite_database(src_file):
-                    # Historical `.corrupt-*` snapshots are retained as evidence,
-                    # not migrated databases. SQLite's backup API refuses damaged
-                    # files, so preserve these byte-for-byte in the verified archive.
-                    if ".corrupt-" in fn.casefold():
-                        shutil.copy2(src_file, dst_file)
-                        continue
-                    with closing(sqlite3.connect(_read_only_uri(src_file), uri=True)) as src_con, \
-                         closing(sqlite3.connect(dst_file)) as dst_con:
-                        src_con.backup(dst_con)
-                        row = dst_con.execute("PRAGMA quick_check").fetchone()
-                        if row != ("ok",):
-                            raise OSError(f"SQLite backup failed quick check: {src_file} ({row})")
+                    _backup_sqlite_file(src_file, dst_file)
                 else:
                     shutil.copy2(src_file, dst_file)
 

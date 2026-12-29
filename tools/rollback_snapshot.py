@@ -284,18 +284,21 @@ def restore_snapshot(
             current = None
             if target.exists() or target.is_symlink():
                 current = target.with_name(f"{target.name}.pre-rollback-{uuid.uuid4().hex[:12]}")
-                os.replace(target, current)
-            try:
-                os.replace(staging, target)
-            except Exception:
-                if current is not None:
-                    os.replace(current, target)
-                raise
+            # Record the intent before either rename. An interrupt may arrive
+            # after the OS completed a move but before Python regained control.
             preserved.append((target, current))
-    except Exception:
-        for target, current in reversed(preserved):
-            _remove(target)
             if current is not None:
+                os.replace(target, current)
+            os.replace(staging, target)
+    except BaseException:
+        for index in reversed(range(len(preserved))):
+            target, current = preserved[index]
+            staging = staged[index][1]
+            if not staging.exists():
+                # Move the published snapshot back out of the way, including
+                # non-empty directories which cannot be replaced in place.
+                os.replace(target, staging)
+            if current is not None and current.exists():
                 os.replace(current, target)
         raise
     finally:

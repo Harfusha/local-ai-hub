@@ -83,6 +83,44 @@ def test_restore_recovers_snapshot_and_preserves_candidate_state(tmp_path: Path)
     assert all(path.read_bytes() == b"candidate state" for path in preserved)
 
 
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("after_publish", [False, True])
+def test_restore_second_root_failure_reverts_all_published_roots_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure, after_publish: bool,
+) -> None:
+    roots = _roots(tmp_path)
+    original = _digests(roots)
+    snapshot = rollback_snapshot.create_snapshot(
+        tmp_path / "snapshot", roots, coverage=roots, service_stopped=True,
+    )
+    for label, path in roots.items():
+        path.write_bytes(f"candidate-{label}".encode())
+    candidate = _digests(roots)
+    replace = rollback_snapshot.os.replace
+
+    def fail_second_publish(source: Path, target: Path) -> None:
+        if target == roots["config"] and ".restore-" in source.name:
+            assert roots["code"].read_bytes() == b"original-code"
+            assert roots["state"].read_bytes() == b"candidate-state"
+            if after_publish:
+                replace(source, target)
+            raise failure("second root write interrupted")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        isolated_os = SimpleNamespace(**{**vars(rollback_snapshot.os), "replace": fail_second_publish})
+        patch.setattr(rollback_snapshot, "os", isolated_os)
+        with pytest.raises(failure, match="second root write interrupted"):
+            rollback_snapshot.restore_snapshot(snapshot, roots, coverage=roots, service_stopped=True)
+
+    assert _digests(roots) == candidate
+    assert not list(tmp_path.glob(".*.restore-*"))
+    assert not list(tmp_path.glob("*.pre-rollback-*"))
+    preserved = rollback_snapshot.restore_snapshot(snapshot, roots, coverage=roots, service_stopped=True)
+    assert _digests(roots) == original
+    assert {path.read_bytes() for path in preserved} == {f"candidate-{label}".encode() for label in roots}
+
+
 def test_cancelled_partial_snapshot_cleans_up_and_allows_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
