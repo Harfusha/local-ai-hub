@@ -798,7 +798,7 @@ Upraveny cílené testy `test_model_policy_prompt_budget.py`, `test_model_policy
 
 ### Aktivace na tomto počítači
 
-Checkout a nakonfigurovaný instalační kořen jsou oba `C:/Users/Adam/.local-ai-hub`. Standardní setup jejich překryv odmítá. Služba používá přímo `src` z kořene, proto restart načte aktuální zdroje, ale sám nepotvrdí instalaci desktopu ani migraci. Pro aktivaci vyčkat na čistý master a dokončení souběžných sestavení, ověřit identitu vlastníka služby a zachovat konfiguraci i autostart. Nepřepisovat zdrojový checkout instalátorem. Zdrojovou instalaci a aktivaci desktopu ověřovat odděleně.
+Checkout a nakonfigurovaný instalační kořen jsou oba `%USERPROFILE%/.local-ai-hub`. Standardní setup jejich překryv odmítá. Služba používá přímo `src` z kořene, proto restart načte aktuální zdroje, ale sám nepotvrdí instalaci desktopu ani migraci. Pro aktivaci vyčkat na čistý master a dokončení souběžných sestavení, ověřit identitu vlastníka služby a zachovat konfiguraci i autostart. Nepřepisovat zdrojový checkout instalátorem. Zdrojovou instalaci a aktivaci desktopu ověřovat odděleně.
 
 ### Jeden výchozí generativní model v nativních CUDA profilech
 
@@ -1759,12 +1759,12 @@ Follow-up: the full targeted admission test file passed serially 18/18 after the
 
 ## MoE CPU-share configuration contract
 
-Positive `moe_cache_cpu_share` now requires an enabled GPU MoE cache and CPU experts; `moe_cache_fit = true` may choose these only when both settings are omitted. Explicit zero remains disabled. Source regression reproduced three invalid configurations before the fix; serial targeted test passed 1/1 with 36 subtests. Details, wiring and evidence boundary: [Core00 integration report](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md). No live runner or inference was used.
+Positive `moe_cache_cpu_share` now requires an enabled GPU MoE cache and CPU experts; `moe_cache_fit = true` may choose these only when both settings are omitted. Explicit zero remains disabled. Source regression reproduced three invalid configurations before the fix; serial targeted test passed 1/1 with 36 subtests. Details, wiring and evidence boundary: [Core00 integration report](../Core00-integrace.md). No live runner or inference was used.
 
 
 ### Souběžné přesuny adresáře během inventarizace
 
-Nový syntetický test přesunul `src` do `moved` a pak do `latest` během pozastaveného inventárního snapshotu; oba watcher invalidation požadavky odešly souběžně. Ověřeno: generace inventáře se neztratí, zastaralý snapshot nedokončí novější generace, další scan dokončí index pouze pro `latest/nested.py`. Stávající kód byl dostačující, produkční zdroj se neměnil. Sériově prošel nový případ i pause/reopen s RAG a bez RAG, 3/3. Jde o dočasný syntetický filesystem/SQLite stav, nikoli živý watcher nebo uživatelský projekt. [Core00 report](C:/Users/Adam/.codex/visualizations/2026/12/13/01a26f76-059c-7603-8559-5d8b2a0e439d/Core00-integrace.md).
+Nový syntetický test přesunul `src` do `moved` a pak do `latest` během pozastaveného inventárního snapshotu; oba watcher invalidation požadavky odešly souběžně. Ověřeno: generace inventáře se neztratí, zastaralý snapshot nedokončí novější generace, další scan dokončí index pouze pro `latest/nested.py`. Stávající kód byl dostačující, produkční zdroj se neměnil. Sériově prošel nový případ i pause/reopen s RAG a bez RAG, 3/3. Jde o dočasný syntetický filesystem/SQLite stav, nikoli živý watcher nebo uživatelský projekt. [Core00 report](../Core00-integrace.md).
 
 ### Auditní ledger zachycuje coordination timeout a pre-start výsledky
 

@@ -12,8 +12,8 @@ from unittest.mock import patch
 from local_ai_hub import install_identity as identity
 
 
-PLAIN = r"C:\Users\Adam\.local-ai-hub"
-EXTENDED = r"\\?\C:\Users\Adam\.local-ai-hub"
+PLAIN = r"C:\Users\FixtureUser\.local-ai-hub"
+EXTENDED = r"\\?\C:\Users\FixtureUser\.local-ai-hub"
 UNC = r"\\server\share\Local AI Hub"
 EXTENDED_UNC = r"\\?\UNC\server\share\Local AI Hub"
 
@@ -81,12 +81,12 @@ class WindowsInstallIdentityAliasTest(unittest.TestCase):
     def test_no_case_path_or_namespace_widening(self):
         cases = (
             (EXTENDED, PLAIN.lower()),
-            (EXTENDED, r"C:\Users\Adam\other-install"),
+            (EXTENDED, r"C:\Users\FixtureUser\other-install"),
             (EXTENDED, r".local-ai-hub"),
-            (EXTENDED, r"C:\Users\Adam\folder\..\.local-ai-hub"),
+            (EXTENDED, r"C:\Users\FixtureUser\folder\..\.local-ai-hub"),
             (r"\\?\Volume{12345678-0000-0000-0000-000000000000}\Hub", PLAIN),
             (r"\\?\GLOBALROOT\Device\HarddiskVolume1\Hub", PLAIN),
-            (r"\\.\C:\Users\Adam\.local-ai-hub", PLAIN),
+            (r"\\.\C:\Users\FixtureUser\.local-ai-hub", PLAIN),
             (r"\\?\C:relative", r"C:relative"),
             (r"\\?\UNC\?\C:\Hub", r"\\?\C:\Hub"),
             (r"\\?\UNC\server", r"\\server"),
@@ -109,7 +109,7 @@ class WindowsInstallIdentityAliasTest(unittest.TestCase):
         with self.assertRaises(identity.InstallIdentityError):
             self.observe(EXTENDED, PLAIN, directories={
                 EXTENDED: _Directory(EXTENDED),
-                PLAIN: _Directory(r"C:\Users\Adam\different"),
+                PLAIN: _Directory(r"C:\Users\FixtureUser\different"),
             })
 
     def test_alias_requires_positive_same_file_identity(self):

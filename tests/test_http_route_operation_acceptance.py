@@ -2856,25 +2856,45 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
 
 def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
-    # Proposal generation is exposed on the CPU profile; it does not apply output.
+    # Declare a foreground route independently of the host's installed models.
     monkeypatch.setitem(app.config, "_hardware", {"profile": "cpu"})
-    monkeypatch.setattr(
-        app.services,
-        "complete_code",
-        lambda payload: {"success": True, "completed": True, "text": "result_code"},
-    )
+    models = {"fast_code": "fixture-code:latest"}
+    monkeypatch.setitem(app.config, "ollama", {"enabled": True})
+    features = app.config["features"]
+    monkeypatch.setitem(features, "tasks", True)
+    calls = []
+
+    def complete(payload):
+        calls.append(payload["prefix"])
+        return {"success": True, "completed": True, "text": "result_code"}
+
+    monkeypatch.setattr(app.services, "complete_code", complete)
     req = urllib_request.Request(
         f"{base_url}/api/complete",
-        data=json.dumps({"prompt": "def hello():", "root": str(tmp_path)}).encode("utf-8"),
+        data=json.dumps({"prefix": "def hello():", "root": str(tmp_path)}).encode("utf-8"),
         headers={"Content-Type": "application/json", "Connection": "close"},
         method="POST",
     )
-    # On rejection expose the JSON response reason instead of only HTTP 403.
+    for enabled, routes in ((False, models), (True, {})):
+        monkeypatch.setitem(features, "local_models", enabled)
+        monkeypatch.setitem(app.config, "models", routes)
+        with pytest.raises(HTTPError) as denied:
+            urllib_request.urlopen(req, timeout=15)
+        with denied.value as response:
+            assert response.code == 403
+            rejection = json.load(response)
+        assert rejection["error_code"] == "capability_feature_disabled", rejection
+        assert rejection["terminal"] is True and rejection["retryable"] is False
+        assert calls == []
+
+    monkeypatch.setitem(features, "local_models", True)
+    monkeypatch.setitem(app.config, "models", models)
     with _urlopen_with_error_body(req) as resp:
         assert resp.status == 200
-        res = json.loads(resp.read().decode("utf-8"))
+        res = json.load(resp)
         assert res["success"] is True
         assert res["text"] == "result_code"
+    assert calls == ["def hello():"]
 
 
 def test_http_code_completion_keeps_model_output_and_response_separate(running_http_hub, monkeypatch, tmp_path):
