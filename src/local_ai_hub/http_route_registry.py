@@ -137,7 +137,6 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_memory_search_1', frozenset(('/api/memory/search',))),
     RouteRule('post_memory_delete_1', frozenset(('/api/memory/delete',))),
     RouteRule('post_embed_1', frozenset(('/api/embed',))),
-    RouteRule('post_rerank_1', frozenset(('/api/rerank',))),
     RouteRule('post_rag_index_1', frozenset(('/api/rag/index',))),
     RouteRule('post_rag_search_1', frozenset(('/api/rag/search',))),
     RouteRule('post_speculative_draft_1', frozenset(('/api/task/speculative_draft',))),

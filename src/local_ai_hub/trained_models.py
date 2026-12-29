@@ -19,10 +19,6 @@ TRAINED_MODEL_FILES: dict[str, list[str]] = {
     "Harfusha/local-ai-hub-bge-small-en-v1-5-code": [
         "*.json", "*.safetensors", "1_Pooling/*.json", "README.md",
     ],
-    "BAAI/bge-reranker-v2-m3": [
-        "config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json",
-        "sentencepiece.bpe.model", "special_tokens_map.json", "README.md",
-    ],
 }
 
 
@@ -425,18 +421,10 @@ def resolve_runtime_trained_model(
     if revision and not _pinned_revision(revision):
         raise ValueError("trained model revision must be a pinned Hugging Face commit")
     if revision and expected_sha256:
-        if (allow_download is True or repo_id == "BAAI/bge-reranker-v2-m3") and repo_id in {
-            "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
-            "BAAI/bge-reranker-v2-m3",
-        }:
+        if allow_download is True and repo_id == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
             # CUDA workers receive a local directory. A cached weights file
             # alone does not guarantee that the tokenizer and modules exist.
-            required = ["config.json", "tokenizer.json", "tokenizer_config.json"]
-            if repo_id == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
-                required.extend(["modules.json", "1_Pooling/config.json"])
-            else:
-                # Stock BGE is a native sequence classifier, not a SentenceTransformer module bundle.
-                required.extend(["sentencepiece.bpe.model", "special_tokens_map.json"])
+            required = ["config.json", "tokenizer.json", "tokenizer_config.json", "modules.json", "1_Pooling/config.json"]
             return download_trained_model(
                 repo_id, revision, expected_sha256, allow_download=allow_download,
                 required_files=tuple(required),

@@ -4037,7 +4037,6 @@ class PreprocessCardsMixin(PreprocessState):
             with self._stats_lock:
                 self._stats["deterministic_hot_query_hits"] += 1
         else:
-            use_reranker = bool(self.cfg.get("hot_query_use_reranker", False))
             selected_profile = self.rag.require_workspace_root(workspace=workspace, root=root)
             search_timeout = max(1.0, float(self.cfg.get("background_scheduler_timeout_seconds", 180)))
             from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
@@ -4045,7 +4044,7 @@ class PreprocessCardsMixin(PreprocessState):
             result = run_rag_search_with_fallback(self.rag.search, query, {
                 "workspace": workspace, "top_k": int(self.cfg.get("hot_query_top_k", 8)),
                 **({"source_root": root} if selected_profile == "legacy" else {}),
-                "use_reranker": use_reranker, "priority": 0, "deadline": semantic_deadline,
+                "priority": 0, "deadline": semantic_deadline,
             }, deadline, telemetry=getattr(self.services, "telemetry", None))
             if not result.get("success"):
                 raise RuntimeError(str(result.get("error", "hot query failed")))

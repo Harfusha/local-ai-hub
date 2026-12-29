@@ -178,7 +178,7 @@ class HTTPAdminModesMixin:
             drain_waiter = getattr(async_jobs, "wait_for_inference_actions", None)
             tracked_actions = {
                 "delegate", "reason", "review", "review_diff", "second_opinion", "compress",
-                "route", "batch", "embed", "rerank", "transcribe", "vision", "benchmark",
+                "route", "batch", "embed", "transcribe", "vision", "benchmark",
                 "complete_code", "scaffold", "speculative_draft", "generate_tests", "generate_tests_for_diff", "solve", "preprocess_generation",
                 "eval_suite", "eval_drift",
             }
@@ -302,7 +302,7 @@ class HTTPAdminModesMixin:
                             else:
                                 components = {
                                     "embeddings": getattr(services_module.APP, "embeddings", None),
-                                    "reranker": getattr(services_module.APP, "reranker", None),
+
                                 }
                                 accelerator_release: dict[str, services_module.Any] = {
                                     "success": True, "verified": True, "released": [], "failed": {},

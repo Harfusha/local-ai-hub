@@ -568,7 +568,7 @@ def _advisory_profiles(fast: str, review: str = "", reasoning: str = "") -> dict
 PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "cpu": {
         "models": _text_roles(""),
-        "features": {"reranker": True, "vision": False},
+        "features": {"vision": False},
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
         "ollama": {
             "num_parallel": 1,
@@ -578,10 +578,10 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "num_threads": max(1, (os.cpu_count() or 4) - 2),
         },
         "background_gpu": {"enabled": False, "parallel": 2, "cpu_fallback_enabled": True},
-        "cpu_retrieval": {"embedding_batch_size": 4, "reranker_batch_size": 2, "reranker_max_length": 512, "embedding_trust_remote_code": False},
+        "cpu_retrieval": {"embedding_batch_size": 4, "embedding_trust_remote_code": False},
         "deterministic": {"context_raw_evidence": 3, "context_max_chars": 3600},
         "search": {"context_top_k": 8, "max_snippets_per_file": 2},
-        "rag": {"rerank_candidates": 8},
+        "rag": {"hybrid_candidates": 24},
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 8192, "max_context_tokens": 16384, "max_prompt_tokens": 7000},
             "fast": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
@@ -620,10 +620,10 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         # E2B CPU is the measured portable default; SYCL requires an explicit qualified opt-in.
         "background_gpu": {"enabled": False, "cpu_fallback_enabled": True, "parallel": 2,
                            "file_batch_size": 1, "module_batch_size": 1},
-        "cpu_retrieval": {"embedding_batch_size": 4, "reranker_batch_size": 2, "reranker_max_length": 512, "embedding_trust_remote_code": False},
+        "cpu_retrieval": {"embedding_batch_size": 4, "embedding_trust_remote_code": False},
         "deterministic": {"context_raw_evidence": 3, "context_max_chars": 3600},
         "search": {"context_top_k": 8, "max_snippets_per_file": 2},
-        "rag": {"rerank_candidates": 8},
+        "rag": {"hybrid_candidates": 24},
         "local_pipeline": {
             "same_model_worker_passes": 1,
         },
@@ -634,7 +634,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "generic": {"parallel": 1, "context_tokens": 8192, "max_context_tokens": 12288, "max_prompt_tokens": 7000},
         },
         "ollama_subagents": _advisory_profiles(""),
-        "features": {"reranker": True, "vision": False},
+        "features": {"vision": False},
         "preprocessing": {
             "model": _GEMMA_E2B_PREPROCESS,
             "draft_model": "",
@@ -658,7 +658,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
     },
     "low": {
-        "features": {"reranker": True, "vision": False},
+        "features": {"vision": False},
         "preprocessing": {"model": _GEMMA_E2B_PREPROCESS, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
         "models": _text_roles(""),
         "scheduler": {"max_parallel": 1},
@@ -666,7 +666,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"enabled": False, "cpu_fallback_enabled": True,
                            "parallel": 2, "file_batch_size": 1, "module_batch_size": 1},
-        "cpu_retrieval": {"embedding_batch_size": 6, "reranker_batch_size": 2},
+        "cpu_retrieval": {"embedding_batch_size": 6},
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
             "fast": {"parallel": 1, "context_tokens": 24576, "max_context_tokens": 32768, "max_prompt_tokens": 22000},
@@ -675,20 +675,19 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "ollama_subagents": _advisory_profiles(""),
     },
     "balanced": {
-        "features": {"reranker": True, "vision": False},
+        "features": {"vision": False},
         "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
         "models": _text_roles(_QWEN_4, _QWEN_4),
         "scheduler": {"max_parallel": 2},
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 4, "file_batch_size": 2, "module_batch_size": 2},
-        "cpu_retrieval": {"embedding_batch_size": 12, "reranker_batch_size": 4},
+        "cpu_retrieval": {"embedding_batch_size": 16},
         "ollama_subagents": _advisory_profiles(_QWEN_4, _QWEN_4, _QWEN_4),
     },
     "medium": {
         "models": _text_roles(_QWEN_9, _QWEN_9, _QWEN_9, draft=_QWEN_9, vision=_QWEN_9),
         "features": {
-            "reranker": True,
             "vision": True,
         },
         "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
@@ -696,7 +695,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 8, "file_batch_size": 8, "module_batch_size": 6},
-        "cpu_retrieval": {"embedding_batch_size": 20, "reranker_batch_size": 6},
+        "cpu_retrieval": {"embedding_batch_size": 20},
         "routing": {
             "max_fast_context_chars": 120000,
             "reasoning_resident_fallback": False,
@@ -727,7 +726,6 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "high": {
         "models": _text_roles(_GEMMA_12, _GEMMA_12, _GEMMA_12, draft=_GEMMA_12, vision=_QWEN_9, opencode=_GEMMA_12),
         "features": {
-            "reranker": True,
             "vision": True,
         },
         "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
@@ -735,7 +733,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 8, "file_batch_size": 8, "module_batch_size": 6},
-        "cpu_retrieval": {"embedding_batch_size": 20, "reranker_batch_size": 6},
+        "cpu_retrieval": {"embedding_batch_size": 20},
         "routing": {
             "max_fast_context_chars": 120000,
             "reasoning_resident_fallback": False,
@@ -766,7 +764,6 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "max": {
         "models": _text_roles(_GEMMA_12, _GEMMA_12, _GEMMA_12, draft=_GEMMA_12, vision=_QWEN_9, opencode=_GEMMA_12),
         "features": {
-            "reranker": True,
             "vision": True,
         },
         "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
@@ -774,7 +771,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
         "background_gpu": {"parallel": 12, "file_batch_size": 12, "module_batch_size": 8},
-        "cpu_retrieval": {"embedding_batch_size": 32, "reranker_batch_size": 8},
+        "cpu_retrieval": {"embedding_batch_size": 32},
         "ollama_subagents": _advisory_profiles(_GEMMA_12, _GEMMA_12, _GEMMA_12),
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
@@ -999,9 +996,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         result = _deep_merge_dict(result, {
             "models": {
                 "embedding_backend": "auto", "embedding_device": "auto",
-                "reranker_backend": "auto", "reranker_device": "auto",
             },
-            "features": {"reranker": True},
             "openvino": {"enabled": True},
         })
     fp4_routes = detected.get("fp4_model_routes")

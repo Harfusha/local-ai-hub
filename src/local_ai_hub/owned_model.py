@@ -307,7 +307,7 @@ class OwnedNLPModel:
     def __init__(self, kind: str, model_name: str, kwargs: dict[str, Any], *, max_length: int,
                  allow_downloads: bool = False, cuda_precision_contract: str | None = None,
                  source_current: Callable[[], bool] | None = None) -> None:
-        if kind not in ("embedding", "reranker"):
+        if kind != "embedding":
             raise ValueError("unsupported owned model kind")
         source = str(Path(__file__).resolve().parent.parent)
         code = f"import sys;sys.path.insert(0,{source!r});from local_ai_hub.owned_model import worker_main;worker_main()"
@@ -528,11 +528,11 @@ class OwnedNLPModel:
 
 
 def _load(spec: dict[str, Any]) -> Any:
-    from sentence_transformers import CrossEncoder, SentenceTransformer
+    from sentence_transformers import SentenceTransformer
     kind = spec["kind"]
-    if kind not in ("embedding", "reranker"):
+    if kind != "embedding":
         raise ValueError("unsupported model kind")
-    constructor = SentenceTransformer if kind == "embedding" else CrossEncoder
+    constructor = SentenceTransformer
     kwargs, name = dict(spec["kwargs"]), spec["model_name"]
     precision = spec.get("cuda_precision_contract")
     if precision is not None:
@@ -670,9 +670,7 @@ def worker_main() -> None:
                 if operation == "load" and model is None:
                     model, value = _load(request)
                     kind = request["kind"]
-                    if kind == 'reranker':
-                        value['resident_cuda_bytes'] = cuda_storage_bytes(model, request['kwargs'].get('device'))
-                elif (operation, kind) in (("encode", "embedding"), ("predict", "reranker")):
+                elif (operation, kind) == ("encode", "embedding"):
                     value = getattr(model, operation)(request["items"], **request["kwargs"])
                     value = {"value": value.tolist() if hasattr(value, "tolist") else value}
                 else:

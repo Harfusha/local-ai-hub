@@ -360,14 +360,6 @@ CAPABILITY_REGISTRY: dict[str, dict[str, Any]] = {
         "backend": "browser_automation", "authority": "explicitly_authorized_action",
         "unavailable_reason": "automation_disabled",
     },
-    "retrieval.reranking": {
-        # `rerank` is a capability mode of local_ai_rag:search, not a public
-        # selector. It only changes advisory result order; model quality receipts
-        # describe behavior but do not authorize or block this optional stage.
-        "operations": (("local_ai_rag", "rerank"),), "minimum_profile": "cpu",
-        "backend": "reranker", "authority": "advisory_ranking",
-        "unavailable_reason": "rag_disabled",
-    },
     "work.bounded_submission": {
         "operations": (("local_ai_work", "submit"), ("local_ai_work", "continue")), "minimum_profile": "balanced",
         "backend": "local_model", "authority": "bounded_mutation",

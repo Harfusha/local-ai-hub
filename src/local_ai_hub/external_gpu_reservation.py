@@ -406,7 +406,7 @@ class ExternalGpuReservationStore:
             # an ordinary unqualified auxiliary's exclusive request. Existing
             # legacy dependent leases keep their original release authority.
             if (record is not None and owner.startswith("preprocess-runtime:")
-                    and re.fullmatch(r"(?:embedding|reranker):[1-9][0-9]*:[1-9][0-9]*", record["owner"])):
+                    and re.fullmatch(r"embedding:[1-9][0-9]*:[1-9][0-9]*", record["owner"])):
                 return None
             # An independently measured ordinary auxiliary claim may share
             # other capacity leases, never an exclusive owner generation.
@@ -1216,7 +1216,7 @@ class ExternalGpuReservationStore:
         if not isinstance(owner, str):
             return False
         parts = owner.split(":")
-        if len(parts) != 3 or parts[0] not in {"embedding", "reranker"}:
+        if len(parts) != 3 or parts[0] != "embedding":
             return False
         try:
             pid = int(parts[1])

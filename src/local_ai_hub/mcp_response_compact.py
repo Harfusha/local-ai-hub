@@ -493,7 +493,7 @@ def _compact(
                'search_mode', 'result_source', 'count_exact', 'coverage_complete', 'index_state', 'index_coverage',
                'candidate_freshness', 'stale_candidate_count', 'index_revision',
                'lexical_total_matches', 'lexical_count_exact', 'lexical_priority', 'candidate_count', 'candidate_count_exact',
-               'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason', 'reranker',
+               'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason',
                'sources') if task_kind == "search" else ()),
             *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections',
                'section', 'requested_max_chars', 'effective_max_chars')

@@ -637,7 +637,7 @@ class ExecutionBudget:
         """Atomically reserve final packed input and bounded generated output."""
         input_tokens = int(_number(input_tokens, "input_tokens"))
         output_tokens = int(_number(output_tokens, "output_tokens"))
-        if kind not in {"generation", "embedding", "rerank", "laya", "auxiliary", "vision", "audio"}:
+        if kind not in {"generation", "embedding", "laya", "auxiliary", "vision", "audio"}:
             raise ValueError("unsupported execution budget call kind")
         if type(retry) is not bool or type(physical) is not bool:
             raise ValueError("retry and physical must be booleans")
@@ -728,7 +728,7 @@ class ExecutionBudget:
     def reserve_auxiliary_batches(self, model: str, inputs: list[int], *, kind: str,
                                   shared_work_id: str) -> list[BudgetReservation]:
         """Atomically admit one subscriber's complete bounded auxiliary plan."""
-        if kind not in {"embedding", "rerank", "laya", "auxiliary"}:
+        if kind not in {"embedding", "laya", "auxiliary"}:
             raise ValueError("unsupported auxiliary call kind")
         if type(model) is not str or not model.strip() or len(model) > 512:
             raise ValueError("model must be a bounded nonempty identity")

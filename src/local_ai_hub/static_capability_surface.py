@@ -34,7 +34,7 @@ _FLAGS = {
         "deterministic_compression", "vision", "code_intelligence", "serena",
         "preprocessing", "subagents", "agent_os", "work_orchestrator", "laya_enabled",
         "laya", "code_generation_enabled", "automation_enabled", "transcription_enabled",
-        "transcription_task_enabled", "embedding_retrieval_enabled", "reranking_enabled",
+        "transcription_task_enabled", "embedding_retrieval_enabled",
         "bounded_work_allowed", "bounded_work_enabled", "search_summaries", "enriched_search",
         "batch_replacement", "local_diagnostic_dispatch", "speculative_lint",
     )
@@ -211,9 +211,8 @@ def apply_static_capability_surface(
     if ((flags["vision"] and raw_flags.get("vision") is False)
             or (flags["subagents"] and (raw_flags.get("subagents") is False
                                        or not features.subagent_profiles))
-            or ((flags["embedding_retrieval_enabled"] or flags["reranking_enabled"])
-                and (not flags["rag"] or raw_flags.get("local_models") is False))
-            or (flags["reranking_enabled"] and raw_flags.get("reranker") is False)):
+            or (flags["embedding_retrieval_enabled"]
+                and (not flags["rag"] or raw_flags.get("local_models") is False))):
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
     complex_text = tasks
@@ -256,10 +255,6 @@ def apply_static_capability_surface(
         projected.embedding_disabled_reason = None
     elif projected.embedding_disabled_reason is None:
         projected.embedding_disabled_reason = "static_embedding_route_unavailable"
-    if projected.reranking_enabled:
-        projected.reranking_disabled_reason = None
-    elif projected.reranking_disabled_reason is None:
-        projected.reranking_disabled_reason = "static_reranking_route_unavailable"
     if listed != _actions(projected) or jobs != _job_actions(projected):
         return None
     return projected

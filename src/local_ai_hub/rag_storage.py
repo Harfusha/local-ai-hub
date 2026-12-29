@@ -11,7 +11,7 @@ from typing import Any, Iterable, Mapping
 
 from .cache import SingleFlightCache, SQLiteCache, TieredCache, stable_hash
 from .process_utils import canonical_workspace_id
-from .rag_chunking import _regex_ast_chunks
+from .rag_chunking import _markdown_heading_chunks, _regex_ast_chunks
 from .rag_index import RAGIndexMixin
 from .rag_constants import RAG_CHUNKER_VERSION, RAG_INDEX_COMPAT_VERSION
 from .sqlite_support import (
@@ -39,6 +39,7 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
         "revision": model_cfg.get("embedding_revision"),
         "dimension": model_cfg.get("embedding_dimension", cpu_cfg.get("embedding_dimension")),
         "normalized": model_cfg.get("embedding_normalized"),
+        "embedding_input_protocol": model_cfg.get("embedding_input_protocol"),
         "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
         "chunk_chars": rag_cfg.get("chunk_chars", 4500),
         "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
@@ -53,10 +54,9 @@ class RAGStorageMixin:
             raise TypeError("This storage variant does not provide RAG indexing")
         return self
 
-    def __init__(self, config: dict[str, Any], services: Any = None, reranker: Any = None):
+    def __init__(self, config: dict[str, Any], services: Any = None):
         self.config = config
         self.services = services
-        self.reranker = reranker
         state_dir = Path(config["server"]["state_dir"])
         state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = state_dir / "rag.sqlite3"
@@ -846,6 +846,10 @@ class RAGStorageMixin:
             lexical_chunks = _regex_ast_chunks(text, lang, size)
             if lexical_chunks:
                 return bounded(lexical_chunks)
+        if ext in {".md", ".markdown", ".rst"}:
+            md_chunks = _markdown_heading_chunks(text, size, overlap)
+            if md_chunks:
+                return bounded(md_chunks)
 
         # Paragraph-aware fallback (original logic)
         return self._index_hooks._text_chunks(text, size, overlap)

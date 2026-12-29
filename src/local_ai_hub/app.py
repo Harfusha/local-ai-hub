@@ -40,7 +40,6 @@ from .command_broker import CommandBroker
 from .memory import WorkspaceMemoryStore
 from .rag import RAGStore
 from .repo_tools import RepositoryTools
-from .reranker import Reranker
 from .scheduler import AffinityScheduler
 from .background_gpu import IdleGPUWorker
 from .accelerators import accelerator_status
@@ -193,11 +192,6 @@ def _accelerator_status_fallback(config: dict[str, Any]) -> dict[str, Any]:
         "embedding": {
             "backend": models.get("embedding_backend", "sentence-transformers"),
             "requested_device": models.get("embedding_device", "cpu"),
-            "candidates": [],
-        },
-        "reranker": {
-            "backend": models.get("reranker_backend", "torch"),
-            "requested_device": models.get("reranker_device", "cpu"),
             "candidates": [],
         },
     }
@@ -691,7 +685,6 @@ __all__ = [
     'RecoveryJournal',
     'RepoStateTracker',
     'RepositoryTools',
-    'Reranker',
     'RoutingEngine',
     'RuntimeTuner',
     'ScopeLeaseStore',

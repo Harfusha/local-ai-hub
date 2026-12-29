@@ -397,8 +397,6 @@ def project_agent_response(
             continue
         if not enabled and key == "read_errors" and (item == 0 or not item):
             continue
-        if not enabled and key == "reranker" and isinstance(item, dict) and not item.get("used"):
-            continue
         if not enabled and key in {"degradation_reason", "fallback_from"} and not item:
             continue
         if (not enabled and _top_level and key == "coverage" and isinstance(item, dict)

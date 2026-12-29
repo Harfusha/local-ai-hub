@@ -205,7 +205,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
 
     def docset_search(
         self, name: str, *, query: str, top_k: int = 8,
-        use_reranker: bool = True, language: str | None = None,
+        language: str | None = None,
     ) -> dict[str, Any]:
         """Search an indexed offline library or API docset."""
         clean_name = str(name or "").strip().lower().replace(" ", "_")
@@ -213,7 +213,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             return {"success": False, "error": "docset name is required"}
         return self.search(
             query, workspace=f"docset:{clean_name}", top_k=top_k,
-            use_reranker=use_reranker, language=language,
+            language=language,
         )
 
     def _prepare_ingest_workspace(self, *, root: str, workspace: str) -> tuple[Path, str]:

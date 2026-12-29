@@ -306,7 +306,7 @@ class IdleGPUWorker:
     never unloads the foreground runner. The explicitly isolated preprocessing
     mode and legacy providers retain their existing exclusive idle contract.
 
-    CPU embeddings/reranking never pass through this worker or the GPU scheduler.
+    CPU embeddings never pass through this worker or the GPU scheduler.
     """
 
     def __init__(self, config: dict[str, Any], foreground_scheduler: Any):

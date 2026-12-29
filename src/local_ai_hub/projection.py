@@ -254,7 +254,7 @@ class AgentProjector:
                 "index_state", "index_coverage", "candidate_freshness", "stale_candidate_count",
                 "lexical_candidate_source", "lexical_count_exact", "lexical_preprocessed_candidate_count",
                 "path_hint_usage", "query_expansion_applied", "rag_candidate_count", "rag_candidate_count_exact",
-                "read_errors", "reranker", "result_source", "source_validation", "stale_candidate_reasons", "confidence_basis",
+                "read_errors", "result_source", "source_validation", "stale_candidate_reasons", "confidence_basis",
             ):
                 if key not in extra and not (task_kind == "artifact" and key == "file_sha256"):
                     data.pop(key, None)

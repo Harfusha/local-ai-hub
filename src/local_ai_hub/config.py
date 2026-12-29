@@ -1243,7 +1243,7 @@ def load_config(
     default_models = shipped_models
     effective_models = data.get("models", {})
     if isinstance(default_models, dict) and isinstance(effective_models, dict):
-        for kind in ("embedding", "reranker"):
+        for kind in ("embedding",):
             pin_keys = {f"{kind}_{suffix}" for suffix in ("revision", "sha256", "digest")}
             selected_model = default_models.get(kind)
             applicable_pins = pin_keys.intersection(default_models)
@@ -1365,7 +1365,7 @@ def refresh_mcp_host_snapshot(config: dict[str, Any]) -> bool:
             evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
             needs_host_identity = isinstance(evidence, dict) and any(
                 isinstance(evidence.get(key), list) and bool(evidence[key])
-                for key in ("qualifications", "reranker_qualifications")
+                for key in ("qualifications",)
             )
     except (OSError, ValueError, UnicodeError):
         needs_host_identity = False

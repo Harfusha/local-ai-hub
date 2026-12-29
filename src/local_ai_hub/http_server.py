@@ -466,7 +466,7 @@ def _public_gaming_unload_status(value: dict[str, Any]) -> dict[str, Any]:
     if isinstance(failed_value, dict):
         failed = {
             name: str(failed_value[name])[:80]
-            for name in ("embeddings", "reranker")
+            for name in ("embeddings",)
             if name in failed_value
         }
         if failed:
@@ -1067,7 +1067,7 @@ def _start_gaming_model_unload(
         final_res = dict(worker_result[0])
         detached_cuda: list[str] = []
         failed_cuda: dict[str, str] = {}
-        for name in ("embeddings", "reranker"):
+        for name in ("embeddings",):
             comp = getattr(app, name, None)
             if comp is not None:
                 has_model = getattr(comp, "_model", None) is not None
@@ -1131,7 +1131,6 @@ def _perform_deferred_gaming_release(
         if not prep_running:
             components = {
                 "embeddings": getattr(app, "embeddings", None),
-                "reranker": getattr(app, "reranker", None),
             }
             for name, component in components.items():
                 if component is not None:

@@ -155,9 +155,6 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             "embedding",
             "embedding_backend",
             "embedding_device",
-            "reranker",
-            "reranker_backend",
-            "reranker_device",
         }
     )
     results = []

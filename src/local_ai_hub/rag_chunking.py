@@ -116,6 +116,138 @@ def _simhash(text: str) -> int:
     return fp
 
 
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _markdown_heading_chunks(text: str, size: int = 4500, overlap: int = 450) -> list[str]:
+    """Split Markdown/RST-like documents by headings and semantic paragraphs.
+
+    Preserves enclosing heading breadcrumbs on every chunk and avoids splitting
+    fenced code blocks unless an individual block exceeds ``size``.
+    """
+    cap = max(64, int(size))
+    ov = min(max(0, int(overlap)), cap // 3)
+    raw = _canonical_fragment_text(text)
+    if not raw.strip():
+        return []
+    if len(raw) <= cap:
+        return [raw]
+
+    lines = raw.splitlines(keepends=True)
+    sections: list[tuple[tuple[str, ...], str]] = []
+    heading_stack: list[tuple[int, str]] = []
+    buffer: list[str] = []
+    active_fence: str | None = None
+
+    def flush() -> None:
+        if buffer:
+            body = "".join(buffer)
+            if body.strip():
+                crumb = tuple(title for _, title in heading_stack)
+                sections.append((crumb, body))
+            buffer.clear()
+
+    for line in lines:
+        stripped = line.rstrip("\n")
+        fence_match = _MD_FENCE_RE.match(stripped)
+        if fence_match:
+            marker = fence_match.group(1)
+            if active_fence is None:
+                active_fence = marker[0] * len(marker)
+            elif marker[0] == active_fence[0] and len(marker) >= len(active_fence):
+                active_fence = None
+            buffer.append(line)
+            continue
+
+        if active_fence is None:
+            heading_match = _MD_HEADING_RE.match(stripped)
+            if heading_match:
+                flush()
+                level = len(heading_match.group(1))
+                title = heading_match.group(2).strip()
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                heading_stack.append((level, title))
+                buffer.append(line)
+                continue
+
+        buffer.append(line)
+    flush()
+
+    if not sections:
+        return []
+
+    def split_paragraphs(header: str, body: str) -> list[str]:
+        body_cap = max(32, cap - len(header)) if header and len(header) + 32 < cap else cap
+        paragraphs = re.split(r"(\n{2,})", body)
+        units: list[str] = []
+        current = ""
+        for part in paragraphs:
+            if not part:
+                continue
+            if len(current) + len(part) <= body_cap:
+                current += part
+            else:
+                if current.strip():
+                    units.append(current)
+                if len(part) <= body_cap:
+                    current = part
+                else:
+                    # Hard-split an oversized paragraph/code block at line boundaries.
+                    cursor = 0
+                    while cursor < len(part):
+                        end = min(len(part), cursor + body_cap)
+                        if end < len(part):
+                            nl = part.rfind("\n", cursor + body_cap // 2, end)
+                            if nl > cursor:
+                                end = nl + 1
+                        piece = part[cursor:end]
+                        if piece.strip():
+                            units.append(piece)
+                        if end >= len(part):
+                            break
+                        cursor = max(cursor + 1, end - ov)
+                    current = ""
+        if current.strip():
+            units.append(current)
+        if not header:
+            return units
+        out: list[str] = []
+        for idx, unit in enumerate(units):
+            if idx == 0 and unit.lstrip().startswith("#"):
+                out.append(unit)
+            elif len(header) + len(unit) <= cap:
+                out.append(f"{header}{unit}")
+            else:
+                out.append(unit)
+        return out
+
+    chunks: list[str] = []
+    pending_text = ""
+    pending_crumb: tuple[str, ...] = ()
+    for crumb, body in sections:
+        header = f"[Section: {' > '.join(crumb)}]\n" if crumb else ""
+        if len(body) <= cap and (not header or body.lstrip().startswith("#") or len(header) + len(body) <= cap):
+            candidate = body if (not header or body.lstrip().startswith("#")) else f"{header}{body}"
+            if pending_text and len(pending_text) + len(candidate) <= cap and pending_crumb[:1] == crumb[:1]:
+                pending_text += "\n" + candidate if not pending_text.endswith("\n") else candidate
+            else:
+                if pending_text.strip():
+                    chunks.append(pending_text)
+                pending_text = candidate
+                pending_crumb = crumb
+        else:
+            if pending_text.strip():
+                chunks.append(pending_text)
+                pending_text = ""
+                pending_crumb = ()
+            chunks.extend(split_paragraphs(header, body))
+    if pending_text.strip():
+        chunks.append(pending_text)
+    return [c for c in chunks if c.strip()]
+
+
 def _python_ast_chunks(text: str, size: int | Any = 4500, overlap: int | Any = 450) -> list[str]:
     from .rag import RAGStore
 

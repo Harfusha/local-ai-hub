@@ -344,54 +344,9 @@ def openvino_cache_dir(config: dict[str, Any]) -> Path | None:
         return None
 
 
-def onnx_reranker_candidates(config: dict[str, Any], backend: str, device: str) -> list[tuple[str, str]]:
-    onnx_providers = {
-        "cpu": "CPUExecutionProvider",
-        "cpuexecutionprovider": "CPUExecutionProvider",
-        "directml": "DmlExecutionProvider",
-        "dml": "DmlExecutionProvider",
-        "dmlexecutionprovider": "DmlExecutionProvider",
-        "vitisai": "VitisAIExecutionProvider",
-        "vitisaiexecutionprovider": "VitisAIExecutionProvider",
-        "cuda": "CUDAExecutionProvider",
-        "cudaexecutionprovider": "CUDAExecutionProvider",
-        "rocm": "ROCMExecutionProvider",
-        "rocmexecutionprovider": "ROCMExecutionProvider",
-        "openvino": "OpenVINOExecutionProvider",
-        "openvinoexecutionprovider": "OpenVINOExecutionProvider",
-    }
-    requested = str(device).strip()
-    pinned_directml = bool(re.fullmatch(r"DmlExecutionProvider:\d+", requested, re.IGNORECASE))
-    requested_provider = "DmlExecutionProvider" if pinned_directml else onnx_providers.get(requested.casefold())
-    if backend == "onnx":
-        if requested.casefold() == "auto":
-            candidates = [
-                (backend, provider)
-                for backend, provider in automatic_embedding_candidates(config)
-                if backend.startswith("onnx-")
-            ]
-            candidates.append(("onnx-cpu", "CPUExecutionProvider"))
-            return list(dict.fromkeys(candidates))
-        if requested_provider is None:
-            return []
-        route = requested_provider.removesuffix("ExecutionProvider").casefold()
-        if route == "dml":
-            route = "directml"
-        return [(f"onnx-{route}", requested if pinned_directml else requested_provider)]
-
-    backend_provider = onnx_providers.get(backend.removeprefix("onnx-").casefold())
-    if backend_provider is None:
-        return []
-    if requested.casefold() not in {"auto", ""} and requested_provider != backend_provider:
-        return []
-    return [(backend, requested if pinned_directml else backend_provider)]
-
-
 def _configured_candidates(
     config: dict[str, Any], backend: str, device: str, *, cpu_backend: str,
 ) -> list[tuple[str, str]]:
-    if cpu_backend == "torch" and (backend == "onnx" or backend.startswith("onnx-")):
-        return onnx_reranker_candidates(config, backend, device)
     requested = str(device or "cpu").strip() or "cpu"
     if backend == "auto":
         if requested.lower() == "auto":
@@ -449,8 +404,6 @@ def accelerator_status(config: dict[str, Any]) -> dict[str, Any]:
     models = models_raw if isinstance(models_raw, dict) else {}
     embedding_backend = str(models.get("embedding_backend", "auto") or "auto").strip().lower()
     embedding_device = str(models.get("embedding_device", "cpu") or "cpu").strip()
-    reranker_backend = str(models.get("reranker_backend", "torch") or "torch").strip().lower()
-    reranker_device = str(models.get("reranker_device", "cpu") or "cpu").strip()
     return {
         "openvino": runtime,
         "embedding": {
@@ -461,12 +414,5 @@ def accelerator_status(config: dict[str, Any]) -> dict[str, Any]:
             ),
             "onnx_providers": sorted(_onnx_providers()),
             "torch_gpu_available": _torch_gpu_route_for_hardware(gpus) is not None,
-        },
-        "reranker": {
-            "backend": reranker_backend,
-            "requested_device": reranker_device,
-            "candidates": _configured_candidates(
-                config, reranker_backend, reranker_device, cpu_backend="torch",
-            ),
         },
     }

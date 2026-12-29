@@ -33,38 +33,8 @@ def evaluation_routes(cell: Any) -> list[dict[str, Any]]:
     return [route for route in routes if isinstance(route, dict)]
 
 
-def project_runtime_capabilities(capabilities: dict[str, dict[str, Any]], reranker: Any) -> dict[str, dict[str, Any]]:
-    """Project the configured reranker against the existing runtime without loading it."""
-    reranking = capabilities.get("reranking")
-    if reranking is None:
-        return capabilities
-    if reranking.get("operational_state") == "feature_disabled":
-        reranking["provider_readiness"] = "disabled"
-        return capabilities
-    is_enabled = getattr(reranker, "is_enabled", None)
-    try:
-        enabled = callable(is_enabled) and is_enabled()
-        if callable(is_enabled) and type(enabled) is not bool:
-            raise TypeError("invalid enablement state")
-    except Exception:
-        reranking.update(available=False, operational_state="runtime_not_ready",
-                         reason="reranker_probe_failed", provider_readiness="unknown")
-        return capabilities
-    available = bool(reranking.get("available")) and enabled
-    is_loaded = getattr(reranker, "is_loaded", None)
-    readiness = "not_checked"
-    if enabled and callable(is_loaded):
-        try:
-            readiness = "loaded" if is_loaded() else "not_checked"
-        except Exception:
-            readiness = "unknown"
-    missing = bool(reranking.get("available")) and not callable(is_enabled)
-    reranking.update(
-        available=available,
-        operational_state="available" if available else "backend_unavailable" if missing else "feature_disabled",
-        reason=None if available else "reranker_backend_unavailable" if missing else reranking.get("reason") or "reranker_disabled",
-        provider_readiness=readiness if enabled else "unavailable" if missing else "disabled",
-    )
+def project_runtime_capabilities(capabilities: dict[str, dict[str, Any]], _unused: Any = None) -> dict[str, dict[str, Any]]:
+    """Return runtime capabilities (neural reranking has been retired)."""
     return capabilities
 
 
@@ -296,9 +266,7 @@ class FeatureSet:
         # execution backend or new-job submission has been disabled.
         self.transcription_capability: dict[str, Any] = {"state": "grey", "routes": []}
         embedding_value = mdl.get("embedding", "configured")
-        reranker_value = mdl.get("reranker", "configured")
         embedding_configured = isinstance(embedding_value, str) and bool(embedding_value.strip()) and "\x00" not in embedding_value
-        reranker_configured = isinstance(reranker_value, str) and bool(reranker_value.strip()) and "\x00" not in reranker_value
         retrieval_disabled = None
         if not self.rag:
             retrieval_disabled = "rag_disabled"
@@ -309,14 +277,6 @@ class FeatureSet:
             self.embedding_disabled_reason = "embedding_model_unconfigured"
         self.embedding_retrieval_enabled = self.embedding_disabled_reason is None
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
-        self.reranking_disabled_reason = retrieval_disabled
-        if not retrieval_disabled:
-            if feat.get("reranker", True) is not True:
-                self.reranking_disabled_reason = "reranker_disabled"
-            elif not reranker_configured:
-                self.reranking_disabled_reason = "reranker_model_unconfigured"
-        self.reranking_enabled = self.reranking_disabled_reason is None
-        self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
         # This is an operator opt-out. The orchestrator's own enablement and
         # per-request scope/permissions still apply when the flag is absent.
         self.bounded_work_allowed: bool = feature_allowed(clean_cfg, "bounded_local_work")
@@ -379,7 +339,6 @@ class FeatureSet:
         self.background_model = router.model_for_role("background_code")
         self.vision_model: str = vision_model if self.vision and vision_model_is_valid else ""
         self.embedding_model: str = _model_str(mdl.get("embedding"), "" if "embedding" in mdl else "BAAI/bge-small-en-v1.5")
-        self.reranker_model: str = _model_str(mdl.get("reranker"), "" if "reranker" in mdl else "BAAI/bge-reranker-v2-m3")
         manifest_capabilities = self.assist_manifest.get("capabilities", {})
         manifest_capabilities = manifest_capabilities if isinstance(manifest_capabilities, dict) else {}
         semantic_cell = manifest_capabilities.get("semantic_analysis", {})
@@ -401,8 +360,6 @@ class FeatureSet:
         self.transcription_capability = transcription_cell if isinstance(transcription_cell, dict) else self.transcription_capability
         embedding_cell = manifest_capabilities.get("embedding_retrieval", {})
         self.embedding_retrieval_capability = embedding_cell if isinstance(embedding_cell, dict) else self.embedding_retrieval_capability
-        reranking_cell = manifest_capabilities.get("reranking", {})
-        self.reranking_capability = reranking_cell if isinstance(reranking_cell, dict) else self.reranking_capability
         manifest_tasks = self.assist_manifest.get("tasks", {})
         summarize_cell = manifest_tasks.get("summarize", {}) if isinstance(manifest_tasks, dict) else {}
         self.repository_search_summary_qualified: bool = bool(
@@ -433,7 +390,6 @@ class FeatureSet:
         """Report configured model availability; runtime checks the actual route."""
         independent = {
             "embedding": self.embedding_retrieval_enabled,
-            "reranking": self.reranking_enabled,
             "transcription": self.transcription_task_enabled and self.transcription_enabled,
             "laya_advice": self.laya_enabled,
             "speculative_lint": self.speculative_lint and self.commands,
@@ -584,7 +540,6 @@ class FeatureSet:
             "transcription": ("local_ai_task", "transcribe", self.transcription_task_enabled and self.transcription_enabled),
             "code_generation": ("local_ai_task", "complete_code", self.code_generation_enabled),
             "automation": ("local_ai_task", "automation", self.automation_enabled),
-            "reranking": ("local_ai_rag", "rerank", self.reranking_enabled),
             "bounded_local_work": ("local_ai_work", "submit", self.bounded_work_enabled),
         }
         result: dict[str, dict[str, Any]] = {}
@@ -647,9 +602,6 @@ class FeatureSet:
                 work_cell = task_cells.get("bounded_local_work", {}) if isinstance(task_cells, dict) else {}
                 evidence_state = _state_from_cell(work_cell) if isinstance(work_cell, dict) else "grey"
                 evidence_reason = _red_reason(work_cell) if isinstance(work_cell, dict) else None
-            elif capability_id == "reranking":
-                evidence_state = _state_from_cell(self.reranking_capability)
-                evidence_reason = _red_reason(self.reranking_capability)
             else:
                 evidence_state = "grey"
             if evidence_state not in {"green", "amber", "red", "grey"}:
@@ -670,8 +622,6 @@ class FeatureSet:
                 "authority": definition.get("authority", "advisory"),
                 "generation_id": self.capability_generation,
             }
-        if not self.reranking_enabled:
-            result["reranking"]["reason"] = self.reranking_disabled_reason or "reranker_disabled"
         result["embedding_retrieval"] = {
             "available": self.embedding_retrieval_enabled,
             "state": _state_from_cell(self.embedding_retrieval_capability),

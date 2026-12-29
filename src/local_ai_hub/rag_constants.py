@@ -29,7 +29,7 @@ class _RAGSourceChangedBeforePublish(RuntimeError):
         self.paths = sorted(set(paths))
 
 
-_MAX_RERANK_CANDIDATES = 512
+_MAX_RETRIEVAL_CANDIDATES = 512
 _INDEX_EMBED_BATCH_SIZE = 64
 RAG_WORKSPACE_DEFAULT_LIMIT = 20
 RAG_WORKSPACE_MAX_LIMIT = 100

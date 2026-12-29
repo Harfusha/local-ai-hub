@@ -51,6 +51,30 @@ def fts_query_terms(query: str) -> list[str]:
     return (useful or [word for word in words if len(word) > 1])[:8]
 
 
+def fts_expanded_query_terms(query: str, *, max_terms: int = 16) -> list[str]:
+    """Return exact identifiers plus split camelCase/snake_case sub-tokens for FTS5."""
+    from .hybrid_fusion import split_identifier_tokens
+
+    cap = max(1, min(32, int(max_terms)))
+    raw = split_identifier_tokens(query, include_original=True, min_len=2)
+    useful = [
+        word for word in raw
+        if word.casefold() not in _FTS_STOP_WORDS and re.fullmatch(r"\w+", word) is not None
+    ]
+    if not useful:
+        useful = [word for word in raw if re.fullmatch(r"\w+", word) is not None]
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for term in useful:
+        key = term.casefold()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(term)
+        if len(deduped) >= cap:
+            break
+    return deduped or fts_query_terms(query)
+
+
 def _semantic_embedding_query(query: str) -> str:
     """Add bounded cross-language aliases for clear installation intent only."""
     clean_query = normalize_query(query)

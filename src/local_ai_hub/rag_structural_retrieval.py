@@ -11,7 +11,7 @@ import sqlite3
 import struct
 from typing import Any, TypeGuard
 
-from . import embedding_contracts, reranker_contracts
+from . import embedding_contracts
 from .cache import stable_hash
 from .rag_structural_index import _MAX_BYTES, _embedding_text, _encode, _read_source, _sha, _verify_encoder
 from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
@@ -19,8 +19,7 @@ from .rag_structural_store import _validate_shadow_identity
 from .sqlite_support import connect_sqlite
 
 _MAX_ROWS = 4096
-# One existing BGE admitted rerank: at most 4 windows per candidate and 64 total.
-_RERANK_CANDIDATES = 16
+_MAX_TOP_K = 64
 
 
 @dataclass(frozen=True)
@@ -173,51 +172,15 @@ def _cosine(left: tuple[float,...],right: tuple[float,...]) -> float:
     return math.fsum(a*b for a,b in zip(left,right))/(math.sqrt(math.fsum(a*a for a in left))*math.sqrt(math.fsum(b*b for b in right)))
 
 
-def _reranker_route(store: Any, reranker: Any) -> tuple[str,str]:
-    _verify_encoder(store,reranker)  # Same isolated config and cache contract.
-    models=reranker.config["models"]
-    backend=str(models.get("reranker_backend","")).casefold()
-    device=str(models.get("reranker_device","")).casefold()
-    if (models.get("reranker")!=reranker_contracts.BGE_RERANKER
-            or models.get("reranker_revision")!=reranker_contracts.BGE_REVISION
-            or getattr(reranker,"model_name",None)!=reranker_contracts.BGE_RERANKER
-            or backend not in {"torch","openvino","onnx-cpu","onnx-cuda","onnx-directml"}
-            or not re.fullmatch(r"cpu|cuda(?::[0-9]+)?|(?:gpu|npu)(?:\.[0-9]+)?",device)
-            or getattr(reranker,"max_length",None)!=512):
-        raise ValueError("exact stock BGE shadow reranker route/512 cap required")
-    return backend,device
-
-
-def _raw_window(candidate: _Candidate, window: Any) -> tuple[dict[str,Any] | None,bool]:
-    if not isinstance(window,dict):
-        raise RuntimeError("shadow rerank window unavailable")
-    start,end=window.get("start_char"),window.get("end_char")
-    if (type(start) is not int or type(end) is not int or not 0<=start<end<=len(candidate.retrieval_text)
-            or window.get("coordinate_space")!="stored_candidate_text"
-            or window.get("protocol")!=reranker_contracts.WINDOW_PROTOCOL):
-        raise RuntimeError("shadow rerank window coordinates invalid")
-    context_len=len(candidate.context)
-    if end<=context_len:
-        return None,True
-    raw_start=max(0,start-context_len)
-    raw_end=end-context_len
-    return {"text":candidate.raw[raw_start:raw_end],
-            "start_char":candidate.start_char+raw_start,"end_char":candidate.start_char+raw_end,
-            "start_byte":candidate.start_byte+len(candidate.raw[:raw_start].encode("utf-8")),
-            "end_byte":candidate.start_byte+len(candidate.raw[:raw_end].encode("utf-8")),
-            "coordinate_space":"original_source","protocol":reranker_contracts.WINDOW_PROTOCOL},False
-
-
 def search_manual_workspace(store: Any, root: Path | str, query: str, *, embedding_model: Any,
-                            reranker: Any=None, top_k: int=8) -> dict[str,Any]:
-    """Exact bounded semantic ranking with optional stock BGE window rerank."""
+                            top_k: int=8) -> dict[str,Any]:
+    """Exact bounded semantic ranking over verified structural spans."""
     if (not isinstance(query,str) or not query.strip() or "\x00" in query
-            or type(top_k) is not int or not 1<=top_k<=_RERANK_CANDIDATES):
-        raise ValueError("valid nonempty query and top_k 1–16 required")
+            or type(top_k) is not int or not 1<=top_k<=_MAX_TOP_K):
+        raise ValueError("valid nonempty query and top_k 1–64 required")
     canonical=Path(root).resolve(strict=True)
     workspace=store.workspace_id(str(canonical))
     _verify_encoder(store,embedding_model)
-    route=_reranker_route(store,reranker) if reranker is not None else None
     publication,candidates=_snapshot(store,canonical,workspace)
     normalized=_embedding_text(query)
     tokenizer=embedding_contracts.local_e5_tokenizer()
@@ -231,35 +194,9 @@ def search_manual_workspace(store: Any, root: Path | str, query: str, *, embeddi
         query_vector=_vector(vectors[0],store._storage_variant_identity["dimension"])
         ranked=sorted(((candidate,_cosine(candidate.vector,query_vector)) for candidate in candidates),
                       key=lambda pair:(-pair[1],pair[0].path,pair[0].chunk_no))
-        selected: list[tuple[_Candidate, float, float | None, dict[str, Any] | None, bool]] = [
-            (candidate, score, None, None, False) for candidate, score in ranked[:top_k]
-        ]
-        if route is not None:
-            shortlist=ranked[:_RERANK_CANDIDATES]
-            rr=reranker_contracts.windowed_rerank(reranker,query,[c.retrieval_text for c,_ in shortlist],
-                                                 top_k=None,priority=3,allow_cpu_fallback=False)
-            if (not isinstance(rr,dict) or rr.get("success") is not True
-                    or any(rr.get(flag) for flag in ("outcome_unknown","cleanup_unconfirmed","timed_out","cancelled","in_progress"))
-                    or rr.get("model")!=reranker_contracts.BGE_RERANKER
-                    or str(rr.get("backend","")).casefold()!=route[0] or str(rr.get("device","")).casefold()!=route[1]):
-                raise RuntimeError("shadow stock BGE reranking unavailable or observed route differs")
-            reranked=rr.get("results")
-            if not isinstance(reranked,list) or len(reranked)!=len(shortlist):
-                raise RuntimeError("shadow reranking coverage incomplete")
-            selected=[]
-            seen=set()
-            for row in reranked:
-                index,score=row.get("index"),row.get("score")
-                if (type(index) is not int or not 0<=index<len(shortlist) or index in seen
-                        or type(score) not in (int,float) or not math.isfinite(score)):
-                    raise RuntimeError("shadow reranking coverage invalid")
-                seen.add(index)
-                candidate,semantic=shortlist[index]
-                window,context_only=_raw_window(candidate,row.get("rerank_window"))
-                selected.append((candidate,semantic,float(score),window,context_only))
-            selected=selected[:top_k]
+        selected = ranked[:top_k]
         verified={}
-        for candidate,semantic,rerank_score,window,context_only in selected:
+        for candidate,semantic in selected:
             if candidate.path not in verified:
                 raw,_=_read_source(canonical,canonical.joinpath(*candidate.path.split("/")))
                 verified[candidate.path]=(raw,_sha(raw))
@@ -270,9 +207,7 @@ def search_manual_workspace(store: Any, root: Path | str, query: str, *, embeddi
                             "source_sha256":candidate.source_sha,"raw_sha256":candidate.raw_sha,
                             "start_char":candidate.start_char,"end_char":candidate.end_char,
                             "start_byte":candidate.start_byte,"end_byte":candidate.end_byte,
-                            "source_current_verified":True,"semantic_score":semantic,
-                            **({"rerank_score":rerank_score,"rerank_window":window,
-                                "rerank_context_only":context_only} if rerank_score is not None else {})})
+                            "source_current_verified":True,"semantic_score":semantic})
     with closing(connect_sqlite(store.db_path,read_only=True,wal=False)) as con:
         con.execute("BEGIN")
         if _publication(con,workspace)!=publication:
@@ -280,12 +215,6 @@ def search_manual_workspace(store: Any, root: Path | str, query: str, *, embeddi
     return {"workspace":workspace,"generation":publication[0],"embedding_space":publication[2],
             "coverage":"recorded_manual_shadow","whole_source_current_verified":False,
             "scored_chunks":len(candidates),"query_embedding_verified":bool(candidates),
-            "reranked":bool(candidates and reranker is not None),
-            "reranked_candidates":min(len(candidates),_RERANK_CANDIDATES) if reranker is not None else 0,
-            **({"reranker_identity":{"model":reranker_contracts.BGE_RERANKER,
-                                      "revision":reranker_contracts.BGE_REVISION,
-                                      "backend":route[0],"device":route[1]}}
-               if candidates and route is not None else {}),
             "results":results}
 
 
@@ -404,20 +333,6 @@ def managed_candidates(store: Any, workspace: str, items: list[dict[str, Any]]) 
     return selected
 
 
-def managed_reranker_route(reranker: Any) -> tuple[str,str] | None:
-    models = getattr(reranker, "config", {}).get("models", {})
-    backend = str(models.get("reranker_backend", "")).casefold()
-    device = str(models.get("reranker_device", "")).casefold()
-    if (models.get("reranker") != reranker_contracts.BGE_RERANKER
-            or models.get("reranker_revision") != reranker_contracts.BGE_REVISION
-            or getattr(reranker,"model_name",None) != reranker_contracts.BGE_RERANKER
-            or getattr(reranker,"max_length",None) != 512
-            or backend not in {"torch","openvino","onnx-cpu","onnx-cuda","onnx-directml"}
-            or not re.fullmatch(r"cpu|cuda(?::[0-9]+)?|(?:gpu|npu)(?:\.[0-9]+)?",device)):
-        return None
-    return backend,device
-
-
 def verify_managed_results(store: Any, workspace: str, result: dict[str, Any], generation: int,
                            publication: str | None, *, deadline: float | None = None,
                            cancel_event: Any = None) -> dict[str, Any]:
@@ -460,9 +375,6 @@ def verify_managed_results(store: Any, workspace: str, result: dict[str, Any], g
                        "start_char":candidate.start_char,"end_char":candidate.end_char,
                        "start_byte":candidate.start_byte,"end_byte":candidate.end_byte,
                        "source_current_verified":True}
-            if "rerank_window" in item:
-                window,context_only=_raw_window(candidate,item["rerank_window"])
-                projected.update({"rerank_window":window,"rerank_context_only":context_only})
             output[index]=projected
     with closing(store._connect()) as con:
         con.execute("BEGIN")

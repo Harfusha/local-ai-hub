@@ -26,6 +26,14 @@ from .embedding_contracts import (
     _E5_MODEL, _E5_REVISION, e5_cuda_precision_contract, local_e5_weight_bytes,
     local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot,
 )
+from .nomic_contract import (
+    NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM,
+    apply_nomic_prefix,
+    is_nomic_v2_moe_model,
+    nomic_input_protocol_id,
+    nomic_task_prefix,
+    truncate_and_normalize_vector,
+)
 from .priority_gate import CooperativePriorityGate
 from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_inventory, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
@@ -891,12 +899,12 @@ class EmbeddingModel:
 
     def _embedding_normalized(self, identity: str | None = None) -> bool | None:
         if identity and identity.startswith("ollama:"):
-            return False
+            return is_nomic_v2_moe_model(self.model_name)
         provider = identity.split(":", 1)[0] if identity else self.backend
-        if provider in {"sentence-transformers", "openvino"}:
+        if provider in {"sentence-transformers", "openvino", "llama_cpp", "gguf"}:
             return True
         if provider == "ollama":
-            return False
+            return is_nomic_v2_moe_model(self.model_name)
         return None
 
     def _embedding_cache_space(
@@ -1896,6 +1904,72 @@ class EmbeddingModel:
         except (OSError, ValueError):
             return False
 
+    def _encode_llama_cpp(self, texts: list[str], *, query: bool = False) -> list[list[float]] | None:
+        """Call an explicitly configured local loopback llama-server /v1/embeddings endpoint.
+
+        Applies Nomic v2 MoE task prefixes once and Matryoshka dimension slicing
+        with L2 renormalization when configured. Never downloads models or calls
+        non-loopback hosts.
+        """
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
+        llama_cfg = self.config.get("llama_cpp", {}) if isinstance(self.config.get("llama_cpp"), dict) else {}
+        raw_url = str(models_cfg.get("embedding_url") or llama_cfg.get("embedding_url") or "").strip().rstrip("/")
+        if not raw_url:
+            self._load_error = "llama_cpp embedding_url is not configured"
+            return None
+        parsed = urllib.parse.urlparse(raw_url)
+        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            self._load_error = "llama_cpp embedding_url must be a loopback endpoint"
+            return None
+
+        is_nomic = is_nomic_v2_moe_model(self.model_name)
+        inputs = [apply_nomic_prefix(t, query=query) if is_nomic else str(t) for t in texts]
+        payload = json.dumps({"model": self.model_name, "input": inputs}).encode("utf-8")
+        endpoint = raw_url if raw_url.endswith("/embeddings") else f"{raw_url}/v1/embeddings"
+        request = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        timeout = max(1.0, float(llama_cfg.get("embedding_timeout_seconds", 30.0)))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            self._load_error = f"llama_cpp embedding request failed: {type(exc).__name__}"
+            return None
+
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(texts):
+            self._load_error = "llama_cpp embedding response length mismatch"
+            return None
+        ordered = sorted(rows, key=lambda item: int(item.get("index", 0)) if isinstance(item, dict) else 0)
+        target_dim = self._configured_embedding_dimension()
+        vectors: list[list[float]] = []
+        try:
+            for row in ordered:
+                emb = row.get("embedding") if isinstance(row, dict) else None
+                if not isinstance(emb, list) or not emb:
+                    return None
+                if is_nomic:
+                    dim = target_dim or len(emb)
+                    vectors.append(truncate_and_normalize_vector(emb, dim))
+                elif target_dim is not None and len(emb) != target_dim:
+                    return None
+                else:
+                    vectors.append([float(v) for v in emb])
+        except (TypeError, ValueError, OverflowError) as exc:
+            self._load_error = f"llama_cpp embedding vector invalid: {exc}"
+            return None
+        self.active_backend = "llama_cpp"
+        self.active_device = str(self.device or "cuda")
+        return vectors
+
     def _encode_ollama(self, texts: list[str], *, query: bool = False) -> list[list[float]] | None:
         """Call Ollama /api/embed on GPU."""
         from .scheduler import _read_external_reservation
@@ -1981,12 +2055,10 @@ class EmbeddingModel:
         return None
 
     def _embedding_input_protocol(self, identity: str) -> str | None:
-        """Version the documented retrieval prompts for the exact E5 checkpoint.
-
-        SentenceTransformers retains the checkpoint's masked mean/Normalize
-        modules on both Torch and OpenVINO. Only the role-specific input prompt
-        is supplied here; raw caller text and other model contracts are untouched.
-        """
+        """Version the documented retrieval prompts for exact E5 and Nomic v2 MoE contracts."""
+        if is_nomic_v2_moe_model(getattr(self, "model_name", None)):
+            dim = self._configured_embedding_dimension() or NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM
+            return nomic_input_protocol_id(dim)
         name = _E5_MODEL
         revision = _E5_REVISION
         models = self.config.get("models", {})
@@ -2000,6 +2072,8 @@ class EmbeddingModel:
         return "multilingual-e5-small-mean-normalized-query-passage-v1"
 
     def _embedding_prompt(self, query: bool) -> str:
+        if is_nomic_v2_moe_model(getattr(self, "model_name", None)):
+            return nomic_task_prefix(query)
         identity = f"{getattr(self, 'active_backend', None) or self.backend}:{getattr(self, 'active_device', None) or self.device}:{getattr(self, '_loaded_model_name', '')}"
         if self._embedding_input_protocol(identity):
             # Explicit prompt overrides metadata/default_prompt_name, never append
@@ -2873,10 +2947,28 @@ class EmbeddingModel:
                 return None
             computed_vectors: list[list[float]] | None = None
 
+            # 1a. Explicit local loopback llama.cpp / GGUF embedding server path.
+            if self.backend in {"llama_cpp", "gguf"}:
+                all_llama_vectors: list[list[float]] = []
+                failed = False
+                for start in range(0, len(missing_texts), self.batch_size):
+                    stop = min(len(missing_texts), start + self.batch_size)
+                    res = self._encode_llama_cpp(missing_texts[start:stop], query=query)
+                    if res is not None:
+                        all_llama_vectors.extend(res)
+                    else:
+                        failed = True
+                        break
+                if not failed and len(all_llama_vectors) == len(missing_texts):
+                    computed_vectors = all_llama_vectors
+                    used_backend = "llama_cpp"
+                else:
+                    return {"success": False, "error": self._load_error or "llama_cpp embedding failed", "model": self.model_name}
+
             # Auto uses Ollama for tag-style names; Hugging Face IDs use the
             # local accelerator candidates directly instead of being fenced by
             # a predictable Ollama "model not found" response.
-            if getattr(self, "_snapshot_pin", None) is None and (
+            if computed_vectors is None and getattr(self, "_snapshot_pin", None) is None and (
                 self.backend == "ollama" or (self.backend == "auto" and "/" not in self.model_name)
             ):
                 all_ollama_vectors: list[list[float]] = []
@@ -2983,6 +3075,26 @@ class EmbeddingModel:
                 return {"success": False, "error": "embedding backend returned an invalid vector", "model": self.model_name}
             result_dimension = dimensions.pop()
             configured = self._configured_embedding_dimension()
+            if (
+                configured is not None
+                and result_dimension > configured
+                and is_nomic_v2_moe_model(self.model_name)
+            ):
+                try:
+                    computed_vectors = [
+                        truncate_and_normalize_vector(vector, configured)
+                        for vector in computed_vectors
+                    ]
+                    result_dimension = configured
+                except ValueError as exc:
+                    return {
+                        "success": False,
+                        "error_code": "embedding_dimension_mismatch",
+                        "error": str(exc),
+                        "expected_dimension": configured,
+                        "actual_dimension": result_dimension,
+                        "model": self.model_name,
+                    }
             if configured is not None and result_dimension != configured:
                 return {"success": False, "error_code": "embedding_dimension_mismatch",
                         "error": "embedding backend disagrees with configured dimension",

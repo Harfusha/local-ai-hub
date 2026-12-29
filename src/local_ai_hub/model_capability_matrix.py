@@ -37,8 +37,8 @@ EMBEDDING_RETRIEVAL_PURPOSES = {
     "query": "embedding_retrieval.query.v1",
     "document": "embedding_retrieval.document.v1",
 }
-AUXILIARY_KINDS = ("embedding", "reranking", "laya_advice")
-_AUXILIARY_COUNT = {"embedding": "items", "reranking": "candidates", "laya_advice": "payload_bytes"}
+AUXILIARY_KINDS = ("embedding", "laya_advice")
+_AUXILIARY_COUNT = {"embedding": "items", "laya_advice": "payload_bytes"}
 # These are projections of the existing operation registry, not another router.
 _CAPABILITY_KINDS = {
     "semantic_analysis": "task.semantic_analysis",
@@ -49,7 +49,6 @@ _CAPABILITY_KINDS = {
     "speculative_lint": "task.speculative_lint",
     "vision": "task.vision",
     "automation": "task.automation",
-    "reranking": "retrieval.reranking",
     "bounded_local_work": "work.bounded_submission",
     "search_summaries": "repo.search_summary",
 }
@@ -72,8 +71,6 @@ EXECUTION_IDENTITY_FIELDS = (
     "template_digest", "prompt_contract", "recipe_version", "stop_contract",
     "execution_settings_hash",
 )
-RERANKER_PURPOSE = "rag_search.reranking.v1"
-RERANKER_EVALUATION_ID = "rag_reranker.source_anchored.v1"
 ONNX_ARTIFACT_DIGEST_FIELD = "onnx_artifact_sha256"
 ONNX_EXPORT_CONTRACT_FIELD = "onnx_export_contract"
 _MAX_ONNX_EXPORT_CONTRACT_BYTES = 16 * 1024
@@ -273,165 +270,10 @@ def _sha256_digest(value: Any) -> TypeGuard[str]:
     return type(value) is str and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
-def _reranker_metrics(record: Mapping[str, Any]) -> tuple[bool, bool]:
-    metrics = record.get("retrieval_metrics")
-    if not isinstance(metrics, Mapping) or metrics.get("status") != "measured" or metrics.get("k") != 8:
-        return False, False
-    baseline = metrics.get("baseline")
-    candidate = metrics.get("candidate")
-    if not isinstance(baseline, Mapping) or not isinstance(candidate, Mapping):
-        return False, False
-    keys = ("ndcg_at_k", "reciprocal_rank", "recall_at_k")
-    values: dict[str, tuple[float, float]] = {}
-    for key in keys:
-        left, right = baseline.get(key), candidate.get(key)
-        if (((type(left) is not int and type(left) is not float)
-                or (type(right) is not int and type(right) is not float))
-                or not math.isfinite(float(left)) or not math.isfinite(float(right))
-                or not 0 <= float(left) <= 1 or not 0 <= float(right) <= 1):
-            return False, False
-        values[key] = (float(left), float(right))
-    return True, all(candidate_value >= baseline_value for baseline_value, candidate_value in values.values())
-
-
-def _reranker_host_status(host: Mapping[str, Any]) -> str:
-    p95 = _positive_finite(host.get("p95_total_ms"))
-    if (host.get("measured") is not True or not _fresh(host)
-            or type(host.get("backend")) is not str or not host["backend"].strip()
-            or type(host.get("device")) is not str or not host["device"].strip()
-            or not p95 or _positive_int(host.get("peak_memory_bytes")) <= 0
-            or _positive_int(host.get("memory_budget_bytes")) <= 0
-            or _positive_int(host.get("peak_memory_bytes")) > _positive_int(host.get("memory_budget_bytes"))):
-        return "incomplete"
-    latency_budget = _positive_finite(host.get("latency_budget_ms"))
-    if not latency_budget:
-        return "incomplete"
-    return "over_budget" if p95 > latency_budget else "eligible"
-
-
-def _onnx_export_identity(record: Mapping[str, Any], host: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Require qualification and host measurement to bind one ONNX output."""
-    artifact_digest = record.get(ONNX_ARTIFACT_DIGEST_FIELD)
-    if not _sha256_digest(artifact_digest) or host.get(ONNX_ARTIFACT_DIGEST_FIELD) != artifact_digest:
-        return None
-
-    def contract_identity(value: Any) -> tuple[str, str, dict[str, Any]] | None:
-        if (not isinstance(value, Mapping)
-                or set(value) != {"contract_id", "parameters"}
-                or not _text(value.get("contract_id"))
-                or not isinstance(value.get("parameters"), Mapping)
-                or not value.get("parameters")):
-            return None
-        try:
-            encoded = json.dumps(
-                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-            ).encode("utf-8")
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if len(encoded) > _MAX_ONNX_EXPORT_CONTRACT_BYTES:
-            return None
-        normalized = json.loads(encoded)
-        return value["contract_id"], hashlib.sha256(encoded).hexdigest(), normalized
-
-    receipt_contract = contract_identity(record.get(ONNX_EXPORT_CONTRACT_FIELD))
-    host_contract = contract_identity(host.get(ONNX_EXPORT_CONTRACT_FIELD))
-    if (receipt_contract is None or host_contract is None
-            or receipt_contract[:2] != host_contract[:2]):
-        return None
-    return {
-        ONNX_ARTIFACT_DIGEST_FIELD: artifact_digest,
-        "onnx_export_contract_id": receipt_contract[0],
-        "onnx_export_contract_sha256": receipt_contract[1],
-        ONNX_EXPORT_CONTRACT_FIELD: receipt_contract[2],
-    }
-
-
 def _is_onnx_backend(backend: Any) -> bool:
     return type(backend) is str and (
         backend.casefold() == "onnx" or backend.casefold().startswith("onnx-")
     )
-
-
-def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
-                   _qualifications: Sequence[Mapping[str, Any]],
-                   host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
-    cfg = config if isinstance(config, Mapping) else {}
-    features = cfg.get("features", {})
-    features = features if isinstance(features, Mapping) else {}
-    models = cfg.get("models", {})
-    models = models if isinstance(models, Mapping) else {}
-    cpu_retrieval = cfg.get("cpu_retrieval", {})
-    cpu_retrieval = cpu_retrieval if isinstance(cpu_retrieval, Mapping) else {}
-    rag_config = cfg.get("rag", {})
-    rag_config = rag_config if isinstance(rag_config, Mapping) else {}
-    expected_model = models.get("reranker")
-    expected_max_length = _positive_int(cpu_retrieval.get("reranker_max_length")) or 1024
-    requested_candidates = min(64, max(16, _positive_int(rag_config.get("rerank_candidates")) or 16))
-    # RAG reranking belongs to the RAG route; the unrelated local_ai_task
-    # toggle must not revoke its independently configured capability.
-    enabled = features.get("rag", True) is True and features.get("local_models", True) is not False
-    if features.get("local_reranking", True) is not True:
-        return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
-    if type(expected_model) is not str or not expected_model.strip() or not current_host:
-        return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
-    known_models = {
-        item.get("model"): item for item in installed
-        if isinstance(item, Mapping) and item.get("model") == expected_model
-        and item.get("installed") is True and item.get("backend_ready") is True
-        and _sha256_digest(item.get("model_digest"))
-    }
-    matches: list[dict[str, Any]] = []
-    onnx_runtime_unbound = False
-    latency_rejected = False
-    model = known_models.get(expected_model)
-    if model is None:
-        return {"state": "grey", "reason": "installed_model_unavailable", "routes": []}
-    host_candidates = [
-        item for item in host_results
-        if isinstance(item, Mapping)
-        and item.get("model") == expected_model
-        and item.get("model_digest") == model.get("model_digest")
-        and item.get("host_fingerprint") == current_host
-        and item.get("task_kind") == "rerank"
-    ]
-    for host in host_candidates:
-        if (_positive_int(host.get("max_candidates")) < requested_candidates
-                or _positive_int(host.get("max_length")) != expected_max_length):
-            continue
-        host_status = _reranker_host_status(host)
-        if host_status == "incomplete":
-            continue
-        if host_status == "over_budget":
-            latency_rejected = True
-            continue
-        if _is_onnx_backend(host.get("backend")):
-            # The current CrossEncoder loader cannot prove which ONNX bytes
-            # its runtime session opened. Keep that route closed until bound.
-            onnx_runtime_unbound = True
-            continue
-        matches.append({
-            "model": expected_model,
-            "model_digest": model["model_digest"],
-            "host_fingerprint": current_host,
-            "backend": host["backend"],
-            "device": host["device"],
-            "max_candidates": host["max_candidates"],
-            "max_length": host["max_length"],
-            "p95_total_ms": host["p95_total_ms"],
-            "latency_budget_ms": host["latency_budget_ms"],
-            "peak_memory_bytes": host["peak_memory_bytes"],
-            "memory_budget_bytes": host["memory_budget_bytes"],
-        })
-    if not enabled:
-        return {"state": "red", "reason": "tasks_disabled", "routes": []}
-    if matches:
-        matches.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"]))
-        return {"state": "green", "reason": "installed_and_measured", "routes": matches}
-    if onnx_runtime_unbound:
-        return {"state": "grey", "reason": "onnx_runtime_artifact_unbound", "routes": []}
-    if latency_rejected:
-        return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
-    return {"state": "grey", "reason": "host_measurement_unavailable_or_stale", "routes": []}
 
 
 def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
@@ -864,8 +706,6 @@ def _stable_route(route: Mapping[str, Any]) -> dict[str, Any]:
 def resolve_execution_manifest(
     config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
     qualifications: Sequence[Mapping[str, Any]], host_results: Sequence[Mapping[str, Any]],
-    reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-    reranker_host_results: Sequence[Mapping[str, Any]] = (),
     embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
     embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
@@ -1011,12 +851,8 @@ def resolve_execution_manifest(
         cells[kind] = {"state": state, "reason": reason, "routes": routes,
                        "quality": "qualified" if quality_eligible else "unqualified" if blocked else "unknown",
                        "diagnostics": sorted(diagnostics, key=lambda row: (row["receipt_id"], row["reason"]))}
-    reranking = _reranker_cell(
-        cfg, inventory, _safe_records(reranker_qualifications),
-        _safe_records(reranker_host_results), hardware_fingerprint,
-    )
     result = {"schema_version": SCHEMA_VERSION, "profile": hardware.get("profile", "unknown"),
-              "host_id": host_id, "tasks": cells, "capabilities": {"reranking": reranking},
+              "host_id": host_id, "tasks": cells, "capabilities": {},
               "available_kinds": [kind for kind in TASK_KINDS if cells[kind]["state"] == "green"]}
     result["capabilities"]["embedding_retrieval"] = _embedding_retrieval_cell(
         cfg, embedding_retrieval_qualifications, embedding_retrieval_host_results,
@@ -1180,8 +1016,6 @@ def load_execution_manifest(config: Mapping[str, Any], *, evidence: Mapping[str,
     return resolve_execution_manifest(config, installed=_safe_records(evidence.get("installed", [])),
                                       qualifications=_safe_records(evidence.get("qualifications", [])),
                                       host_results=_safe_records(evidence.get("host_results", [])),
-                                      reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
-                                      reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])),
                                       embedding_retrieval_qualifications=_safe_records(evidence.get("embedding_retrieval_qualifications", [])),
                                       embedding_retrieval_host_results=_safe_records(evidence.get("embedding_retrieval_host_results", [])))
 
@@ -1189,8 +1023,6 @@ def load_execution_manifest(config: Mapping[str, Any], *, evidence: Mapping[str,
 def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
                                      qualifications: Sequence[Mapping[str, Any]],
                                       host_results: Sequence[Mapping[str, Any]],
-                                      reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-                                      reranker_host_results: Sequence[Mapping[str, Any]] = (),
                                       embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
                                       embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Resolve strictly qualified bounded-assist routes from fresh evidence."""
@@ -1288,9 +1120,6 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
         cells[kind] = cell
     # Stable identity represents model/qualification/host evidence, not queue
     # pressure or a temporary residency choice.
-    reranking = _reranker_cell(
-        cfg, installed, _safe_records(reranker_qualifications), _safe_records(reranker_host_results), current_host,
-    )
     embedding_retrieval = _embedding_retrieval_cell(
         cfg, embedding_retrieval_qualifications, embedding_retrieval_host_results,
     )
@@ -1299,9 +1128,9 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
         "profile": (cfg.get("_hardware", {}) if isinstance(cfg.get("_hardware"), Mapping)
                     else cfg.get("hardware", {})).get("profile", "unknown"),
         "tasks": cells,
-        "capabilities": {"reranking": reranking, "embedding_retrieval": embedding_retrieval},
+        "capabilities": {"embedding_retrieval": embedding_retrieval},
     }
-    # Measurement changes rerank routes at request time, not schema identity.
+    # Measurement changes retrieval routes at request time, not schema identity.
     def stable_identity(value: Any) -> Any:
         if isinstance(value, Mapping):
             return {key: stable_identity(item) for key, item in value.items() if key != "p95_total_ms"}
@@ -1327,14 +1156,11 @@ def _assist_projection(manifest: Mapping[str, Any]) -> dict[str, Any]:
 def resolve_assist_manifest(config: Mapping[str, Any], *, installed: Sequence[Mapping[str, Any]],
                             qualifications: Sequence[Mapping[str, Any]],
                             host_results: Sequence[Mapping[str, Any]],
-                            reranker_qualifications: Sequence[Mapping[str, Any]] = (),
-                            reranker_host_results: Sequence[Mapping[str, Any]] = (),
                             embedding_retrieval_qualifications: Sequence[Mapping[str, Any]] = (),
                             embedding_retrieval_host_results: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Project assist tasks from the complete execution identity matrix."""
     projection = _assist_projection(resolve_execution_manifest(
         config, installed=installed, qualifications=qualifications, host_results=host_results,
-        reranker_qualifications=reranker_qualifications, reranker_host_results=reranker_host_results,
         embedding_retrieval_qualifications=embedding_retrieval_qualifications,
         embedding_retrieval_host_results=embedding_retrieval_host_results,
     ))
@@ -1455,8 +1281,6 @@ def load_assist_manifest(config: Mapping[str, Any], *, evidence: Mapping[str, An
         installed=_safe_records(evidence.get("installed", [])),
         qualifications=_safe_records(evidence.get("qualifications", [])),
         host_results=_safe_records(evidence.get("host_results", [])),
-        reranker_qualifications=_safe_records(evidence.get("reranker_qualifications", [])),
-        reranker_host_results=_safe_records(evidence.get("reranker_host_results", [])),
         embedding_retrieval_qualifications=_safe_records(evidence.get("embedding_retrieval_qualifications", [])),
         embedding_retrieval_host_results=_safe_records(evidence.get("embedding_retrieval_host_results", [])),
     )

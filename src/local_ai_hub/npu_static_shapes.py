@@ -11,7 +11,7 @@ BUCKET_PROTOCOL = "npu-static-128-or-model-max-v1"
 def sequence_buckets_enabled(config: dict[str, Any], backend: str, device: str, *, role: str) -> bool:
     ov = config.get("openvino", {})
     return bool(backend == "openvino" and str(device).upper().startswith("NPU")
-                and isinstance(ov, dict) and role in {"embedding", "reranker"}
+                and isinstance(ov, dict) and role == "embedding"
                 and ov.get(f"npu_{role}_sequence_buckets") is True
                 and isinstance(ov.get("cache_dir"), str) and ov["cache_dir"].strip())
 

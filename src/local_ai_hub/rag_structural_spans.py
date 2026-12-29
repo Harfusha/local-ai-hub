@@ -161,13 +161,10 @@ def _context(path: str, scopes: list[tuple[int, int, str]], start: int, end: int
 
 def build_structural_spans(
     path: str, source: bytes, *, embedding_tokens: Callable[[str], int],
-    reranker_tokens: Callable[[str], int], embedding_limit: int = 512,
-    reranker_limit: int = 512, query_reserve: int = 64,
+    embedding_limit: int = 512,
 ) -> list[StructuralSpan]:
     """Partition strict UTF-8 bytes; token counters include model specials/prefix.
 
-    ``reranker_tokens`` counts the empty-query pair with context+raw. The caller
-    must still verify the actual pair at retrieval; reserve is not a guarantee.
     Raw offsets are Unicode-character and original UTF-8-byte coordinates.
     """
     if (not isinstance(path, str) or not path or "\\" in path or ":" in path
@@ -175,8 +172,7 @@ def build_structural_spans(
         raise StructuralSpanError("expected a normalized relative source path")
     if type(source) is not bytes or len(source) > _MAX_SOURCE_BYTES:
         raise StructuralSpanError("source byte budget exceeded")
-    if (any(type(value) is not int for value in (embedding_limit, reranker_limit, query_reserve))
-            or embedding_limit < 1 or query_reserve < 0 or reranker_limit <= query_reserve):
+    if type(embedding_limit) is not int or embedding_limit < 1:
         raise StructuralSpanError("invalid tokenizer budget")
     try:
         text = source.decode("utf-8", errors="strict")
@@ -189,12 +185,11 @@ def build_structural_spans(
     def fits(context: str, raw: str) -> bool:
         try:
             embed = embedding_tokens(context + raw)
-            rerank = reranker_tokens(context + raw)
         except Exception as error:
             raise StructuralSpanError("exact tokenizer count unavailable") from error
-        if any(type(value) is not int or value < 1 for value in (embed, rerank)):
+        if type(embed) is not int or embed < 1:
             raise StructuralSpanError("exact tokenizer count unavailable")
-        return embed <= embedding_limit and rerank <= reranker_limit - query_reserve
+        return embed <= embedding_limit
 
     parts: list[tuple[int, int, str]] = []
     for lower, upper in zip(boundaries, boundaries[1:]):

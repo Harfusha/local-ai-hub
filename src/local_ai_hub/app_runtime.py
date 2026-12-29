@@ -115,10 +115,6 @@ class AppRuntimeMixin:
             personal_roots=training_capture_cfg.get("personal_roots", []),
             personal_code_roots=training_capture_cfg.get("personal_code_roots", []),
         )
-        self.reranker = Reranker(self.config, training_collector=self.training_collector)
-        self.reranker._native_auxiliary_floor = self.scheduler.native_auxiliary_capacity_floor
-        self.reranker._native_auxiliary_reclaim = self.scheduler.prepare_reranker_capacity
-        self.scheduler.expire_idle_reranker = getattr(self.reranker, "expire_idle_cuda_worker", None)
         bundles = self.config.get("bundles") or {}
         self.artifacts = ArtifactStore(
             state_dir,
@@ -151,7 +147,6 @@ class AppRuntimeMixin:
             live_buffer_size=int(self.config.get("monitoring", {}).get("live_event_buffer", 2500)),
         )
         self.embeddings.telemetry = self.telemetry
-        self.reranker.telemetry = self.telemetry
         self.background_gpu.telemetry = self.telemetry
         self.endpoint_stats = EndpointStatsStore(state_dir, enabled=endpoint_stats_enabled)
         self.debug_traces = DebugTraceStore(self.config)
@@ -298,7 +293,7 @@ class AppRuntimeMixin:
         self.swarm = SwarmCoordinator(state_dir / "agent_state.sqlite", leases=self.leases, blackboard=self.agent_blackboard, verifications=self.agent_verification)
         self.services.set_swarm(self.swarm)
         from .rag_workspace_router import RAGWorkspaceRouter
-        self.rag = RAGWorkspaceRouter(RAGStore(self.config, self.services, self.reranker))
+        self.rag = RAGWorkspaceRouter(RAGStore(self.config, self.services))
         self.services.set_rag(self.rag)
         self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
         self.services.set_preprocessor(self.preprocessor)
@@ -387,15 +382,6 @@ class AppRuntimeMixin:
                             )
                         return
                     self._shutdown.wait(min(15.0, 1.5 + attempts * 0.5))
-                if bool(prewarm.get("reranker", False)) and not self._shutdown.is_set():
-                    try:
-                        reranker = getattr(self, "reranker", None)
-                        if reranker is not None and reranker.is_enabled():
-                            if reranker.prewarm():
-                                self.logger.info("reranker prewarm ready: %s on %s", reranker.active_model_name(), reranker.active_device)
-                                _record_optional_telemetry(self.telemetry, "record_system", "reranker_prewarm_ready", model=reranker.active_model_name())
-                    except Exception as exc:
-                        self.logger.warning("reranker prewarm failed: %s", type(exc).__name__)
             self._prewarm_thread = threading.Thread(target=warm, name="local-ai-prewarm", daemon=True)
             self._prewarm_thread.start()
         self.async_jobs.recover()
@@ -616,7 +602,7 @@ class AppRuntimeMixin:
         phases = (
             "lint_daemons", "context_warmup", "status_dependencies", "helper_threads",
             "recovery", "preprocessor", "external_tools", "work_orchestrator",
-            "async_jobs", "execution_pool", "background_gpu", "scheduler", "embeddings", "reranker",
+            "async_jobs", "execution_pool", "background_gpu", "scheduler", "embeddings",
             "training_collector", "telemetry",
             "deterministic", "code_index", "logging",
         )
@@ -699,10 +685,10 @@ class AppRuntimeMixin:
                         and (value.get("cleanup_unconfirmed") is True or value.get("success") is False)
                     ):
                         raise RuntimeError(f"{component_name} cleanup was not confirmed")
-            elif name in {"embeddings", "reranker"}:
+            elif name == "embeddings":
                 component = getattr(self, name, None)
                 services = getattr(self, "services", None)
-                if (name == "embeddings" and getattr(services, "_embedding_route_lock", None) is not None
+                if (getattr(services, "_embedding_route_lock", None) is not None
                         and callable(getattr(type(services), "close_embedding_routes", None))):
                     result = services.close_embedding_routes(timeout_seconds=remaining)
                 else:
@@ -1022,11 +1008,9 @@ class AppRuntimeMixin:
         from .app_status import _status_capability_projections
         manifest, assist, _ = _status_capability_projections(self, light=False)
         fs = FeatureSet.from_config({**self.config, "_assist_manifest": assist}, execution_manifest=manifest)
-        from .features import evaluation_routes, project_runtime_capabilities
-        capabilities = project_runtime_capabilities(fs.capability_status(), getattr(self, "reranker", None))
-        reranking = capabilities.get("reranking", {})
+        from .features import evaluation_routes
+        capabilities = fs.capability_status()
         assist_capabilities = fs.assist_manifest.get("capabilities", {})
-        reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
         embedding_cell = assist_capabilities.get("embedding_retrieval", {}) if isinstance(assist_capabilities, dict) else {}
         return {
             "success": True,
@@ -1034,14 +1018,6 @@ class AppRuntimeMixin:
             "model_capabilities": {
                 "generation_id": manifest["generation_id"],
                 "capabilities": {
-                    "reranking": {
-                        **reranking,
-                        "routes": [{key: route.get(key) for key in (
-                            "model", "model_digest", "receipt_id", "purpose", "evaluation_id",
-                            "host_fingerprint", "backend", "device", "runtime_fingerprint",
-                            "max_candidates", "max_length",
-                        )} for route in evaluation_routes(reranker_cell)],
-                    },
                     "embedding_retrieval": {
                         **capabilities["embedding_retrieval"],
                         "routes": [{key: route.get(key) for key in (
@@ -1099,7 +1075,7 @@ class AppRuntimeMixin:
                 "idle-only durable preprocessing: snapshots, RAG, FTS, code index, semantic cards and learned task capsules",
                 "request-specific tool loops with bounded model calls",
                 "Local AI deterministic tool bootstrap before local-model reasoning, with explicit project registration",
-                "code embedding and reranking with configured device and resource admission",
+                "code/text embedding and deterministic hybrid retrieval with configured device and resource admission",
                 "hardware-aware model concurrency/context defaults with explicit user overrides",
                 "preemptive background-runtime leasing: foreground requests synchronously evict disposable background runners",
                 "managed Serena symbol intelligence behind the compact hub surface",
@@ -1173,7 +1149,6 @@ from .app import (
     RecoveryJournal as RecoveryJournal,
     RepoStateTracker as RepoStateTracker,
     RepositoryTools as RepositoryTools,
-    Reranker as Reranker,
     RoutingEngine as RoutingEngine,
     RuntimeTuner as RuntimeTuner,
     ScopeLeaseStore as ScopeLeaseStore,

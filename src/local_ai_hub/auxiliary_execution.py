@@ -40,7 +40,6 @@ def auxiliary_result_is_terminal(result: Any) -> bool:
 
 _AUXILIARY_PURPOSES = {
     "embedding": frozenset({"document", "query"}),
-    "reranking": frozenset({"relevance"}),
 }
 _AUXILIARY_IDENTITY_FIELDS = (
     "model_digest", "provider", "device", "runtime_version", "quantization",
@@ -160,10 +159,9 @@ def _configured_model(config: Mapping[str, Any], kind: str) -> str:
     models = config.get("models", {})
     if not isinstance(models, Mapping):
         _reject_auxiliary("Configured auxiliary model settings are invalid.", "invalid_auxiliary_config")
-    key, default = {
-        "embedding": ("embedding", "qwen3-embedding:0.6b"),
-        "reranking": ("reranker", "BAAI/bge-reranker-base"),
-    }[kind]
+    if kind != "embedding":
+        _reject_auxiliary("Unsupported auxiliary task kind.", "unsupported_auxiliary_task")
+    key, default = "embedding", "qwen3-embedding:0.6b"
     # An explicitly empty setting disables the route. Only an absent key
     # receives the portable default.
     value = models.get(key, default)
@@ -184,11 +182,9 @@ def _validate_auxiliary_configuration(
     configured = _configured_model(config, kind)
     if require_configured_model and model != configured:
         _reject_auxiliary("Auxiliary model does not match the configured route.", "auxiliary_model_mismatch")
-    if kind == "reranking" and model != configured:
-        _reject_auxiliary("Reranker model does not match the configured route.", "auxiliary_model_mismatch")
     models = config.get("models", {})
-    backend_key = "embedding_backend" if kind == "embedding" else "reranker_backend"
-    device_key = "embedding_device" if kind == "embedding" else "reranker_device"
+    backend_key = "embedding_backend"
+    device_key = "embedding_device"
     for key in (backend_key, device_key):
         value = models.get(key, "auto")
         if value not in (None, "", "auto") and not _bounded_text(value):
@@ -196,7 +192,7 @@ def _validate_auxiliary_configuration(
     features = config.get("features", {})
     if not isinstance(features, Mapping):
         _reject_auxiliary("Auxiliary feature settings are invalid.", "invalid_auxiliary_config")
-    feature_names = ("rag", "local_models") if kind == "embedding" else ("rag", "local_models", "reranker")
+    feature_names = ("rag", "local_models")
     for feature in feature_names:
         value = features.get(feature, True)
         if type(value) is not bool:
@@ -339,10 +335,7 @@ def admit_auxiliary(
     if execution.get("execution_envelope_sha256") != expected_envelope:
         _reject_auxiliary("Actual auxiliary execution identity changed before handoff.", "auxiliary_identity_changed")
     digest = execution.get("model_digest")
-    # Scores are request-local when the reranker has no cacheable revision.
-    # Embeddings, in contrast, must identify the vector space before storage.
-    if kind == "reranking" and digest is None:
-        return {"success": True, "qualification": {}}
+    # Embeddings must identify the vector space before storage.
     if not _bounded_text(digest):
         _reject_auxiliary("Actual model digest is unavailable.", "auxiliary_identity_unavailable")
     digest_value = digest.removeprefix("sha256:")

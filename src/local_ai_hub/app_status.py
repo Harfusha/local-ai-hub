@@ -470,8 +470,6 @@ class AppStatusMixin:
                 )
                 diagnostic["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings, _ = read("embeddings", self._embedding_runtime_status, {})
-            reranker_obj = getattr(self, "reranker", None)
-            reranker, _ = read("reranker", reranker_obj.status if reranker_obj else lambda: {}, {})
             async_jobs_obj = getattr(self, "async_jobs", None)
             async_jobs, _ = read("async_jobs", async_jobs_obj.stats if async_jobs_obj else lambda: {}, {})
             work_orch_obj = getattr(self, "work_orchestrator", None)
@@ -534,7 +532,7 @@ class AppStatusMixin:
                 "models": dict(self.config.get("models", {})),
                 "hardware": dict(self.config.get("_hardware", {})),
                 "hardware_profile": fs.hardware_profile,
-                "capabilities": project_runtime_capabilities(fs.capability_status(), getattr(self, "reranker", None)),
+                "capabilities": fs.capability_status(),
                 "execution_capabilities": capability_snapshot(self.config, manifest),
                 "capability_generation": fs.capability_generation,
                 "capability_evidence_source": capability_source,
@@ -604,7 +602,6 @@ class AppStatusMixin:
                 "circuit_breakers": circuit_breakers,
                 "recovery": recovery,
                 "embeddings": embeddings,
-                "reranker": reranker,
                 "async_jobs": async_jobs,
                 "work_orchestrator": work_orchestrator,
                 "autotune": autotune,
@@ -819,7 +816,6 @@ class AppStatusMixin:
                 "circuit_breakers": (self.services.breakers.status, {}),
                 "recovery": (lambda: self.recovery.status(limit=8), {}),
                 "embeddings": (self._embedding_runtime_status, {}),
-                "reranker": (self.reranker.status, {}),
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
                 "agent_state": (self._agent_state_summary, {"enabled": None, "status": "unavailable"}),
@@ -916,7 +912,6 @@ class AppStatusMixin:
                 )
                 dependency_status["recovery"]["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings = read("embeddings", self._embedding_runtime_status, {})
-            reranker = read("reranker", self.reranker.status, {})
             code_intelligence = read("code_intelligence", self.external_tools.status, {})
             debug_traces = read("debug_traces", self.debug_traces.stats, {})
             agent_state = read("agent_state", self._agent_state_summary, {"enabled": None, "status": "unavailable"})
@@ -942,7 +937,7 @@ class AppStatusMixin:
                 "learning": learning, "autotune": autotune,
                 "circuit_breakers": circuit_breakers, "recovery": recovery,
                 "fallback_count": self.services.fallback_count, "embeddings": embeddings,
-                "reranker": reranker, "features": dict(self.config.get("features", {})),
+                "features": dict(self.config.get("features", {})),
                 "hardware": dict(self.config.get("_hardware", {})), "accelerators": accelerators,
                 "code_intelligence": code_intelligence,
                 "laya_runtime": self.laya_lifecycle.status,

@@ -26,7 +26,14 @@ from .rag_constants import (
     RAG_CHUNKER_VERSION,
     _CENTROID_PROBES,
 )
-from .rag_search_helpers import _literal_scope_path_params, _scope_path_index_bounds, _search_limit_reached, _semantic_embedding_query, fts_query_terms
+from .rag_search_helpers import (
+    _literal_scope_path_params,
+    _scope_path_index_bounds,
+    _search_limit_reached,
+    _semantic_embedding_query,
+    fts_expanded_query_terms,
+    fts_query_terms,
+)
 from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
 
@@ -280,7 +287,7 @@ class RAGSearchMixin(RAGIndexMixin):
             result["deterministic_postprocess"] = {"deduplicated": removed}
         return result
 
-    def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, source_root: str | None = None) -> dict[str, Any]:
+    def search(self, query: str, *, workspace: str, top_k: int = 8, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None, source_root: str | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
         execution_lock = threading.Lock()
         uncached_computations = 0
@@ -320,15 +327,6 @@ class RAGSearchMixin(RAGIndexMixin):
                 return {"success": False, "workspace": workspace, "results": [],
                         "error_code": "structural_query_invalid", "operation_not_started": True}
         clean_query = normalize_query(query)
-        # Respect an explicit OpenVINO CPU fallback opt-in. Other backends
-        # remain on their selected device, including during background load.
-        openvino = self.config.get("openvino", {})
-        reranker = getattr(self, "reranker", None)
-        backend = getattr(reranker, "active_backend", None) or getattr(reranker, "backend", None)
-        allow_cpu_fallback = (backend == "openvino" and isinstance(openvino, dict)
-                              and openvino.get("cpu_fallback") is True)
-        if managed:
-            allow_cpu_fallback = False
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
@@ -376,19 +374,8 @@ class RAGSearchMixin(RAGIndexMixin):
             except TimeoutError:
                 return finish(route_wait_failure())
         embedding_disabled = self._embedding_route_disabled()
-        def reranker_cache_identity() -> str | None:
-            current_reranker = getattr(self, "reranker", None)
-            if not use_reranker or current_reranker is None:
-                return "unused"
-            if getattr(current_reranker, "enabled", True) is False:
-                return "disabled"
-            identity = getattr(current_reranker, "_cache_identity", None)
-            return identity(allow_cpu_fallback=allow_cpu_fallback) if callable(identity) else None
-
-        reranker_identity = reranker_cache_identity()
         cache_identity_known = (
-            (lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known()))
-            and reranker_identity is not None
+            lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known())
         )
         query_space = None if lexical_only or embedding_disabled else self._embedding_space_id()
         with closing(self._connect()) as con:
@@ -404,15 +391,8 @@ class RAGSearchMixin(RAGIndexMixin):
         def cache_key(space: str | None, dimension: dict[str, Any], index_generation: int) -> str:
             return stable_hash({
                 "workspace": workspace, "revision": revision, "generation": index_generation,
-                "query": clean_query, "top_k": top_k, "reranker": use_reranker,
-                "reranker_execution_identity": reranker_identity,
-                **({"reranker_windowing": "exact-pair-windows-v1", "reranker_window_max_length": getattr(reranker, "max_length", None)}
-                   if use_reranker and (managed or self.config.get("rag", {}).get("reranker_windowing") is True) else {}),
-                **({"managed_route": self._managed_structural_identity,
-                    "reranker_model": getattr(reranker, "model_name", None),
-                    "reranker_config": {k: getattr(reranker, "config", {}).get("models", {}).get(k)
-                                        for k in ("reranker_revision", "reranker_backend", "reranker_device")}} if managed else {}),
-                "allow_cpu_fallback": allow_cpu_fallback,
+                "query": clean_query, "top_k": top_k,
+                **({"managed_route": self._managed_structural_identity} if managed else {}),
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
                 "language": language,
                 "embedding_retrieval_route": embedding_route_identity,
@@ -433,9 +413,6 @@ class RAGSearchMixin(RAGIndexMixin):
             return isinstance(result, dict) and (
                 result.get("retrieval_mode") == "lexical_fallback"
                 or result.get("fallback") in ("embedding_backend", "embedding_identity_unavailable")
-                # Keep deterministic fallback for this response only. A
-                # recovered reranker must see the next independent query.
-                or "reranker" in (result.get("fallbacks") or ())
             )
 
         def uncached_search() -> dict[str, Any]:
@@ -447,17 +424,16 @@ class RAGSearchMixin(RAGIndexMixin):
                 options["deadline"] = deadline
                 options["cancel_event"] = cancel_event
             return self._search_uncached(
-                clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                allow_cpu_fallback=allow_cpu_fallback, **options,
+                clean_query, workspace, top_k, priority, scope_path, **options,
             )
 
         def compute_search() -> dict[str, Any]:
             raw_result = uncached_search()
             if stop_search(raw_result):
                 return {**raw_result, "success": False, "_cacheable": False}
-            if is_transient_fallback(raw_result) or reranker_cache_identity() != reranker_identity:
+            if is_transient_fallback(raw_result):
                 return {**raw_result, "_cacheable": False}
-            deadline_fallbacks = ("deadline_exceeded", "reranker_deadline_skipped")
+            deadline_fallbacks = ("deadline_exceeded",)
             if isinstance(raw_result, dict) and raw_result.get("success") is True and (
                 _search_limit_reached(deadline, cancel_event)
                 or raw_result.get("fallback") in deadline_fallbacks
@@ -480,10 +456,6 @@ class RAGSearchMixin(RAGIndexMixin):
 
         if cache_identity_known:
             raw, hit, coalesced = get_cached_search(key, compute_search)
-            if (hit or coalesced) and reranker_cache_identity() != reranker_identity:
-                # A concurrent load or backend change invalidates a reused result.
-                raw, hit, coalesced = uncached_search(), False, False
-                observed_identity.clear()
             actual_space = observed_identity.get("space")
             actual_dimension = observed_identity.get("dimension")
             if (
@@ -758,10 +730,10 @@ class RAGSearchMixin(RAGIndexMixin):
         *, deadline: float | None = None, cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         try:
-            tokens = fts_query_terms(query)
+            tokens = fts_expanded_query_terms(query, max_terms=16)
             if not tokens:
                 return {"status": "MATCHES_EMPTY", "candidates": []}
-            fts_expr = " OR ".join(f'"{t}"' for t in tokens[:8])
+            fts_expr = " OR ".join(f'"{t}"' for t in tokens[:16])
             space_filter = " AND c.embedding_space=?" if embedding_space is not None else ""
             space_params = (embedding_space,) if embedding_space is not None else ()
             with closing(self._connect()) as con:

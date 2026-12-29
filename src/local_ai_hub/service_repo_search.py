@@ -177,7 +177,6 @@ def repo_search(
                 and result.get("has_more") is False
                 and result.get("read_errors", 0) == 0
             ),
-            "reranker": {"requested": False, "used": False, "degraded": False},
         })
         for item in result.get("results", []) if result.get("success") is True else []:
             if isinstance(item, dict):
@@ -214,12 +213,6 @@ def repo_search(
             "rag_candidate_count_exact": False,
             "rag_search_skipped": True,
             "rag_skip_reason": "exact_lexical_precision",
-            "reranker": {
-                "requested": bool(self.config.get("features", {}).get("reranker", True)),
-                "used": False,
-                "degraded": not succeeded,
-                "skipped_reason": "exact_lexical_precision",
-            },
         })
         for item in result.get("results", []) if succeeded else []:
             if isinstance(item, dict):
@@ -233,9 +226,6 @@ def repo_search(
     # the expansion terms. RepoTools separates added terms for ranking, so
     # passing only the suffix can hide exact source wording (for example
     # "installation" when expansion contains only "install").
-    # The first window may be reranked. Later candidates retain retrieval
-    # order, with no comparison between reranker and retrieval scores.
-    rerank_requested = bool(self.config.get("features", {}).get("reranker", True))
     rag_window = MAX_PAGE_SIZE
     rag_rows, rag_meta = self._repo_rag_search(
         root,
@@ -311,7 +301,6 @@ def repo_search(
                 "index_coverage": rag_meta.get("index_coverage", "unknown_or_partial"),
                 "candidate_freshness": "verified_against_current_sources",
                 "lexical_total_matches": None, "lexical_count_exact": False,
-                "reranker": rag_meta.get("reranker", {"requested": True, "used": False, "degraded": True}),
                 "lexical_candidate_source": (
                     "preprocess_index" if lexical_candidate_paths else "current_source_scan"
                 ),
@@ -330,7 +319,6 @@ def repo_search(
             "limit": page_limit, "coverage_complete": False,
             "degraded": True, "degradation_reason": rag_meta.get("reason", "rag_unavailable"),
             "index_state": rag_meta.get("index_state", "unavailable"),
-            "reranker": rag_meta.get("reranker", {"requested": True, "used": False, "degraded": True}),
             **search_cache_fields,
         }
 
@@ -345,7 +333,6 @@ def repo_search(
             "next_offset": offset + len(rows) if offset + len(rows) < len(rag_rows) else None,
             "candidate_window_limit": rag_window,
             "rank_policy": rag_meta.get("rank_policy", "retrieval"),
-            "rerank_prefix_limit": 16 if rerank_requested else 0,
             "candidate_window_exhausted": rag_meta.get("candidate_window_exhausted", False),
             "continuation_unavailable": (
                 offset + len(rows) >= rag_window
@@ -363,7 +350,6 @@ def repo_search(
             "query_expansion_applied": query_expansion_applied,
             "degraded": bool(rag_meta.get("degraded")),
             "degradation_reason": rag_meta.get("degradation_reason"),
-            "reranker": rag_meta.get("reranker", {}),
             **search_cache_fields,
         }
 
@@ -400,7 +386,6 @@ def repo_search(
             ),
             "lexical_preprocessed_candidate_count": len(lexical_candidate_paths or ()),
             "rag_candidate_count": 0, "rag_candidate_count_exact": False,
-            "reranker": rag_meta.get("reranker", {}),
             "query_expansion_applied": query_expansion_applied,
             **search_cache_fields,
         })
@@ -454,7 +439,6 @@ def repo_search(
             "stale_candidate_reasons": rag_meta.get("stale_candidate_reasons", {}),
             "stale_candidate_details": rag_meta.get("stale_candidate_details", []),
             "query_expansion_applied": query_expansion_applied,
-            "reranker": rag_meta.get("reranker", {}),
             **search_cache_fields,
         }
     fused, fusion_meta = fuse_search_results(
@@ -487,7 +471,6 @@ def repo_search(
         "query_expansion_applied": query_expansion_applied,
         "degraded": bool(rag_meta.get("degraded")),
         "degradation_reason": rag_meta.get("degradation_reason"),
-        "reranker": rag_meta.get("reranker", {}),
         **search_cache_fields,
     }
 
@@ -498,23 +481,17 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                     "terminal": True, "retryable": False, "operation_not_started": True,
                     "request_not_sent": True, "index_state": "unknown"}
     rag = getattr(self, "rag", None)
-    reranker_requested = bool(self.config.get("features", {}).get("reranker", True))
     if rag is None or not self.config.get("features", {}).get("rag", True):
-        return [], {"success": False, "reason": "rag_disabled", "index_state": "unavailable",
-                    "reranker": {"requested": reranker_requested, "used": False,
-                                 "degraded": reranker_requested}}
+        return [], {"success": False, "reason": "rag_disabled", "index_state": "unavailable"}
     try:
         base = Path(root).expanduser().resolve(strict=True)
         if not base.is_dir():
             raise ValueError("repository root is not a directory")
         workspace = rag.workspace_id(str(base))
         rag.require_workspace_root(workspace=workspace, root=str(base))
-        use_reranker = reranker_requested
         if not rag.has_workspace_chunks(workspace=workspace):
             return [], {
                 "success": False, "reason": "rag_index_missing", "index_state": "missing",
-                "reranker": {"requested": use_reranker, "used": False,
-                             "degraded": bool(use_reranker)},
             }
         timeout = repository_search_timeout(self.config)
         if parent is not None:
@@ -528,46 +505,8 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             if not gpu_ready:
                 return [], {"success": False, "error_code": "gpu_preemption_unconfirmed",
                             "terminal": True, "retryable": False, "operation_not_started": True}
-            windowed = use_reranker and top_k > 16
             raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
-                             use_reranker=use_reranker and not windowed, semantic_only=True, priority=3,
-                             deadline=deadline)
-            if windowed and isinstance(raw, dict) and raw.get("success") is True and not stop_search(raw):
-                prefix = rag.search(query, workspace=workspace, top_k=16, use_reranker=True,
-                                    semantic_only=True, priority=3, deadline=deadline)
-                if stop_search(prefix) or not isinstance(prefix, dict) or prefix.get("success") is not True:
-                    raw = prefix
-                elif not raw.get("index_revision") or raw.get("index_revision") != prefix.get("index_revision"):
-                    return [], {"success": False, "reason": "index_changed_during_search",
-                                "index_state": "unknown", "retryable": True}
-                else:
-                    route_profile = getattr(rag, "route_profile", None)
-                    managed = getattr(rag, "_managed_structural_identity", None) is not None
-                    if callable(route_profile):
-                        managed = route_profile(workspace).get("active_profile") == "structural_e5"
-
-                    def identity(row):
-                        if not managed and row.get("content_hash"):
-                            return ("content", row["content_hash"])
-                        return ("source", row.get("path"), row.get("chunk_no"))
-
-                    ranked = list(prefix.get("results", []))
-                    seen = {identity(row) for row in ranked}
-                    for row in raw.get("results", []):
-                        key = identity(row)
-                        if key not in seen:
-                            seen.add(key)
-                            ranked.append(row)
-                    raw = {**raw, "results": ranked[:top_k], "reranked": prefix.get("reranked", False),
-                           "fallbacks": prefix.get("fallbacks", []),
-                           "rank_policy": ("reranked_prefix_then_retrieval" if prefix.get("reranked") is True
-                                           else "prefix_fallback_then_retrieval")}
-                    full_cache, prefix_cache = raw.get("search_cache"), prefix.get("search_cache")
-                    if isinstance(full_cache, dict) and isinstance(prefix_cache, dict):
-                        raw["search_cache"] = {
-                            **full_cache, "hit": full_cache.get("hit") is True and prefix_cache.get("hit") is True,
-                            "coalesced": full_cache.get("coalesced") is True or prefix_cache.get("coalesced") is True,
-                        }
+                             priority=3, deadline=deadline)
         if stop_search(raw):
             fields = (
                 "error", "error_code", "in_progress", "outcome_unknown", "cancelled",
@@ -804,14 +743,9 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             ),
             "degradation_reason": reason,
             "search_cache": raw.get("search_cache") if isinstance(raw.get("search_cache"), dict) else {},
-            "reranker": {"requested": use_reranker, "used": raw.get("reranked") is True,
-                         "degraded": bool(use_reranker and raw.get("reranked") is not True),
-                         "degradation_reasons": list(raw.get("fallbacks", [])) if isinstance(raw.get("fallbacks"), list) else []},
         }
     except Exception as exc:
-        return [], {"success": False, "reason": type(exc).__name__, "index_state": "unavailable",
-                    "reranker": {"requested": reranker_requested, "used": False,
-                                 "degraded": reranker_requested}}
+        return [], {"success": False, "reason": type(exc).__name__, "index_state": "unavailable"}
 
 
 __all__ = [

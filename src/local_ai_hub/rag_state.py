@@ -31,21 +31,6 @@ if TYPE_CHECKING:
             _selected_embedder: Any = None,
         ) -> dict[str, Any]: ...
 
-    class DocumentReranker(Protocol):
-        def rerank(
-            self,
-            query: str,
-            documents: list[str],
-            top_k: int | None = None,
-            priority: int = 3,
-            allow_cpu_fallback: bool | None = None,
-            qualification: dict[str, Any] | None = None,
-            cancel_event: Any | None = None,
-            deadline: float | None = None,
-            execution_budget: dict[str, Any] | None = None,
-        ) -> dict[str, Any]: ...
-
-
 class RAGState:
     """Storage owns initialization. The final store supplies all stage hooks.
 
@@ -57,7 +42,6 @@ class RAGState:
         config: dict[str, Any]
         db_path: Path
         services: EmbeddingService | None
-        reranker: DocumentReranker | None
         index_fingerprint: str
         _managed_structural_identity: dict[str, Any] | None
         search_flight: SingleFlightCache
@@ -223,7 +207,6 @@ class RAGState:
             query: str,
             workspace: str,
             top_k: int = 8,
-            use_reranker: bool = True,
             priority: int = 3,
             scope_path: str | None = None,
             deadline: float | None = None,
@@ -261,7 +244,6 @@ class RAGState:
             *,
             workspace: str,
             top_k: int = 8,
-            use_reranker: bool = True,
             priority: int = 3,
             scope_path: str | None = None,
             deadline: float | None = None,

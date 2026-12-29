@@ -463,7 +463,7 @@ def describe_repo(
         " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
         " Reuse fresh evidence and bounded indexed/source lookup for exact facts; use adaptive context when non-trivial work lacks sufficient fresh evidence."
         " Use the adaptive context orchestrator: deterministic, code_index, Serena, bounded lexical search, and RAG are fused when available;"
-        " agreement is ranked, paths are deduplicated/diversified, and optional local models only rerank/compress grounded evidence."
+        " agreement is ranked, paths are deduplicated/diversified, and optional local models only compress grounded evidence."
         f" Use deterministic, code_index/search,{' ' + features.semantic_hint() + ',' if features.has_semantic() else ''}"
         " context and solve for bounded evidence and implementation support."
         " Reuse fresh sufficient evidence. For exact file or symbol lookups, use bounded indexed/source lookup directly. Use `context` in adaptive mode only when non-trivial planning, editing, review or testing lacks sufficient fresh evidence; send the task/context, not handmade grep terms. Reuse existing evidence and reuse candidates first, require evidence IDs, and treat deterministic/indexed evidence as authoritative. Guarded overrides require `override_reason` and approval when requested. Raw model/debug fields stay omitted unless requested through `extra_fields`. Omitted mode selects adaptive; explicit fast selects deterministic retrieval."

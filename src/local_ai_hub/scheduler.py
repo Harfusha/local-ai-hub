@@ -914,58 +914,7 @@ class AffinityScheduler:
     def _make_room_for_managed_load(self, model: str, resource: dict[str, Any],
                                     deadline: float) -> None:
         """Reclaim only idle auxiliary memory before normal foreground admission."""
-        from .managed_routes import managed_model_names
-
-        expire = getattr(self, "expire_idle_reranker", None)
-        settings = self.config.get("llama_cpp", {})
-        if (not callable(expire) or model == self._active_model
-                or settings.get("managed_with_ollama") is not True
-                or model not in managed_model_names(settings)
-                or _gpu_telemetry_freshness_reason(resource) is not None):
-            return
-        capacity = _gpu_capacity_bytes(resource)
-        required = self._configured_model_vram_estimate(model)
-        balancer = getattr(self.runtime, "vram_balancer", None)
-        from .vram_balancer import VRAMBalancer
-        if (not capacity or not required or required > capacity[0]
-                or not isinstance(balancer, VRAMBalancer) or time.monotonic() >= deadline):
-            return
-        try:
-            idle_model = getattr(self, "_idle_owned_model", None)
-            if (capacity[1] < required and isinstance(idle_model, str)
-                    and idle_model == getattr(self, "_active_model", None) and idle_model != model):
-                # The existing release path verifies ownership, idle state and
-                # provider inventory. Never credit an unconfirmed unload.
-                released = self.unload_idle_model(
-                    idle_model, timeout=min(5.0, max(0.0, deadline - time.monotonic())),
-                )
-                if released.get("success") is True and time.monotonic() < deadline:
-                    resource = balancer.status(force=True, after_unload=True,
-                                              max_wait_seconds=max(0.0, deadline - time.monotonic()))
-                    capacity = _gpu_capacity_bytes(resource)
-                    if not capacity:
-                        return
-            if capacity[1] >= required:
-                # A warm reranker's lease can exceed its physical footprint.
-                # Apply the same ceiling as post-unload admission before
-                # deciding that no idle worker needs to be reclaimed.
-                store = getattr(self, "_external_gpu_store", None)
-                if store is None:
-                    return
-                snapshot, _ = store.capacity_snapshot_with_reason(
-                    expected_internal_digest=self._owned_internal_gpu_digest(),
-                )
-                if snapshot is None or snapshot["reservation"] is not None:
-                    return
-                leased = sum(item["requested_bytes"] for item in snapshot["leases"])
-                if capacity[0] - leased >= required or time.monotonic() >= deadline:
-                    return
-            if expire():
-                # No speculative memory credit. Admission uses a new device sample.
-                balancer.status(force=True, after_unload=True,
-                                max_wait_seconds=max(0.0, deadline - time.monotonic()))
-        except (OSError, RuntimeError, ValueError):
-            logging.getLogger(__name__).warning("Idle reranker reclamation not confirmed")
+        return
 
     def _configured_model_vram_estimate(self, model_key: str) -> int | None:
         config = getattr(self, "config", {})
@@ -3026,58 +2975,6 @@ class AffinityScheduler:
                    and getattr(job, "admission", {}).get("native_reserved_free_bytes") == floor for job in jobs):
                 return 0
             return floor
-
-    def prepare_reranker_capacity(self, requested_bytes: int) -> dict[str, Any] | None:
-        """Make room for pinned CUDA reranking only after failed capacity admission."""
-        from .managed_routes import managed_model_names
-        from .gpu_monitor import get_gpu_telemetry
-        from .monotonic_deadline import current_deadline
-        from .request_budget import remaining_request_seconds
-        from .client import CURRENT_REQUEST_CANCEL_EVENT
-
-        if type(requested_bytes) is not int or requested_bytes <= 0:
-            return None
-        settings = self.config.get("llama_cpp", {})
-        with self._cond:
-            model = self._active_model
-            managed = (model and settings.get("managed_with_ollama") is True
-                       and settings.get("fallback_to_ollama") is False
-                       and model in managed_model_names(settings))
-        if not managed or model is None:
-            return self.prepare_native_auxiliary_capacity(requested_bytes)
-
-        # A failed lease can also mean stale telemetry or a competing owner.
-        # Release only on measured shortage. unload_idle_model rechecks
-        # ownership, queued/inflight work and all fences under the condition.
-        # Use the same monitor as the capacity claim. The balancer may
-        # only have a pending sample after an idle period.
-        resource = get_gpu_telemetry()
-        timestamp = resource.get("timestamp")
-        if timestamp is None or type(timestamp) not in (int, float) or not math.isfinite(timestamp):
-            return None
-        resource = dict(resource, sample_age_seconds=time.time() - timestamp)
-        capacity = _gpu_capacity_bytes(resource)
-        if (not capacity or _gpu_telemetry_freshness_reason(resource) is not None
-                or type(resource.get("capacity_gpu_index")) is not int
-                or resource["capacity_gpu_index"] != 0
-                or not capacity[1] < requested_bytes <= capacity[0]):
-            return None
-        limit = 5.0
-        deadline = current_deadline()
-        if deadline is not None:
-            limit = min(limit, deadline.remaining_seconds)
-        remaining = remaining_request_seconds()
-        if remaining is not None:
-            limit = min(limit, remaining)
-        cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
-        if limit < 1.0 or (cancel is not None and cancel.is_set()):
-            return None
-        result = self.unload_idle_model(model, cancel_event=cancel, timeout=limit)
-        if result.get("unload_verified") is not True:
-            logging.getLogger(__name__).info("Idle model release for reranking deferred: %s",
-                                             result.get("error_code", "unconfirmed"))
-            return None
-        return get_gpu_telemetry(refresh=True)
 
     def prepare_native_auxiliary_capacity(self, requested_bytes: int) -> dict[str, Any] | None:
         """Resize only an idle owned elastic native model when real CUDA headroom is short."""

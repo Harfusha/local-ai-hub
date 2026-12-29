@@ -26,12 +26,17 @@ from .rag_constants import (
     _CENTROID_FILTER_ENABLED,
     _CENTROID_ITERATIONS,
     _CENTROID_SAMPLE_SIZE,
-    _MAX_RERANK_CANDIDATES,
+    _MAX_RETRIEVAL_CANDIDATES,
 )
 from .rag_search_helpers import _literal_scope_path_params, _search_limit_reached
 from .rag_outcomes import unconfirmed_embedding_result
 from .search_modes import search_execution_stopped
-from .sqlite_support import connect_sqlite, write_transaction
+from .hybrid_fusion import (
+    classify_query_intent,
+    compute_deterministic_boost,
+    deduplicate_candidates,
+)
+from .sqlite_support import connect_sqlite, sqlite_batches, write_transaction
 
 
 RAGStore = None
@@ -60,14 +65,6 @@ def _observe_capture_skip(collector: Any, reason: str) -> None:
         collector._skip_retrieval_candidate(reason)
     except Exception:
         pass  # An optional diagnostic must not affect retrieval.
-
-
-class _RerankOptions(TypedDict, total=False):
-    top_k: int
-    priority: int
-    allow_cpu_fallback: bool
-    cancel_event: Event
-    deadline: float
 
 
 class RAGRetrievalMixin(RAGIndexMixin):
@@ -391,7 +388,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
         verified_paths = {candidates[i]["path"] for i in verified}
         return tuple(qualified[path] for path in sorted(verified_paths)), tuple(verified)
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, embedding_query_variants: tuple[str, str] | None = None) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, embedding_query_variants: tuple[str, str] | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
         embedding_inputs = [embedding_query if embedding_query is not None else query]
         if embedding_query_variants is not None:
@@ -409,7 +406,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
             query_route = self._embedding_retrieval_route("query", **route_options)
-        collector = getattr(getattr(self, "reranker", None), "training_collector", None)
+        collector = None
         capture_root = None
         with closing(self._connect()) as con:
             con.execute("BEGIN")
@@ -733,13 +730,9 @@ class RAGRetrievalMixin(RAGIndexMixin):
             fallbacks.append(str(query_result.get("fallback") or "embedding_backend"))
 
         rag_cfg = self.config.get("rag", {})
-        # The existing cross-encoder can cover at most 64 windows (up to
-        # four per candidate). Larger requested pages receive the exact
-        # retrieval rank, not a silently truncated or mixed rerank page.
-        managed_rerank_budget_skipped = managed and use_reranker and top_k > 16
-        candidate_limit = max(16, top_k) if managed else (
-            max(top_k, min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16)))))
-            if not use_reranker else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
+        configured_candidates = int(rag_cfg.get("hybrid_candidates", rag_cfg.get("candidate_pool", 32)))
+        candidate_limit = max(16, top_k) if managed else max(
+            top_k, min(_MAX_RETRIEVAL_CANDIDATES, max(24, configured_candidates))
         )
         query_dim = len(query_vec) if isinstance(query_vec, (list, tuple)) else int(getattr(query_vec, "size", 0))
         configured_batch = int(rag_cfg.get("search_batch_size", 512))
@@ -1084,7 +1077,9 @@ class RAGRetrievalMixin(RAGIndexMixin):
             )
         ]
 
-        # Hybrid search: combine vector candidates with FTS5 keyword hits via Reciprocal Rank Fusion (RRF)
+        # Deterministic Hybrid Fusion: combine dense vector hits and FTS5 BM25
+        # hits using intent-aware weighted Reciprocal Rank Fusion (RRF), plus
+        # bounded exact-symbol/path/heading boosts and deduplication.
         fts_raw = (
             {"status": "NOT_REQUESTED", "candidates": []}
             if semantic_only
@@ -1100,236 +1095,86 @@ class RAGRetrievalMixin(RAGIndexMixin):
         if fts_failed:
             fallbacks.append(f"fts_{fts_result['status'].lower().replace('/', '_')}")
 
+        intent_weights = classify_query_intent(query)
+        w_dense = float(intent_weights.get("dense", 1.0))
+        w_lexical = float(intent_weights.get("lexical", 1.0))
         is_hybrid = bool(fts_candidates)
-        if is_hybrid:
-            k_rrf = 60.0
-            combined: dict[tuple[str, int], dict[str, Any]] = {}
-            for rank, c in enumerate(candidates):
-                ckey = (c["path"], c["chunk_no"])
-                item = dict(c)
-                item["rrf_score"] = 1.0 / (k_rrf + rank + 1)
-                combined[ckey] = item
+        k_rrf = 60.0
+        combined: dict[tuple[str, int], dict[str, Any]] = {}
+        for rank, c in enumerate(candidates):
+            ckey = (c["path"], c["chunk_no"])
+            item = dict(c)
+            item["dense_rank"] = rank + 1
+            item["rrf_score"] = w_dense * (1.0 / (k_rrf + rank + 1))
+            item["sources"] = ["dense"]
+            combined[ckey] = item
 
+        if is_hybrid:
             for rank, c in enumerate(fts_candidates):
                 ckey = (c["path"], c["chunk_no"])
-                rrf_delta = 1.0 / (k_rrf + rank + 1)
+                rrf_delta = w_lexical * (1.0 / (k_rrf + rank + 1))
                 if ckey in combined:
                     combined[ckey]["rrf_score"] += rrf_delta
                     combined[ckey]["fts_score"] = c.get("fts_score", 0.0)
+                    combined[ckey]["lexical_rank"] = rank + 1
+                    combined[ckey]["sources"].append("lexical")
                 else:
                     item = dict(c)
                     item["rrf_score"] = rrf_delta
                     item["embedding_score"] = 0.0
+                    item["lexical_rank"] = rank + 1
+                    item["sources"] = ["lexical"]
                     combined[ckey] = item
 
+        candidates = sorted(
+            combined.values(),
+            key=lambda item: (
+                -float(item.get("rrf_score", 0.0)), str(item.get("path", "")),
+                int(item.get("chunk_no", 0)), str(item.get("content_hash", "")),
+            ),
+        )[:candidate_limit]
+
+        # Batch-hydrate missing chunk text (avoids N+1 SQLite round trips).
+        needed_keys = list({
+            (c["path"], int(c["chunk_no"]))
+            for c in candidates
+            if "text" not in c or not c.get("text")
+        })
+        if needed_keys:
+            hydrated: dict[tuple[str, int], str] = {}
+            with closing(self._connect()) as con:
+                for batch in sqlite_batches(needed_keys):
+                    clauses = " OR ".join("(path=? AND chunk_no=?)" for _ in batch)
+                    params: list[Any] = [workspace]
+                    for chunk_path, chunk_no in batch:
+                        params.extend((chunk_path, chunk_no))
+                    for row_path, row_no, row_text in con.execute(
+                        f"SELECT path, chunk_no, text FROM chunks WHERE workspace=? AND ({clauses})",
+                        params,
+                    ).fetchall():
+                        hydrated[(str(row_path), int(row_no))] = str(row_text or "")
+            for c in candidates:
+                if "text" not in c or not c.get("text"):
+                    c["text"] = hydrated.get((c["path"], int(c["chunk_no"])), "")
+
+        # Bounded deterministic boost for exact identifiers, file paths, and headings.
+        if not semantic_only and candidates:
+            for c in candidates:
+                boost = compute_deterministic_boost(query, str(c.get("path", "")), str(c.get("text", "")))
+                c["hybrid_boost"] = round(boost, 4)
+                c["hybrid_score"] = float(c.get("rrf_score", 0.0)) * boost
             candidates = sorted(
-                combined.values(),
+                candidates,
                 key=lambda item: (
-                    -float(item.get("rrf_score", 0.0)), str(item.get("path", "")),
-                    int(item.get("chunk_no", 0)), str(item.get("content_hash", "")),
+                    -float(item.get("hybrid_score", item.get("rrf_score", 0.0))),
+                    str(item.get("path", "")),
+                    int(item.get("chunk_no", 0)),
+                    str(item.get("content_hash", "")),
                 ),
             )
-            candidates = candidates[:candidate_limit]
-
-        # Hydrate text for winning candidates from DB
-        needed_map: dict[tuple[str, int], list[dict[str, Any]]] = {}
-        for c in candidates:
-            if "text" not in c or not c.get("text"):
-                needed_map.setdefault((c["path"], c["chunk_no"]), []).append(c)
-        if needed_map:
-            with closing(self._connect()) as con:
-                for (chunk_path, chunk_no), target_candidates in needed_map.items():
-                    txt_row = con.execute(
-                        "SELECT text FROM chunks WHERE workspace=? AND path=? AND chunk_no=?",
-                        (workspace, chunk_path, chunk_no),
-                    ).fetchone()
-                    chunk_text = str(txt_row[0]) if txt_row else ""
-                    for c in target_candidates:
-                        c["text"] = chunk_text
-
-        if managed and use_reranker and not managed_rerank_budget_skipped:
-            from .rag_structural_retrieval import managed_candidates, managed_reranker_route
-            rr_route = managed_reranker_route(self.reranker)
-            if rr_route is not None:
-                try:
-                    structural = managed_candidates(self,workspace,candidates)
-                except (RuntimeError, ValueError, sqlite3.Error):
-                    return {"success":False,"workspace":workspace,"results":[],"degraded":True,
-                            "fully_indexed":False,"error_code":"structural_evidence_changed"}
-        reranked = False
-        reranker_failed = False
-        reranker_status = "NOT_REQUESTED" if not use_reranker else "NO_CANDIDATES"
-        heuristic_fallback = False
-        if managed_rerank_budget_skipped:
-            reranker_status = "STRUCTURAL_WINDOW_BUDGET"
-            fallbacks.append("reranker_window_budget")
-        elif use_reranker and candidates:
-            if _search_limit_reached(deadline, cancel_event):
-                return deadline_result("candidate_selection")
-            elif self.config.get("features", {}).get("reranker", True) and hasattr(self, "reranker") and self.reranker:
-                reranker_device = str(
-                    getattr(self.reranker, "active_device", None)
-                    or getattr(self.reranker, "device", None)
-                    or ""
-                ).strip().lower()
-                if reranker_device and reranker_device not in {"unknown", "none"} and (not managed or rr_route is not None):
-                    try:
-                        rerank_options: _RerankOptions = {
-                            "top_k": top_k,
-                            "priority": priority,
-                            "allow_cpu_fallback": allow_cpu_fallback,
-                        }
-                        if cancel_event is not None:
-                            rerank_options["cancel_event"] = cancel_event
-                        if deadline is not None:
-                            # Leave time to return the completed retrieval if
-                            # the optional cross-encoder exhausts its budget.
-                            remaining = max(0.0, deadline - time.perf_counter())
-                            rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
-                        documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
-                        code_rows: tuple[tuple[object, ...], ...] = ()
-                        verified_indices: tuple[int, ...] = ()
-                        if capture_root is not None:
-                            try:
-                                code_rows, verified_indices = self._capture_retrieval_bindings(
-                                    collector, capture_root, workspace, candidates,
-                                )
-                            except Exception:
-                                _observe_capture_skip(collector, "decision_unavailable")
-                        stage_retrieval = bool(verified_indices)
-                        # Keep full document ranking internally ONLY for an
-                        # eligible scoped sample. The same scorer runs once.
-                        if stage_retrieval:
-                            rerank_options["top_k"] = len(candidates)
-                        try:
-                            if managed or rag_cfg.get("reranker_windowing") is True:
-                                from .reranker_contracts import windowed_rerank
-
-                                rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
-                            else:
-                                rr = self.reranker.rerank(query, documents, **rerank_options)
-                        except AuxiliaryAdmissionError as exc:
-                            # Preserve uncertain worker ownership through the same
-                            # result handling used for returned reranker failures.
-                            rr = exc.result()
-                        if any(rr.get(flag) is True for flag in (
-                            "outcome_unknown", "cleanup_unconfirmed", "in_progress",
-                        )):
-                            # The worker may still own a GPU lease. Do not mask
-                            # an unsettled operation with a successful fallback.
-                            return {
-                                "success": False, "terminal": False, "retryable": False,
-                                "outcome_unknown": True, "results": [], "reranked": False,
-                                "error": "reranker completion is unconfirmed",
-                                "error_code": "reranker_outcome_unknown",
-                                **{key: rr[key] for key in (
-                                    "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled",
-                                    "operation_not_started", "request_not_sent",
-                                ) if type(rr.get(key)) is bool},
-                            }
-                        if cancel_event is not None and cancel_event.is_set():
-                            return {
-                                "success": False, "cancelled": True, "terminal": True,
-                                "retryable": False, "error": "search cancelled while waiting for reranker",
-                                "results": [], "reranked": False,
-                            }
-                        if rr.get("cancelled") is True:
-                            return {
-                                "success": False, "cancelled": True, "terminal": True,
-                                "retryable": False, "error": rr.get("error") or "search cancelled",
-                                "results": [], "reranked": False,
-                            }
-                        if rr.get("success"):
-                            returned = rr.get("results")
-                            expected_count = min(max(1, rerank_options["top_k"]), len(candidates))
-                            if (not isinstance(returned, list) or len(returned) != expected_count
-                                    or any(not isinstance(row, dict) or type(row.get("index")) is not int
-                                           or not 0 <= row["index"] < len(candidates)
-                                           or type(row.get("score")) not in (int, float)
-                                           or not math.isfinite(row["score"]) for row in returned)
-                                    or len({row["index"] for row in returned}) != len(returned)):
-                                rr = {"success": False, "error_code": "reranker_scores_incomplete"}
-                        if managed and rr.get("success"):
-                            from .reranker_contracts import BGE_RERANKER
-                            returned=rr.get("results")
-                            if (rr_route is None or rr.get("model")!=BGE_RERANKER or str(rr.get("backend","")).casefold()!=rr_route[0]
-                                    or str(rr.get("device","")).casefold()!=rr_route[1]
-                                    or not isinstance(returned,list) or len(returned)!=min(rerank_options["top_k"],len(candidates))
-                                    or any(type(r.get("index")) is not int or not 0<=r["index"]<len(candidates)
-                                           or not isinstance(r.get("rerank_window"),dict) or not math.isfinite(float(r.get("score"))) for r in returned)
-                                    or len({r["index"] for r in returned})!=len(returned)):
-                                rr={"success":False,"error_code":"structural_reranker_identity_mismatch"}
-                        if rr.get("success"):
-                            if (stage_retrieval and capture_root is not None and collector is not None
-                                    and not _search_limit_reached(deadline, cancel_event)):
-                                try:
-                                    # The indexed root is still authoritative after
-                                    # scoring. A changed binding rejects the entire sample.
-                                    with closing(self._connect()) as capture_con:
-                                        current = capture_con.execute(
-                                            "SELECT value FROM rag_meta WHERE key=?",
-                                            (self._workspace_root_identity_key(workspace),),
-                                        ).fetchone()
-                                    if current is None or current[0] != self._project_root_identity(capture_root):
-                                        _observe_capture_skip(collector, "workspace_binding_changed")
-                                    else:
-                                        collector.record_retrieval_candidate(capture_root, query, candidates, code_rows,
-                                            rr["results"], {"model": rr.get("model"),
-                                            "backend": rr.get("reranker_backend") or rr.get("backend"),
-                                            "device": rr.get("reranker_device") or rr.get("device"),
-                                            "ranking_protocol": "windowed" if managed or rag_cfg.get("reranker_windowing") is True else "direct",
-                                            "query_variant": "embedding_query" if managed and embedding_query and embedding_query != query else "original"},
-                                            verified_indices=verified_indices)
-                                except Exception:
-                                    _observe_capture_skip(collector, "decision_unavailable")
-                            elif stage_retrieval:
-                                _observe_capture_skip(collector, "deadline_or_cancelled")
-                            ordered: list[dict[str, Any]] = []
-                            for item in rr["results"][:top_k]:
-                                base = dict(candidates[item["index"]])
-                                base["rerank_score"] = item["score"]
-                                if isinstance(item.get("rerank_window"), dict):
-                                    base["rerank_window"] = item["rerank_window"]
-                                ordered.append(base)
-                            candidates = ordered
-                            reranked = True
-                            reranker_status = "OK"
-                        else:
-                            reranker_failed = True
-                            code = rr.get("error_code")
-                            reranker_status = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,80}", code) else "BACKEND_UNAVAILABLE"
-                    except Exception as exc:
-                        reranker_failed = True
-                        reranker_status = "EXCEPTION_" + type(exc).__name__
-                else:
-                    reranker_status = "DEVICE_UNAVAILABLE"
-            else:
-                reranker_status = "DISABLED"
-
-            if _search_limit_reached(deadline, cancel_event):
-                return deadline_result("reranker")
-            if not reranked:
-                q_terms = [t.lower() for t in re.findall(r"\w+", query) if len(t) > 1]
-                if q_terms:
-                    for c in candidates:
-                        h_score = float(c.get("rrf_score", c.get("embedding_score", 0.5)))
-                        txt = str(c.get("text", "")).lower()
-                        p_low = str(c.get("path", "")).lower()
-                        if any(t in p_low for t in q_terms):
-                            h_score *= 1.35
-                        for t in q_terms:
-                            if f"def {t}" in txt or f"class {t}" in txt or f"interface {t}" in txt:
-                                h_score *= 1.5
-                        if len(q_terms) >= 2 and all(t in txt for t in q_terms[:2]):
-                            h_score *= 1.2
-                        c["heuristic_rerank_score"] = round(h_score, 4)
-                candidates = sorted(candidates, key=lambda x: x.get("heuristic_rerank_score", 0.0), reverse=True)
-                heuristic_fallback = True
-
-        if heuristic_fallback:
-            fallbacks.append("heuristic_rerank")
-        if reranker_failed:
-            fallbacks.append("reranker")
+            candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
+        elif candidates:
+            candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
 
         graphrag_enriched = False
         try:
@@ -1392,14 +1237,12 @@ class RAGRetrievalMixin(RAGIndexMixin):
         return {
             "success": True,
             "workspace": workspace,
-            "reranked": reranked,
             "degraded": bool(fallbacks),
             "fallback": fallbacks[0] if fallbacks else None,
             "fallbacks": fallbacks,
             "component_status": {
                 "fts": fts_result["status"],
                 "lexical_fallback": "FALLBACK_USED" if fts_failed else "not_used",
-                "reranker": reranker_status,
             },
             "fallback_used": bool(fallbacks) or fts_failed,
             "reindex_required": has_stale_embedding_rows,
@@ -1408,6 +1251,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
             **({"semantic_query_variant_count": 2, "semantic_variant_protocol": variant_protocol}
                if alternate_vec is not None else {}),
             "hybrid": is_hybrid,
+            "intent_weights": intent_weights,
             "graphrag_enriched": graphrag_enriched,
             "results": candidates[:top_k],
         }

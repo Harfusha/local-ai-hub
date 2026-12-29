@@ -57,16 +57,11 @@ def _pinned_cuda_auxiliary_cold(owner: Any, role: str) -> bool:
     # unavailable/foreign/alternate route does not enlarge the ordinary budget.
     from .owned_model import OwnedNLPModel
     from .trained_models import TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
-    from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
 
-    if getattr(owner, "enabled", False) is not True:
+    if getattr(owner, "enabled", False) is not True or role != "embedding":
         return False
-    if role == "embedding":
-        expected = TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
-        backends = {"auto", "sentence-transformers"}
-    else:
-        expected = BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
-        backends = {"auto", "torch"}
+    expected = TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+    backends = {"auto", "sentence-transformers"}
     config = getattr(owner, "config", {})
     models = config.get("models", {}) if isinstance(config, Mapping) else {}
     if (not isinstance(models, Mapping) or getattr(owner, "model_name", None) != expected[0]
@@ -79,8 +74,8 @@ def _pinned_cuda_auxiliary_cold(owner: Any, role: str) -> bool:
 
 
 def adaptive_rag_search_timeout(
-    warm_timeout: float, *, config: Mapping[str, Any], embedding: Any, reranker: Any,
-    use_reranker: bool, caller_budget_header: str | None = None,
+    warm_timeout: float, *, config: Mapping[str, Any], embedding: Any,
+    caller_budget_header: str | None = None,
 ) -> float:
     """A normal full RAG search gets existing native cold-load time, not retries.
 
@@ -91,10 +86,8 @@ def adaptive_rag_search_timeout(
     from .monotonic_deadline import current_deadline
 
     timeout = warm_timeout
-    if warm_timeout == 30.0 and use_reranker:
-        cold_roles = sum((_pinned_cuda_auxiliary_cold(embedding, "embedding"),
-                          _pinned_cuda_auxiliary_cold(reranker, "reranker")))
-        timeout += cold_roles * OWNED_NLP_LOAD_TIMEOUT_SECONDS
+    if warm_timeout == 30.0 and _pinned_cuda_auxiliary_cold(embedding, "embedding"):
+        timeout += OWNED_NLP_LOAD_TIMEOUT_SECONDS
     server = config.get("server", {})
     server_timeout = float(server.get("request_timeout_seconds", 210.0))
     if math.isfinite(server_timeout) and server_timeout > 0:
@@ -215,7 +208,7 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
             return {**result, "retrieval_trace_id": current_retrieval_trace()}
         return result
     lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
-                       "use_reranker": False, "deadline": deadline}
+                       "deadline": deadline}
     lexical = measured_search("lexical", **lexical_options)
     semantic_execution = semantic.get("retrieval_execution")
     lexical_execution = lexical.get("retrieval_execution") if isinstance(lexical, dict) else None

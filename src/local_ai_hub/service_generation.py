@@ -251,7 +251,7 @@ class ServiceGenerationMixin:
         admission_action = source.split(":", 1)[0].strip().replace("-", "_")
         known_actions = {
             "delegate", "preprocess", "reason", "review", "review_diff", "second_opinion",
-            "compress", "route", "batch", "embed", "rerank", "transcribe",
+            "compress", "route", "batch", "embed", "transcribe",
             "vision", "assist", "benchmark", "complete_code", "scaffold", "speculative_draft",
             "generate_tests", "solve", "eval_suite", "prompt_eval", "eval_drift",
         }

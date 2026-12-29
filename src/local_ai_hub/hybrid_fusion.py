@@ -1,14 +1,15 @@
-"""Tri-Hybrid Retrieval Fusion Engine (BM25, Dense RAG, and AST Symbol Graph).
+"""Deterministic Hybrid Retrieval Fusion Engine (BM25/FTS5, Dense Embeddings,
+Identifier/Symbol Matching, Heading Boosts, and Near-Duplicate Pruning).
 
-Fuses independent lexical, dense embedding, and AST dependency graph rankings
-using Reciprocal Rank Fusion (RRF) with dynamic intent-aware weight adaptation.
-Eliminates retrieval blind spots by balancing exact symbol matches with conceptual semantic search.
+Fuses independent lexical, dense embedding (Nomic v2 MoE 256d), and optional AST
+symbol graph rankings using intent-aware Reciprocal Rank Fusion (RRF) with
+bounded deterministic boosts. Replaces mandatory neural cross-encoder reranking.
 """
 
 from __future__ import annotations
 
 import collections
-# import math
+import math
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping, Sequence
@@ -32,26 +33,165 @@ class FusedSearchResult:
         return d
 
 
-_CODE_PATTERN = re.compile(r"([A-Z][a-z0-9]+[A-Z][a-z0-9]+|[a-z0-9]+_[a-z0-9_]+|\b(?:def|class|fn|func|import|return)\b|\.[a-zA-Z]{1,4}\b|::|->)")
+_CODE_PATTERN = re.compile(
+    r"([A-Z][a-z0-9]+[A-Z][a-z0-9]+|[a-z0-9]+_[a-z0-9_]+|"
+    r"\b(?:def|class|fn|func|import|return|struct|interface|async|await)\b|"
+    r"\.[a-zA-Z]{1,4}\b|::|->)"
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+)$", re.MULTILINE)
+_CONCEPTUAL_MARKERS = (
+    "how", "why", "explain", "architecture", "overview", "what does",
+    "describe", "design", "compare", "purpose",
+    "jak", "proč", "proc", "vysvětli", "vysvetli", "architektura", "přehled", "prehled",
+    "popiš", "popis", "porovnej", "účel", "ucel", "funguje",
+)
+_CODE_MARKERS = (
+    "function", "class", "method", "module", "endpoint", "symbol", "signature", "import",
+    "funkce", "třída", "trida", "metoda", "modul", "implementace", "parametr",
+)
+_DEF_TEMPLATES = (
+    "def {t}", "class {t}", "async def {t}", "fn {t}", "func {t}",
+    "function {t}", "interface {t}", "struct {t}", "const {t}", "type {t}",
+)
+
+
+def split_identifier_tokens(text: str, *, include_original: bool = True, min_len: int = 2) -> list[str]:
+    """Expand snake_case, camelCase, PascalCase, kebab-case and dotted identifiers."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(tok: str) -> None:
+        key = tok.casefold()
+        if len(tok) >= min_len and key not in seen:
+            seen.add(key)
+            out.append(tok)
+
+    for raw in _TOKEN_RE.findall(str(text)):
+        if include_original:
+            add(raw)
+        normalized = _CAMEL_BOUNDARY_RE.sub(r"\1\3 \2\4", raw)
+        parts = re.split(r"[_.\-/:\s]+", normalized)
+        for part in parts:
+            if part:
+                add(part.casefold())
+    return out
 
 
 def classify_query_intent(query: str) -> dict[str, float]:
     """Determine dynamic source weights based on lexical code density vs natural language."""
+    lowered = query.lower()
     matches = len(_CODE_PATTERN.findall(query))
     words = query.strip().split()
     total_words = max(1, len(words))
 
     code_ratio = matches / total_words
+    has_code_ext = any(w.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".cs", ".java", ".cpp", "()")) for w in words)
+    has_code_kw = any(m in lowered for m in _CODE_MARKERS)
+    has_conceptual = any(q in lowered for q in _CONCEPTUAL_MARKERS)
 
-    if code_ratio > 0.3 or any(w.endswith((".py", ".ts", ".js", ".rs", ".go", "()")) for w in words):
+    if code_ratio > 0.3 or has_code_ext:
         # Code-heavy query: prioritize exact lexical and AST symbol graph
         return {"lexical": 1.4, "ast": 1.5, "dense": 0.6}
-    elif any(q in query.lower() for q in ("how", "why", "explain", "architecture", "overview", "what does")):
+    if has_conceptual and not has_code_kw:
         # Conceptual query: prioritize dense embedding semantics
         return {"lexical": 0.7, "ast": 0.8, "dense": 1.6}
-    else:
-        # Balanced hybrid
-        return {"lexical": 1.0, "ast": 1.0, "dense": 1.0}
+    if has_conceptual and has_code_kw:
+        # Mixed technical explanation query
+        return {"lexical": 1.0, "ast": 1.0, "dense": 1.25}
+    # Balanced hybrid
+    return {"lexical": 1.0, "ast": 1.0, "dense": 1.0}
+
+
+def compute_deterministic_boost(query: str, path: str, text: str) -> float:
+    """Compute a bounded, non-exponential boost for exact symbols, paths, and headings.
+
+    Returns a multiplier in ``[1.0, 1.85]`` so RRF ordering is refined without
+    letting repeated short tokens overwhelm strong semantic matches.
+    """
+    raw_terms = [t for t in split_identifier_tokens(query, include_original=True, min_len=2)]
+    if not raw_terms:
+        return 1.0
+    query_terms = [t.casefold() for t in raw_terms[:16]]
+    lowered_text = str(text).casefold()
+    lowered_path = str(path).replace("\\", "/").casefold()
+    basename = lowered_path.rsplit("/", 1)[-1]
+
+    boost = 0.0
+    # Exact symbol/identifier definition match (capped at one strong bonus + small extra).
+    def_hits = 0
+    for term in query_terms:
+        if len(term) < 3:
+            continue
+        if any(tpl.format(t=term) in lowered_text for tpl in _DEF_TEMPLATES):
+            def_hits += 1
+            if def_hits >= 2:
+                break
+    if def_hits:
+        boost += 0.32 if def_hits == 1 else 0.42
+
+    # File path & basename match.
+    path_hits = sum(1 for term in query_terms if len(term) >= 3 and term in lowered_path)
+    if path_hits:
+        if any(len(term) >= 3 and term in basename for term in query_terms):
+            boost += min(0.22, 0.12 + 0.05 * (path_hits - 1))
+        else:
+            boost += min(0.14, 0.07 * path_hits)
+
+    # Markdown / section heading match.
+    headings = " ".join(m.group(1).casefold() for m in _HEADING_RE.finditer(str(text)[:2000]))
+    if headings:
+        heading_hits = sum(1 for term in query_terms if len(term) >= 3 and term in headings)
+        if heading_hits:
+            boost += min(0.16, 0.08 + 0.04 * (heading_hits - 1))
+
+    # Multi-term coverage ratio (log-damped).
+    unique_terms = list(dict.fromkeys(t for t in query_terms if len(t) >= 3))
+    if len(unique_terms) >= 2:
+        matched = sum(1 for term in unique_terms if term in lowered_text)
+        coverage = matched / len(unique_terms)
+        if coverage >= 0.5:
+            boost += 0.12 * math.log1p(coverage * 2.0) / math.log1p(2.0)
+
+    return min(1.85, 1.0 + boost)
+
+
+def deduplicate_candidates(
+    candidates: Sequence[Mapping[str, Any]],
+    limit: int,
+    *,
+    near_dup_hamming: int = 3,
+) -> list[dict[str, Any]]:
+    """Deduplicate ranked candidate dicts by content hash and optional SimHash distance."""
+    cap = max(1, int(limit))
+    seen_hashes: set[str] = set()
+    seen_simhashes: list[int] = []
+    out: list[dict[str, Any]] = []
+    for item in candidates:
+        row = dict(item)
+        chash = str(row.get("content_hash") or "")
+        if chash and chash in seen_hashes:
+            continue
+        raw_text = str(row.get("text") or "")
+        sh: int | None = None
+        if len(raw_text) >= 120 and near_dup_hamming >= 0:
+            try:
+                from .rag_chunking import _simhash
+
+                sh = _simhash(raw_text)
+                if any((sh ^ prev).bit_count() <= near_dup_hamming for prev in seen_simhashes):
+                    continue
+            except Exception:
+                sh = None
+        if chash:
+            seen_hashes.add(chash)
+        if sh is not None:
+            seen_simhashes.append(sh)
+        out.append(row)
+        if len(out) >= cap:
+            break
+    return out
 
 
 def reciprocal_rank_fusion(
@@ -89,7 +229,7 @@ def reciprocal_rank_fusion(
             sources[doc].append("ast")
         scores[doc] = score
 
-    sorted_docs = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    sorted_docs = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
 
     results: list[FusedSearchResult] = []
     for rank_idx, (doc, sc) in enumerate(sorted_docs[:limit]):

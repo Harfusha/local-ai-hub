@@ -59,7 +59,6 @@ class RAGWorkspaceRouter:
     def __init__(self, legacy_store: RAGStore):
         self.legacy_store=legacy_store
         self._registry: _Registry | None = None
-        self.reranker=legacy_store.reranker
         self.config=legacy_store.config
 
     @property

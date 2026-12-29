@@ -484,7 +484,6 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
                 ("local_ai_hub.embeddings", "encode"),
                 ("local_ai_hub.embeddings", "prepare_document_chunking"),
                 ("local_ai_hub.service_repository", "embed"),
-                ("local_ai_hub.reranker", "rerank"),
                 ("local_ai_hub.app_laya_runtime", "evaluate_laya_context_source"),
                 ("local_ai_hub.app_laya_runtime", "evaluate_laya_decision"),
             }:
@@ -583,8 +582,6 @@ def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] |
         if any(action in configured_actions[tool] for tool, action in operations)
     ]
     for kind, enabled in (
-        # Reranking is a mode of search, not a public MCP action.
-        ("reranking", features.reranking_enabled and "search" in configured_actions.get("local_ai_rag", set())),
         ("preprocess", features.preprocessing),
         ("embedding", features.embedding_retrieval_enabled),
         ("laya_advice", features.laya),

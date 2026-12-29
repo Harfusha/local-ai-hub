@@ -219,8 +219,7 @@ def _target_store(preprocessor: Any, request: dict[str,Any], *, require_existing
                 raise ValueError("active structural database absent; no replacement created")
         cached=getattr(preprocessor,"_structural_rag_staging_store",None)
         if cached is None or cached[0]!=request["target_identity"]:
-            store=create_managed_e5_structural_store(preprocessor.services,embedding_model=owner,
-                                                   reranker=getattr(preprocessor.rag,"reranker",None))
+            store=create_managed_e5_structural_store(preprocessor.services,embedding_model=owner)
             cached=(request["target_identity"],store)
             preprocessor._structural_rag_staging_store=cached
         return cached[1]

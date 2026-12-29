@@ -126,7 +126,7 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
 def _disabled_text_inference_label(fs: FeatureSet) -> str:
     """Foreground roles and independently configured auxiliary inference are separate."""
     if fs.preprocessing or any(fs.model_task_available(kind) for kind in (
-        "embedding", "reranking", "laya_advice", "transcription", "vision",
+        "embedding", "laya_advice", "transcription", "vision",
     )):
         return "Foreground text-model inference is disabled"
     return "Local model inference is disabled"

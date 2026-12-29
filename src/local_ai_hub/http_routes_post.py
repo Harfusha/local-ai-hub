@@ -1462,29 +1462,6 @@ class HTTPPostRoutesMixin:
                     services_module._ACTIVE_DELEGATES, embed_request, payload, connection=connection,
                 ) if connection is not None else embed_request(payload)
                 self._send(200, result); return
-            if 'post_rerank_1' in post_route_ids:
-                docs = payload.get("documents", [])
-                if not isinstance(docs, list):
-                    self._send(400, {"success": False, "error_code": "invalid_documents",
-                                     "error": "documents must be a list", "results": []}); return
-                rag_cfg = services_module.APP.config.get("rag", {})
-                rag_cfg = rag_cfg if isinstance(rag_cfg, dict) else {}
-                candidate_limit = min(64, max(1, int(rag_cfg.get("rerank_candidates", 16))))
-                if len(docs) > candidate_limit:
-                    self._send(413, {"success": False, "error_code": "reranker_candidate_limit_exceeded",
-                                     "error": "document count exceeds the configured reranker limit",
-                                     "candidate_limit": candidate_limit, "results": []}); return
-                budget_options = {"execution_budget": payload["execution_budget"]} if "execution_budget" in payload else {}
-                def rerank_request(_payload, *, cancel_event=None):
-                    return services_module.APP.reranker.rerank(
-                        str(payload.get("query", "")), [str(x) for x in docs], payload.get("top_k"),
-                        **({"cancel_event": cancel_event} if cancel_event is not None else {}), **budget_options,
-                    )
-                connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
-                result = services_module._invoke_cancellable_request(
-                    services_module._ACTIVE_DELEGATES, rerank_request, payload, connection=connection,
-                ) if connection is not None else rerank_request(payload)
-                self._send(200, result); return
             if 'post_rag_index_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 result = services_module.APP.rag.index(
@@ -1502,13 +1479,6 @@ class HTTPPostRoutesMixin:
                     self._send(400, {"success": False, "error": "workspace is required"}); return
                 root = payload["root"]
                 selected_profile = services_module.APP.rag.require_workspace_root(workspace=workspace, root=root)
-                reranker = getattr(getattr(services_module.APP, "rag", None), "reranker", None)
-                use_reranker = (
-                    payload.get("use_reranker") is True
-                    and reranker is not None
-                    and callable(getattr(reranker, "is_enabled", None))
-                    and reranker.is_enabled()
-                )
                 query = str(payload.get("query", ""))
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 search_timeout = services_module.repository_search_timeout(services_module.APP.config)
@@ -1519,8 +1489,7 @@ class HTTPPostRoutesMixin:
                         # selected profile. Do not count a dormant legacy
                         # embedder when a structural workspace chose another.
                         embedding=(getattr(services_module.APP, "embeddings", None)
-                                   if selected_profile == "legacy" else None), reranker=reranker,
-                        use_reranker=use_reranker,
+                                   if selected_profile == "legacy" else None),
                         caller_budget_header=getattr(self, "headers", {}).get(RAG_CALLER_TIMEOUT_HEADER),
                     )
                 except ValueError:
@@ -1530,8 +1499,7 @@ class HTTPPostRoutesMixin:
                 services_module.APP.services._touch_project(str(root))
                 semantic_deadline, deadline = rag_search_deadlines(search_started, search_timeout)
                 options = {"workspace": workspace, "top_k": int(payload.get("top_k", 8)),
-                           "use_reranker": use_reranker,
-                           "semantic_only": True,
+                           "semantic_only": bool(payload.get("semantic_only", False)),
                            "deadline": semantic_deadline}
                 if selected_profile == "legacy":
                     options["source_root"] = root

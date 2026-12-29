@@ -71,7 +71,7 @@ class AsyncJobManager:
     INFERENCE_ACTIONS = frozenset(ACTIONS - {"speculative_lint"})
     OPTIONAL_INFERENCE_ACTIONS = frozenset({"route", "compress"})
     DIRECT_INFERENCE_ACTIONS = frozenset({
-        "embed", "rerank", "transcribe", "vision", "benchmark", "complete_code",
+        "embed", "transcribe", "vision", "benchmark", "complete_code",
         "scaffold", "speculative_draft", "generate_tests", "solve", "eval_suite",
         "eval_drift", "rag_index", "preprocess_generation",
     })

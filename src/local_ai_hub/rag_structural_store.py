@@ -202,11 +202,11 @@ class StructuralE5ShadowStore(_StructuralStorageMixin, RAGStorageMixin):
         return index_manual_file(self, root, relative, embedding_model=embedding_model)
 
     def search_manual_workspace(self, root: Path | str, query: str, *, embedding_model: Any,
-                                reranker: Any = None, top_k: int = 8) -> dict[str, Any]:
+                                top_k: int = 8) -> dict[str, Any]:
         """Bounded isolated qualification search; never the default RAG route."""
         from .rag_structural_retrieval import search_manual_workspace
         return search_manual_workspace(self, root, query, embedding_model=embedding_model,
-                                       reranker=reranker, top_k=top_k)
+                                       top_k=top_k)
 
 
 def create_e5_structural_shadow_store(config: dict[str, Any]) -> StructuralE5ShadowStore:
@@ -231,14 +231,14 @@ class ManagedStructuralE5Store(_StructuralStorageMixin, RAGStore):
     indexing_ready = False  # Search/selector/activation are separate slices.
     _managed_structural_identity: dict[str, Any]
 
-    def __init__(self, services: Any, embedding_model: Any, reranker: Any = None):
+    def __init__(self, services: Any, embedding_model: Any):
         if not services._structural_embedding_route_matches(embedding_model):
             raise ValueError("unowned managed E5 structural route")
         cfg = embedding_model.config
         self._managed_policy_state_dir = cfg["server"]["state_dir"]
         isolated = self._isolated_storage_config(cfg, managed=True)
         self._managed_structural_identity = self._storage_variant_identity
-        super().__init__(isolated, _ManagedEmbeddingServices(services, embedding_model), reranker)
+        super().__init__(isolated, _ManagedEmbeddingServices(services, embedding_model))
 
     def _rag_chunker_version(self) -> str:
         return STRUCTURAL_CONTEXT_PROTOCOL
@@ -368,7 +368,6 @@ class ManagedStructuralE5Store(_StructuralStorageMixin, RAGStore):
         raise RuntimeError("managed structural diagram ingest not enabled")
 
 
-def create_managed_e5_structural_store(services: Any, *, embedding_model: Any,
-                                       reranker: Any = None) -> ManagedStructuralE5Store:
+def create_managed_e5_structural_store(services: Any, *, embedding_model: Any) -> ManagedStructuralE5Store:
     """Explicit managed publisher, not a global store selector."""
-    return ManagedStructuralE5Store(services, embedding_model, reranker)
+    return ManagedStructuralE5Store(services, embedding_model)

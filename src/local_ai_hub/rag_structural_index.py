@@ -13,7 +13,7 @@ import time
 from typing import Any
 import uuid
 
-from . import embedding_contracts, reranker_contracts
+from . import embedding_contracts
 from .cache import stable_hash
 from .rag_chunking import _read_bounded_file, _serialize_embedding
 from .rag_outcomes import unconfirmed_embedding_result
@@ -153,13 +153,10 @@ def build_structural_records(relative: str, raw: bytes, identity: dict[str, Any]
     if b"\x00" in raw:
         raise ValueError("source contains binary NUL; not a structural text file")
     embed_tokenizer = embedding_contracts.local_e5_tokenizer()
-    rerank_tokenizer = reranker_contracts.local_bge_reranker_tokenizer()
     spans = build_structural_spans(
         relative, raw,
         embedding_tokens=lambda text: len(embed_tokenizer.encode("passage: " + _embedding_text(text),
                                                                  add_special_tokens=True, truncation=False)),
-        reranker_tokens=lambda text: len(rerank_tokenizer.encode("", text_pair=text,
-                                                                add_special_tokens=True, truncation=False)),
         embedding_limit=identity["max_seq_length"],
     )
     texts = [_embedding_text(span.retrieval_text) for span in spans]

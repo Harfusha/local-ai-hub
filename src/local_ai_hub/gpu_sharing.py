@@ -20,7 +20,7 @@ _ORDINARY_CUDA_KINDS: ContextVar[frozenset[str]] = ContextVar("ordinary_cuda_kin
 
 
 def ordinary_cuda_route_matches(kind: str, backend: Any, device: Any) -> bool:
-    expected = {"embedding": "sentence-transformers", "reranker": "torch"}.get(kind)
+    expected = {"embedding": "sentence-transformers"}.get(kind)
     return expected is not None and backend == expected and isinstance(device, str) and device.casefold() in {"cuda", "cuda:0"}
 
 
@@ -258,7 +258,7 @@ def capacity_guard(store: Any, token: str, generation: str) -> Iterator[threadin
     worker.start()
     identity = _shared_identity(token)
     kind = identity[1].split(":", 2)[1] if identity and identity[1].startswith("auxiliary-share:") else None
-    route_token = _ORDINARY_CUDA_KINDS.set(_ORDINARY_CUDA_KINDS.get() | {kind}) if kind in {"embedding", "reranker"} else None
+    route_token = _ORDINARY_CUDA_KINDS.set(_ORDINARY_CUDA_KINDS.get() | {kind}) if kind == "embedding" else None
     try:
         yield lost
     finally:

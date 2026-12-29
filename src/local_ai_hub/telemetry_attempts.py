@@ -57,7 +57,7 @@ def run_auxiliary_inference_attempt(
         if not recordable or not callable(record):
             return
         action_value = str(action)
-        if not re.fullmatch(r"auxiliary\.(embedding|reranking|transcription)", action_value):
+        if not re.fullmatch(r"auxiliary\.(embedding|transcription)", action_value):
             action_value = "auxiliary.other"
         try:
             record(

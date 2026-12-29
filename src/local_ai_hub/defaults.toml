@@ -126,11 +126,6 @@ embedding_revision = "7bdcdf89c776fadc557b189c42b754d89d7832d1"
 embedding_sha256 = "1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851"
 embedding_backend = "auto"
 embedding_device = "auto"
-reranker = "BAAI/bge-reranker-v2-m3"
-reranker_revision = "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
-reranker_sha256 = "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286"
-reranker_backend = "auto"
-reranker_device = "auto"
 
 [vision]
 # Local Qwen3-VL is authoritative. Cloud fallback is opt-in and fails closed
@@ -184,9 +179,6 @@ auto_install = true
 cache_dir = "~/.local-ai-hub/state/openvino-cache"
 # Experimental verified NPU only: one compiled 128 or model-max sequence.
 npu_embedding_sequence_buckets = false
-npu_reranker_sequence_buckets = false
-# 0 preserves the configured reranker batch; 1 selects NPU-only batch one.
-npu_reranker_batch_size = 0
 
 
 [model_execution.background]
@@ -484,8 +476,6 @@ foreground_priority = 3
 embedding_trust_remote_code = false
 embedding_max_seq_length = 8192
 embedding_batch_size = 16
-reranker_batch_size = 4
-reranker_max_length = 1024
 
 [cache]
 # Two-tier cache. L1 RAM avoids SQLite round-trips; L2 SQLite survives restarts and is shared by all agents.
@@ -495,19 +485,14 @@ l1_repo_entries = 4096
 l1_repo_ttl_seconds = 3600
 l1_embedding_entries = 32768
 l1_embedding_ttl_seconds = 14400
-l1_reranker_entries = 16384
-l1_reranker_ttl_seconds = 14400
 # Exact local generations are shared across agents. Concurrent duplicates become one single-flight request.
 generation = true
 generation_ttl_seconds = 1209600 # 14 days
 generation_max_entries = 20000
-# Embedding/reranker caches are cross-workspace and persist across restarts.
+# Embedding caches are cross-workspace and persist across restarts.
 embeddings = true
 embedding_ttl_seconds = 2592000 # 30 days
 embedding_max_entries = 100000
-reranker = true
-reranker_ttl_seconds = 1209600 # 14 days
-reranker_max_entries = 100000
 
 [semantic_cache]
 # Conservative semantic reuse: only rephrased tasks with an identical context/model/system/options scope may reuse an answer.
@@ -591,7 +576,6 @@ delay_seconds = 1.5
 backend_wait_seconds = 30.0
 # Keep optional startup prewarm retries under four minutes.
 max_attempts = 24
-reranker = true
 
 [search]
 special_filenames = ["Dockerfile", "Containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "Makefile", "GNUmakefile", "justfile", "Gemfile", "Pipfile", ".env", ".env.example", ".env.sample", ".gitlab-ci.yml", ".gitlab-ci.yaml", "azure-pipelines.yml", "azure-pipelines.yaml"]
@@ -689,7 +673,6 @@ enriched_search = true # source-enriched repository search
 batch_replacement = true # atomic repository batch replacement
 diagnostic_artifacts = true # persist command diagnostic artifacts
 local_diagnostic_dispatch = false # opt in to bounded local failure diagnosis
-reranker = true
 install_local_nlp_dependencies = true
 install_openvino_dependencies = true
 pull_models_during_setup = false
@@ -697,8 +680,8 @@ pull_models_during_setup = false
 [rag]
 chunk_chars = 4500
 chunk_overlap_chars = 450
-embedding_batch_size = 12
-rerank_candidates = 16
+embedding_batch_size = 16
+hybrid_candidates = 32
 max_file_bytes = 2000000
 extensions = [
   ".txt", ".md", ".markdown", ".rst", ".feature", ".py", ".php", ".js", ".jsx", ".ts", ".tsx",
@@ -1041,7 +1024,7 @@ enrich_stub_cards = true
 
 [local_tools]
 # Read-only tools exposed to Ollama explorer/worker loops. Calls reuse the same
-# project snapshots, RAG, reranker and preprocessing caches as cloud-facing MCP.
+# project snapshots, RAG and preprocessing caches as cloud-facing MCP.
 enabled = true
 max_steps = 3
 max_tool_calls = 6

@@ -438,7 +438,7 @@ class ToolAwareLocalAgent:
                 except Exception:
                     pass
             self.rag.require_workspace_root(workspace=workspace, root=root)
-            result = self.rag.search(query, workspace=workspace, top_k=top_k, use_reranker=True)
+            result = self.rag.search(query, workspace=workspace, top_k=top_k)
             if isinstance(result.get("results"), list):
                 # RAG chunks are hints; send coordinates/score first and let the agent request exact source via search/file slice.
                 result = dict(result)
