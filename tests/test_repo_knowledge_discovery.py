@@ -604,15 +604,23 @@ def test_source_publication_continuation_reuses_extraction_and_keeps_page_bounda
     monkeypatch.setattr(source_business_guards, "source_business_rule_evidence", counted_extract)
     monkeypatch.setattr(EvidenceStore, "_hash_source_file", staticmethod(counted_hash))
     monkeypatch.setattr(RepoKnowledgeStore,"save",counted_save)
-    first = discovery.publish_source_business_page(config,str(root),source.name,digest)
-    assert first == {"status":"published","next_offset":16}
-    second = discovery.publish_source_business_page(config,str(root),source.name,digest,offset=16)
-    assert second == {"status":"published","next_offset":None}
-    assert extractions == [source]
-    assert len(save_hashes) == 17
-    assert len(hashes)-sum(save_hashes) == 4
-    assert len([row for row in RepoKnowledgeStore(root).catalog()["records"]
-                if row["record"]["kind"] == "business_rule"]) == 17
+    # Each guard contributes a rule and a process with a terminating raise
+    # and a successful return. The second page crosses the kind boundary.
+    offset = 0
+    for next_offset, page_size in ((16, 16), (32, 16), (None, 2)):
+        before_hashes, before_saves = len(hashes), len(save_hashes)
+        page = discovery.publish_source_business_page(config, str(root), source.name, digest, offset=offset)
+        assert page == {"status": "published", "next_offset": next_offset}
+        assert extractions == [source]
+        assert len(save_hashes) - before_saves == page_size
+        assert len(hashes) - before_hashes - sum(save_hashes[before_saves:]) == 2
+        assert hashes[before_hashes] == hashes[-1] == source
+        offset = page["next_offset"]
+    records = RepoKnowledgeStore(root).catalog()["records"]
+    assert len(records) == 34
+    for kind in ("business_rule", "process"):
+        assert sum(row["record"]["kind"] == kind for row in records) == 17
+    assert all(row["freshness"] == "matching_sources" for row in records)
 
 
 def test_mutated_source_page_does_not_advance_actual_background_checkpoint(tmp_path, monkeypatch):

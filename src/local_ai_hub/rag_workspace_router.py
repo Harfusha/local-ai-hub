@@ -5,11 +5,20 @@ from contextlib import closing,contextmanager
 from dataclasses import dataclass
 import re
 import sqlite3
-from typing import Any, Callable
+from typing import Any, Callable, Iterator, Literal, Protocol, TypeVar, overload
 
 from .cache import stable_hash
 from .rag import RAGStore
 from .search_modes import stop_search
+
+
+_Result = TypeVar("_Result")
+
+
+class _Registry(Protocol):
+    def _connect(self, *, read_only: bool) -> sqlite3.Connection: ...
+    def _root(self, root: str) -> str: ...
+    def _project_step_lock(self, root: str) -> Any: ...
 
 
 class WorkspaceRouteError(ValueError):
@@ -34,8 +43,14 @@ class WorkspaceRoute:
     record: dict[str,Any] | None = None
 
     @property
-    def token(self) -> tuple:
-        return (self.profile,self.epoch,self.record["request_id"] if self.profile=="structural_e5" else None)
+    def token(self) -> tuple[str, int, str | None]:
+        request_id = self.structural_record()["request_id"] if self.profile == "structural_e5" else None
+        return self.profile, self.epoch, request_id
+
+    def structural_record(self) -> dict[str, Any]:
+        if self.record is None:
+            raise WorkspaceRouteError("RAG active structural receipt missing")
+        return self.record
 
 
 class RAGWorkspaceRouter:
@@ -43,7 +58,7 @@ class RAGWorkspaceRouter:
 
     def __init__(self, legacy_store: RAGStore):
         self.legacy_store=legacy_store
-        self._registry=None
+        self._registry: _Registry | None = None
         self.reranker=legacy_store.reranker
         self.config=legacy_store.config
 
@@ -61,7 +76,7 @@ class RAGWorkspaceRouter:
     def index_fingerprint(self) -> str:
         return self.legacy_store.index_fingerprint
 
-    def bind_registry(self, registry: Any) -> None:
+    def bind_registry(self, registry: _Registry) -> None:
         if self._registry is not None and self._registry is not registry:
             raise WorkspaceRouteError("RAG registry already bound")
         self._registry=registry
@@ -147,12 +162,13 @@ class RAGWorkspaceRouter:
             return self.legacy_store
         from .preprocess_rag_routes import _target_publication, _target_store
         try:
-            store=_target_store(self._registry,route.record,require_existing=True)
+            record = route.structural_record()
+            store: RAGStore = _target_store(self._registry,record,require_existing=True)
             if verify_root:
-                store.require_workspace_root(workspace=workspace,root=route.record["root"])
+                store.require_workspace_root(workspace=workspace,root=record["root"])
             generation,publication,space=_target_publication(store,workspace)
-            if (generation<route.record["target_generation"] or not publication or space!=route.record["target_space"]
-                    or (generation==route.record["target_generation"] and publication!=route.record["target_publication"])):
+            if (generation<record["target_generation"] or not publication or space!=record["target_space"]
+                    or (generation==record["target_generation"] and publication!=record["target_publication"])):
                 raise WorkspaceRouteError("RAG active structural publication differs")
             return store
         except (OSError,ValueError,RuntimeError,KeyError,sqlite3.Error) as exc:
@@ -166,19 +182,27 @@ class RAGWorkspaceRouter:
         route=self._route(workspace)
         return {"active_profile":route.profile,"route_epoch":route.epoch}
 
-    def _read(self, workspace: str, action: Callable[[RAGStore],Any]) -> Any:
+    def _read(self, workspace: str, action: Callable[[RAGStore], _Result]) -> _Result:
         route=self._route(workspace)
         result=action(self._store(workspace,route))
         if self._route(workspace).token!=route.token:
             raise WorkspaceRouteError("RAG route changed during read")
         return result
 
-    def _write(self, workspace: str, action: Callable[[RAGStore],Any], *, index: bool=False,
-               should_yield: Any=None) -> Any:
+    @overload
+    def _write(self, workspace: str, action: Callable[[RAGStore], _Result], *,
+               index: Literal[False] = False, should_yield: Any = None) -> _Result: ...
+
+    @overload
+    def _write(self, workspace: str, action: Callable[[RAGStore], dict[str, Any]], *,
+               index: Literal[True], should_yield: Any = None) -> dict[str, Any]: ...
+
+    def _write(self, workspace: str, action: Callable[[RAGStore], _Result], *, index: bool = False,
+               should_yield: Any = None) -> _Result | dict[str, Any]:
         route=self._route(workspace)
         store=self._store(workspace,route)
         lock=store._get_workspace_lock(workspace)
-        def dispatch() -> Any:
+        def dispatch() -> _Result:
             if self._route(workspace).token!=route.token:
                 raise WorkspaceRouteChanged("RAG route changed before write")
             return action(store)
@@ -235,7 +259,8 @@ class RAGWorkspaceRouter:
 
     def require_workspace_root(self, *, workspace: str, root: str) -> str:
         route=self._route(workspace)
-        if route.profile=="structural_e5" and self._registry._root(root)!=route.record["root"]:
+        if route.profile == "structural_e5" and (
+                self._registry is None or self._registry._root(root) != route.structural_record()["root"]):
             raise ValueError("RAG selected structural root differs")
         self._store(workspace,route).require_workspace_root(workspace=workspace,root=root)
         if self._route(workspace).token!=route.token:
@@ -332,7 +357,7 @@ class RAGWorkspaceRouter:
         return self.legacy_store.docset_search(name,**options)
 
     @contextmanager
-    def legacy_bundle_scope(self, root: str, *, write: bool=False):
+    def legacy_bundle_scope(self, root: str, *, write: bool=False) -> Iterator[RAGStore]:
         """Existing bundle format is legacy-only, fenced for the whole operation."""
         from .rag_index_wait import RAGIndexWait
         if self._registry is None or self._registry._root(root)!=root:
@@ -363,7 +388,10 @@ class RAGWorkspaceRouter:
         return self.legacy_store._project_path_decision(*args,**options)
 
     def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool=True) -> dict[str,Any]:
-        result={};groups={};routes={};structural={}
+        result: dict[str, Any] = {}
+        groups: dict[RAGStore, list[str]] = {}
+        routes: dict[str, WorkspaceRoute] = {}
+        structural: dict[tuple[str, str, str], list[tuple[str, dict[str, Any]]]] = {}
         selected_workspaces=list(dict.fromkeys(workspaces))
         unavailable={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False}
 
@@ -386,10 +414,13 @@ class RAGWorkspaceRouter:
                     record=route.record
                     if not isinstance(record,dict):
                         raise WorkspaceRouteError("invalid structural status identity")
-                    key=(record.get("target_identity"),record.get("backend"),record.get("device"))
-                    if not all(type(value) is str and value for value in key):
+                    identity = record.get("target_identity")
+                    backend = record.get("backend")
+                    device = record.get("device")
+                    if (type(identity) is not str or not identity or type(backend) is not str
+                            or not backend or type(device) is not str or not device):
                         raise WorkspaceRouteError("invalid structural status identity")
-                    structural.setdefault(key,[]).append((workspace,record))
+                    structural.setdefault((identity, backend, device), []).append((workspace, record))
                 else:
                     store=self._store(workspace,route)
                     groups.setdefault(store,[]).append(workspace)
@@ -401,13 +432,13 @@ class RAGWorkspaceRouter:
             statistics.update(store.workspace_stats(selected,include_vector_coverage=include_vector_coverage))
         if structural:
             from .preprocess_rag_routes import read_structural_workspace_statuses
-            for selected in structural.values():
+            for records in structural.values():
                 try:
-                    stats=read_structural_workspace_statuses(self._registry,selected,
+                    stats=read_structural_workspace_statuses(self._registry,records,
                         include_vector_coverage=include_vector_coverage)
                 except (OSError,ValueError,RuntimeError,KeyError,TypeError,AttributeError,sqlite3.Error):
                     stats={}
-                for workspace,_record in selected:
+                for workspace,_record in records:
                     values=stats.get(workspace)
                     if isinstance(values,dict) and values:
                         statistics[workspace]=values
@@ -427,7 +458,8 @@ class RAGWorkspaceRouter:
                 current=final.get(workspace)
                 if (current is None or current.token!=route.token
                         or (route.profile=="structural_e5" and any(
-                            current.record.get(key)!=route.record.get(key) for key in receipt_fields))):
+                            current.structural_record().get(key) != route.structural_record().get(key)
+                            for key in receipt_fields))):
                     raise WorkspaceRouteError("RAG route changed")
                 if workspace in result:
                     # Keep an explicit unavailable structural observation.

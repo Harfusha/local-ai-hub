@@ -402,7 +402,9 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
 
 def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths, monkeypatch):
     _home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
     request = {
+        "settings": {"transcription": False},
         "backend": "ollama", "profile": "high", "desktop": False,
         "choices": {"pull_ollama_models": True, "download_hf_models": False, "service": False},
     }
@@ -899,7 +901,10 @@ def test_windows_native_review_forwards_opt_in_without_ollama_arguments(paths,mo
     import tomllib
     home,scratch=paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
-    request={"backend":"preserve","desktop":False,"choices":{"pull_ollama_models":True,"service":False}}
+    request = {
+        "backend": "preserve", "desktop": False, "settings": {"transcription": False},
+        "choices": {"pull_ollama_models": True, "service": False},
+    }
     request["review_id"]=windows_setup.review_installation(request,scratch)["review_id"]
     def run_setup(command,**_kwargs):
         assert not any(flag.startswith("--ollama-model=") for flag in command)

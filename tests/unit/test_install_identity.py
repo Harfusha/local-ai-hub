@@ -23,6 +23,53 @@ from local_ai_hub.install_identity import (
 )
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows 8.3 path expansion")
+def test_state_lease_revalidates_its_requested_short_name(tmp_path, monkeypatch):
+    from local_ai_hub import install_identity
+
+    canonical = tmp_path / "Runner Account" / "state"
+    requested = tmp_path / "RUNNER~1" / "state"
+    other = tmp_path / "other"
+    other.mkdir()
+    directory = install_identity._directory
+    resolved = canonical
+
+    def expand_short_name(path, *, create=False):
+        # Simulate the runner's 8.3 expansion on volumes with short names disabled.
+        return directory(resolved if path == requested else path, create=create)
+
+    monkeypatch.setattr(install_identity, "_directory", expand_short_name)
+    with state_directory_lease(requested) as lease:
+        assert lease.require_active(requested) == canonical.resolve()
+        assert lease.require_active(canonical) == canonical.resolve()
+        with pytest.raises(RuntimeError, match="does not cover"):
+            lease.require_active(other)
+        resolved = other
+        with pytest.raises(RuntimeError, match="does not cover"):
+            lease.require_active(requested)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 8.3 path expansion")
+def test_state_migration_with_windows_short_temp_path(tmp_path):
+    import ctypes
+
+    from tools.state_migrations import CURRENT_STATE_VERSION, run_state_migrations
+
+    parent = tmp_path / "Runner Account With Spaces"
+    parent.mkdir()
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(parent), buf, len(buf))
+    assert 0 < length < len(buf)
+    requested = Path(buf.value) / "state"
+    if requested == parent / "state":
+        pytest.skip("volume does not assign short names")
+    with state_directory_lease(requested) as lease:
+        assert lease.require_active(requested) == (parent / "state").resolve()
+        result = run_state_migrations(requested, create_backup=False, lease=lease)
+        assert result["version"] == CURRENT_STATE_VERSION
+        assert (parent / "state" / "state_version.json").is_file()
+
+
 INSTALL_MANIFEST = ".local-ai-hub-install-ownership.json"
 STATE_OWNER_MANIFEST = ".local-ai-hub-state-owner.json"
 

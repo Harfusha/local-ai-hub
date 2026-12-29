@@ -56,7 +56,16 @@ def test_valid_sibling_uses_one_backend_read_and_no_repo_preread(tmp_path,monkey
         assert result['inventory_stale_paths']==['stale.py'] and result['processed_paths']==['active.py']
         assert result['processed_source_sha256']=={'active.py':old_refs['active.py']}
         assert sorted(reads)==['active.py','stale.py'] and repo_reads==[]
-        assert len(verify)==1 and verify[0][0][1]=='active.py' and verify[0][1]['expected_sha256']==old_refs['active.py']
+        # The single backend read is distinct from revalidation at both
+        # transaction entry and the final pre-commit boundary.
+        assert len(verify) == 2
+        assert verify[0] == verify[1]
+        args, identity = verify[0]
+        assert args == (root.resolve(), "active.py")
+        assert identity["expected_sha256"] == old_refs["active.py"]
+        active_stat = (root / "active.py").stat()
+        assert identity["expected_size"] == active_stat.st_size
+        assert identity["expected_mtime_ns"] == active_stat.st_mtime_ns
         assert len(embed.inputs)==1 and 'active_fixture' in embed.inputs[0]
         current=_ref(prep,root,'active.py');stale=_ref(prep,root,'stale.py')
         assert current[0]==current[1]==old_refs['active.py'] and current[2]==0

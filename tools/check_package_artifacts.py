@@ -51,7 +51,8 @@ def required_contents(root: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
             if path.is_file() and path.suffix in suffixes and "target" not in path.relative_to(root).parts:
                 source[path.relative_to(root).as_posix()] = path.read_bytes()
     for name in ("pyproject.toml", "MANIFEST.in", "requirements-core.txt", "LICENSE",
-                 "tools/recover_config.py"):
+                 "tools/hubctl.py", "tools/recover_config.py", "tools/setup.py",
+                 "tools/update_install.py", "tools/release-runtime-constraints.txt"):
         source[name] = (root / name).read_bytes()
     return wheel, source
 

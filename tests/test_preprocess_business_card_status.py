@@ -1,6 +1,7 @@
 """Scoped cached business progress receipt without global card parsing."""
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 
@@ -15,15 +16,16 @@ from local_ai_hub.preprocess_status import (
 from local_ai_hub.projection import AgentProjector
 
 
+@contextmanager
 def _db():
-    con = sqlite3.connect(":memory:")
-    con.executescript("""
+    with closing(sqlite3.connect(":memory:")) as con, con:
+        con.executescript("""
         CREATE TABLE source_index(root TEXT);
         CREATE TABLE module_cards(root TEXT);
         CREATE TABLE project_cards(root TEXT PRIMARY KEY, revision_hash TEXT NOT NULL,
                                    card_json TEXT NOT NULL, updated_at REAL NOT NULL);
-    """)
-    return con
+        """)
+        yield con
 
 
 def _store(con, root, value):
@@ -115,7 +117,7 @@ def test_global_paged_card_count_keeps_covering_index_and_no_card_json_read():
 
 
 def test_scoped_bound_checks_bytes_before_json_validation_and_distinguishes_states():
-    with _db() as con, sqlite3.connect(":memory:") as validator:
+    with _db() as con, closing(sqlite3.connect(":memory:")) as validator, validator:
         maximum = 1_048_576
         prefix='{"business_logic":{"source_scan":{"status":"pending","scanned_files":0}},"pad":"'
         suffix='"}'

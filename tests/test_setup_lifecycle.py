@@ -50,6 +50,12 @@ def lifecycle(tmp_path: Path, monkeypatch):
         (root / "requirements-core.txt").write_text(f"# dependencies {version}\n", encoding="utf-8")
         (root / "tools/service.py").write_text(f"# service {version}\n", encoding="utf-8")
         shutil.copyfile(ROOT / "defaults.toml", root / "defaults.toml")
+    # A source update validates the complete distribution even when optional
+    # dependency installation is skipped. Keep the specific inputs above.
+    for name in setup._update_transaction_module.PAYLOAD_FILES:
+        payload = source / name
+        if not payload.exists():
+            payload.write_text("{}" if name.endswith(".json") else "# fixture\n", encoding="utf-8")
     state = install / "state"
     state.mkdir()
     (state / "state_version.json").write_text('{"version": 23}\n', encoding="utf-8")

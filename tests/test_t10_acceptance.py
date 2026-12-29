@@ -895,6 +895,11 @@ def test_windows_change_time_keeps_unchanged_snapshot_on_cache_fast_path(tmp_pat
     assert stats["verified_rehashes"] == 0
 
 
+def _simulate_repo_os(patch: pytest.MonkeyPatch, name: str) -> None:
+    # pathlib and pytest must retain the host platform even when assertions fail.
+    patch.setattr(repo_tools_module, "os", SimpleNamespace(**{**vars(os), "name": name}))
+
+
 def test_windows_hash_cold_read_defers_change_time_and_revalidates_before_fast_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -917,7 +922,7 @@ def test_windows_hash_cold_read_defers_change_time_and_revalidates_before_fast_p
         change_time_calls.append(path)
         return change_time[0]
 
-    monkeypatch.setattr(repo_tools_module.os, "name", "nt")
+    _simulate_repo_os(monkeypatch, "nt")
     monkeypatch.setattr(Path, "stat", stable_stat)
     monkeypatch.setattr(tools, "_windows_change_time", fake_change_time)
 
@@ -962,7 +967,7 @@ def test_windows_snapshot_cold_read_defers_change_time_and_revalidates_content(
         change_time_calls.append(path)
         return change_time[0]
 
-    monkeypatch.setattr(repo_tools_module.os, "name", "nt")
+    _simulate_repo_os(monkeypatch, "nt")
     monkeypatch.setattr(Path, "stat", stable_stat)
     monkeypatch.setattr(tools, "_windows_change_time", fake_change_time)
 
@@ -1073,7 +1078,7 @@ def test_file_inventory_refreshes_stale_stat_before_snapshot_cache_hit(
 
     def read_with_posix_identity(path: Path, *, stat: os.stat_result | None = None) -> tuple[str, list[str]]:
         with monkeypatch.context() as context:
-            context.setattr(repo_tools_module.os, "name", "posix")
+            _simulate_repo_os(context, "posix")
             return original_read(path, stat=stat)
 
     original_hash, _lines = tools._read_snapshot(source)
@@ -1107,7 +1112,7 @@ def test_file_inventory_windows_change_time_rejects_stale_enumeration_stat(
 
     def read_with_windows_identity(path: Path, *, stat: os.stat_result | None = None) -> tuple[str, list[str]]:
         with monkeypatch.context() as context:
-            context.setattr(repo_tools_module.os, "name", "nt")
+            _simulate_repo_os(context, "nt")
             return original_read(path, stat=stat)
 
     original_hash, _lines = read_with_windows_identity(source)

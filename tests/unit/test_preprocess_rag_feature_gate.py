@@ -63,6 +63,11 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
         def _background_work_allowed(self):
             return True
 
+        def _dirty_paths_pending(self, root):
+            assert root == "synthetic-project"
+            observed.append("check_dirty_paths")
+            return False
+
         def _defer_missing_project_root(self, root):
             return False
 
@@ -85,5 +90,5 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
             return True
 
     assert FakeScheduler()._step({"root": "synthetic-project", "phase": "rag", "status": "queued"}) is True
-    assert observed == ([{"status": "running"}, "project_context", "rag_dispatch"] if expected_rag else
-                        [{"status": "running"}, {"phase": "files"}])
+    assert observed[:3] == ["check_dirty_paths", {"status": "running"}, "check_dirty_paths"]
+    assert observed[3:] == (["project_context", "rag_dispatch"] if expected_rag else [{"phase": "files"}])

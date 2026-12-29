@@ -22,6 +22,11 @@ def _package_fixture(root: Path) -> None:
         "pyproject.toml": b'[project]\nname="local-ai-hub"\nversion="1.0.0"\n[tool.setuptools]\n',
         "MANIFEST.in": b"include LICENSE\n",
         "requirements-core.txt": b"",
+        "tools/recover_config.py": b"# recovery fixture\n",
+        "tools/hubctl.py": b"# CLI fixture\n",
+        "tools/setup.py": b"# setup fixture\n",
+        "tools/update_install.py": b"# installer fixture\n",
+        "tools/release-runtime-constraints.txt": b"fixture==1.0\n",
         "LICENSE": b"MIT\n",
         "src/local_ai_hub/__init__.py": b'__version__ = "1.0.0"\n',
         "src/local_ai_hub/defaults.toml": b"[server]\n",
@@ -50,7 +55,28 @@ def _archives(directory: Path, wheel_files: dict[str, bytes], source_files: dict
             archive.addfile(info, io.BytesIO(content))
 
 
-@pytest.mark.parametrize("defect", [None, "retired-wheel", "retired-source", "missing-font", "stale-module"])
+@pytest.mark.parametrize("name", [
+    "tools/hubctl.py", "tools/recover_config.py", "tools/setup.py",
+    "tools/update_install.py", "tools/release-runtime-constraints.txt",
+])
+@pytest.mark.parametrize("missing", [True, False])
+def test_sdist_requires_current_install_inputs(tmp_path, name, missing):
+    _package_fixture(tmp_path)
+    wheel, source = check_package_artifacts.required_contents(tmp_path)
+    if missing:
+        source.pop(name, None)
+    else:
+        source[name] = b"stale"
+    _archives(tmp_path / "dist", wheel, source)
+    reason = "missing build input or runtime asset" if missing else "archived bytes differ from source"
+    assert check_package_artifacts.violations(tmp_path, tmp_path / "dist") == [
+        f"local_ai_hub-1.0.0.tar.gz: {reason}: {name}"
+    ]
+
+
+@pytest.mark.parametrize("defect", [
+    None, "retired-wheel", "retired-source", "missing-font", "stale-module",
+])
 def test_archive_gate_checks_actual_payload_bytes(tmp_path, defect):
     _package_fixture(tmp_path)
     wheel, source = check_package_artifacts.required_contents(tmp_path)

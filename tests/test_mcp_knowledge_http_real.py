@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import subprocess
 
 import mcp.types as mcp_types
@@ -16,12 +17,16 @@ def test_repository_knowledge_query_through_mcp_and_http(running_http_hub, tmp_p
     subprocess.run(["git", "init", "--quiet", str(root)], check=True, timeout=15)
     project_id = bootstrap_project(root)
     store = RepoKnowledgeStore(root)
+    source = root / "charges.py"
+    source.write_bytes(b"retry_key = payment_id\n")
     record = {
         "schema_version": 1, "project_id": project_id, "kind": "business_rule",
         "id": "rule-billing-idempotency",
         "payload": {"title": "Prevent duplicate billing",
-                    "statement": "Payment retries reuse one idempotency key.", "layer": "intended"},
-        "provenance": {"origin_kind": "manual"}, "evidence": [], "relations": [],
+                    "statement": "Payment retries in charges.py reuse one idempotency key.", "layer": "intended"},
+        "provenance": {"origin_kind": "manual"}, "relations": [],
+        "evidence": [{"schema_version": 1, "path": source.name, "start_line": 1, "end_line": 1,
+                      "content_digest": hashlib.sha256(source.read_bytes()).hexdigest()}],
     }
     saved = store.save(record, expected_revision="", owner="fixture",
                        idempotency_key="fixture-billing-rule", authorize_write=lambda: True)
@@ -47,6 +52,12 @@ def test_repository_knowledge_query_through_mcp_and_http(running_http_hub, tmp_p
         data = result.structuredContent
         assert data["success"] is True, data
         assert any(row["record"]["id"] == record["id"] for row in data["records"]), data
+        named = asyncio.run(query(root, source.name)).structuredContent
+        assert named["success"] and named["direct_match_count"] == 1, named
+        assert named["records"][0]["freshness"] == "matching_sources"
+        absent = asyncio.run(query(root, "unrelated.py")).structuredContent
+        assert absent["success"] and absent["direct_match_count"] == 0, absent
+        assert not absent["records"]
         other = asyncio.run(query(other_root)).structuredContent
         assert other["success"] is True, other
         assert not any(row["record"]["id"] == record["id"] for row in other.get("records", [])), other
@@ -77,5 +88,11 @@ def test_repository_knowledge_query_through_mcp_and_http(running_http_hub, tmp_p
         assert graph["success"] and not graph["graph"]["catalog_complete"], graph
         assert graph["graph"]["edges"][0]["target_status"] == "matching_revision", graph
         assert {row["record"]["id"] for row in graph["records"]} == {parent["id"], child["id"]}
+        # A same-size edit must invalidate the source behind all three records.
+        source.write_bytes(b"retry_key = request_id\n")
+        changed = asyncio.run(query(root, source.name)).structuredContent
+        assert changed["success"] and not changed["complete"], changed
+        assert {item["record"]["id"] for item in changed["records"]} == {record["id"], parent["id"]}
+        assert all(item["freshness"] == "stale" for item in changed["records"])
     finally:
         client.close()

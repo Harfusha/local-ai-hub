@@ -68,8 +68,29 @@ class _RepoRagSourceChanged(OSError):
     """The selected source no longer matches the observation for this read."""
 
 
-def _repo_rag_source_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+def _repo_rag_source_identity(info: os.stat_result, source: Path | int) -> tuple[int, int, int, int, int]:
+    # Windows stat and fstat may report creation and change time respectively
+    # as st_ctime_ns. Compare native ChangeTime on both sides of the read.
+    change_time: int | None = info.st_ctime_ns
+    if os.name == "nt":
+        if isinstance(source, Path):
+            from .repo_tools_search_backend import RepoToolsSearchBackendMixin
+
+            change_time = RepoToolsSearchBackendMixin._windows_change_time(source)
+        else:
+            import ctypes
+            import msvcrt
+            from .repo_tools_path_helpers import _windows_file_api
+
+            basic_info, _, _, get_info, _, _ = _windows_file_api()
+            observed = basic_info()
+            handle = msvcrt.get_osfhandle(source)
+            if not get_info(handle, 0, ctypes.byref(observed), ctypes.sizeof(observed)):
+                raise OSError("source descriptor change time unavailable")
+            change_time = int(observed.ChangeTime)
+    if change_time is None or (os.name == "nt" and change_time <= 0):
+        raise OSError("source change time unavailable")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, change_time)
 
 
 def _repo_rag_regular_source(info: os.stat_result) -> bool:
@@ -613,7 +634,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                 source_stat = target.stat(follow_symlinks=False)
                 if not _repo_rag_regular_source(source_stat) or source_stat.st_size > max_bytes:
                     continue
-                expected_identity = _repo_rag_source_identity(source_stat)
+                expected_identity = _repo_rag_source_identity(source_stat, target)
                 rel_key = os.path.normcase(target.relative_to(base).as_posix())
                 if rel_key in seen_paths:
                     continue
@@ -651,7 +672,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                         with os.fdopen(descriptor, "rb") as source_stream:
                             opened = os.fstat(source_stream.fileno())
                             if (not _repo_rag_regular_source(opened)
-                                    or _repo_rag_source_identity(opened) != expected_identity):
+                                    or _repo_rag_source_identity(opened, descriptor) != expected_identity):
                                 raise _RepoRagSourceChanged("source descriptor changed before read")
                             while remaining_bytes:
                                 if time.perf_counter() >= source_validation_deadline:
@@ -663,14 +684,15 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                                 source_validation_bytes += len(chunk)
                                 remaining_bytes -= len(chunk)
                             finished = os.fstat(source_stream.fileno())
+                            finished_identity = _repo_rag_source_identity(finished, descriptor)
                     except TimeoutError:
                         source_validation_reason = "time_limit"
                         break
                     source_bytes = b"".join(source_chunks)
                     after_stat = target.stat(follow_symlinks=False)
                     if (not _repo_rag_regular_source(finished) or not _repo_rag_regular_source(after_stat)
-                            or _repo_rag_source_identity(finished) != expected_identity
-                            or _repo_rag_source_identity(after_stat) != expected_identity
+                            or finished_identity != expected_identity
+                            or _repo_rag_source_identity(after_stat, target) != expected_identity
                             or target.resolve(strict=True) != target):
                         stale += 1
                         reason = "source_changed_during_read"

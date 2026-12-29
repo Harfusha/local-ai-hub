@@ -166,9 +166,8 @@ mode = "auto" # off | auto (external only) | on (managed llama.cpp)
 model_load_timeout_seconds = 60
 managed_model_filename = "hub-managed.gguf"
 fallback_to_ollama = true
-# Opt-in for the selected managed CUDA vision route. Resident-only dispatch
-# requires the owned no-autoload process and exact local model/projector identity;
-# fallback to Ollama and CPU execution must stay disabled.
+# Opt-in only for an exclusively managed pinned CUDA vision router. The native
+# process must prove explicit loads before resident-only vision can dispatch.
 explicit_model_loads = false
 
 [llama_cpp.models]

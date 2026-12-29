@@ -11,6 +11,8 @@ _INVENTORY_SECONDS = 3.0
 _MAX_DEPENDENCY_NODES = 64
 
 
+_RecordKey = tuple[str, str]
+_InventorySnapshot = tuple[list[_RecordKey], str]
 _PageSourceChecks = dict[tuple[str, str, str, tuple[str, ...]], list[str]]
 
 
@@ -22,7 +24,7 @@ def _page_source_key(item: dict[str, Any]) -> tuple[str, str, str, tuple[str, ..
 
 def _verify_page_dependencies(store: Any, page: list[dict[str, Any]], *,
                               source_checks: _PageSourceChecks | None = None
-                              ) -> tuple[list[dict[str, Any]], list[dict]]:
+                              ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Verify a bounded dependency closure without scanning the full catalog."""
     from collections import deque
 
@@ -30,11 +32,11 @@ def _verify_page_dependencies(store: Any, page: list[dict[str, Any]], *,
     from .repo_knowledge import RepoPlanValidationError, _portable_evidence_freshness
     from .repo_knowledge_graph import _DEPENDENCY_TYPES, project_dependency_freshness
 
-    def key(item):
+    def key(item: dict[str, Any]) -> _RecordKey:
         record = item["record"]
         return record["kind"], record["id"]
 
-    def dependencies(item):
+    def dependencies(item: dict[str, Any]) -> list[dict[str, Any]]:
         return [ref for ref in item["record"]["relations"] if ref["type"] in _DEPENDENCY_TYPES]
 
     pending = deque(key(item) for item in page if dependencies(item))
@@ -42,9 +44,9 @@ def _verify_page_dependencies(store: Any, page: list[dict[str, Any]], *,
         return page, []
     roots = {key(item): item for item in page}
     epoch = store.read_epoch()
-    seen = set()
-    nodes = {}
-    alternates = {}
+    seen: set[_RecordKey] = set()
+    nodes: dict[_RecordKey, dict[str, Any]] = {}
+    alternates: dict[_RecordKey, str] = {}
     while pending and len(seen) < _MAX_DEPENDENCY_NODES:
         identity = pending.popleft()
         if identity in seen:
@@ -105,7 +107,7 @@ def _verify_page_dependencies(store: Any, page: list[dict[str, Any]], *,
     return result, issues[:128]
 
 
-def _inventory(store: Any) -> tuple[list[tuple[str, str]], str] | None:
+def _inventory(store: Any) -> _InventorySnapshot | None:
     from .monotonic_deadline import current_deadline
     from .repo_knowledge import _DIR, _KINDS, _evidence_path_under_root, _identifier, _digest_value
     from .business_logic_record_pages import OVERVIEW_KINDS
@@ -113,7 +115,7 @@ def _inventory(store: Any) -> tuple[list[tuple[str, str]], str] | None:
     parent_deadline = current_deadline()
     deadline = min(time.monotonic() + _INVENTORY_SECONDS,
                    parent_deadline.deadline if parent_deadline else float("inf"))
-    groups = []
+    groups: list[list[_RecordKey]] = []
     identities = []
     for kind, directory in _KINDS.items():
         if kind not in OVERVIEW_KINDS:
@@ -140,7 +142,7 @@ def _inventory(store: Any) -> tuple[list[tuple[str, str]], str] | None:
 
 
 def paged_business_inventory(store: Any, offset: int, expected: str | None, limit: int,
-                             project_id: str, *, snapshot: Any = None,
+                             project_id: str, *, snapshot: _InventorySnapshot | None = None,
                              source_checks: _PageSourceChecks | None = None) -> dict[str, Any] | None:
     """Return bounded pages of names; record and dependency validity remain separate."""
     from .repo_knowledge import RepoPlanValidationError, _digest_value

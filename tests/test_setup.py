@@ -3538,6 +3538,10 @@ def test_setup_starts_hub_before_configuring_http_mcp(
         old_python.parent.mkdir(parents=True)
         old_python.touch()
         state.mkdir(parents=True)
+        previous_identity = setup.read_install_identity(install)
+        with setup.state_directory_lease(state) as lease:
+            setup._state_migrations_module.run_state_migrations(state, target_version=23, lease=lease)
+            setup.transfer_state_owner(lease, expected_owner=None, new_owner=previous_identity)
         (state / "service.managed").write_text("fixture\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
@@ -3572,6 +3576,9 @@ def test_setup_starts_hub_before_configuring_http_mcp(
         if command[-1:] == ["start"] and any(
             part.endswith("tools/service.py") or part.endswith("tools\\service.py") for part in command
         ):
+            assert previous_service_registered
+            assert setup.read_install_identity(install) == previous_identity
+            assert setup.read_state_owner_identity(state) == previous_identity
             events.append("previous-service-started")
             return subprocess.CompletedProcess(command, 0 if previous_service_start_ok else 1, stdout="", stderr="")
         if command[-1:] == ["restart"] and any(
@@ -3640,7 +3647,7 @@ def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, mon
     for name in ("src", "skills", "tools", "plugins"):
         (source / name).mkdir(parents=True)
         (source / name / "marker.txt").write_text(name, encoding="utf-8")
-    for name in ("requirements-core.txt", "defaults.toml", "pyproject.toml", "README.md"):
+    for name in setup._update_transaction_module.PAYLOAD_FILES:
         (source / name).write_text("x", encoding="utf-8")
     config = source / "config.toml"
     config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile='cpu'\n")), encoding="utf-8")
@@ -3648,7 +3655,7 @@ def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, mon
     monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
     target = tmp_path / "install"
 
-    setup.copy_install_tree(target, config)
+    assert setup.copy_install_tree(target, config)
 
     assert (target / "src" / "marker.txt").read_text(encoding="utf-8") == "src"
     assert (target / "skills" / "marker.txt").read_text(encoding="utf-8") == "skills"
@@ -3765,7 +3772,25 @@ def test_dynamic_generation_uses_only_an_explicitly_verified_source_baseline(tmp
     assert observed == [source]
 
 
+def _bind_verified_payload(monkeypatch, source: Path, install: Path) -> None:
+    def verify(revision, *, source_root, install_root, allow_dirty_source):
+        assert revision == "a" * 40
+        assert source_root == source
+        assert install_root == install
+        assert allow_dirty_source is False
+        return revision
+
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "VERIFIED_INSTALL_ROOT", install)
+    monkeypatch.setattr(setup, "VERIFIED_ALLOW_DIRTY_SOURCE", False)
+    monkeypatch.setattr(setup, "verify_source_revision", verify)
+
+
 def _generation_payload_root(path: Path, portable_tools: bytes) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    for name in setup._update_transaction_module.PAYLOAD_FILES:
+        (path / name).touch()
     for name in ("src", "skills", "tools", "plugins"):
         (path / name).mkdir(parents=True, exist_ok=True)
     asset = path / "plugins/codex/local-ai-hub/skills/local-ai-orchestrator/references/tools.md"
@@ -3786,9 +3811,7 @@ def test_install_repair_and_upgrade_preserve_generation_ownership(tmp_path, monk
     config = tmp_path / "config.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     portable_asset = _generation_payload_root(source, b"portable snapshot v1")
-    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    _bind_verified_payload(monkeypatch, source, install)
 
     # Fresh installation starts without a generation manifest.
     assert setup.copy_install_tree(install, config)
@@ -3829,9 +3852,7 @@ def test_payload_swap_refuses_unowned_same_path_collision_before_stopping(tmp_pa
     packaged = source / "plugins" / "custom" / "operator.txt"
     packaged.parent.mkdir(parents=True)
     packaged.write_bytes(b"shipped v1")
-    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    _bind_verified_payload(monkeypatch, source, install)
 
     assert setup.copy_install_tree(install, config)
     installed = install / "plugins" / "custom" / "operator.txt"
@@ -3857,12 +3878,10 @@ def test_failed_upgrade_preserves_independent_install_then_retries(tmp_path, mon
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     asset = _generation_payload_root(source, b"source v1")
     relative = asset.relative_to(source).as_posix()
-    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
 
     generations = []
     for install in (first, second):
+        _bind_verified_payload(monkeypatch, source, install)
         assert setup.copy_install_tree(install, config)
         (install / "state").mkdir()
         (install / "state" / "owner").write_text(install.name, encoding="utf-8")
@@ -3871,6 +3890,7 @@ def test_failed_upgrade_preserves_independent_install_then_retries(tmp_path, mon
         )["generation_id"])
 
     asset.write_bytes(b"source v2")
+    _bind_verified_payload(monkeypatch, source, first)
     events = []
 
     def reject_candidate():
@@ -3903,9 +3923,7 @@ def test_payload_swap_rollback_restores_generation_manifest_and_assets(tmp_path,
     config = tmp_path / "config.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     portable_asset = _generation_payload_root(source, b"portable snapshot v1")
-    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    _bind_verified_payload(monkeypatch, source, install)
     assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
     relative = portable_asset.relative_to(source).as_posix()
     installed_asset = install / relative
@@ -3933,9 +3951,7 @@ def test_payload_swap_refuses_user_edit_before_stopping_service(tmp_path, monkey
     config = tmp_path / "config.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     portable_asset = _generation_payload_root(source, b"portable snapshot")
-    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    _bind_verified_payload(monkeypatch, source, install)
     assert setup.copy_install_tree(install, config, before_commit=lambda: (True, "stopped"))
     relative = portable_asset.relative_to(source).as_posix()
     installed_asset = install / relative

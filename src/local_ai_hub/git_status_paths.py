@@ -1,17 +1,34 @@
 """Fail-closed parsing for Git porcelain-v1 NUL-delimited path records."""
 
 import os
+from typing import Literal, TypedDict
 
 
-def parse_porcelain_status(output: bytes) -> dict | None:
+PorcelainRename = TypedDict(
+    "PorcelainRename", {"from": str, "to": str, "kind": Literal["rename", "copy"]},
+)
+
+
+class PorcelainStatus(TypedDict):
+    branch: str
+    modified: list[str]
+    staged: list[str]
+    untracked: list[str]
+    conflicts: list[str]
+    renames: list[PorcelainRename]
+
+
+def parse_porcelain_status(output: bytes) -> PorcelainStatus | None:
     """Parse porcelain v1 with -z -b, preserving literal paths and renames."""
     if not isinstance(output, bytes) or not output.endswith(b"\0"):
         return None
     records = os.fsdecode(output).split("\0")[:-1]
     if not records or not records[0].startswith("## "):
         return None
-    result = {"branch": records[0][3:].split("...")[0].strip(), "modified": [],
-              "staged": [], "untracked": [], "conflicts": [], "renames": []}
+    result: PorcelainStatus = {
+        "branch": records[0][3:].split("...")[0].strip(),
+        "modified": [], "staged": [], "untracked": [], "conflicts": [], "renames": [],
+    }
     i = 1
     conflicts = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
     while i < len(records):

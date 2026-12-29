@@ -102,10 +102,7 @@ def _service_with_rag_candidates(tmp_path, candidates):
             assert phase == "search"
             return True, "text"
 
-    from contextlib import nullcontext
-
     services.rag = Rag()
-    services.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
     return services
 
 

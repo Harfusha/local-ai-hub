@@ -724,26 +724,41 @@ def test_terminate_tree_does_not_escalate_when_group_liveness_returns_eperm(monk
 
 
 def test_run_hidden_bounds_drain_when_descendant_keeps_pipes_open(monkeypatch):
-    process = _FakeProcess(
-        [
-            subprocess.TimeoutExpired(["tool"], 0.01, output=b"out", stderr=b"err"),
-            subprocess.TimeoutExpired(["tool"], 0.5, output=b"out", stderr=b"err"),
-        ]
-    )
+    process = _FakeProcess([subprocess.TimeoutExpired(["tool"], 0.01)])
+    release_reader = threading.Event()
+    reader_closed = threading.Event()
+
+    class HeldPipe(io.BytesIO):
+        def read1(self, size=-1):
+            if not release_reader.wait(5):
+                raise AssertionError("caller did not return before the pipe was released")
+            return b""
+
+        def close(self):
+            super().close()
+            reader_closed.set()
+
+    def terminate(pid, **kwargs):
+        assert pid == process.pid
+        process.returncode = -9
+        return True
+
+    process.stdout.close()
+    process.stdout = HeldPipe()
     monkeypatch.setattr(process_utils.os, "name", "posix")
     monkeypatch.setattr(process_utils.subprocess, "Popen", lambda *a, **k: process)
-    monkeypatch.setattr(
-        process_utils,
-        "terminate_tree",
-        lambda pid, **kwargs: True,
-    )
+    monkeypatch.setattr(process_utils, "terminate_tree", terminate)
 
-    with pytest.raises(subprocess.TimeoutExpired):
-        process_utils.run_hidden(["tool"], capture_output=True, timeout=0.01)
-
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            process_utils.run_hidden(["tool"], capture_output=True, timeout=0.01)
+        assert not reader_closed.is_set()
+        assert process.wait_timeouts and all(t is not None and t <= 1.0 for t in process.wait_timeouts)
+    finally:
+        release_reader.set()
+        assert reader_closed.wait(2)
     assert process.stdout.closed
     assert process.stderr.closed
-    assert process.wait_timeouts and process.wait_timeouts[-1] <= 1.0
 
 
 def test_run_hidden_cancellation_terminates_process_tree(monkeypatch):

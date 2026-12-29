@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
-from typing import Any
 
 from .generated_assets import (
     GENERATION_REFRESH_RECEIPT_ROOT,

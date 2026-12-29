@@ -83,20 +83,15 @@ def test_generated_assist_guidance_is_capability_gated_and_budgeted():
         assert len((policy + "\n\n" + generate_token_economy_policy(cfg)).encode("utf-8")) <= 23900
 
 
-def test_real_codex_mcp_schema_and_three_argument_errors_do_not_call_model(monkeypatch):
-    from mcp.shared.memory import create_connected_server_and_client_session
-    from local_ai_hub import mcp_server
-    from local_ai_hub.operational_mode import OperationalModeSnapshot
+def test_real_codex_mcp_schema_and_three_argument_errors_do_not_call_model(tmp_path):
+    from tests.codex_mcp_session import run_codex_mcp_session
 
-    assert mcp_server._client_adapter.client_id == "codex"
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_ATTEMPTED", True)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_RECEIPT", None)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_FEATURES", None)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_TASK", None)
-    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
-    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _: None)
-    monkeypatch.setattr(mcp_server.CLIENT, "ensure_server",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no actual server")))
+    run_codex_mcp_session(__file__, tmp_path)
+
+
+def _check_codex_mcp_session(mcp_server, monkeypatch):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
     calls = []
 
     def post(path, payload, **kwargs):
@@ -108,9 +103,9 @@ def test_real_codex_mcp_schema_and_three_argument_errors_do_not_call_model(monke
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     cases = [
         ({**VALID, "delivery": "sync"}, "delivery is not valid"),
-        ({**VALID, "purpose": "a" * 65}, "at most 64"),
-        ({**VALID, "purpose": "Incident summary"}, "short lowercase"),
-        ({**VALID, "purpose": "good\n"}, "short lowercase"),
+        ({**VALID, "purpose": "a" * 65}, "purpose length 65 is outside 2-64 chars"),
+        ({**VALID, "purpose": "Incident summary"}, "purpose has invalid format; use a lowercase slug"),
+        ({**VALID, "purpose": "good\n"}, "purpose has invalid format; use a lowercase slug"),
         ({**VALID, "task": "instructions"}, "task is not valid"),
     ]
 
@@ -127,7 +122,7 @@ def test_real_codex_mcp_schema_and_three_argument_errors_do_not_call_model(monke
                 receipt = result.structuredContent
                 assert receipt["success"] is False
                 assert receipt["status_code"] == 400 and receipt["terminal"] is True
-                assert receipt["retryable"] is False and error in receipt["error"]
+                assert receipt["retryable"] is False and error in receipt["error"], receipt
                 assert receipt["argument_help"]["suggestion"] == ASSIST_ARGUMENT_RECIPE
                 assert "delivery" not in receipt["argument_help"]["allowed_arguments"]
                 assert calls == []

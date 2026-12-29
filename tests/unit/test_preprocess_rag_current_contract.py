@@ -10,7 +10,7 @@ import time
 from collections import defaultdict
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, create_autospec
+from unittest.mock import ANY, Mock, call, create_autospec
 
 import pytest
 
@@ -70,6 +70,8 @@ def prep(tmp_path):
             CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT DEFAULT 'source', updated_at REAL);
             CREATE TABLE content_lexical (content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL);
             CREATE TABLE project_cards (root TEXT PRIMARY KEY, card_json TEXT);
+            CREATE TABLE project_business_logic_pages (root TEXT, path TEXT);
+            CREATE TABLE project_business_logic_terms (root TEXT, path TEXT);
             CREATE TABLE hot_query_state (
                 root TEXT, query TEXT, revision_hash TEXT, updated_at REAL
             );
@@ -97,7 +99,7 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
         con.execute(
             """CREATE TABLE projects (
                 root TEXT PRIMARY KEY, workspace TEXT, status TEXT, phase TEXT,
-                paused INTEGER, retry_after REAL, next_check_at REAL,
+                paused INTEGER, retry_after REAL, next_check_at REAL, last_error TEXT DEFAULT '',
                 updated_at REAL, generation INTEGER, force_refresh INTEGER,
                 last_requested_at REAL, inventory_request_generation INTEGER DEFAULT 0,
                 inventory_completed_generation INTEGER DEFAULT 0
@@ -404,26 +406,35 @@ def test_indexing_passes_cached_content_and_cleans_missing_paths(prep, tmp_path,
     if exists:
         (tmp_path / "module.py").write_text("cached text", encoding="utf-8")
     add_pending(prep, root, "module.py")
-    if exists:
-        content_hash = hashlib.sha256(b"cached text").hexdigest()
-        with closing(prep._connect()) as con:
-            con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (content_hash, root, "module.py"))
-            con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (content_hash, root, "module.py"))
-            con.commit()
+    content_hash = hashlib.sha256(b"cached text").hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (content_hash, root, "module.py"))
+        con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (content_hash, root, "module.py"))
+        con.commit()
     prep.rag.index_paths_step.return_value = {
         "success": True, "processed_paths": ["module.py"] if exists else [],
+        "processed_source_sha256": {"module.py": content_hash} if exists else {},
+        "inventory_stale_paths": [],
     }
     assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
-    prep.rag.index_paths_step.assert_called_once_with(
-        root, workspace="repo-workspace", paths=["module.py"],
-        should_yield=prep._yield, content_overrides={"module.py": "cached text"},
-    )
+    expected_calls = [
+        call(
+            root, workspace="repo-workspace", paths=["module.py"],
+            should_yield=prep._yield, content_overrides={"module.py": "cached text"},
+            expected_source_sha256={"module.py": content_hash},
+        ),
+    ]
+    if not exists:
+        expected_calls.append(call(
+            root, workspace="repo-workspace", paths=[], deleted_paths=["module.py"],
+            _invalidated_sources={}, should_yield=prep._yield,
+        ))
+    assert prep.rag.index_paths_step.call_args_list == expected_calls
+    prep.rag.remove_paths.assert_not_called()
     with closing(prep._connect()) as con:
         if exists:
-            prep.rag.remove_paths.assert_not_called()
             assert con.execute("SELECT rag_hash=content_hash FROM file_refs").fetchone()[0] == 1
         else:
-            prep.rag.remove_paths.assert_called_once_with(workspace="repo-workspace", paths=["module.py"])
             assert con.execute("SELECT COUNT(*) FROM file_refs").fetchone()[0] == 0
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
 
@@ -483,7 +494,11 @@ def test_rag_retry_follows_explicit_retryability_not_preserved_index(prep, tmp_p
     with closing(prep._connect()) as con:
         assert not con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
     if retryable:
-        prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": ["module.py"]}
+        prep.rag.index_paths_step.return_value = {
+            "success": True, "processed_paths": ["module.py"],
+            "processed_source_sha256": {"module.py": digest},
+            "inventory_stale_paths": [],
+        }
         assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
         with closing(prep._connect()) as con:
             assert con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
@@ -504,6 +519,8 @@ def test_read_uncertain_paths_rebuild_lexical_cache_before_rag_retry(prep, tmp_p
     prep.rag.index_paths_step.return_value = {
         "success": True,
         "processed_paths": [],
+        "processed_source_sha256": {},
+        "inventory_stale_paths": [],
         "read_uncertain_paths": ["module.py"],
     }
 
@@ -583,6 +600,7 @@ def test_rebuild_required_stays_explicit_and_does_not_auto_reindex(prep, tmp_pat
 
 def test_embedding_space_reindex_selects_already_synced_paths(prep, tmp_path):
     root = str(tmp_path)
+    (tmp_path / "module.py").write_text("cached text", encoding="utf-8")
     add_pending(prep, root, "module.py")
     with closing(prep._connect()) as con:
         con.execute("UPDATE file_refs SET rag_hash=content_hash WHERE root=?", (root,))

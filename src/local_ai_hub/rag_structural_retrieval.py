@@ -7,8 +7,9 @@ import json
 import math
 from pathlib import Path
 import re
+import sqlite3
 import struct
-from typing import Any
+from typing import Any, TypeGuard
 
 from . import embedding_contracts, reranker_contracts
 from .cache import stable_hash
@@ -45,7 +46,7 @@ def _digest(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
-def _relative(value: Any) -> bool:
+def _relative(value: object) -> TypeGuard[str]:
     return (isinstance(value, str) and bool(value) and "\\" not in value and ":" not in value
             and not any(ord(char) < 32 for char in value)
             and not any(part in {"", ".", ".."} for part in value.split("/")))
@@ -88,7 +89,7 @@ def _publication(con: Any, workspace: str) -> tuple[int, str, str | None]:
         raise RuntimeError("shadow publication unavailable or invalid") from error
 
 
-def _bounded(con: Any, sql: str, workspace: str) -> list:
+def _bounded(con: sqlite3.Connection, sql: str, workspace: str) -> list[tuple[Any, ...]]:
     rows = con.execute(sql, (workspace, _MAX_ROWS + 1)).fetchall()
     if len(rows) > _MAX_ROWS:
         raise RuntimeError("bounded manual shadow row limit exceeded; no partial ranking")
@@ -120,7 +121,7 @@ def _snapshot(store: Any, root: Path, workspace: str) -> tuple[tuple[int, str, s
             raise RuntimeError("shadow structural metadata/space incomplete")
         if not files or owners != [(str(root), row[0]) for row in files]:
             raise RuntimeError("shadow recorded file/root ownership differs")
-    grouped: dict[str,list] = {row[0]: [] for row in files}
+    grouped: dict[str, list[tuple[Any, ...]]] = {row[0]: [] for row in files}
     for chunk in chunks:
         if chunk[0] not in grouped:
             raise RuntimeError("shadow chunk missing recorded original file")
@@ -230,8 +231,10 @@ def search_manual_workspace(store: Any, root: Path | str, query: str, *, embeddi
         query_vector=_vector(vectors[0],store._storage_variant_identity["dimension"])
         ranked=sorted(((candidate,_cosine(candidate.vector,query_vector)) for candidate in candidates),
                       key=lambda pair:(-pair[1],pair[0].path,pair[0].chunk_no))
-        selected=[(candidate,score,None,None,False) for candidate,score in ranked[:top_k]]
-        if reranker is not None:
+        selected: list[tuple[_Candidate, float, float | None, dict[str, Any] | None, bool]] = [
+            (candidate, score, None, None, False) for candidate, score in ranked[:top_k]
+        ]
+        if route is not None:
             shortlist=ranked[:_RERANK_CANDIDATES]
             rr=reranker_contracts.windowed_rerank(reranker,query,[c.retrieval_text for c,_ in shortlist],
                                                  top_k=None,priority=3,allow_cpu_fallback=False)
@@ -428,10 +431,10 @@ def verify_managed_results(store: Any, workspace: str, result: dict[str, Any], g
     selected=managed_candidates(store,workspace,items)
     # Retain exact rank positions, but read each unique original once and
     # discard its bytes before reading the next file (bounded 200-result page).
-    grouped = {}
+    grouped: dict[tuple[Path, str], list[tuple[int, _Candidate]]] = {}
     for index,(candidate,root) in enumerate(selected):
         grouped.setdefault((root,candidate.path),[]).append((index,candidate))
-    output = [None] * len(items)
+    output: list[dict[str, Any] | None] = [None] * len(items)
     for (root,path),group in grouped.items():
         if _search_limit_reached(deadline,cancel_event):
             raise RuntimeError("managed evidence deadline")

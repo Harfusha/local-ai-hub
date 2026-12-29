@@ -56,10 +56,10 @@ def partition_patches(raw: bytes, paths: list[str]) -> dict[str, bytes]:
     for start, end in zip(starts, [*starts[1:], len(raw)]):
         patch = raw[start:end]
         header = patch.split(b"\n", 1)[0]
-        path = expected.get(header)
-        if path is None or path in result or len(patch) > MAX_PATCH_BYTES:
+        matched_path = expected.get(header)
+        if matched_path is None or matched_path in result or len(patch) > MAX_PATCH_BYTES:
             raise ValueError("Unmatched or oversized Git patch batch member")
-        result[path] = patch
+        result[matched_path] = patch
     if result.keys() != set(paths):
         raise ValueError("Git patch batch scope differs")
     return result

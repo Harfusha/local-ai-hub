@@ -17,7 +17,28 @@ SCHEMA_VERSION = 2
 
 
 def _canonical(path: Path) -> Path:
-    return Path(os.path.abspath(os.fspath(path)))
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    if os.name != "nt" or not any(re.search(r"~[0-9]", part) for part in absolute.parts):
+        return absolute
+
+    # A runner may expose TEMP through an 8.3 alias. Match the runtime's
+    # resolved spelling, without turning a junction into an accepted owner.
+    for prefix in (absolute, *absolute.parents):
+        if _is_link_or_reparse(prefix):
+            raise ValueError("ownership path contains a link or reparse point")
+    for existing in (absolute, *absolute.parents):
+        try:
+            before = existing.stat()
+        except FileNotFoundError:
+            continue
+        resolved = existing.resolve(strict=True)
+        after = resolved.stat()
+        if (not before.st_ino or not os.path.samestat(before, after)
+                or not os.path.samestat(after, existing.stat())
+                or any(_is_link_or_reparse(part) for part in (resolved, *resolved.parents))):
+            raise ValueError("ownership path identity changed during short name expansion")
+        return resolved / absolute.relative_to(existing)
+    raise ValueError("ownership path identity unavailable")
 
 
 def _is_link_or_reparse(path: Path) -> bool:

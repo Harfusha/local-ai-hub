@@ -87,7 +87,10 @@ def test_tools_list_wire_exposes_action_scoped_repo_steps() -> None:
     }) or "")
     assert validate_operation_arguments("local_ai_repo", "search", {
         "action": "search", "root": "C:/repo", "query": "x", "steps": [],
-    }) == "steps is not valid for action='search'"
+    }) == (
+        "steps is not valid for action='search' "
+        "(omit steps for action='search'; valid only for: pipeline)"
+    )
 
 
 def test_running_tools_list_refreshes_task_schema_when_capability_generation_changes(monkeypatch) -> None:

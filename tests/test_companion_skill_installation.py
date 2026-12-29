@@ -24,16 +24,18 @@ def test_companion_skill_frontmatter_and_declaration(name):
 
 
 def test_orchestrator_scopes_file_inventory_and_recovers_from_time_limit() -> None:
-    # The orchestrator is generated from the live feature configuration.
     from local_ai_hub.generator import generate_skill_markdown
 
-    # The orchestrator is generated from the active tool profile, not stored
-    # as a fixed source-tree SKILL.md.
-    content = generate_skill_markdown({})
-
-    assert "Use the trusted repository root for `local_ai_repo(action=\"find_files\")`" in content
-    assert "`repository_inventory_incomplete` or `time_limit`" in content
-    assert "never repeat the same broad root" in content
+    guidance = next(
+        line for line in generate_skill_markdown({}).splitlines()
+        if 'Use the trusted repository root for `local_ai_repo(action="find_files")`' in line
+    )
+    for marker in ("`repository_inventory_incomplete`", "`repository_inventory_unavailable`", "`time_limit`"):
+        assert marker in guidance
+    assert "changing only `pattern` cannot recover the whole-root scan" in guidance
+    assert "authorized narrower directory root" in guidance
+    assert "never repeat the same broad root" in guidance
+    assert "or infer absence from incomplete inventory" in guidance
 
 
 def test_idempotent_companion_install_retains_modified_owned_skill(tmp_path):

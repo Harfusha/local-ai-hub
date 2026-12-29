@@ -310,6 +310,65 @@ def test_inventory_stat_error_has_one_delayed_retry(tmp_path, monkeypatch, outco
         prep.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory change notifications")
+def test_windows_watcher_recovers_oversized_inventory_after_shrink(tmp_path):
+    import threading
+    import time
+
+    pytest.importorskip("watchdog.observers")
+    root = tmp_path / "repo"
+    root.mkdir()
+    key = str(root.resolve())
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "security": {"allowed_roots": [key]},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    tools = RepositoryTools(config)
+    source = root / "oversized.py"
+    source.write_bytes(b"#" * (tools.max_file_bytes + 1))
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, tools)
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    watcher = threading.Thread(target=prep._fs_watcher_loop, daemon=True)
+
+    def wait_until(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert watcher.is_alive() and time.monotonic() < deadline, dict(prep._project_row(key))
+            time.sleep(0.05)
+
+    try:
+        prep.register(key)
+        watcher.start()
+        # Establish coverage first so initial attachment cannot be the wakeup.
+        wait_until(lambda: prep._watcher_covers(key))
+        assert not prep._step_inventory(dict(prep._project_row(key)))
+        parked = prep._project_row(key)
+        assert parked["status"] == "waiting"
+        assert parked["last_error"] == "inventory_incomplete:oversized_file"
+        assert prep._next_cpu_project(rebalance=False) is None
+        generation = parked["inventory_request_generation"]
+
+        with source.open("r+b") as stream:
+            stream.truncate(10)
+        wait_until(lambda: prep._dirty_paths_pending(key) and prep._project_row(key)["status"] == "queued")
+        selected = prep._next_cpu_project(rebalance=False)
+        assert selected and selected["root"] == key and selected["phase"] == "inventory"
+        assert selected["inventory_request_generation"] == generation
+        assert prep._step_inventory(dict(selected))
+        recovered = prep._project_row(key)
+        assert recovered["phase"] == "hash" and not recovered["last_error"]
+        assert recovered["inventory_completed_generation"] == generation
+    finally:
+        prep._stop.set()
+        if watcher.ident is not None:
+            watcher.join(timeout=5)
+        prep.close()
+        assert not watcher.is_alive()
+
+
 def test_watcher_change_requeues_parked_incomplete_inventory(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

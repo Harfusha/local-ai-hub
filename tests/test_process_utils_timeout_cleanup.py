@@ -110,7 +110,9 @@ def test_run_hidden_timeout_preserves_unconfirmed_posix_process_without_pid_kill
             self.stdout = self.Pipe()
             self.stderr = self.Pipe()
             self.kill_calls = 0
-            self.wait_calls = 0
+            self.waiters = []
+            self.wait_started = threading.Event()
+            self.exited = threading.Event()
             self.communicate_calls = 0
 
         def communicate(self, input=None, timeout=None):
@@ -126,8 +128,11 @@ def test_run_hidden_timeout_preserves_unconfirmed_posix_process_without_pid_kill
             self.kill_calls += 1
 
         def wait(self, timeout=None):
-            self.wait_calls += 1
-            raise subprocess.TimeoutExpired(["fake"], timeout)
+            self.waiters.append(threading.current_thread())
+            self.wait_started.set()
+            if not self.exited.wait(timeout if timeout is not None else 5):
+                raise subprocess.TimeoutExpired(["fake"], timeout)
+            return 0
 
     process = TimedOutProcess()
     termination_calls: list[tuple[int, dict[str, object]]] = []
@@ -148,7 +153,10 @@ def test_run_hidden_timeout_preserves_unconfirmed_posix_process_without_pid_kill
 
         error = raised.value
         assert process.kill_calls == 0
-        assert process.wait_calls == 0
+        # Unconfirmed cleanup delegates the wait to a background reaper.
+        assert process.wait_started.wait(2)
+        assert len(process.waiters) == 1
+        assert process.waiters[0] is not threading.current_thread()
         assert process.stdout.closed is False
         assert process.stderr.closed is False
         assert len(termination_calls) == 1
@@ -156,8 +164,14 @@ def test_run_hidden_timeout_preserves_unconfirmed_posix_process_without_pid_kill
         assert error.cleanup_process is process
         assert error.cleanup_process_group == process.pid
     finally:
+        process.exited.set()
         process.stdout.close()
         process.stderr.close()
+        for waiter in process.waiters:
+            if waiter is not threading.current_thread():
+                waiter.join(timeout=2)
+                assert not waiter.is_alive()
+        assert id(process) not in process_utils_module._OWNED_REAP_PENDING
 
 
 def test_run_hidden_unconfirmed_owned_child_preserves_live_streams(tmp_path, monkeypatch) -> None:
@@ -204,7 +218,8 @@ def test_run_hidden_unconfirmed_owned_child_preserves_live_streams(tmp_path, mon
     class OwnedProcess:
         def __init__(self, process) -> None:
             self.process = process
-            self.wait_calls = 0
+            self.waiters = []
+            self.wait_started = threading.Event()
             self.kill_calls = 0
 
         @property
@@ -223,7 +238,8 @@ def test_run_hidden_unconfirmed_owned_child_preserves_live_streams(tmp_path, mon
             return self.process.poll()
 
         def wait(self, timeout=None):
-            self.wait_calls += 1
+            self.waiters.append(threading.current_thread())
+            self.wait_started.set()
             return self.process.wait(timeout=timeout)
 
         def kill(self):
@@ -242,7 +258,9 @@ def test_run_hidden_unconfirmed_owned_child_preserves_live_streams(tmp_path, mon
         error = raised.value
         assert time.perf_counter() - started < 1.25
         assert owned.poll() is None
-        assert owned.wait_calls == 0
+        assert owned.wait_started.wait(2)
+        assert len(owned.waiters) == 1
+        assert owned.waiters[0] is not threading.current_thread()
         assert owned.kill_calls == 0
         assert owned.stdout.closed is False
         assert owned.stderr.closed is False
@@ -252,6 +270,12 @@ def test_run_hidden_unconfirmed_owned_child_preserves_live_streams(tmp_path, mon
         assert error.output_capture_unconfirmed is True
     finally:
         stop_child()
+        for waiter in owned.waiters:
+            if waiter is not threading.current_thread():
+                waiter.join(timeout=2)
+                assert not waiter.is_alive()
+        assert id(owned) not in process_utils_module._OWNED_REAP_PENDING
+
 
 def test_posix_terminate_tree_refuses_unowned_numeric_pid_and_group(monkeypatch) -> None:
     calls: list[tuple[object, ...]] = []

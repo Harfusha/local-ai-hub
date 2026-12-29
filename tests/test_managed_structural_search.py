@@ -19,16 +19,24 @@ def test_managed_repository_search_requires_current_owned_source(prepared):
 
     root, _other, store, _svc, _owner, _legacy, _hashes = prepared
     source = root / "a.py"
-    source.write_bytes(b"def work():\n    return True\n")
+    original = b"def work():\n    return True\n"
+    source.write_bytes(original)
     assert update(store, root, "a.py")["success"]
     workspace = store.workspace_id(str(root))
-    assert "a.py" in _rag_source_manifest(store, workspace, root.resolve(), ["a.py"])
+    manifest = _rag_source_manifest(store, workspace, root.resolve(), ["a.py"])
+    assert manifest["a.py"][:3] == (
+        len(original), source.stat().st_mtime_ns, hashlib.sha1(original, usedforsecurity=False).hexdigest(),
+    )
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {"features": {"rag": True, "reranker": False}}
     service.rag = store
     service.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
-    current, _meta = service._repo_rag_search(str(root), "work", 8)
-    assert [row["path"] for row in current] == ["a.py"]
+    current, current_meta = service._repo_rag_search(str(root), "work", 8)
+    assert current_meta["success"] is True, current_meta
+    assert current_meta["source_validation"]["complete"] is True, current_meta
+    assert [row["path"] for row in current] == ["a.py"], current_meta
+    assert current[0]["source_current_verified"] is True
+    assert current[0]["source_sha256"] == hashlib.sha256(original).hexdigest()
     source.write_bytes(b"# new header\ndef work():\n    return True\n")
     stale, meta = service._repo_rag_search(str(root), "work", 8)
     assert stale == []

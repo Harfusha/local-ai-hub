@@ -43,6 +43,27 @@ def _save(store, record, expected="", key="create"):
                       idempotency_key=key, authorize_write=lambda: True)
 
 
+def test_filename_query_does_not_match_an_unrelated_extension_or_directory(tmp_path):
+    root = tmp_path / "source"
+    _setup(root)
+    rule = _rule(root)
+    rule["payload"]["statement"] = "Read src/order.py before rescheduling"
+    catalog = {"project_id": PROJECT, "records": [{"record": rule}],
+               "complete": False, "issues": [{"code": "inventory_limit"}]}
+
+    def matches(query):
+        result = query_declared_knowledge(catalog, query)
+        assert not result["complete"]
+        return result["direct_match_count"]
+
+    assert matches("absent.py") == 0
+    assert matches("src/absent.rs") == 0
+    assert matches("order.py") == 1
+    assert matches("order.reschedule.paid") == 1
+    assert matches("absent.py rescheduling") == 1
+    assert matches("py") == 1
+
+
 def test_published_business_rule_survives_real_git_clone(tmp_path):
     root = tmp_path / "source"
     root.mkdir()
@@ -421,7 +442,11 @@ def test_business_overview_balances_groups_and_prefers_reviewed_rules():
                                    "provenance": {"origin_kind": origin}, "relations": []}})
     catalog = {"project_id": PROJECT, "complete": True, "issues": [], "records": records}
     result = query_declared_knowledge(catalog, "show business logic", limit=2)
-    assert [item["record"]["id"] for item in result["records"]] == ["p-00", "z-reviewed"]
+    # Reviewed records lead across kinds. Within a tier, preserve diversity.
+    assert [item["record"]["id"] for item in result["records"]] == ["z-reviewed", "p-00"]
+    records[-1]["freshness"] = "stale"
+    current = query_declared_knowledge(catalog, "show business logic", limit=2)
+    assert [item["record"]["id"] for item in current["records"]] == ["p-00", "a-generated"]
     assert result["match_count"] == 14
     assert result["truncated"] is True
 
@@ -1303,7 +1328,10 @@ def test_knowledge_query_operation_contract_agrees_with_service(tmp_path):
 
     schema = operation_input_schema("local_ai_repo", "knowledge_query")
     assert schema["properties"]["limit"]["maximum"] == 8
-    assert schema["properties"]["limit"]["default"] == 4
+    # MCP chooses eight for an overview and four for an ordinary query.
+    assert "default" not in schema["properties"]["limit"]
+    assert validate_operation_arguments("local_ai_repo", "knowledge_query",
+                                        {"root": str(tmp_path), "query": "business logic"}) is None
     payload = {"root": str(tmp_path), "query": "service", "limit": 4}
     assert validate_operation_arguments("local_ai_repo", "knowledge_query", payload) is None
     assert validate_operation_arguments("local_ai_repo", "knowledge_query", {**payload, "limit": 9})

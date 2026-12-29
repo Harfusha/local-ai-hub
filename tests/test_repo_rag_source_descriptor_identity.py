@@ -146,6 +146,37 @@ def test_same_size_mtime_atomic_replace_after_read_is_not_current_evidence(tmp_p
     assert recorded == [(10, 10)] and len(opened) == 1
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path and descriptor timestamps")
+def test_unchanged_windows_source_with_distinct_creation_and_change_times(tmp_path):
+    source = tmp_path / "source.py"
+    source.write_bytes(b"prior")
+    time.sleep(.02)
+    source.write_bytes(b"needle-old")
+    rows, meta = _search(_service(tmp_path, [_candidate()]), tmp_path)
+    assert [row["path"] for row in rows] == ["source.py"], meta
+    assert meta["candidate_freshness"] == "verified_against_current_sources"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows native change time")
+def test_unavailable_change_time_cannot_authorize_cached_source(tmp_path, monkeypatch):
+    from local_ai_hub.repo_tools_search_backend import RepoToolsSearchBackendMixin
+
+    source = tmp_path / "source.py"
+    source.write_bytes(b"needle-old")
+    services = _service(tmp_path, [_candidate(text="missing"), _candidate(number=1)])
+    original_match = module._rag_fragment_matches_source
+
+    def lose_observation(fragment, text):
+        monkeypatch.setattr(RepoToolsSearchBackendMixin, "_windows_change_time", staticmethod(lambda _: None))
+        return original_match(fragment, text)
+
+    monkeypatch.setattr(module, "_rag_fragment_matches_source", lose_observation)
+    rows, meta = _search(services, tmp_path)
+    assert rows == [], meta
+    assert meta["stale_candidate_reasons"]["fragment_mismatch"] == 1
+    assert meta["stale_candidate_reasons"]["source_read_failed"] == 1
+
+
 def test_same_inode_rewrite_with_restored_mtime_detects_observed_change_time(tmp_path, monkeypatch):
     source = tmp_path / "source.py"
     source.write_bytes(b"needle-old")
@@ -159,7 +190,7 @@ def test_same_inode_rewrite_with_restored_mtime_detects_observed_change_time(tmp
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
         after = source.stat()
         assert (after.st_ino, after.st_size, after.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
-        if after.st_ctime_ns == before.st_ctime_ns:
+        if os.name != "nt" and after.st_ctime_ns == before.st_ctime_ns:
             pytest.skip("filesystem does not expose a distinct change time for this rewrite")
 
     services = _service(tmp_path, [_candidate()])
@@ -192,6 +223,33 @@ def test_replaced_path_cannot_reuse_decoded_source_after_first_fragment_mismatch
         "source_changed_during_read": 1, "source_read_failed": 0, "fragment_mismatch": 1,
     }
     assert calls == ["not in source"] and len(opened) == 1 and recorded == [(10, 10)]
+    assert meta["source_validation"]["bytes_read"] == 10
+
+
+def test_in_place_edit_with_restored_mtime_invalidates_cached_fragment(tmp_path, monkeypatch):
+    source = tmp_path / "source.py"
+    source.write_bytes(b"needle-old")
+    before = source.stat()
+    services = _service(tmp_path, [_candidate(text="missing"), _candidate(number=1)])
+    original_match = module._rag_fragment_matches_source
+
+    def change_after_mismatch(fragment, text):
+        match = original_match(fragment, text)
+        if not match:
+            time.sleep(.02)
+            source.write_bytes(b"needle-new")
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = source.stat()
+            assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+                before.st_ino, before.st_size, before.st_mtime_ns,
+            )
+        return match
+
+    monkeypatch.setattr(module, "_rag_fragment_matches_source", change_after_mismatch)
+    rows, meta = _search(services, tmp_path)
+    assert rows == [], meta
+    assert meta["stale_candidate_reasons"]["fragment_mismatch"] == 1
+    assert meta["stale_candidate_reasons"]["source_changed_during_read"] == 1
     assert meta["source_validation"]["bytes_read"] == 10
 
 

@@ -74,20 +74,15 @@ def test_reason_schema_guide_and_repair_agree_with_dispatch():
                for code in range(0x110000))
 
 
-def test_real_codex_mcp_reason_bad_inputs_fail_before_backend_and_valid_passes(monkeypatch):
-    from mcp.shared.memory import create_connected_server_and_client_session
-    from local_ai_hub import mcp_server
-    from local_ai_hub.operational_mode import OperationalModeSnapshot
+def test_real_codex_mcp_reason_bad_inputs_fail_before_backend_and_valid_passes(tmp_path):
+    from tests.codex_mcp_session import run_codex_mcp_session
 
-    assert mcp_server._client_adapter.client_id == "codex"
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_ATTEMPTED", True)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_RECEIPT", None)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_FEATURES", None)
-    monkeypatch.setattr(mcp_server, "_STATIC_SURFACE_TASK", None)
-    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
-    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _: None)
-    monkeypatch.setattr(mcp_server.CLIENT, "ensure_server",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no actual server")))
+    run_codex_mcp_session(__file__, tmp_path)
+
+
+def _check_codex_mcp_session(mcp_server, monkeypatch):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
     calls = []
 
     def post(path, payload, **kwargs):

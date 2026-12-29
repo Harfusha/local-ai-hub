@@ -3,10 +3,10 @@ from __future__ import annotations
 import ast
 from collections.abc import Sequence
 import re
-from typing import Any
+from typing import Any, TypeGuard
 
 
-def _is_valid_lines(lines: Any) -> bool:
+def _is_valid_lines(lines: object) -> TypeGuard[Sequence[object]]:
     return (
         lines is not None
         and not isinstance(lines, bool)
@@ -15,7 +15,7 @@ def _is_valid_lines(lines: Any) -> bool:
     )
 
 
-def _clean_line(raw: Any) -> str:
+def _clean_line(raw: object) -> str:
     """Accept source lines or unified diff content without parsing headers."""
     if not isinstance(raw, str) or isinstance(raw, bool):
         return ""
