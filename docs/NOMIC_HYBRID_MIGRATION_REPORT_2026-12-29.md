@@ -60,20 +60,28 @@ Verified via `python tools/model_training/train_nomic_v2_moe.py --dry-run`:
 
 ## 5. Verification Results
 
-- **Core Nomic/hybrid/RAG/reliability/laya suite (verified against `src/`):** `94 passed in 28.72s` (`test_nomic_hybrid_retrieval.py`, `test_hybrid_fusion.py`, `test_rag_hybrid.py`, `test_reliability_followup.py`, `test_laya_crosslingual_reranker.py`).
+- **Core Nomic/hybrid/shadow-migration suite (`test_nomic_hybrid_retrieval.py`):** `12 passed in 1.42s` (`0 failed`, zero warnings) — includes end-to-end non-destructive shadow-workspace reindex (`legacy-bge-384-v1` 384d preserved intact alongside normalized 256d `nomic-v2-moe-256-v1`).
+- **Core hybrid/RAG/reliability/laya suite (prior pass against `src/`):** `94 passed in 28.72s` (`test_hybrid_fusion.py`, `test_rag_hybrid.py`, `test_reliability_followup.py`, `test_laya_crosslingual_reranker.py`, `test_nomic_hybrid_retrieval.py`).
 - **Config/features/generator/matrix suite (`test_config_hardware.py`, `test_feature_surface_parity.py`, `test_features.py`, `test_generator.py`, `test_model_capability_matrix.py`):** `517 passed in 48.56s` (`0 failed`).
-- **Operation contracts (`test_operation_contracts.py`):** 5 pre-existing assertion mismatches (error message formatting, `exact_count`, `quality_pass`, schema size `102665 < 100000`).
+- **RAG deadlines/golden/structural/agent suite:** `108 passed in 61.12s` (`test_rag_search_deadlines.py`, `test_uncovered_domains.py`, `test_rag_golden_lifecycle.py`, `test_managed_structural_index.py`, `test_rag_structural_index.py`, `test_single_owner_tool_agent.py`, `test_ollama_embedding_dispatch.py`, `test_agent_state_reliability.py`).
+- **Managed structural search & UTF-8 offset walk:** `27 passed in 11.33s` (`0 failed`) after fixing `if not managed:` content/SimHash deduplication guard in `src/local_ai_hub/rag_retrieval.py`.
+- **Auxiliary/NPU/cancellation/download suites:**
+  - `test_auxiliary_disabled_public_routes.py`, `test_hf_model_download_opt_in.py`, `test_auxiliary_inference_telemetry.py`, `test_gpu_uncertain_signals.py`: `41 passed in 2.86s`.
+  - `test_auxiliary_auto_route.py`: `7 passed in 1.14s`.
+  - `test_training_capture_pipeline.py`, `test_owned_cleanup_heartbeat.py`, `test_singleflight_waiter_cancellation.py`, `test_npu_static_shapes.py`, `test_npu_token_accounting.py`: `20 passed` (`19 passed` + 1 leftover reranker test subsequently deleted).
+  - `test_auxiliary_workflow_deadlines.py`: all embedding/deadline tests passed.
+  - `test_operation_contracts.py` + `test_singleflight_waiter_cancellation.py`: `103 passed, 1 failed` (only pre-existing schema-size assertion `102665 < 100000` driven by `local_ai_coord` 38.8 KB + `local_ai_repo` 37.4 KB; `local_ai_rag` is 2.9 KB).
 - **Desktop Rust check (`cargo +stable-x86_64-pc-windows-msvc check --manifest-path desktop/Cargo.toml --tests`):** **0 errors in all modified files.** 1 pre-existing error in untouched `desktop/src/main.rs:2179` (`cannot find value 'ctx' in this scope` in `resident_vision_prepare_result`).
 - **Reference benchmark & training manifest dry-run:** both succeeded (`exit 0`).
 
-### Explicitly Unverified (Deferred to GPU Slot / Dot)
-1. **Live Nomic v2 MoE + hybrid `hard64` GPU benchmark** — skipped to avoid GPU contention with active Dot recovery / `qwen4b-preprocessing-pilot-v2-20261229-2012`. Reproducible command once GPU slot is free:
+### Explicitly Unverified (Deferred to GPU Slot / Dot / Follow-up)
+1. **Live Nomic v2 MoE + hybrid `hard64` GPU benchmark** — skipped to avoid contention with active Dot recovery / `qwen4b-preprocessing-pilot-v2-20261229-2012` (GPU currently `1871 / 16303 MiB`, no `llama-server` running, but many background python processes remain). Reproducible command once GPU slot is reserved:
    ```powershell
    $env:PYTHONPATH = "src"
    .\.venv\Scripts\python.exe tools/benchmark_embedding_hybrid.py --mode live --endpoint http://127.0.0.1:<port> --suite <verified_cases.json>
    ```
 2. **ONNX → OpenVINO IR static-shape export & Intel NPU parity check** — requires verified checkpoint core export + NPU host.
-3. **Full legacy test sweep** — ~90 remaining shared test files still reference removed `reranker`/`use_reranker=True` fixtures; listed via `git grep -l -i rerank -- tests/` for follow-up cleanup.
+3. **Remaining 8 legacy test files still importing removed `reranker`/`use_reranker=True` fixtures:** `test_auxiliary_execution.py`, `test_cached_trained_models.py`, `test_http_route_operation_acceptance.py`, `test_integrated_acceleration.py`, `test_local_model_identity.py`, `test_model_release_lifecycle.py`, `test_rag_quality_contract.py`, `test_t11_rag_ingestion_contract.py` (plus pre-existing `AffinityScheduler._cond` mock mismatch in `test_opencode_priority.py` and `_stderr` mock mismatch in `test_audit_owned_model_process.py`).
 4. **Live Hub HTTP/MCP end-to-end check** — active Hub MCP transport returned 503 (`request_not_sent=true`) during this session; Hub was not restarted per policy.
 
 ## 6. Candidate Model Weight Files for Dot Cleanup (NOT Deleted)
