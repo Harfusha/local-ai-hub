@@ -310,7 +310,9 @@ def search_structurally(
             current = authorized_path(fpath).stat(follow_symlinks=False)
             # Windows may expose different ctime semantics through an open
             # handle and a fresh path stat; do not reject stable files for it.
-            identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns) + (() if os.name == "nt" else (value.st_ctime_ns,))
+            def identity(value: os.stat_result) -> tuple[int, ...]:
+                basic = (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+                return basic if os.name == "nt" else (*basic, value.st_ctime_ns)
             if identity(opened) != identity(after) or identity(after) != identity(current):
                 raise PermissionError("source changed during read")
             content = data.decode("utf-8", errors="replace")

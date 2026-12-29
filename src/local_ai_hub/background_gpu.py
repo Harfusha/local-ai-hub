@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Protocol, TypedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,6 +21,14 @@ from .telemetry_attempts import inference_attempt_callback
 
 _AssetSpec = tuple[str, int, str]
 _StartupState = tuple[int, bool, bool, float, str | None]
+
+
+class _ResidentContextOptions(TypedDict, total=False):
+    fixed_resident_context_tokens: int | None
+
+
+class _DeadlineOptions(TypedDict, total=False):
+    deadline: float
 
 
 class _NativeResolver(Protocol):
@@ -734,7 +742,10 @@ class IdleGPUWorker:
         from .llama_cpp import measured_cuda_resident_bytes
         if not lease or not isinstance(entry, dict) or config.get("parallel") != 1 or router is None:
             return
-        allocated = measured_cuda_resident_bytes(row, entry.get("context_length"))
+        context = entry.get("context_length")
+        if type(context) is not int:
+            return
+        allocated = measured_cuda_resident_bytes(row, context)
         if allocated is None or not router.pin_preprocessing_residency(model, allocated):
             return
         updated = self.scheduler.reconcile_preprocessing_gpu_capacity(lease, allocated, time.time())
@@ -1755,6 +1766,9 @@ class IdleGPUWorker:
             if not identity_verified:
                 self._defer_lost_cuda_residency()
                 return self._native_context_deferred()
+        resident_options: _ResidentContextOptions = {}
+        if native_file_card:
+            resident_options["fixed_resident_context_tokens"] = resident_context
         role = "file-card" if native_file_card else "background"
         resource_device = ("gpu" if native_file_card else
                            "cpu" if not preemptible else resource_device_for_model(runtime, model))
@@ -1775,7 +1789,7 @@ class IdleGPUWorker:
                 background=True,
                 resource_device=resource_device,
                 context_budget_factor=context_budget_factor,
-                **({"fixed_resident_context_tokens": resident_context} if native_file_card else {}),
+                **resident_options,
             )
         except ValueError as exc:
             if native_file_card and str(exc) == "context cannot fit requested output, reserve and prompt":
@@ -1882,7 +1896,7 @@ class IdleGPUWorker:
             context_budget_factor=context_budget_factor,
             preserve_explicit_think=preprocessing,
             resource_device=resource_device,
-            **({"fixed_resident_context_tokens": resident_context} if native_file_card else {}),
+            **resident_options,
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
             if native_file_card:
@@ -1910,9 +1924,13 @@ class IdleGPUWorker:
                             "model": model, "model_override": True, "local_only": True}
         from .monotonic_deadline import current_deadline
         deadline = current_deadline()
+        deadline_options: _DeadlineOptions = {}
         if deadline is not None:
             from .request_budget import current_execution_budget
-            current_execution_budget().check("background model handoff")
+            handoff_budget = current_execution_budget()
+            if handoff_budget is None:
+                raise RuntimeError("background model handoff requires an execution budget")
+            handoff_budget.check("background model handoff")
         from .async_jobs import capture_job_cancellation
         from .client import CURRENT_REQUEST_CANCEL_EVENT
         caller_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -1947,10 +1965,12 @@ class IdleGPUWorker:
             from .inference_route import scoped_required_inference_device
             device_scope = scoped_required_inference_device("none") if config.get("_preprocessing_cpu") else nullcontext()
             with device_scope, generation_boundary(self.config, generation_source, generation_route):
+                if deadline is not None:
+                    deadline_options["deadline"] = deadline.deadline
                 response = runtime.request_interruptible(
                     "/api/generate", payload,
                     stop, timeout=min(self.request_timeout, deadline.remaining_seconds) if deadline is not None else self.request_timeout,
-                    **({"deadline": deadline.deadline} if deadline is not None else {}), **attempt_kwargs,
+                    **deadline_options, **attempt_kwargs,
                 )
         except BudgetExceededError:
             if ticket is not None:

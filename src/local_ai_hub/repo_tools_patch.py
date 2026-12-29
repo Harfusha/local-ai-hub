@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 from .budget import estimate_tokens
 from .process_utils import hidden_run_kwargs, run_hidden
@@ -29,6 +29,13 @@ RepositoryTools = None
 from .repo_tools_contract import RepoToolsContract
 
 
+class _InventoryFile(TypedDict):
+    path: str
+    size: int
+    mtime_ns: int
+    extension: str
+
+
 class RepoToolsPatchMixin(RepoToolsContract):
     def file_inventory_metadata_page(self, root: str, *, after_path: str = "", page_size: int | None = None) -> dict[str, Any]:
         """Return one bounded metadata page. A page alone never certifies a tree snapshot."""
@@ -46,7 +53,7 @@ class RepoToolsPatchMixin(RepoToolsContract):
         base = self._root(root)
         status: dict[str, Any] = {"complete": True, "reasons": [], "examples": {},
                                   "examples_truncated": False, "excluded_link_paths": 0}
-        files = []
+        files: list[_InventoryFile] = []
         for path, info in self._iter_files_with_stat(str(base), max_files=bound,
                 inventory_status=status, after_path=after_path,
                 inventory_deadline=time.monotonic() + self.git_files_timeout):

@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class _CachedTokenSegment:
     # Count-only consumers have no sequence to retain.
-    token_array: array.array | None
+    token_array: array.array[int] | None
     token_count: int
     created_at: float
     last_hit_at: float
@@ -105,7 +105,7 @@ class FastTokenizerCache:
         token_arr = array.array("I", token_ids)
         return self._store(text, len(token_arr), token_arr)
 
-    def _store(self, text: str, t_count: int, token_arr: array.array | None) -> int:
+    def _store(self, text: str, t_count: int, token_arr: array.array[int] | None) -> int:
         # Even an empty sequence occupies an entry. Charge it one budget unit
         # while keeping total_tokens_cached an exact count of stored tokens.
         cost = max(1, t_count)

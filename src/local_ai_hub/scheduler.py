@@ -14,7 +14,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +22,7 @@ from typing import Any, Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .basalt_provider import BasaltProvider
+    from .service_cancellation import _LinkedCancelEvent
 
 from .basalt_capacity import NativeCapacityGrant
 from .external_gpu_reservation import ExternalGpuReservationStore, GPU_CAPACITY_SNAPSHOT_REASONS
@@ -49,10 +50,10 @@ _RESIDENT_VISION_SUBMIT_CLAIM: contextvars.ContextVar[object | None] = contextva
 )
 
 
-def _track_submit_admission(method: Callable[..., Any]) -> Callable[..., Any]:
+def _track_submit_admission(method: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     """Fence generic submissions while resident vision proves managed residency."""
     @wraps(method)
-    def wrapped(self: Any, *args: Any, **kwargs: Any):
+    def wrapped(self: AffinityScheduler, *args: Any, **kwargs: Any) -> dict[str, Any]:
         claim = _RESIDENT_VISION_SUBMIT_CLAIM.get()
         with self._cond:
             active_claim = getattr(self, "_resident_vision_claim", None)
@@ -371,7 +372,7 @@ class Job:
     trace_id: str = ""
     admission: dict[str, Any] = field(default_factory=dict)
     required_inference_device: str | None = None
-    cancel_event: threading.Event | None = None
+    cancel_event: threading.Event | _LinkedCancelEvent | None = None
     deadline: float | None = None
     queue_deadline: float | None = None
     execution_resource: dict[str, Any] | None = None
@@ -1266,7 +1267,7 @@ class AffinityScheduler:
 
     @resident_relevance_stage("gpu_sample_wait")
     def _wait_for_pending_gpu_sample(
-        self, resource: dict[str, Any], max_wait: float, *, cancel_event: threading.Event | None = None,
+        self, resource: dict[str, Any], max_wait: float, *, cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         refresh_stale: bool = False, join_pending_only: bool = False,
     ) -> dict[str, Any]:
         """Join a probe outside the scheduler lock; resident dispatch may request one fresh probe."""
@@ -1455,7 +1456,7 @@ class AffinityScheduler:
                         and isinstance(device, str) and re.fullmatch(r"[a-f0-9]{64}", device) is not None
                         and vram_fields.get("capacity_gpu_index", -1) >= 0
                         and local.get("capacity_gpu_identity") == device
-                        and type(sampled_at) in (int, float)
+                        and sampled_at is not None and type(sampled_at) in (int, float)
                         and 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
                         and type(observed_at) in (int, float) and math.isfinite(observed_at)
                         and observed_at <= sampled_at
@@ -1685,7 +1686,7 @@ class AffinityScheduler:
             lease_id = record.get("lease_id")
             prepared_at = record.get("prepared_at_monotonic")
             if (isinstance(lease_id, str) and lease_id
-                    and type(prepared_at) in (int, float) and math.isfinite(prepared_at)
+                    and prepared_at is not None and type(prepared_at) in (int, float) and math.isfinite(prepared_at)
                     and prepared_at < sampled_at_monotonic):
                 lease_ids.add(lease_id)
         return lease_ids
@@ -2132,7 +2133,7 @@ class AffinityScheduler:
         execute: Callable[[], dict[str, Any]],
         priority: int,
         background: bool,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         deadline: float | None = None,
         execution_resource: dict[str, Any] | None = None,
         cpu_memory_estimate: dict[str, Any] | None = None,
@@ -2268,7 +2269,7 @@ class AffinityScheduler:
         wait_timeout: float | None = None,
         queue_timeout_seconds: float | None = None,
         background: bool = False,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         execution_resource: dict[str, Any] | None = None,
         cpu_context_tokens: int | None = None,
         request_context_tokens: int | None = None,
@@ -2603,7 +2604,7 @@ class AffinityScheduler:
             return job
 
     @contextmanager
-    def auxiliary_foreground(self, deadline: float):
+    def auxiliary_foreground(self, deadline: float) -> Iterator[bool]:
         """Give foreground retrieval the same cooperative GPU priority as generation."""
         hook = None
         with self._cond:
@@ -2625,8 +2626,8 @@ class AffinityScheduler:
                         self._foreground_preempting = False
                         self._cond.notify_all()
             with self._cond:
-                def draining_shared_preprocessing():
-                    return (getattr(self, "_shared_preprocessing_yield_requested", False)
+                def draining_shared_preprocessing() -> bool:
+                    return (bool(getattr(self, "_shared_preprocessing_yield_requested", False))
                             and bool(getattr(self, "_shared_preprocessing_gpu_lease", None)))
                 while self._foreground_preempting or draining_shared_preprocessing():
                     remaining = deadline - time.perf_counter()
@@ -3039,7 +3040,7 @@ class AffinityScheduler:
             managed = (model and settings.get("managed_with_ollama") is True
                        and settings.get("fallback_to_ollama") is False
                        and model in managed_model_names(settings))
-        if not managed:
+        if not managed or model is None:
             return self.prepare_native_auxiliary_capacity(requested_bytes)
 
         # A failed lease can also mean stale telemetry or a competing owner.
@@ -3049,7 +3050,7 @@ class AffinityScheduler:
         # only have a pending sample after an idle period.
         resource = get_gpu_telemetry()
         timestamp = resource.get("timestamp")
-        if type(timestamp) not in (int, float) or not math.isfinite(timestamp):
+        if timestamp is None or type(timestamp) not in (int, float) or not math.isfinite(timestamp):
             return None
         resource = dict(resource, sample_age_seconds=time.time() - timestamp)
         capacity = _gpu_capacity_bytes(resource)
@@ -4478,7 +4479,7 @@ class AffinityScheduler:
                 or admission.get("vram_admission") not in {"admitted", "adaptive", "deferred"}
                 or admission.get("capacity_gpu_identity") != device
                 or type(admission.get("capacity_gpu_index")) is not int or admission["capacity_gpu_index"] < 0
-                or type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
+                or sampled_at is None or type(sampled_at) not in (int, float) or not math.isfinite(sampled_at)
                 or not previous_sample < sampled_at or not 0 <= time.time() - sampled_at <= _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS
                 or type(available) is not int or available <= 0
                 or (not exact_claim if lease is not None else (type(budget) is not int or budget <= 0))):
@@ -4495,6 +4496,8 @@ class AffinityScheduler:
         # A foreign or unknown lease must not silently authorize preparing
         # after a nonshared selection. Preserve exact existing owner claims.
         store = self._external_gpu_store
+        if store is None:
+            return False
         expected_internal = getattr(self, "_internal_gpu_digest", None)
         internal = self._owned_internal_gpu_digest()
         if expected_internal is not None and internal != expected_internal:
@@ -5431,7 +5434,8 @@ class AffinityScheduler:
                 preparing = getattr(self, "_preparing_gpu_job", None)
                 lease = getattr(preparing, "gpu_capacity_lease", None)
                 internal = self._owned_internal_gpu_digest() if shared_capacity and lease is not None else None
-                if (internal is not None and preparing is not None and preparing.model == target
+                if (internal is not None and lease is not None and preparing is not None and preparing.model == target
+                        and self._external_gpu_store is not None
                         and preparing.admission.get("native_plan_kv") == "magnitude-native"
                         and lease.get("reservation_generation") == f"internal:{internal}"):
                     # Our sole dependent planning lease is not a second model
@@ -5597,7 +5601,7 @@ class AffinityScheduler:
                     # to expose via status. Never include a native exception body.
                     from .basalt_runtime import _PREPARATION_REASONS, _RESOURCE_REASONS
                     stage = getattr(exc, "preparation_stage", None)
-                    reason = getattr(exc, "preparation_reason", None)
+                    failure_reason = getattr(exc, "preparation_reason", None)
                     valid_stages = {"configuration", "native_plan", "resource_admission", "native_launch", "native_readiness", "cleanup"}
                     valid_reasons = {*_PREPARATION_REASONS.values(), *_RESOURCE_REASONS,
                                      "cancelled", "deadline_expired", "os_error", "invalid_configuration",
@@ -5605,16 +5609,16 @@ class AffinityScheduler:
                     if type(exc) is OllamaModelNotFoundError:
                         # The provider already verified the missing-model response.
                         # Do not expose its original response body or classify text guesses.
-                        stage, reason = "model_preparation", "ollama_model_not_found"
+                        stage, failure_reason = "model_preparation", "ollama_model_not_found"
                     elif not (isinstance(stage, str) and stage in valid_stages
-                              and isinstance(reason, str) and reason in valid_reasons):
-                        stage, reason = "model_preparation", "unclassified_failure"
+                              and isinstance(failure_reason, str) and failure_reason in valid_reasons):
+                        stage, failure_reason = "model_preparation", "unclassified_failure"
                     preparation_failure = {
-                        "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
+                        "model": target, "stage": stage, "reason": failure_reason, "generation_dispatched": False,
                     }
                     if bool(getattr(exc, "operation_not_started", False)):
                         preparation_failure["operation_not_started"] = True
-                    if reason == "unclassified_failure":
+                    if failure_reason == "unclassified_failure":
                         # Preserve a bounded diagnostic without exposing native messages,
                         # paths, command lines or credentials.
                         known_types = (RuntimeError, ValueError, TypeError, AttributeError,
@@ -5622,7 +5626,7 @@ class AffinityScheduler:
                         preparation_failure["exception_type"] = (
                             type(exc).__name__ if type(exc) in known_types else "other"
                         )
-                    error = f"{stage}: {reason}"
+                    error = f"{stage}: {failure_reason}"
                     with self._cond:
                         if bool(getattr(exc, "operation_not_started", False)):
                             self._switch_not_started = True

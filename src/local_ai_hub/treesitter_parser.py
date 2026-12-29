@@ -1163,7 +1163,7 @@ def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) 
             if not re.match(r"^case\s+" + re.escape(pattern) + r"\s*:", quote):
                 flow_complete = False
                 continue
-        statements = []
+        statements: list[Any] = []
         for child in arm.named_children:
             if child == label_node or child.type in label_types | comment_types:
                 continue
@@ -1490,10 +1490,10 @@ def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16
                     function = _node_text(name, source_bytes)
                     # Bind every arm to this exact enclosing returned match,
                     # independently of whether a complete process is supported.
-                    group_quote = (_node_text(statement, source_bytes)
-                                   if statement.end_byte - statement.start_byte <= 2000 else "")
-                    if not 4 <= len(group_quote) <= 500:
-                        group_quote = None
+                    match_text = (
+                        _node_text(statement, source_bytes) if statement.end_byte - statement.start_byte <= 2000 else ""
+                    )
+                    group_quote = match_text if 4 <= len(match_text) <= 500 else None
                     for arm in block.named_children[:64]:
                         if arm.type not in {"match_conditional_expression", "match_default_expression"}:
                             continue
@@ -1844,7 +1844,7 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
         items = children(node)
         return items[0] if node.type == wrapper and len(items) == 1 else node
 
-    def simple_call(statement):
+    def simple_call(statement: Any) -> bool:
         # A separate, deliberately narrow observation for audit/log calls
         # preceding a direct exit. Do not infer the call's effect or success;
         # reject nested calls, assignment/conditional expressions, closures,
@@ -1879,7 +1879,7 @@ def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, li
             pending_parts.extend(part.named_children)
         return not pending_parts
 
-    evidence = []
+    evidence: list[dict[str, Any]] = []
     pending = [root]
     visited = 0
     while pending and visited < node_limit and len(evidence) < limit:

@@ -31,7 +31,7 @@ class BackgroundAdmissionHold:
     def owned_status(self, hold_id: Any) -> dict[str, Any] | None:
         """Check a previously issued receipt without exposing another owner's ID."""
         with self._lock:
-            if (not self._active_locked() or type(hold_id) is not str
+            if (not self._active_locked() or self._hold_id is None or type(hold_id) is not str
                     or not secrets.compare_digest(hold_id.encode("utf-8"), self._hold_id.encode("ascii"))):
                 return None
             return {"held": True, "remaining_seconds": max(0.0, self._expires - time.monotonic())}
@@ -48,7 +48,7 @@ class BackgroundAdmissionHold:
 
     def release(self, hold_id: Any) -> dict[str, Any]:
         with self._lock:
-            if not self._active_locked():
+            if not self._active_locked() or self._hold_id is None:
                 return {"success": True, "held": False}
             if type(hold_id) is not str or not secrets.compare_digest(hold_id.encode("utf-8"), self._hold_id.encode("ascii")):
                 return {"success": False, "error_code": "background_hold_owner_mismatch", "status_code": 409}

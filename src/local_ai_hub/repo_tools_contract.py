@@ -95,7 +95,7 @@ class RepoToolsContract:
         def _is_ignored_relative_path(self, relative: Path) -> bool:
             ...
 
-        def _iter_files_with_stat(self, root: str, max_depth: int=25, *, project_settings: Any | None=None, max_files: int | None=None, inventory_status: dict[str, Any] | None=None, inventory_deadline: float | None=None, inventory_max_file_bytes: int | None=None) -> Iterable[tuple[Path, os.stat_result]]:
+        def _iter_files_with_stat(self, root: str, max_depth: int=25, *, project_settings: Any | None=None, max_files: int | None=None, inventory_status: dict[str, Any] | None=None, inventory_deadline: float | None=None, inventory_max_file_bytes: int | None=None, after_path: str | None=None) -> Iterable[tuple[Path, os.stat_result]]:
             ...
 
         def _iter_project_search_files(self, base: Path, project_settings: Any, max_depth: int, *, git_inventory: Any=_UNSET_GIT_INVENTORY, candidate_limit: int | None=None, candidate_priority_terms: Iterable[str]=(), candidate_path_priority: Callable[[str], int] | None=None, phase_timings_ms: dict[str, float] | None=None, search_scope: Path | None=None) -> Iterable[Path]:

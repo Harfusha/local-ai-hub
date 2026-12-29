@@ -12,7 +12,7 @@ from copy import copy
 from functools import lru_cache
 import hashlib
 import json
-from typing import Any
+from typing import Any, TypeGuard
 
 from . import __version__
 from .features import FeatureSet
@@ -63,7 +63,7 @@ _KEYS = {
 }
 
 
-def _revision(value: Any) -> bool:
+def _revision(value: Any) -> TypeGuard[str]:
     return type(value) is str and len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
 
 
@@ -142,7 +142,7 @@ def observed_static_config_revision(surface: Any) -> str | None:
             or surface["surface_version"] != STATIC_SURFACE_VERSION
             or surface["hub_version"] != __version__
             or surface["registry_revision"] != static_registry_revision()
-            or not _revision(surface["config_revision"])):
+            or not _revision(revision := surface["config_revision"])):
         return None
     flags, actions, jobs = surface["feature_flags"], surface["tool_actions"], surface["async_job_actions"]
     if (type(flags) is not dict or set(flags) != set(_FLAGS)
@@ -159,7 +159,7 @@ def observed_static_config_revision(surface: Any) -> str | None:
             or surface["hardware_profile"] not in HARDWARE_PROFILE_ORDER
             or surface["text_capability_profile"] not in HARDWARE_PROFILE_ORDER):
         return None
-    return surface["config_revision"]
+    return revision
 
 
 def apply_static_capability_surface(

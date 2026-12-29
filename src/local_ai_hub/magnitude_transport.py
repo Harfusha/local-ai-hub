@@ -141,7 +141,7 @@ def predispatch_rejection(runtime: Any, model: str, endpoint: str, payload: Any,
         return None
     provider = getattr(runtime, "magnitude", None)
     route = getattr(provider, "route", None)
-    if route is None or getattr(route, "model", None) != model or not provider.supports(model):
+    if provider is None or route is None or getattr(route, "model", None) != model or not provider.supports(model):
         return None
     from .model_retirement import is_model_unload
     if is_model_unload(endpoint, payload):

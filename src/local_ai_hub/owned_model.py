@@ -136,6 +136,7 @@ class _ModelProcess:
 
     def _read_stderr(self) -> None:
         try:
+            assert self._stderr is not None
             reader = getattr(self._stderr, "read1", self._stderr.read)
             while True:
                 chunk = reader(4096)
@@ -173,6 +174,7 @@ class _ModelProcess:
 
     def _read(self) -> None:
         try:
+            assert self._stdout is not None
             while True:
                 raw = self._stdout.readline(_OUTPUT_LIMIT + 1)
                 if not raw:
@@ -213,12 +215,14 @@ class _ModelProcess:
             raw = json.dumps({**payload, "request_id": self._sequence}, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
             if len(raw) > _INPUT_LIMIT:
                 raise ValueError("model request exceeds byte limit")
+            stdin = self._stdin
+            assert stdin is not None
             written, failures = threading.Event(), []
 
             def write() -> None:
                 try:
-                    self._stdin.write(raw)
-                    self._stdin.flush()
+                    stdin.write(raw)
+                    stdin.flush()
                 except (OSError, ValueError) as exc:
                     failures.append(exc)
                 finally:

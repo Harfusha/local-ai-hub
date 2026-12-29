@@ -43,6 +43,7 @@ def run_security_audit(
               parent.remaining_or_default(_SECURITY_AUDIT_BUDGET_SECONDS))
     deadline = time_module.monotonic() + budget
     max_file_bytes = _SECURITY_AUDIT_MAX_FILE_BYTES
+    inventory: dict[str, Any]
     if budget <= 0:
         raw_files, inventory = [], {"complete": False, "reasons": ["time_limit"]}
     else:

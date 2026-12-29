@@ -45,7 +45,7 @@ def build_file_card(
     if kinds.get("database") or kinds.get("db_table"): risks.append("data/persistence")
     if kinds.get("todo"): risks.append("todo/fixme")
     tests = [path] if is_test else []
-    keywords = []
+    keywords: list[str] = []
     call_names = [str(x.get("name", "")) for x in ci.get("references", [])[:20]] if isinstance(ci, dict) else []
     for group in (symbols, dependencies, call_names, kinds.get("route", []), kinds.get("env", []), kinds.get("config", []), kinds.get("service", []), kinds.get("terraform_resource", []), kinds.get("proto_service", [])):
         if len(keywords) >= 30:

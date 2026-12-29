@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import threading
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass
@@ -475,7 +475,7 @@ _MEMORY_LOOKUP_ROOT: ContextVar[Path | None] = ContextVar("memory_lookup_root", 
 
 
 @contextmanager
-def memory_project_lookup(root: str):
+def memory_project_lookup(root: str) -> Iterator[None]:
     """Limit negative Git discovery to this memory lookup and its exact project."""
     token = _MEMORY_LOOKUP_ROOT.set(Path(root) if root else None)
     try:

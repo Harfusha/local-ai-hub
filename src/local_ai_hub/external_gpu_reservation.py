@@ -959,7 +959,7 @@ class ExternalGpuReservationStore:
             with self._heartbeat(token_digest, generation, state) as lost:
                 yield lost
 
-    def _operation_guard(self):
+    def _operation_guard(self) -> contextlib.AbstractContextManager[None]:
         return exclusive_file_update(self.path.with_name(self.path.name + ".operation"), timeout=0)
 
     @contextlib.contextmanager

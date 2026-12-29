@@ -771,8 +771,8 @@ class BasaltRuntime:
 
     @contextmanager
     def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None,
-                    on_dispatch: Any = None, expected_owner: tuple | None = None,
-                    authority_guard: Callable[[], bool] | None = None):
+                    on_dispatch: Any = None, expected_owner: tuple[Any, float | None, int | None] | None = None,
+                    authority_guard: Callable[[], bool] | None = None) -> Iterator[Any]:
         if self.ready is None:
             raise RuntimeError('Basalt is not ready')
         if path not in ('/v1/chat/completions', '/v1/completions') or body.get('model') != self.config.alias:

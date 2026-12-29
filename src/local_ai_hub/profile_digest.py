@@ -25,7 +25,9 @@ def build_profile_digest(
         import pstats
         stats = pstats.Stats(str(p))
         stats.sort_stats("cumulative")
-        sorted_items = sorted(stats.stats.items(), key=lambda kv: kv[1][3], reverse=True)
+        # pstats exposes full-precision counters in a runtime-only mapping.
+        counters: dict[tuple[str, int, str], tuple[int, int, float, float, object]] = vars(stats)["stats"]
+        sorted_items = sorted(counters.items(), key=lambda kv: kv[1][3], reverse=True)
         for (fn_file, fn_line, fn_name), (cc, nc, tt, ct, _callers) in sorted_items[:limit]:
             entries.append({
                 "function": fn_name,
@@ -42,7 +44,7 @@ def build_profile_digest(
             "success": True,
             "profile_path": str(p),
             "format": "cProfile_pstats",
-            "total_functions_analyzed": len(stats.stats),
+            "total_functions_analyzed": len(counters),
             "top_functions": entries,
         }
     except Exception:

@@ -7,7 +7,7 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Pattern, Sequence
 
 from .deterministic_test_paths import is_test_file as _is_test_file
 from .process_utils import (
@@ -29,7 +29,7 @@ from .secret_scan_config import (
 )
 
 def scan_secrets(
-        self,
+        self: Any,
         root: str,
         path: str | None = None,
         *,
@@ -42,8 +42,8 @@ def scan_secrets(
         max_line_bytes: int = _SECRET_SCAN_MAX_LINE_BYTES,
         max_seconds: float = _SECRET_SCAN_MAX_SECONDS,
         max_findings: int = _SECRET_SCAN_MAX_FINDINGS,
-        patterns: tuple = _SECRET_SCAN_PATTERNS,
-        run_hidden_callable=run_hidden,
+        patterns: Sequence[tuple[str, str, Pattern[str], str]] = _SECRET_SCAN_PATTERNS,
+        run_hidden_callable: Callable[..., subprocess.CompletedProcess[Any]] = run_hidden,
     ) -> dict[str, Any]:
         """Scan repository or specific file for leaked secrets, API keys, and credentials."""
         if scan_git_history and (
@@ -222,8 +222,7 @@ def scan_secrets(
                     _record_error("non_regular_file_omitted")
                     continue
                 flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-                if getattr(os, "O_NOFOLLOW", 0):
-                    flags |= os.O_NOFOLLOW
+                flags |= getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(candidate, flags)
                 try:
                     opened = os.fstat(fd)
@@ -303,8 +302,8 @@ def scan_secrets(
                         _record_error("file_changed_during_scan")
                     current_path = candidate.resolve(strict=True)
                     current_path.relative_to(scan_root)
-                    current = os.stat(candidate, follow_symlinks=False)
-                    if (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino):
+                    current_stat = os.stat(candidate, follow_symlinks=False)
+                    if (current_stat.st_dev, current_stat.st_ino) != (after.st_dev, after.st_ino):
                         _record_error("file_path_changed_during_scan")
                     if after.st_size > max_file_bytes:
                         limits_hit.append("file_bytes")

@@ -54,6 +54,7 @@ def test_stopped_dispatched_job_does_not_start_execute_and_releases_capacity(sto
     scheduler._cond = threading.Condition()
     scheduler._stats = {"completed": 0, "failed": 0, "background_completed": 0, "background_failed": 0}
     scheduler._inflight = 1
+    scheduler._running = True
     scheduler._inflight_jobs = {job.id: job}
     scheduler._inflight_background = 0
     scheduler._last_foreground_activity = 0.0

@@ -19,6 +19,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import time
 
@@ -302,7 +303,7 @@ class StateDirectoryLease:
             while True:
                 os.lseek(fd, 0, os.SEEK_SET)
                 try:
-                    if os.name == "nt":
+                    if sys.platform == "win32":
                         import msvcrt
 
                         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
@@ -334,7 +335,7 @@ class StateDirectoryLease:
         if fd is None:
             return
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 os.lseek(fd, 0, os.SEEK_SET)
@@ -350,7 +351,13 @@ class StateDirectoryLease:
         if not self.active or self.state_dir is None:
             raise RuntimeError("state directory lease is not active")
         if state_dir is not None and self.state_dir != state_dir:
-            raise RuntimeError("state directory lease does not cover this path")
+            # Windows runners may pass TEMP using an 8.3 user name. Acquisition
+            # resolves it. Revalidate only that original spelling, including
+            # the directory's link/reparse checks, before accepting it again.
+            if not (os.name == "nt" and state_dir == self._requested_state_dir
+                    and state_dir.is_absolute() and ".." not in state_dir.parts
+                    and "~" in str(state_dir) and _directory(state_dir) == self.state_dir):
+                raise RuntimeError("state directory lease does not cover this path")
         return self.state_dir
 
 

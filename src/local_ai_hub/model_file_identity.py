@@ -56,7 +56,8 @@ class ProcessModelVerificationCache:
         result, _ = self.verify_with_observation(key, observe=observe, verify=verify)
         return result
 
-    def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify,
+    def verify_with_observation(self, key: tuple[Any, ...], *,
+                                observe: Callable[[], object], verify: Callable[[], object],
                                 wait_check: Callable[[], None] | None = None,
                                 require_reliable_observation: bool = False) -> tuple[Any, Any]:
         """Return the exact observation bound to verification, or None when uncached."""
@@ -223,7 +224,8 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
 
 
 def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
-                                  check=None, full_postcheck_if_unavailable: bool = False,
+                                  check: Callable[[], None] | None = None,
+                                  full_postcheck_if_unavailable: bool = False,
                                   require_reliable_observation: bool = False
                                   ) -> tuple[tuple[str, int], Callable[[], bool]] | None:
     """Reuse one verified local tree and bind a physical load to that observation.
@@ -275,7 +277,9 @@ def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_M
     return info, still_matches
 
 
-def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
+def snapshot_digest_for_load(
+    snapshot: Path, *, check: Callable[[], None] | None = None,
+) -> tuple[str, Callable[[], bool]] | None:
     """Optional durable embedding identity, only with reliable change observation.
 
     Ordinary local models may still load without it. Their existing per-model

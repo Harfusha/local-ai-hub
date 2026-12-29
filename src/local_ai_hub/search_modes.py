@@ -220,11 +220,13 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
     semantic_execution = semantic.get("retrieval_execution")
     lexical_execution = lexical.get("retrieval_execution") if isinstance(lexical, dict) else None
     execution = None
-    if all(isinstance(item, dict) and item.get("scope") == "uncached_retrieval"
-           and item.get("retry_count_measured") is True
-           and type(item.get("computations")) is int and item["computations"] >= 0
-           and type(item.get("retry_count")) is int and item["retry_count"] >= 0
-           for item in (semantic_execution, lexical_execution)):
+    if isinstance(semantic_execution, dict) and isinstance(lexical_execution, dict) and all(
+        item.get("scope") == "uncached_retrieval"
+        and item.get("retry_count_measured") is True
+        and type(item.get("computations")) is int and item["computations"] >= 0
+        and type(item.get("retry_count")) is int and item["retry_count"] >= 0
+        for item in (semantic_execution, lexical_execution)
+    ):
         execution = {
             "scope": "uncached_retrieval",
             "computations": semantic_execution["computations"] + lexical_execution["computations"],

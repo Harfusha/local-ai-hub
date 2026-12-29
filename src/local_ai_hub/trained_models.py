@@ -7,7 +7,7 @@ import re
 import stat
 from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Mapping, cast
+from typing import BinaryIO, Mapping, cast
 
 
 TRAINED_MODEL_FILES: dict[str, list[str]] = {
@@ -145,7 +145,10 @@ def verify_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> di
     return verified
 
 
-def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> tuple[tuple[str, str, tuple[int, ...]], ...]:
+_FileObservation = tuple[str, str, tuple[int, ...]]
+
+
+def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> tuple[_FileObservation, ...]:
     """Cheap exact metadata for declared artifact identities, no content hashing."""
     from .model_file_identity import model_file_stat_identity
 
@@ -164,7 +167,7 @@ def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> t
     return tuple(observations)
 
 
-def _hash_manifest_cache_key(root: Path, hashes: Mapping[str, str], identity: tuple[str, ...]) -> tuple:
+def _hash_manifest_cache_key(root: Path, hashes: Mapping[str, str], identity: tuple[str, ...]) -> tuple[str, str, tuple[str, ...], tuple[tuple[str, str], ...]]:
     return ("hash-manifest", str(root), identity, tuple(sorted(hashes.items())))
 
 
@@ -244,11 +247,11 @@ def laya_checkpoint_configuration(config: Mapping[str, object]) -> tuple[str | N
 
 
 def _seed_local_laya_discovery(root: Path, hashes: Mapping[str, str], identity: tuple[str, ...],
-                               observations: tuple) -> None:
+                               observations: tuple[_FileObservation, ...]) -> None:
     """Reuse only discovery bytes bound to the exact strong load observation."""
     from .model_file_identity import MODEL_VERIFICATION_CACHE
 
-    def current():
+    def current() -> tuple[_FileObservation, ...]:
         metadata = observe_hash_manifest(root, hashes)
         if metadata != observations:
             raise ValueError("Laya checkpoint changed during local discovery")
@@ -276,7 +279,7 @@ def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False,
     # Only the complete explicitly unpinned local selection can prime the
     # later load. Preserve independent verification for a partial inventory,
     # an HF selection, or any unavailable/changeable source observation.
-    observations: list[tuple] | None = None
+    observations: list[_FileObservation] | None = None
     if cache_identity is not None and not hf_cache:
         from .model_file_identity import model_file_stat_identity
 
@@ -286,7 +289,7 @@ def _observe_local_laya_hashes(directory: Path, *, hf_cache: bool = False,
         except OSError:
             pass
 
-    def same_descriptor(source, identity: tuple) -> bool:
+    def same_descriptor(source: BinaryIO, identity: tuple[int, ...]) -> bool:
         try:
             info = os.fstat(source.fileno())
             return stat.S_ISREG(info.st_mode) and (

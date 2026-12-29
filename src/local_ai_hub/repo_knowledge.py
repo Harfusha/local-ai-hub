@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import Any, NoReturn
 from uuid import UUID
 
-from .evidence import EvidenceStore, _evidence_path_under_root, _valid_portable_locator
+from .evidence import EvidenceStore, _evidence_path_under_root as _evidence_path_under_root, _valid_portable_locator
 from .project_config import resolve_project_config
 from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
 from .repo_git_identity import cached_git_checkout_generation
 from .repo_plan.schema_validation import (
-    MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
+    MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError as RepoPlanValidationError, parse_plan_json,
 )
 from .repo_plan.storage import RepoPlanStorage, _git_checkout_generation
 from .secret_scan_config import _SECRET_SCAN_PATTERNS
@@ -517,7 +517,7 @@ class RepoKnowledgeStore:
             raise _invalid()
         states = [EvidenceStore.portable_source_status(ref, root=str(self.root)) for ref in record["evidence"]] if verify_sources else []
         freshness = _portable_evidence_freshness(states)
-        result = {"record": record, "revision": record_revision, "freshness": freshness,
+        result: dict[str, Any] = {"record": record, "revision": record_revision, "freshness": freshness,
                   "authority": "repository_declaration", "evidence_statuses": states}
         assertion = record["payload"].get("source_assertion")
         if verify_sources and assertion is not None:
@@ -814,10 +814,12 @@ def _graph_history_target(query: str) -> tuple[str, str, str | None, str | None]
     return *parsed, cursor if separator else None
 
 
+_SOURCE_NAME = re.compile(r"(?<![\w./-])[\w./-]+\.[a-z][a-z0-9]{0,11}(?![\w/-])")
+
+
 def _source_names(query: str) -> set[str]:
     """Recognize explicit source filenames, including portable relative paths."""
-    return set(re.findall(r"(?<![\w./-])[\w./-]+\.[a-z][a-z0-9]{0,11}(?![\w/-])",
-                          query.casefold().replace("\\", "/")))
+    return set(_SOURCE_NAME.findall(query.casefold().replace("\\", "/")))
 
 
 def _matches_source(record: Mapping[str, Any], names: set[str]) -> bool:
@@ -899,15 +901,23 @@ def query_declared_knowledge(
                 "match_count": len(matches), "direct_match_count": len(matches), "records": matches[:1],
                 "truncated": False, "answer_status": "declarations_only", "query_mode": "record_history"}
     catalog = active_business_catalog(catalog)
-    terms = set(re.findall(r"\w+", query.casefold())[:64])
     overview_intent = is_business_logic_overview_query(query)
     names = _source_names(query)
+    # A shared directory or extension alone is not a lexical match.
+    # Preserve the stem, independent query words and exact dotted claim keys.
+    lexical = query
+    if names:
+        lexical = _SOURCE_NAME.sub(
+            lambda match: match.group().rsplit("/", 1)[-1].rsplit(".", 1)[0],
+            query.casefold().replace("\\", "/"),
+        )
+    terms = set(re.findall(r"\w+", lexical.casefold())[:64])
     if overview_intent:
         expanded: set[str] = set()
     else:
         from .laya_crosslingual_reranker import LayaCrossLingualReranker
 
-        expanded = set(LayaCrossLingualReranker().expand_query(query).expanded_terms[:64]) - terms
+        expanded = set(LayaCrossLingualReranker().expand_query(lexical).expanded_terms[:64]) - terms
     path_scores: dict[tuple[str, str], int] = {}
     if changed_paths:
         from .repo_knowledge_quality import knowledge_impact
@@ -928,7 +938,7 @@ def query_declared_knowledge(
             record["id"], payload["title"], payload["statement"], payload.get("claim_key", "")
         )).casefold()))
         score = 2 * len(terms & words) + len(expanded & words) + path_scores.get((record["kind"], record["id"]), 0)
-        if names and _matches_source(record, names):
+        if names and (_matches_source(record, names) or payload.get("claim_key", "").casefold() in names):
             score += 100
         if score:
             ranked.append((score, record["kind"], record["id"], item))
@@ -1198,9 +1208,9 @@ def build_knowledge_context(
                 provenance = record["provenance"]
                 reviewed = provenance["origin_kind"] == "human_review" or bool(provenance.get("review_ref"))
                 conflict = payload.get("claim_key") in conflict_candidates
-                current = (freshness == "matching_sources" and not conflict
+                sources_current = (freshness == "matching_sources" and not conflict
                            and projection.get("source_assertion", {}).get("status", "matches") == "matches")
-                reviewed_current = reviewed and current
+                reviewed_current = reviewed and sources_current
             if prioritize_reviewed:
                 projection["origin_kind"] = provenance["origin_kind"]
                 if "claim_key" in payload:
@@ -1208,10 +1218,10 @@ def build_knowledge_context(
                 if conflict:
                     projection["claim_conflict"] = "declared_conflict_candidate_needs_revalidation"
                 projection["review_status"] = (
-                    "reviewed_current" if reviewed and current else
+                    "reviewed_current" if reviewed_current else
                     "reviewed_needs_revalidation" if reviewed else "unreviewed_declaration"
                 )
-                if reviewed and not current:
+                if reviewed and not sources_current:
                     # Do not let an uncertain or explicitly conflicting review
                     # consume the space reserved for current declarations.
                     deferred_reviews.append(projection)
@@ -1412,7 +1422,9 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
             }
         page_target = business_record_page_target(query)
         found = None
-        page_source_checks = {}
+        from .business_inventory_pages import _PageSourceChecks
+
+        page_source_checks: _PageSourceChecks = {}
         if page_target is not None:
             from .business_inventory_pages import (
                 _inventory, _verify_page_dependencies, paged_business_inventory,
@@ -1439,7 +1451,7 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
                 if not any(item["record"]["kind"] == kind and item["record"]["id"] == record_id
                            for item in catalog["records"]):
                     try:
-                        alternate = {}
+                        alternate: dict[tuple[str, str], str] = {}
                         exact = store.get(kind, record_id, verify_sources=False, _checkout_revisions=alternate)
                     except (OSError, RepoPlanValidationError):
                         pass  # Deleted or invalid records can still have Git history.

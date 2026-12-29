@@ -1515,7 +1515,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                        on_chunk=on_chunk, on_thinking=on_thinking, on_dispatch=magnitude_dispatches.append)
             LlamaCppRouter._report_request_attempts(on_request_attempt, magnitude_dispatches, result)
             return {**result, "_lah_provider": "magnitude"}
-        if is_basalt_model_id(model) and (force_ollama or basalt is None or not basalt.supports(model)):
+        if is_basalt_model_id(model) and (
+            force_ollama or basalt is None or not isinstance(model, str) or not basalt.supports(model)
+        ):
             return {"success": False, "error": "Selected Basalt native route is unavailable",
                     "error_code": "basalt_route_unavailable", "request_not_sent": True,
                     "operation_not_started": True, "terminal": True, "retryable": False,

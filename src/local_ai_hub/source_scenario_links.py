@@ -5,6 +5,7 @@ import ast
 import hashlib
 import io
 import re
+import sqlite3
 import tokenize
 from functools import lru_cache
 from typing import Any
@@ -24,13 +25,14 @@ def scenario_link_file_batch(connection: Any, root: str, batch: int) -> list[Any
     """Read one bounded, ordered catalog batch with a one-row lookahead."""
     if type(batch) is not int or not 0 <= batch <= 1_250_000:
         raise ValueError("Invalid scenario link batch")
-    return connection.execute(
+    cursor: sqlite3.Cursor = connection.execute(
         """SELECT path,content_hash FROM file_refs WHERE root=? AND (
                lower(path) LIKE '%.py' OR lower(path) LIKE '%.js' OR
                lower(path) LIKE '%.jsx' OR lower(path) LIKE '%.ts' OR lower(path) LIKE '%.tsx'
            ) ORDER BY path LIMIT 9 OFFSET ?""",
         (root, batch * 8),
-    ).fetchall()
+    )
+    return cursor.fetchall()
 
 
 def _simple_template_matches(template: str, phrase: str) -> bool:
@@ -80,7 +82,8 @@ def _cucumber_definitions(text: str, language: str) -> list[dict[str, Any]]:
     parsed = parse_treesitter_with_status(text, language, include_business_guards=True)
     if parsed.get("status") != "ok" or parsed.get("cucumber_status") != "ok":
         raise ValueError("Cucumber parser unavailable")
-    return parsed.get("cucumber_steps", [])
+    steps: list[dict[str, Any]] = parsed.get("cucumber_steps", [])
+    return steps
 
 
 def _definitions(root: str, path: str, digest: str) -> list[dict[str, Any]] | None:

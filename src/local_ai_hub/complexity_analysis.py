@@ -5,7 +5,7 @@ import os
 import stat
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 def compute_code_complexity(
     root: str,
@@ -13,9 +13,9 @@ def compute_code_complexity(
     max_results: int = 20,
     include_tests: bool = False,
     *,
-    is_symlink_or_reparse_point,
-    is_test_file,
-    is_root_archive_path,
+    is_symlink_or_reparse_point: Callable[[Path], bool],
+    is_test_file: Callable[[str], bool],
+    is_root_archive_path: Callable[[str], bool],
 ) -> dict[str, Any]:
         """Compute McCabe cyclomatic and cognitive complexity metrics per function/method."""
         p_root = Path(root).expanduser().resolve(strict=False)
@@ -175,8 +175,7 @@ def compute_code_complexity(
                     complete = False
                     continue
                 flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-                if getattr(os, "O_NOFOLLOW", 0):
-                    flags |= os.O_NOFOLLOW
+                flags |= getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(p, flags)
                 try:
                     opened = os.fstat(fd)
@@ -194,11 +193,11 @@ def compute_code_complexity(
                     raw_content = source.read(read_limit)
                     total_bytes_read += len(raw_content)
                     after = os.fstat(source.fileno())
-                    current = os.stat(p, follow_symlinks=False)
+                    current_stat = os.stat(p, follow_symlinks=False)
                     current_path = _check_candidate_path(p)
                 before_state = (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns)
                 after_state = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-                if before_state != after_state or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino) or current_path != resolved:
+                if before_state != after_state or (current_stat.st_dev, current_stat.st_ino) != (after.st_dev, after.st_ino) or current_path != resolved:
                     _incomplete("file_changed_during_scan")
                 if after.st_size > max_file_bytes or after.st_size > read_limit:
                     limits_hit.append("file_bytes" if after.st_size > max_file_bytes else "total_bytes")

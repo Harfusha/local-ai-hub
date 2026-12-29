@@ -8,7 +8,7 @@ from typing import Any
 def mutation_candidates(tree: ast.AST) -> list[dict[str, Any]]:
     inverses = {"Eq": "NotEq", "NotEq": "Eq", "Lt": "GtE", "LtE": "Gt", "Gt": "LtE", "GtE": "Lt",
                 "Is": "IsNot", "IsNot": "Is", "In": "NotIn", "NotIn": "In"}
-    rows = []
+    rows: list[dict[str, Any]] = []
     for node in ast.walk(tree):
         changes = []
         if isinstance(node, ast.Compare):
@@ -45,11 +45,11 @@ def diff_mutation_candidates(diff: str, target: str | None = None) -> dict[str, 
             groups[-1][2].append(content)
         else:
             groups.append((path, number, [content]))
-    rows = []
+    rows: list[dict[str, Any]] = []
     incomplete = []
-    for path, start, content in groups:
+    for path, start, source_lines in groups:
         try:
-            tree = ast.parse(textwrap.dedent("\n".join(content)))
+            tree = ast.parse(textwrap.dedent("\n".join(source_lines)))
         except SyntaxError:
             incomplete.append(path)
             continue

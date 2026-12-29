@@ -6,6 +6,7 @@ from .repository_scope import (
 
 from .delivery import TRANSIENT_REQUEST_ROUTES
 from .coord_wait import valid_coord_wait
+from .service_cancellation import _LinkedCancelEvent
 from .json_utils import dumps as json_dumps
 
 import copy
@@ -62,7 +63,7 @@ def _expired_timeout_response() -> dict[str, Any]:
             "terminal": True, "retryable": False}
 
 
-CURRENT_REQUEST_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+CURRENT_REQUEST_CANCEL_EVENT: contextvars.ContextVar[threading.Event | _LinkedCancelEvent | None] = contextvars.ContextVar(
     "hub_request_cancel_event", default=None,
 )
 CURRENT_REQUEST_ATTEMPTS: contextvars.ContextVar[list[tuple[str, int]] | None] = contextvars.ContextVar(
@@ -92,7 +93,7 @@ _PATH_HINT_REQUIRED_FIELDS = ("path", "purpose", "scope")
 class _OpenOptions(TypedDict):
     operational_action: str | None
     requires_heavy_work: bool
-    cancel_event: NotRequired[threading.Event]
+    cancel_event: NotRequired[threading.Event | _LinkedCancelEvent]
 
 
 class _InProcessTransport(Protocol):
@@ -101,7 +102,7 @@ class _InProcessTransport(Protocol):
         headers: Mapping[str, str], timeout: float,
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> bytes: ...
 
     def close(self) -> None: ...
@@ -303,7 +304,7 @@ class HubClient:
         headers: dict[str, str],
         timeout: float,
         *,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> bytes:
         if cancel_event is not None and cancel_event.is_set():
             raise _TransportFailure(TimeoutError("request cancelled"), request_not_sent=True, cancelled=True)
@@ -454,7 +455,7 @@ class HubClient:
         *,
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> bytes:
         transport = self._inprocess_transport
         if transport is not None:
@@ -603,7 +604,7 @@ class HubClient:
         execute: Any,
         *,
         request_id: str | None = None,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> dict[str, Any]:
         with self._flight_lock:
             flight = self._flights.get(key)
@@ -722,7 +723,7 @@ class HubClient:
             return None
 
     def ensure_server(
-        self, timeout: float | None = None, *, cancel_event: threading.Event | None = None,
+        self, timeout: float | None = None, *, cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> bool:
         if cancel_event is None:
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -1165,7 +1166,7 @@ class HubClient:
         request_id: str | None = None,
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         cancel_on_disconnect: bool = False,
     ) -> dict[str, Any]:
         if cancel_event is None:
@@ -1388,7 +1389,7 @@ class HubClient:
         desktop_monitor: bool = False,
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         startup_preflight_complete: bool = False,
     ) -> dict[str, Any]:
         if cancel_event is None:
@@ -1677,7 +1678,7 @@ class HubClient:
         *,
         request_id: str | None = None,
         path_hints: Sequence[PathHint | Mapping[str, str]] | None = None,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
         cancel_on_disconnect: bool = False,
         operational_action: str | None = None,
         requires_heavy_work: bool | None = None,
@@ -2508,7 +2509,7 @@ class HubClient:
         timeout: float = 30.0,
         *,
         root: str = "",
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | _LinkedCancelEvent | None = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield parsed SSE events (event_type, data_dict) from /api/agent-state/events/stream."""
         import urllib.parse

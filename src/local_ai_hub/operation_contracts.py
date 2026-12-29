@@ -1852,6 +1852,7 @@ def assist_purpose_error(purpose: Any) -> str | None:
         )
     if re.fullmatch(r"[a-z][a-z0-9_.-]{1,63}", purpose) is None:
         return f"purpose has invalid format; use a {ASSIST_PURPOSE_FORMAT_HINT}"
+    return None
 
 
 def _patch_code_constraint() -> dict[str, Any]:
@@ -2369,9 +2370,6 @@ _ACTION_ARGUMENT_RECIPES = {
         "cross_project_graph": "cross_project_graph: root, optional project_roots=[absolute roots including root].",
         "cross_project_symbols": "cross_project_symbols: root, query, optional project_roots including root.",
         "cross_project_impact": "cross_project_impact: root, query, optional project_roots including root.",
-    },
-    "local_ai_task": {
-        "assist": ASSIST_ARGUMENT_RECIPE,
     },
     "local_ai_artifact": {
         "source": "source: explicit absolute root and path, optional line_start/line_end; max_chars=512..12000. Continue with the same requested line range, offset=next_offset and expected_file_sha256=file_sha256.",

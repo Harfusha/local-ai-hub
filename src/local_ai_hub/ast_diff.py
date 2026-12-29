@@ -38,7 +38,7 @@ def _parse(source: str) -> tuple[ast.Module, list[dict[str, Any]]]:
     if not isinstance(source, str) or len(source) > MAX_SOURCE_BYTES or len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise ValueError("source exceeds the 1 MiB UTF-8 limit or is not text")
     tree = ast.parse(source)
-    validation = [(tree, 0)]
+    validation: list[tuple[ast.AST, int]] = [(tree, 0)]
     count = 0
     while validation:
         node, depth = validation.pop()
@@ -138,9 +138,9 @@ def ast_diff(old_code: str, new_code: str) -> dict[str, Any]:
             ambiguous += 1
 
     sibling_pairs: dict[str, list[int]] = defaultdict(list)
-    for token, (left, right) in enumerate(pairs):
-        if before[left]["scope"] == after[right]["scope"]:
-            sibling_pairs[before[left]["scope"]].append(token)
+    for token, (old_index, new_index) in enumerate(pairs):
+        if before[old_index]["scope"] == after[new_index]["scope"]:
+            sibling_pairs[before[old_index]["scope"]].append(token)
     reordered: set[int] = set()
     for tokens in sibling_pairs.values():
         old_order = sorted(tokens, key=lambda token: before[pairs[token][0]]["position"])
@@ -153,8 +153,8 @@ def ast_diff(old_code: str, new_code: str) -> dict[str, Any]:
     logic_edits = _digest(old_tree, own=True) != _digest(new_tree, own=True)
     if logic_edits:
         changes.append({"change_types": ["module_modified"], "before": None, "after": None})
-    for token, (left, right) in enumerate(pairs):
-        old, new = before[left], after[right]
+    for token, (old_index, new_index) in enumerate(pairs):
+        old, new = before[old_index], after[new_index]
         types = []
         if old["name"] != new["name"]:
             types.append("renamed")

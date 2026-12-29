@@ -1073,7 +1073,7 @@ class LlamaCppRouter:
             route_url = str(selected[1]).rstrip("/")
             if route_url != str(managed_url).rstrip("/"):
                 return False
-            return current_device() == required_device
+            return bool(current_device() == required_device)
         except (OSError, ValueError, TypeError, RuntimeError):
             return False
 
@@ -1559,7 +1559,7 @@ class LlamaCppRouter:
                     check_route = getattr(managed, "lazy_inventory_endpoint", None)
                     observe_dormant = getattr(managed, "dormant_inventory_observed_at", None)
                     names = tuple(configured_names)
-                    if (not callable(check_route) or not check_route(url, names)
+                    if (managed is None or not callable(check_route) or not check_route(url, names)
                             or not callable(observe_dormant)):
                         raise ValueError("lazy managed inventory route is not exact")
                     # A pending router transition must not be reported as

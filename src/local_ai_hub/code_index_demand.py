@@ -169,6 +169,7 @@ def _python_import_candidates(seed: str, tree: ast.AST, eligible: set[str]) -> l
                 for prefix in (PurePosixPath(), PurePosixPath("src")):
                     add_module(prefix, alias.name.split("."))
         elif isinstance(node, ast.ImportFrom):
+            prefixes: tuple[PurePosixPath, ...]
             if node.level:
                 parent = PurePosixPath(seed).parent
                 for _ in range(node.level - 1):

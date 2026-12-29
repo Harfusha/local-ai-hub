@@ -712,7 +712,7 @@ def _process_candidate_from_file_card(
                 prior = None
             if prior_records is not None:
                 prior_records[record_id] = prior
-            owner = min(locations)
+            owner: tuple[int, int] | None = min(locations)
             if prior is not None:
                 current = prior["record"]
                 provenance = current["provenance"]

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .deterministic_state import DeterministicState
 from .repo_tools import is_root_archive_path
 from .search_pagination import pagination_bounds_error
 
@@ -13,7 +14,7 @@ _RELATION_SCAN_MAX_SECONDS = 3.0
 
 
 def find_python_relations(
-    self, root: str, symbol: str, limit: int, offset: int, direction: str,
+    self: DeterministicState, root: str, symbol: str, limit: int, offset: int, direction: str,
     is_symlink_or_reparse_point: Callable[[Path], bool],
 ) -> dict[str, Any]:
     _is_symlink_or_reparse_point = is_symlink_or_reparse_point
@@ -158,10 +159,10 @@ def find_python_relations(
             module_identity = module_name.replace(".", "::")
 
             class _RelationVisitor(ast.NodeVisitor):
-                def __init__(self):
+                def __init__(self) -> None:
                     self.scope_stack: list[str] = []
 
-                def _visit_scope(self, node):
+                def _visit_scope(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
                     if time.monotonic() >= deadline:
                         nonlocal_incomplete[0] = True
                         return
@@ -176,13 +177,13 @@ def find_python_relations(
                 visit_AsyncFunctionDef = _visit_scope
                 visit_ClassDef = _visit_scope
 
-                def generic_visit(self, node):
+                def generic_visit(self, node: ast.AST) -> None:
                     if time.monotonic() >= deadline:
                         nonlocal_incomplete[0] = True
                         return
                     super().generic_visit(node)
 
-                def visit_Call(self, node):
+                def visit_Call(self, node: ast.Call) -> None:
                     nonlocal relation_count
                     if time.monotonic() >= deadline:
                         nonlocal_incomplete[0] = True

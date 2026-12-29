@@ -39,7 +39,7 @@ def _source_cache_read(cache: Any | None, key: str, valid: Callable[[Any], bool]
             return copy.deepcopy(stored)
     if cache is not None:
         stored = cache.get(key)
-        if valid(stored):
+        if isinstance(stored, dict) and valid(stored):
             with _SOURCE_CACHE_LOCK:
                 _SOURCE_CACHE[key] = copy.deepcopy(stored)
                 _SOURCE_CACHE.move_to_end(key)

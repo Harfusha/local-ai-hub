@@ -2,10 +2,24 @@
 from __future__ import annotations
 
 import ctypes
-from typing import Any, BinaryIO, Iterator
+from typing import Iterator, Protocol
 
 
-def _hash_blocks(source: BinaryIO, block: Any, expected_size: int | None) -> Iterator[int]:
+class _StatusFunction(Protocol):
+    argtypes: tuple[type[object], ...]
+    restype: type[ctypes.c_int32]
+
+    def __call__(self, *args: object) -> int: ...
+
+
+class _HashSource(Protocol):
+    def readinto(self, buffer: ctypes.Array[ctypes.c_char] | memoryview, /) -> int | None: ...
+    def read(self, size: int, /) -> bytes | None: ...
+
+
+def _hash_blocks(
+    source: _HashSource, block: ctypes.Array[ctypes.c_char], expected_size: int | None,
+) -> Iterator[int]:
     """Yield the existing buffer's admitted bytes, with a single EOF witness."""
     if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
         raise ValueError("Invalid model artifact size")
@@ -27,15 +41,15 @@ def _hash_blocks(source: BinaryIO, block: Any, expected_size: int | None) -> Ite
         raise OSError("Model file grew while hashing")
 
 
-def sha256_stream(source: BinaryIO, *, expected_size: int | None = None) -> str:
+def sha256_stream(source: _HashSource, *, expected_size: int | None = None) -> str:
     # Use the system DLL only. Handles are pointer-sized on 64-bit Windows.
     dll = ctypes.WinDLL("bcrypt.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
     handle = ctypes.c_void_p
     out_handle = ctypes.POINTER(handle)
     size = ctypes.c_uint32
 
-    def bind(name, *args):
-        function = getattr(dll, name)
+    def bind(name: str, *args: type[object]) -> _StatusFunction:
+        function: _StatusFunction = getattr(dll, name)
         function.argtypes = args
         function.restype = ctypes.c_int32
         return function

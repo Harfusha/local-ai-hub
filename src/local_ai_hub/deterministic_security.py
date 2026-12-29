@@ -27,7 +27,8 @@ def _git_diff_path(name: str) -> str:
     """Decode Git's quoted octal UTF-8 bytes without interpreting plain paths."""
     if name.startswith('"') and name.endswith('"'):
         try:
-            return codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8", errors="replace")
+            decoded: object = codecs.escape_decode(name[1:-1].encode("utf-8"))[0]
+            return decoded.decode("utf-8", errors="replace") if isinstance(decoded, bytes) else name
         except ValueError:
             return name
     return name
@@ -451,7 +452,7 @@ class DeterministicSecurityMixin(DeterministicState):
                         else:
                             valid, reason = named_export_status(snapshot[1], lang, name,
                                                                container=container, kind=kind, access=access)
-                        if not valid:
+                        if not valid or snapshot is None:
                             rejected.append({"symbol": clean_sym, "path": path, "reason": reason})
                             continue
                         statement = import_for(
@@ -572,7 +573,7 @@ class DeterministicSecurityMixin(DeterministicState):
         if isinstance(max_lines, bool) or not isinstance(max_lines, int) or not 1 <= max_lines <= 10000:
             return {"success": False, "error": "max_lines must be between 1 and 10000", "root": resolved}
         try:
-            result = self.repo_tools.git_diff(
+            result: dict[str, Any] = self.repo_tools.git_diff(
                 resolved, base="", staged=staged, max_tokens=min(24000, max(1024, max_lines * 32)),
                 rev1=rev1, rev2=rev2, path=path, include_snapshot_metadata=False,
             )

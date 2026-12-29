@@ -6,16 +6,29 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .migration_sql import split_sql_statements
+
+
+class _SchemaFiles(Protocol):
+    def __call__(
+        self, root: Path, /, *, suffix: str, deadline: float, migrations_only: bool = False
+    ) -> list[Path]: ...
+
+
+class _ConnectSQLite(Protocol):
+    def __call__(
+        self, path: Path | str, /, *, timeout_seconds: float, read_only: bool = False
+    ) -> sqlite3.Connection: ...
+
 
 def detect_migration_drift(
     root: str,
     db_path: str | None = None,
     *,
-    bounded_schema_files,
-    connect_sqlite_fn,
+    bounded_schema_files: _SchemaFiles,
+    connect_sqlite_fn: _ConnectSQLite,
     max_schema_db_bytes: int,
     schema_db_timeout_seconds: float,
     max_schema_scan_seconds: float,
@@ -376,16 +389,16 @@ def detect_migration_drift(
                             }
                         if isinstance(node, ast.ClassDef):
                             tbl_name = None
-                            cols: set[str] = set()
+                            model_columns: set[str] = set()
                             for item in node.body:
                                 if isinstance(item, ast.Assign):
                                     for target in item.targets:
                                         if isinstance(target, ast.Name) and target.id == "__tablename__" and isinstance(item.value, ast.Constant):
                                             tbl_name = str(item.value.value)
                                 elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                                    cols.add(item.target.id)
+                                    model_columns.add(item.target.id)
                             if tbl_name:
-                                code_tables[tbl_name] = cols
+                                code_tables[tbl_name] = model_columns
                 except Exception as exc:
                     rel_path = p.relative_to(p_root).as_posix()
                     return {

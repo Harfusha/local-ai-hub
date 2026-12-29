@@ -24,7 +24,7 @@ def find_dead_code(
             st = engine.code_index.status(root)
             if st.get("symbols", 0) > 0:
                 res = engine.code_index.find_dead_code(root, limit=limit)
-                if res.get("success"):
+                if isinstance(res, dict) and res.get("success"):
                     return res
         except Exception:
             pass

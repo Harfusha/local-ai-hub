@@ -157,6 +157,10 @@ class _BusinessObservations(TypedDict, total=False):
     business_conditional_flows: list[dict[str, Any]]
 
 
+class _BusinessParserFlags(TypedDict, total=False):
+    include_test_code: bool
+
+
 class _BusinessParserUnavailable(Exception):
     pass
 
@@ -175,7 +179,7 @@ def _parse_business_observations(text: str, language: str, full: bool = False, *
                                  include_test_code: bool = False) -> _BusinessObservations:
     from .treesitter_parser import parse_treesitter_with_status
 
-    flags = {"include_test_code": True} if include_test_code else {}
+    flags: _BusinessParserFlags = {"include_test_code": True} if include_test_code else {}
     result = (parse_treesitter_with_status(text, language, include_business_guards=True, full_business=True, **flags)
               if full else parse_treesitter_with_status(text, language, include_business_guards=True, **flags))
     if result.get("status") != "ok" or result.get("business_status") != "ok":

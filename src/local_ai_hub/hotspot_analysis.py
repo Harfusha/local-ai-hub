@@ -206,8 +206,7 @@ def find_hotspots(
                 break
             reserved_bytes += reservation
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-            if getattr(os, "O_NOFOLLOW", 0):
-                flags |= os.O_NOFOLLOW
+            flags |= getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(full_p, flags)
             opened = os.fstat(fd)
             if (
@@ -314,7 +313,8 @@ def find_hotspots(
         })
 
     hotspots.sort(key=lambda x: x["hotspot_score"], reverse=True)
-    res_data = {
+    selected = hotspots[:limit]
+    return {
         "success": True,
         "root": resolved,
         "days": days,
@@ -334,9 +334,6 @@ def find_hotspots(
             "per_file_bytes_limit": _HOTSPOT_FILE_BYTES_LIMIT,
             "aggregate_bytes_limit": _HOTSPOT_TOTAL_BYTES_LIMIT,
         },
-        "count": len(hotspots),
-        "hotspots": hotspots,
+        "count": len(selected),
+        "hotspots": selected,
     }
-    res_data["hotspots"] = hotspots[:limit]
-    res_data["count"] = len(res_data["hotspots"])
-    return res_data

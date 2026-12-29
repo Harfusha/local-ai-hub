@@ -14,7 +14,7 @@ import time
 from collections import Counter, deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import __version__
 from .features import feature_allowed
@@ -76,6 +76,7 @@ class MCPStdioClient:
         self.command = [str(x) for x in command]
         if any("\x00" in part for part in self.command):
             raise ValueError("embedded null byte in MCP command")
+        self.cwd: str | None
         if cwd is not None:
             if not isinstance(cwd, (str, Path)) or "\x00" in str(cwd):
                 raise ValueError("embedded null byte in MCP cwd")
@@ -521,9 +522,9 @@ class ExternalCodeIntelligence:
             self.install_root / "tool-envs" / "serena" / bindir / f"serena{suffix}",
         ]
         names = ["serena"]
-        for candidate in candidates:
-            if candidate.exists():
-                return str(candidate)
+        for installed_path in candidates:
+            if installed_path.exists():
+                return str(installed_path)
         for name in names:
             resolved = shutil.which(name)
             if resolved:
@@ -616,7 +617,7 @@ class ExternalCodeIntelligence:
         return self._prune_sessions_locked()
 
     @contextmanager
-    def _backend_operation(self, backend: str, root: str, timeout: float | None = None):
+    def _backend_operation(self, backend: str, root: str, timeout: float | None = None) -> Iterator[None]:
         """Serialize operations for one embedded database, with bounded lock wait."""
         if backend != "serena":
             raise ValueError(f"unknown code-intelligence backend: {backend}")
@@ -1155,7 +1156,7 @@ class ExternalCodeIntelligence:
         if len(encoded) <= self.max_output_chars:
             return value
         raw_result = value.get("result")
-        trimmed_result = None
+        trimmed_result: dict[str, Any] | list[Any] | None = None
         if isinstance(raw_result, dict):
             trimmed_result = dict(list(raw_result.items())[:20])
         elif isinstance(raw_result, (list, tuple)):
@@ -1186,9 +1187,9 @@ class ExternalCodeIntelligence:
                     clients.append(client)
                     removed["serena"] += 1
             failure_keys = [key for key in self._root_failures if key[0] == "serena" and (resolved_root is None or key[1] == resolved_root)]
-            for key in failure_keys:
-                self._root_failures.pop(key, None)
-                self._root_cooldown_until.pop(key, None)
+            for failure_key in failure_keys:
+                self._root_failures.pop(failure_key, None)
+                self._root_cooldown_until.pop(failure_key, None)
             self._failures["serena"] = sum(value for (failed_backend, _root), value in self._root_failures.items() if failed_backend == "serena")
             self._cooldown_until["serena"] = 0.0
         self._close_clients(clients)

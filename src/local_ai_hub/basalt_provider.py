@@ -9,7 +9,7 @@ import json
 import hashlib
 import threading
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable, TypedDict
 from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
@@ -18,6 +18,14 @@ from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_vali
 from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, native_tool_result_names, parse_chat_stream
 from .hardware import detect_hardware
+
+if TYPE_CHECKING:
+    from .basalt_capacity import NativeCapacityGrant
+
+
+class _StartOptions(TypedDict, total=False):
+    capacity_grant: NativeCapacityGrant
+    verified_inkling2_pinned_spill: bool
 
 
 @dataclass(frozen=True)
@@ -270,7 +278,7 @@ class BasaltProvider:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise BasaltPreStartRefusal("basalt_preparation_deadline_expired")
-        start_options = {"capacity_grant": grant} if grant is not None else {}
+        start_options: _StartOptions = {"capacity_grant": grant} if grant is not None else {}
         if required and before is not None and before.get("metadata", {}).get("architecture") == "inkling2":
             # 'before' has already passed the same current stat-bound proof
             # and digest fence above; the exact published MX8 receipt is the
@@ -310,7 +318,7 @@ class BasaltProvider:
         ready = runtime.ready
         process = getattr(runtime, "_process", None)
 
-        def unavailable(message: str = "Basalt live model inventory unavailable"):
+        def unavailable(message: str = "Basalt live model inventory unavailable") -> tuple[dict[str, Any], None]:
             return {"complete": False, "models": [], "error": message}, None
 
         if ready is None:
@@ -375,7 +383,8 @@ class BasaltProvider:
             if proof is not None and binding is not None and binding[1] == self._proof_identity(proof):
                 observed = observe_basalt_identity(route, ready, proof)
                 digest = observed.get("model_digest") if observed else None
-                if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                if (observed is not None and isinstance(digest, str) and len(digest) == 64
+                        and all(c in "0123456789abcdef" for c in digest)):
                     bound_digest = digest
                     identity = {**observed, "endpoint_url": endpoint}
             if changed():
@@ -438,8 +447,10 @@ class BasaltProvider:
 
     @resident_relevance_stage("provider_request")
     def request_stream(self, endpoint: str, payload: dict[str, Any], *, deadline: float,
-                       should_stop: Callable[[], bool] | None = None, on_chunk=None,
-                       on_thinking=None, on_dispatch=None, effort: str | None = None,
+                       should_stop: Callable[[], bool] | None = None,
+                       on_chunk: Callable[[str], None] | None = None,
+                       on_thinking: Callable[[str], None] | None = None,
+                       on_dispatch: Callable[[float], None] | None = None, effort: str | None = None,
                        _selected_authority: Callable[[], bool] | None = None) -> dict[str, Any]:
         route, runtime, binding = self.route, self.runtime, self._loaded_proof_binding
         ready = runtime.ready
@@ -637,7 +648,7 @@ class BasaltProviderRouter:
             if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
                 return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
             authority_current: Callable[[], bool] | None = None
-            providers = self._providers.values()
+            providers: Iterable[BasaltProvider] = self._providers.values()
             if authority_model is not None:
                 selected = self.provider_for_model(authority_model)
                 if selected is None:
@@ -757,8 +768,10 @@ class BasaltProviderRouter:
 
     def request_stream(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         model = payload.get("model")
-        provider = self.provider_for_model(model) if isinstance(model, str) else None
         not_resident = {"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}
+        if not isinstance(model, str):
+            return _native_request_failure(not_resident, sent=False)
+        provider = self.provider_for_model(model)
         changed = {"error": "Basalt resident identity changed", "error_code": "model_identity_changed",
                    "_lah_provider": PROVIDER}
         if provider is None or getattr(provider, "runtime", None) is None:

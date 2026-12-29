@@ -1035,7 +1035,7 @@ _GENERATION_CONFIG_LAYER_LIMIT = 4 * 1024 * 1024
 def _read_generation_config_layer(path: Path) -> tuple[dict[str, Any], str | None]:
     from .install_identity import _has_reparse_component
 
-    def identity(info):
+    def identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
         return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size, info.st_mtime_ns)
 
     try:

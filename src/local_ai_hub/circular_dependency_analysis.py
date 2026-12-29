@@ -55,9 +55,9 @@ def find_circular_dependencies(
             parts.pop()
         if not parts:
             continue
-        mod_name = ".".join(parts)
-        mod_to_file[mod_name] = p
-        file_to_mod[p] = mod_name
+        module_name = ".".join(parts)
+        mod_to_file[module_name] = p
+        file_to_mod[p] = module_name
 
     if not file_to_mod:
         return {"success": False, "error": "no indexed Python modules", "index_state": "unindexed"}
@@ -104,7 +104,7 @@ def find_circular_dependencies(
     truncated = False
     cycle_limit_exceeded = False
 
-    def dfs(curr: str):
+    def dfs(curr: str) -> None:
         nonlocal truncated, cycle_limit_exceeded
         visited.add(curr)
         stack.append(curr)

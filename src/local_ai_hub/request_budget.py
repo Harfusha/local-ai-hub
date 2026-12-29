@@ -161,6 +161,7 @@ class BudgetReservation:
     physical: bool
     shared_work_id: str = ""
     _settled: bool = False
+    _parent_ticket: BudgetReservation | None = field(default=None, init=False, repr=False, compare=False)
 
     def complete(self, *, input_tokens: int | None = None, output_tokens: int | None = None,
                  confirmed: bool = False) -> None:
@@ -1012,6 +1013,8 @@ class ScopedExecutionBudget(ExecutionBudget):
                 return
             before = dict(self._usage)
             parent_ticket = ticket._parent_ticket
+            if parent_ticket is None:
+                raise RuntimeError("Scoped reservation has no parent ticket")
             try:
                 self._parent._settle(parent_ticket, input_tokens, output_tokens, confirmed)
             finally:

@@ -122,14 +122,14 @@ def test_structural_search_bounded_result_and_match_offsets(tmp_path):
         assert response["status_code"] == 400
 
 
-def test_mcp_structural_search_cursor_contract():
+def test_mcp_structural_search_cursor_contract(tmp_path):
     from local_ai_hub.operation_contracts import validate_operation_arguments
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "offset": 400, "match_offset": 2,
+        "root": str(tmp_path), "query": "fn:needle", "offset": 400, "match_offset": 2,
     }) is None
 
 
-def test_mcp_structural_search_match_offset_is_in_public_schema():
+def test_mcp_structural_search_match_offset_is_in_public_schema(tmp_path):
     from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
 
     properties = operation_parameters_schema("local_ai_repo")["properties"]
@@ -137,27 +137,27 @@ def test_mcp_structural_search_match_offset_is_in_public_schema():
     assert properties["match_offset"]["minimum"] == 0
     assert properties["match_offset"]["maximum"] == 100_000
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "offset": 0, "match_offset": -1,
+        "root": str(tmp_path), "query": "fn:needle", "offset": 0, "match_offset": -1,
     }) is not None
     assert validate_operation_arguments("local_ai_repo", "search", {
-        "root": "/repo", "query": "needle", "match_offset": 1,
+        "root": str(tmp_path), "query": "needle", "match_offset": 1,
     }) is not None
 
 
-def test_mcp_structural_search_large_repository_file_offset_schema():
+def test_mcp_structural_search_large_repository_file_offset_schema(tmp_path):
     from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
 
     properties = operation_parameters_schema("local_ai_repo")["properties"]
     assert properties["file_offset"]["maximum"] == 100_000
     assert properties["offset"]["maximum"] < properties["file_offset"]["maximum"]
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "file_offset": 8000, "match_offset": 3,
+        "root": str(tmp_path), "query": "fn:needle", "file_offset": 8000, "match_offset": 3,
     }) is None
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "file_offset": -1,
+        "root": str(tmp_path), "query": "fn:needle", "file_offset": -1,
     }) is not None
     assert validate_operation_arguments("local_ai_repo", "search", {
-        "root": "/repo", "query": "needle", "file_offset": 8000,
+        "root": str(tmp_path), "query": "needle", "file_offset": 8000,
     }) is not None
 
 
@@ -296,20 +296,20 @@ def test_mcp_structural_search_transports_revision_and_cursor(monkeypatch, tmp_p
     assert response["next_offset"] == 1
 
 
-def test_mcp_expected_revision_is_scoped_to_structural_search():
+def test_mcp_expected_revision_is_scoped_to_revision_aware_searches(tmp_path):
     from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
 
     properties = operation_parameters_schema("local_ai_repo")["properties"]
     assert properties["expected_revision"]["pattern"] == "^[0-9a-f]{64}$"
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "expected_revision": "a" * 64,
+        "root": str(tmp_path), "query": "fn:needle", "expected_revision": "a" * 64,
     }) is None
     assert validate_operation_arguments("local_ai_repo", "structural_search", {
-        "root": "/repo", "query": "fn:needle", "expected_revision": "a" * 63,
+        "root": str(tmp_path), "query": "fn:needle", "expected_revision": "a" * 63,
     }) is not None
-    assert validate_operation_arguments("local_ai_repo", "search", {
-        "root": "/repo", "query": "needle", "expected_revision": "a" * 64,
-    }) is not None
+    arguments = {"root": str(tmp_path), "query": "needle", "expected_revision": "a" * 64}
+    assert validate_operation_arguments("local_ai_repo", "search", arguments) is None
+    assert validate_operation_arguments("local_ai_repo", "code_index", arguments) is not None
 
 
 def test_c_family_function_and_class_queries_ignore_multiline_comments_and_strings(tmp_path):

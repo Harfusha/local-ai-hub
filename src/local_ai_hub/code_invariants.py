@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path, Path as _Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import ast as _ast
 import os as _os
 
@@ -137,18 +137,23 @@ def run_code_invariants(
 
     violations: list[dict[str, Any]] = []
 
-    class InvariantVisitor(ast_module.NodeVisitor):
-        def __init__(self, rel_path: str):
+    if TYPE_CHECKING:
+        from ast import NodeVisitor as VisitorBase
+    else:
+        VisitorBase = ast_module.NodeVisitor
+
+    class InvariantVisitor(VisitorBase):
+        def __init__(self, rel_path: str) -> None:
             self.rel_path = rel_path
             self.with_items: set[int] = set()
 
-        def visit_With(self, node: ast_module.With) -> None:
+        def visit_With(self, node: _ast.With) -> None:
             for item in node.items:
                 if isinstance(item.context_expr, ast_module.Call):
                     self.with_items.add(id(item.context_expr))
             self.generic_visit(node)
 
-        def visit_Call(self, node: ast_module.Call) -> None:
+        def visit_Call(self, node: _ast.Call) -> None:
             func_name = ""
             if isinstance(node.func, ast_module.Name):
                 func_name = node.func.id
