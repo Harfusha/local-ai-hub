@@ -1043,7 +1043,7 @@ impl Desktop {
         }
         let search = view == "Search runtimes";
         let tabs: &[&str] = if search {
-            &["Embeddings", "Reranker", "GPU memory", "Managed profiles"]
+            &["Embeddings", "GPU memory", "Managed profiles"]
         } else {
             &["Runtime tuning", "Model observations"]
         };
@@ -1052,9 +1052,8 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             for (index, &title) in tabs.iter().enumerate() {
                 let mut label = translations::text(self.locale, title).to_string();
-                if search && index < 2 {
-                    let key = ["embeddings", "reranker"][index];
-                    let state = source_signal(Some(snapshot), key, online);
+                if search && index == 0 {
+                    let state = source_signal(Some(snapshot), "embeddings", online);
                     if matches!(state, Signal::Failed | Signal::Unavailable | Signal::Disabled) {
                         label.push_str(" · ");
                         label.push_str(state.label(self.locale));
@@ -1072,11 +1071,7 @@ impl Desktop {
                 ui, self.locale, snapshot, online, "embeddings", "Embeddings",
                 "Turns indexed content and queries into search vectors",
             ),
-            (true, 1) => runtime_card(
-                ui, self.locale, snapshot, online, "reranker", "Reranker",
-                "Reorders retrieved results for the current query",
-            ),
-            (true, 2) => vram_card(ui, self.locale, snapshot, online),
+            (true, 1) => vram_card(ui, self.locale, snapshot, online),
             (true, _) => managed_profile_card(ui, self.locale, snapshot, online),
             (false, 0) => optimization_cards(ui, self.locale, snapshot, online),
             (false, _) => {

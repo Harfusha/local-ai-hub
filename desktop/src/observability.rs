@@ -219,7 +219,7 @@ const DESTINATIONS: &[Destination] = &[
         title: "Models overview",
         description: "Model services and runtime availability",
         area: Area::Resources,
-        keywords: "ollama embedding reranker",
+        keywords: "ollama embedding",
     },
     Destination {
         view: "Model inventory",
@@ -230,10 +230,10 @@ const DESTINATIONS: &[Destination] = &[
     },
     Destination {
         view: "Search runtimes",
-        title: "Embeddings & reranker",
+        title: "Embeddings",
         description: "Active search models, devices, cache reuse and fallback",
         area: Area::Resources,
-        keywords: "embedding reranking npu cpu batch memory",
+        keywords: "embedding npu cpu batch memory",
     },
     Destination {
         view: "Optimization",
@@ -542,7 +542,6 @@ struct Issue {
 fn search_runtime_tab(name: &str) -> Option<usize> {
     match name {
         "embeddings" => Some(0),
-        "reranker" => Some(1),
         _ => None,
     }
 }
@@ -559,7 +558,7 @@ fn dependency_destination(name: &str) -> &'static str {
         "work_orchestrator" => "Work orders",
         "recovery" => "Recovery journal",
         "agent_state" => "Agent storage",
-        "embeddings" | "reranker" => "Search runtimes",
+        "embeddings" => "Search runtimes",
         name if name.starts_with("preprocessing.") => "Projects",
         name if name.starts_with("ollama") => "Ollama management",
         _ => "Diagnostics",
@@ -2479,16 +2478,12 @@ mod tests {
     #[test]
     fn search_runtime_failures_select_the_matching_runtime_tab() {
         let snapshot = json!({"dependency_status": {
-            "embeddings": {"degraded": true},
-            "reranker": {"degraded": true}
+            "embeddings": {"degraded": true}
         }});
         let signals = issues(Some(&snapshot), crate::settings::Locale::English);
         let embeddings = signals.iter().find(|signal| signal.runtime_tab == Some(0)).unwrap();
-        let reranker = signals.iter().find(|signal| signal.runtime_tab == Some(1)).unwrap();
         assert_eq!(embeddings.view, "Search runtimes");
         assert_eq!(embeddings.runtime_tab, Some(0));
-        assert_eq!(reranker.view, "Search runtimes");
-        assert_eq!(reranker.runtime_tab, Some(1));
         assert_eq!(search_runtime_tab("other"), None);
     }
 

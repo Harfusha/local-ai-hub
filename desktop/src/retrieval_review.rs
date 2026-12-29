@@ -573,7 +573,7 @@ impl Desktop {
             "Review retrieval examples",
             "Kontrola příkladů vyhledávání",
         ));
-        ui.label(tr(locale,"Reviewed examples can be exported for training embeddings and the reranker. Laya and verification observations are counts only.","Zkontrolované příklady lze exportovat pro trénování embeddingů a rerankeru. U Laya a ověření jsou dostupné pouze počty."));
+        ui.label(tr(locale,"Reviewed examples can be exported for training embeddings. Laya and verification observations are counts only.","Zkontrolované příklady lze exportovat pro trénování embeddingů. U Laya a ověření jsou dostupné pouze počty."));
         let idle = state.running.is_none();
         if let Some(notice) = &state.notice {
             match notice {

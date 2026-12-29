@@ -153,7 +153,7 @@ pub(super) fn view_label(view: &'static str) -> &'static str {
         "Model inventory" => "Installed models",
         "Resident inventory" => "Loaded models",
         "Ollama management" => "Ollama",
-        "Search runtimes" => "Embeddings & reranker",
+        "Search runtimes" => "Embeddings",
         "Laya capture" => "Training data",
         "Optimization" => "Adaptive optimization",
         "Settings" => "Preferences",
@@ -234,7 +234,7 @@ pub(super) fn view_group(view: &str) -> &'static str {
 pub(super) fn view_description(view: &str) -> &'static str {
     match view {
         "Search runtimes" => {
-            "Inspect embedding and reranker readiness, active devices, fallbacks and reuse."
+            "Inspect embedding readiness, active devices, fallbacks and reuse."
         }
         "Optimization" => {
             "Follow memory budgets, runtime tuning, semantic learning and retained evidence."

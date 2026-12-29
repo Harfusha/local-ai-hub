@@ -166,8 +166,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Narrow the search to see others.", "Zúžte hledání pro zobrazení dalších modelů."),
     ("Embeddings", "Vektorové reprezentace"),
     ("Turns indexed content and queries into search vectors", "Převádí indexovaný obsah a dotazy na vektory pro vyhledávání"),
-    ("Reranker", "Přeřazovač výsledků"),
-    ("Reorders retrieved results for the current query", "Přeřadí nalezené výsledky pro aktuální dotaz"),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {

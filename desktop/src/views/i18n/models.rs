@@ -155,8 +155,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("Compression fallback", "Náhradní komprese"),
     ("Embedding backend", "Backend vektorů"),
     ("Embedding device", "Zařízení vektorů"),
-    ("Reranker backend", "Backend přerazení"),
-    ("Reranker device", "Zařízení přerazení"),
     ("Ollama fallback", "Náhradní Ollama"),
     ("Cloud fallback", "Cloudová náhrada"),
     ("Device priority", "Priorita zařízení"),

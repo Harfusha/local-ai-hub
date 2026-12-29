@@ -1052,9 +1052,7 @@ fn operational_reason(cell: &Value, locale: crate::settings::Locale) -> String {
         Some("no_configured_local_model") => "No local model is configured for this action.",
         Some("rag_disabled") => "Local knowledge retrieval is disabled.",
         Some("local_models_disabled") => "Local models are disabled.",
-        Some("reranker_disabled") => "Result reranking is disabled.",
-        Some("reranker_backend_unavailable") => "The reranking runtime is unavailable.",
-        Some("embedding_model_unconfigured" | "reranker_model_unconfigured") => {
+        Some("embedding_model_unconfigured") => {
             "The required retrieval model is not configured."
         }
         Some(_) => return format!(
@@ -3200,7 +3198,7 @@ mod tests {
         let mut tasks = serde_json::Map::new();
         for id in [
             "semantic_analysis", "repository_review", "cross_file_design", "code_generation",
-            "vision", "automation", "reranking", "bounded_local_work", "search_summaries",
+            "vision", "automation", "bounded_local_work", "search_summaries",
             "extract", "summarize", "compress", "preprocess", "embedding", "laya_advice",
             "transcription", "classify",
         ] {

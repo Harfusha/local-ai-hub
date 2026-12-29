@@ -160,7 +160,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Installed models", "Nainstalované modely"),
     ("Loaded models", "Načtené modely"),
     ("Ollama", "Ollama"),
-    ("Embeddings & reranker", "Vektorové reprezentace a řazení"),
+    ("Embeddings", "Vektorové reprezentace"),
     ("Adaptive optimization", "Adaptivní optimalizace"),
     ("Preferences", "Předvolby"),
     ("Activity mode", "Režim aktivity"),

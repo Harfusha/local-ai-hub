@@ -849,7 +849,7 @@ fn is_model_assignment(key: &str) -> bool {
     matches!(key, "models.primary" | "routing.fast_plain_text_model" | "models.background_code" | "models.draft_code" | "models.fast_code"
         | "models.heavy_code" | "models.reasoning" | "models.general" | "models.opencode"
         | "models.vision" | "models.context_relevance_model" | "models.compression_fallback"
-        | "models.embedding" | "models.reranker")
+        | "models.embedding")
 }
 
 fn configuration_display_value<'a>(locale: crate::settings::Locale, key: &str, value: &'a str) -> &'a str {
@@ -989,20 +989,16 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
         "general" => translations::text(locale, "General model").to_owned(),
         "opencode" => "OpenCode".to_owned(),
         "vision" => translations::text(locale, "Vision").to_owned(),
-        "reasoning" | "embedding" | "reranker" => match (locale, field) {
+        "reasoning" | "embedding" => match (locale, field) {
             (crate::settings::Locale::Czech, "reasoning") => "Uvažování",
-            (crate::settings::Locale::Czech, "embedding") => "Vektorizace",
-            (crate::settings::Locale::Czech, _) => "Přeřazení výsledků",
             (_, "reasoning") => "Reasoning",
-            (_, "embedding") => "Embedding",
-            _ => "Reranker",
+            (crate::settings::Locale::Czech, _) => "Vektorizace",
+            _ => "Embedding",
         }.to_owned(),
         "context_relevance_model" => translations::text(locale, "Context relevance").to_owned(),
         "compression_fallback" => translations::text(locale, "Compression fallback").to_owned(),
         "embedding_backend" => translations::text(locale, "Embedding backend").to_owned(),
         "embedding_device" => translations::text(locale, "Embedding device").to_owned(),
-        "reranker_backend" => translations::text(locale, "Reranker backend").to_owned(),
-        "reranker_device" => translations::text(locale, "Reranker device").to_owned(),
         "fallback_to_ollama" => translations::text(locale, "Ollama fallback").to_owned(),
         "cloud_fallback_enabled" => translations::text(locale, "Cloud fallback").to_owned(),
         "device_priority" => translations::text(locale, "Device priority").to_owned(),

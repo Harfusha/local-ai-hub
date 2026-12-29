@@ -317,7 +317,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Local model inventory and metadata",
         "Přehled místních modelů a metadata",
     ),
-    ("Embeddings & reranker", "Vektorové reprezentace a řazení"),
+    ("Embeddings", "Vektorové reprezentace"),
     (
         "Active search models, devices, cache reuse and fallback",
         "Aktivní vyhledávací modely, zařízení, opětovné využití mezipaměti a náhradní řešení",

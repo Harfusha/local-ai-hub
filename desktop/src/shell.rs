@@ -3371,7 +3371,7 @@ mod tests {
         assert!(search_views_for_locale("Znalosti o repozitáři", locale)
             .contains(&view_destination("Knowledge").unwrap()));
         let (models, embeddings) = view_destination("Search runtimes").unwrap();
-        assert!(section_views(models, "vektory reranker", locale).contains(&embeddings));
+        assert!(section_views(models, "vektory", locale).contains(&embeddings));
     }
 
     #[test]

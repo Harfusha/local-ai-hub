@@ -734,9 +734,6 @@ pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
         ("models", "embedding"),
         ("models", "embedding_backend"),
         ("models", "embedding_device"),
-        ("models", "reranker"),
-        ("models", "reranker_backend"),
-        ("models", "reranker_device"),
         ("ollama", "enabled"),
         ("smart_ollama", "enabled"),
         ("llama_cpp", "mode"),
@@ -2595,8 +2592,7 @@ mod model_configuration_tests {
                     "general": "local-7b",
                     "embedding": "local-embed",
                     "embedding_sha256": "must-not-display",
-                    "embedding_backend": "auto",
-                    "reranker_device": "cpu"
+                    "embedding_backend": "auto"
                 },
                 "ollama": {"enabled": true, "api_key": "must-not-display"},
                 "llama_cpp": {"mode": "auto", "fallback_to_ollama": true},

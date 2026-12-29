@@ -10,11 +10,6 @@ fn fixture() -> Value {
             "cache_hits_runtime": 23, "computed_runtime": 12, "batch_size": 8,
             "max_seq_length": 512, "cache_enabled": true, "batch_deduplicated_runtime": 3
         },
-        "reranker": {
-            "enabled": false, "loaded": false, "model": "reranker-model", "backend": "sentence_transformers",
-            "device": "CPU", "cache_hits_runtime": 0, "computed_runtime": 0,
-            "batch_size": 4, "max_length": 256, "cache_enabled": false
-        },
         "vram_balancer": {
             "available": true, "telemetry_stale": false, "gpu_name": "Example accelerator",
             "vram_used_pct": 25.0, "vram_used_mb": 4096, "vram_total_mb": 16384,
@@ -291,7 +286,6 @@ fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_wri
         }
         for label in [
             "Embeddings",
-            "Reranker",
             "Enabled",
             "Loaded",
             "Yes",
@@ -513,17 +507,6 @@ fn actual_retrieval_settings_and_npu_static_compile_state_are_explicit() {
     assert!(text.contains("384 tokenů"));
     assert!(text.contains("Čeká na statickou kompilaci"));
 
-    snapshot["reranker"]["enabled"] = json!(true);
-    snapshot["reranker"]["loaded"] = json!(true);
-    snapshot["reranker"]["effective_batch_size"] = json!(1);
-    snapshot["reranker"]["npu_static_compile_pending"] = json!(false);
-    snapshot["reranker"]["npu_static_sequence_length"] = json!(128);
-    let mut view = app("Search runtimes", snapshot.clone());
-    let text = labels(&render_tab(&mut view, 800.0, 1));
-    assert!(text.contains("Configured batch"));
-    assert!(text.contains("Reported batch"));
-    assert!(text.contains("128 tokens"));
-    assert!(!text.contains("Awaiting static compilation"));
 
     snapshot["snapshot_stale"] = json!(true);
     let mut stale = app("Search runtimes", snapshot);
