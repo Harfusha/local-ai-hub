@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import re
+import sqlite3
 from typing import Any, Callable
 
 from .cache import stable_hash
@@ -36,7 +37,7 @@ def _pending_target(store: Any, workspace: str) -> str | None:
 
 
 def _stale_document_rows(
-    con: Any, workspace: str, language: str, target: str, limit: int,
+    con: sqlite3.Connection, workspace: str, language: str, target: str, limit: int,
 ) -> list[tuple[Any, ...]]:
     return con.execute(
         f"""SELECT d.path,d.language,d.route_id,d.content_hash,

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .cache import stable_hash
 from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, e5_cuda_precision_contract
@@ -15,6 +15,9 @@ from .rag_storage import RAGStorageMixin, rag_index_fingerprint
 from .rag import RAGStore
 from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
 from .sqlite_support import connect_sqlite
+
+if TYPE_CHECKING:
+    from .rag_state import EmbeddingService
 
 
 _IDENTITY_KEY = "structural_shadow_identity"
@@ -125,19 +128,10 @@ def structural_storage_layout(config: dict[str, Any], *, managed: bool=False) ->
     return identity,isolated,db_path,cache_path,fingerprint
 
 
-class StructuralE5ShadowStore(RAGStorageMixin):
-    """Explicit manual shadow operations; no scheduler or activation."""
+class _StructuralStorageMixin:
+    """Shared database identity and schema for isolated structural stores."""
 
-    indexing_ready = False
-
-    @staticmethod
-    def shadow_directory(config: dict[str, Any]) -> Path:
-        identity = _shadow_identity(config)
-        base = Path(config["server"]["state_dir"]).resolve()
-        return base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
-
-    def __init__(self, config: dict[str, Any]):
-        super().__init__(self._isolated_storage_config(config))
+    index_fingerprint: str
 
     def _isolated_storage_config(self, config: dict[str, Any], *, managed: bool = False) -> dict[str, Any]:
         identity,isolated,db_path,cache_path,fingerprint=structural_storage_layout(config,managed=managed)
@@ -154,17 +148,6 @@ class StructuralE5ShadowStore(RAGStorageMixin):
             raise RuntimeError("structural shadow identity unavailable for existing cache; original preserved")
         return isolated
 
-    def index_manual_file(self, root: Path | str, relative: str, *, embedding_model: Any) -> dict[str, Any]:
-        """Explicit one-file shadow publication; not a qualified RAG runtime."""
-        from .rag_structural_index import index_manual_file
-        return index_manual_file(self, root, relative, embedding_model=embedding_model)
-
-    def search_manual_workspace(self, root: Path | str, query: str, *, embedding_model: Any,
-                                reranker: Any = None, top_k: int = 8) -> dict[str, Any]:
-        """Bounded isolated qualification search; never the default RAG route."""
-        from .rag_structural_retrieval import search_manual_workspace
-        return search_manual_workspace(self, root, query, embedding_model=embedding_model,
-                                       reranker=reranker, top_k=top_k)
 
     def _initialize_storage_variant_schema(self, con: sqlite3.Connection) -> None:
         # Called inside the base schema's serialized BEGIN IMMEDIATE transaction.
@@ -199,6 +182,33 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         _validate_shadow_identity(con, self.identity_json, self.index_fingerprint)
 
 
+class StructuralE5ShadowStore(_StructuralStorageMixin, RAGStorageMixin):
+    """Explicit manual shadow operations; no scheduler or activation."""
+
+    indexing_ready = False
+
+    @staticmethod
+    def shadow_directory(config: dict[str, Any]) -> Path:
+        identity = _shadow_identity(config)
+        base = Path(config["server"]["state_dir"]).resolve()
+        return base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
+
+    def __init__(self, config: dict[str, Any]):
+        super().__init__(self._isolated_storage_config(config))
+
+    def index_manual_file(self, root: Path | str, relative: str, *, embedding_model: Any) -> dict[str, Any]:
+        """Explicit one-file shadow publication; not a qualified RAG runtime."""
+        from .rag_structural_index import index_manual_file
+        return index_manual_file(self, root, relative, embedding_model=embedding_model)
+
+    def search_manual_workspace(self, root: Path | str, query: str, *, embedding_model: Any,
+                                reranker: Any = None, top_k: int = 8) -> dict[str, Any]:
+        """Bounded isolated qualification search; never the default RAG route."""
+        from .rag_structural_retrieval import search_manual_workspace
+        return search_manual_workspace(self, root, query, embedding_model=embedding_model,
+                                       reranker=reranker, top_k=top_k)
+
+
 def create_e5_structural_shadow_store(config: dict[str, Any]) -> StructuralE5ShadowStore:
     """Create only explicitly requested, separately identified shadow storage."""
     return StructuralE5ShadowStore(config)
@@ -207,7 +217,7 @@ def create_e5_structural_shadow_store(config: dict[str, Any]) -> StructuralE5Sha
 class _ManagedEmbeddingServices:
     """Use one explicitly selected canonical service owner, never a new scheduler."""
 
-    def __init__(self, services: Any, embedding_model: Any):
+    def __init__(self, services: EmbeddingService, embedding_model: Any):
         self._services = services
         self.embeddings = embedding_model
 
@@ -215,12 +225,11 @@ class _ManagedEmbeddingServices:
         return self._services.embed(texts, _selected_embedder=self.embeddings, **options)
 
 
-class ManagedStructuralE5Store(RAGStore):
+class ManagedStructuralE5Store(_StructuralStorageMixin, RAGStore):
     """Normal incremental publisher over separately identified structural storage."""
 
     indexing_ready = False  # Search/selector/activation are separate slices.
-    _isolated_storage_config = StructuralE5ShadowStore._isolated_storage_config
-    _initialize_storage_variant_schema = StructuralE5ShadowStore._initialize_storage_variant_schema
+    _managed_structural_identity: dict[str, Any]
 
     def __init__(self, services: Any, embedding_model: Any, reranker: Any = None):
         if not services._structural_embedding_route_matches(embedding_model):
@@ -248,7 +257,7 @@ class ManagedStructuralE5Store(RAGStore):
         found = super().indexed_paths(workspace=workspace, paths=paths)
         if not found:
             return found
-        verified = set()
+        verified: set[str] = set()
         requested = sorted(found)
         with closing(self._connect()) as con:
             for offset in range(0, len(requested), 500):
@@ -267,7 +276,7 @@ class ManagedStructuralE5Store(RAGStore):
         if workspace != self.workspace_id(root) or len(paths)>512:
             raise ValueError("canonical bounded structural receipt scope required")
         self.require_workspace_root(workspace=workspace,root=root)
-        verified = {}
+        verified: dict[str, str] = {}
         identity = self._managed_structural_identity
         with closing(self._connect()) as con:
             con.execute("BEGIN")

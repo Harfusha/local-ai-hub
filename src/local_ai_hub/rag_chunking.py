@@ -7,7 +7,6 @@ import math
 import os
 from pathlib import Path
 import re
-import sqlite3
 import stat
 import time
 from typing import Any
@@ -429,7 +428,7 @@ def _serialize_embedding(vector: Any) -> bytes | str | None:
         packed = np.asarray(values, dtype=np.float32)
         if not np.isfinite(packed).all() or float(np.linalg.norm(packed)) <= 1e-9:
             return None
-        return sqlite3.Binary(packed.tobytes())
+        return packed.tobytes()
     except ImportError:
         return json_dumps(values, separators=(",", ":"))
     except (TypeError, ValueError, OverflowError):

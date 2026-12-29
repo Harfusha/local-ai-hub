@@ -17,7 +17,7 @@ from . import embedding_contracts, reranker_contracts
 from .cache import stable_hash
 from .rag_chunking import _read_bounded_file, _serialize_embedding
 from .rag_outcomes import unconfirmed_embedding_result
-from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL, build_structural_spans
+from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL, StructuralSpan, build_structural_spans
 from .rag_structural_store import _shadow_identity, _validate_shadow_identity, _unlinked
 from .sqlite_support import write_transaction
 
@@ -143,7 +143,9 @@ def _encode(model: Any, texts: list[str], identity: dict[str, Any], *, query: bo
 
 
 def build_structural_records(relative: str, raw: bytes, identity: dict[str, Any], *,
-                             language: str | None = None, route_id: str | None = None) -> tuple:
+                             language: str | None = None, route_id: str | None = None) -> tuple[
+                                 list[StructuralSpan], list[str], list[str], str, str,
+                             ]:
     try:
         raw.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:

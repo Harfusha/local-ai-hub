@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from .cache import SingleFlightCache, SQLiteCache, TieredCache, stable_hash
 from .process_utils import canonical_workspace_id
 from .rag_chunking import _regex_ast_chunks
+from .rag_index import RAGIndexMixin
 from .rag_constants import RAG_CHUNKER_VERSION, RAG_INDEX_COMPAT_VERSION
 from .sqlite_support import (
     connect_sqlite,
@@ -45,6 +46,13 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
 
 
 class RAGStorageMixin:
+    @property
+    def _index_hooks(self) -> RAGIndexMixin:
+        """Only full stores provide indexing. Shadow storage must stay isolated."""
+        if not isinstance(self, RAGIndexMixin):
+            raise TypeError("This storage variant does not provide RAG indexing")
+        return self
+
     def __init__(self, config: dict[str, Any], services: Any = None, reranker: Any = None):
         self.config = config
         self.services = services
@@ -133,7 +141,7 @@ class RAGStorageMixin:
                 if "chunk_fts" in tables:
                     present.add("chunk_fts")
                 if not present:
-                    return
+                    return False
                 for table in sorted(tables):
                     columns = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if "tenant" in columns:
@@ -471,8 +479,8 @@ class RAGStorageMixin:
         found: set[str] = set()
         with closing(self._connect()) as con:
             embedding_space = (
-                self._stored_workspace_reindex_target(con, workspace)
-                or self._stored_workspace_embedding_space(con, workspace)
+                self._index_hooks._stored_workspace_reindex_target(con, workspace)
+                or self._index_hooks._stored_workspace_embedding_space(con, workspace)
             )
             # Leave room for the workspace parameter below SQLite's usual
             # bound-variable limit.
@@ -503,9 +511,9 @@ class RAGStorageMixin:
                         continue
                     identity = (language, route_id)
                     if identity not in route_cache:
-                        route = self._embedding_retrieval_route("document", language=language)
+                        route = self._index_hooks._embedding_retrieval_route("document", language=language)
                         route_cache[identity] = (
-                            route is not None and self._document_route_id(route) == route_id
+                            route is not None and self._index_hooks._document_route_id(route) == route_id
                         )
                     if route_cache[identity]:
                         found.add(path)
@@ -542,7 +550,7 @@ class RAGStorageMixin:
                     if not isinstance(language, str) or not language:
                         found.add(path)
                         continue
-                    route = self._embedding_retrieval_route("document", language=language)
+                    route = self._index_hooks._embedding_retrieval_route("document", language=language)
                     if route is None:
                         found.add(path)
         return found
@@ -552,7 +560,7 @@ class RAGStorageMixin:
         if not isinstance(workspace, str) or not workspace or type(limit) is not int or limit < 1:
             raise ValueError("valid workspace and positive limit required")
         with closing(self._connect()) as con:
-            if self._workspace_chunker_index_is_current(con, workspace):
+            if self._index_hooks._workspace_chunker_index_is_current(con, workspace):
                 return []
             return [str(row[0]) for row in con.execute(
                 """SELECT o.path FROM project_file_owners o
@@ -577,15 +585,15 @@ class RAGStorageMixin:
         declarations = self._project_document_languages(self.project_context(project_root))
         with closing(self._connect()) as con:
             con.execute("BEGIN")
-            embedding_space = self._stored_workspace_reindex_target(con, workspace)
-            if not embedding_space and self._embedding_space_is_resolved():
-                embedding_space = self._embedding_space_id()
+            embedding_space = self._index_hooks._stored_workspace_reindex_target(con, workspace)
+            if not embedding_space and self._index_hooks._embedding_space_is_resolved():
+                embedding_space = self._index_hooks._embedding_space_id()
             paths = set()
-            if not self._workspace_chunker_index_is_current(con, workspace):
+            if not self._index_hooks._workspace_chunker_index_is_current(con, workspace):
                 paths.update(self.chunker_migration_paths(project_root, workspace=workspace, limit=limit))
                 if len(paths) >= limit:
                     return sorted(paths)[:limit]
-            if embedding_space and self._workspace_has_stale_vectors(con, workspace, embedding_space):
+            if embedding_space and self._index_hooks._workspace_has_stale_vectors(con, workspace, embedding_space):
                 paths.update(str(row[0]) for row in con.execute(
                     """SELECT o.path FROM project_file_owners o WHERE o.workspace=? AND o.root=? AND EXISTS (
                            SELECT 1 FROM chunks c WHERE c.workspace=o.workspace AND c.path=o.path
@@ -609,7 +617,7 @@ class RAGStorageMixin:
                         if language == stored_language:
                             continue
                         if language not in qualified_languages:
-                            qualified_languages[language] = self._embedding_retrieval_route("document", language=language)
+                            qualified_languages[language] = self._index_hooks._embedding_retrieval_route("document", language=language)
                         if qualified_languages[language] is not None:
                             paths.add(path)
                     if len(paths) >= limit:
@@ -618,16 +626,16 @@ class RAGStorageMixin:
                     f"SELECT DISTINCT f.language {owned_files} AND f.language IS NOT NULL ORDER BY f.language",
                     (workspace, project_root),
                 ).fetchall()
-                identity_known = self._embedding_space_cache_identity_known()
+                identity_known = self._index_hooks._embedding_space_cache_identity_known()
                 for (language,) in languages:
-                    route = self._embedding_retrieval_route("document", language=language)
+                    route = self._index_hooks._embedding_retrieval_route("document", language=language)
                     if route is None:
                         continue
                     # A lexical-only file can acquire its first route even
                     # while the embedder is cold. Existing route identities
                     # need a loaded identity before scheduling a replacement.
                     route_filter = "f.route_id IS NOT ?" if identity_known else "f.route_id IS NULL"
-                    route_args = (self._document_route_id(route),) if identity_known else ()
+                    route_args = (self._index_hooks._document_route_id(route),) if identity_known else ()
                     paths.update(str(row[0]) for row in con.execute(
                         f"SELECT o.path {owned_files} AND f.language=? AND {route_filter} ORDER BY o.path LIMIT ?",
                         (workspace, project_root, language, *route_args, limit),
@@ -803,7 +811,7 @@ class RAGStorageMixin:
 
         def bounded(chunks: list[str]) -> list[str]:
             return [part for chunk in chunks for part in (
-                [chunk] if len(chunk) <= size else self._text_chunks(chunk, size, overlap)
+                [chunk] if len(chunk) <= size else self._index_hooks._text_chunks(chunk, size, overlap)
             )]
 
         if len(text) <= size:
@@ -840,7 +848,7 @@ class RAGStorageMixin:
                 return bounded(lexical_chunks)
 
         # Paragraph-aware fallback (original logic)
-        return self._text_chunks(text, size, overlap)
+        return self._index_hooks._text_chunks(text, size, overlap)
 
     def _python_ast_chunks(self, text: str, size: int, overlap: int) -> list[str]:
         """Split Python code along AST boundaries (classes, functions) with module import headers."""
@@ -890,7 +898,7 @@ class RAGStorageMixin:
                                 else:
                                     header_prefix = f"# [Enclosing: class {node.name} -> def {item.name}]\n"
                                     chunk_size = max(32, size - len(header_prefix)) if len(header_prefix) < size else size
-                                    sub_chunks = self._text_chunks(sub, chunk_size, overlap)
+                                    sub_chunks = self._index_hooks._text_chunks(sub, chunk_size, overlap)
                                     for idx, sc in enumerate(sub_chunks):
                                         if idx > 0 and header_prefix.strip() not in sc and len(header_prefix) + len(sc) <= size:
                                             sc = f"{header_prefix}{sc}"
@@ -902,7 +910,7 @@ class RAGStorageMixin:
                             fn_sig = f"def {getattr(node, 'name', 'function')}"
                         header_prefix = f"# [Enclosing: {fn_sig}]\n"
                         chunk_size = max(32, size - len(header_prefix)) if len(header_prefix) < size else size
-                        sub_chunks = self._text_chunks(full_chunk, chunk_size, overlap)
+                        sub_chunks = self._index_hooks._text_chunks(full_chunk, chunk_size, overlap)
                         for idx, sc in enumerate(sub_chunks):
                             if idx > 0 and header_prefix.strip() not in sc and len(header_prefix) + len(sc) <= size:
                                 sc = f"{header_prefix}{sc}"
@@ -924,7 +932,7 @@ class RAGStorageMixin:
                 gaps.append(gap)
             gap_start = gap_end
         for gap in gaps:
-            chunks.extend(self._text_chunks(gap, size, overlap))
+            chunks.extend(self._index_hooks._text_chunks(gap, size, overlap))
 
         return [c for c in chunks if c.strip()]
 
@@ -933,7 +941,7 @@ class RAGStorageMixin:
         # Try to load the appropriate language grammar
         try:
             from tree_sitter import Parser
-            lang_obj = self._get_ts_language(language)
+            lang_obj = self._index_hooks._get_ts_language(language)
             if lang_obj is None:
                 return []
             parser = Parser(lang_obj)
@@ -982,21 +990,21 @@ class RAGStorageMixin:
             if start_b > covered_end:
                 gap = encoded[covered_end:start_b].decode("utf-8", errors="replace").strip()
                 if gap:
-                    chunks.extend(self._text_chunks(gap, size, overlap))
+                    chunks.extend(self._index_hooks._text_chunks(gap, size, overlap))
             block_text = encoded[start_b:end_b].decode("utf-8", errors="replace").strip()
             if not block_text:
                 continue
             if len(block_text) <= size:
                 chunks.append(block_text)
             else:
-                chunks.extend(self._text_chunks(block_text, size, overlap))
+                chunks.extend(self._index_hooks._text_chunks(block_text, size, overlap))
             covered_end = max(covered_end, end_b)
 
         # Any trailing text after last block
         if covered_end < len(encoded):
             tail = encoded[covered_end:].decode("utf-8", errors="replace").strip()
             if tail:
-                chunks.extend(self._text_chunks(tail, size, overlap))
+                chunks.extend(self._index_hooks._text_chunks(tail, size, overlap))
 
         return [c for c in chunks if c.strip()]
 
