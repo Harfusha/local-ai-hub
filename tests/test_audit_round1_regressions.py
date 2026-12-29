@@ -36,7 +36,7 @@ def test_t1_02_owned_model_timeout_includes_bounded_stderr():
         "import sys, time; "
         "sys.stderr.write('worker ready'); sys.stderr.flush(); "
         "sys.stdin.readline(); "
-        "sys.stderr.write('predict still running worker stderr output'); "
+        "sys.stderr.write('CUDA out of memory: private worker diagnostic'); "
         "sys.stderr.flush(); "
         "time.sleep(5)"
     )
@@ -49,7 +49,8 @@ def test_t1_02_owned_model_timeout_includes_bounded_stderr():
             process._stderr_ready.clear()
         with pytest.raises(TimeoutError, match="model operation timed out") as raised:
             process.request({"operation": "predict"}, timeout=1)
-        assert "predict still running worker stderr output" in str(raised.value)
+        assert "model worker out of memory" in str(raised.value)
+        assert "private worker diagnostic" not in str(raised.value)
     finally:
         process.close()
 

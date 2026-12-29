@@ -170,6 +170,7 @@ def test_t2_16_async_burst_uses_bounded_dispatch_threads(tmp_path: Path):
     manager = AsyncJobManager(
         {
             "server": {"state_dir": str(tmp_path / "state")},
+            "models": {"reasoning": "fixture-reasoner"},
             "async_jobs": {"max_pending": 256, "max_workers": 4, "max_dispatch_workers": 3},
         },
         scheduler=object(),
