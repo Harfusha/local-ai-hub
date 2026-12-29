@@ -395,6 +395,12 @@ class ServiceRepositoryMixin:
         operation_valid = (_embedding_operation is None or
                            _embedding_operation == ("query" if query is True else "document" if query is False else None))
         no_dispatch = not texts or not operation_valid or (cancel_event is not None and cancel_event.is_set())
+        if not no_dispatch:
+            from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+            configured = self.config if _selected_embedder is None else owner.config
+            models = configured.get("models", {}) if isinstance(configured, dict) else {}
+            if isinstance(models, dict) and native_nomic_requested(models.get("embedding_backend"), models.get("embedding")):
+                return native_nomic_candidate_required()
         result = (run_route(owner, dispatch, wait_timeout=wait_timeout)
                   if callable(run_route) and not no_dispatch else dispatch())
         if _selected_embedder is not None and texts and isinstance(result, dict) and result.get("success") is True:
@@ -413,6 +419,29 @@ class ServiceRepositoryMixin:
                 return {"success": False, "error_code": "embedding_route_identity_mismatch",
                         "terminal": True, "retryable": False}
         return result
+
+    def probe_nomic_embedding_runtime_candidate(
+        self, texts: list[str], *, expected_model_digest: str, expected_backend: str,
+        expected_device: str, query: bool, priority: int = 3,
+        wait_timeout: float, cancel_event: threading.Event | None = None, language: str = "en",
+    ) -> dict[str, Any]:
+        """Explicit internal benchmark hook; never the normal /api/embed/RAG path."""
+        from .embeddings import EmbeddingModel
+        from .nomic_candidate_execution import native_nomic_candidate_required
+        owner = getattr(self, "embeddings", None)
+        run_route = getattr(self, "_run_embedding_route", None)
+        if (not isinstance(owner, EmbeddingModel) or not callable(run_route)
+                or current_execution_budget() is None):
+            return native_nomic_candidate_required()
+        def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+            linked = _LinkedCancelEvent(threading.Event(), lambda: (
+                shutdown.is_set() or (cancel_event is not None and cancel_event.is_set())))
+            return owner.encode_qualified(
+                texts, expected_model_digest=expected_model_digest, expected_backend=expected_backend,
+                expected_device=expected_device, query=query, priority=priority,
+                wait_timeout_seconds=wait_timeout, cancel_event=linked, language=language, runtime_candidate_only=True,
+            )
+        return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 
     def _embed_with_owner(self, texts: list[str], *, priority: int = 3, query: bool = False,
               background: bool | None = None, wait_timeout: float | None = None,
@@ -449,6 +478,11 @@ class ServiceRepositoryMixin:
                      "terminal": True, "retryable": False}
         if cancel_event is not None and cancel_event.is_set():
             return dict(cancelled, request_not_sent=True, operation_not_started=True)
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+        if native_nomic_requested(backend, model):
+            # Never reinterpret native Nomic as an Ollama tag in the generic
+            # branch below; the owned candidate is explicitly separate.
+            return native_nomic_candidate_required()
         try:
             auxiliary_preflight(config, kind="embedding", model=model, purpose="query" if query else "document")
         except AuxiliaryAdmissionError as error:

@@ -239,6 +239,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self._embedding_route_lock = threading.RLock()
         self._embedding_route_owner = self.embeddings
         self._embedding_route_calls = 0
+        self._embedding_candidate_route_calls = 0
+        self._embedding_candidate_shutdown = threading.Event()
         self._embedding_route_epoch = 0
         self._embedding_routes_closed = False
         self._embedding_closed_owners: set[int] = set()
@@ -384,11 +386,14 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         except (AttributeError, KeyError, TypeError, RuntimeError, ValueError, OSError):
             return False
 
-    def _run_embedding_route(self, owner: Any, run: Any, *, wait_timeout: float | None = None) -> Any:
+    def _run_embedding_route(self, owner: Any, run: Any, *, wait_timeout: float | None = None,
+                             require_current_owner: bool = False) -> Any:
         # Legacy fixture/mixin callers constructed without the app owner retain
         # their old path. An actual LocalAIServices always initializes this gate.
         lock = getattr(self, "_embedding_route_lock", None)
         if lock is None:
+            if require_current_owner:
+                return self._embedding_route_rejection("embedding_route_unowned", retryable=False)
             return run() if owner is getattr(self, "embeddings", None) else self._embedding_route_rejection("embedding_route_unowned", retryable=False)
         with lock:
             if self._embedding_routes_closed:
@@ -397,7 +402,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 return self._embedding_route_rejection("embedding_route_unowned", retryable=False)
             previous = self._embedding_route_owner
             if owner is not previous:
-                if self._embedding_route_calls or not self._embedding_owner_idle(previous):
+                if require_current_owner or self._embedding_route_calls or not self._embedding_owner_idle(previous):
                     return self._embedding_route_rejection("embedding_route_busy")
                 # The physical worker stays registered through retained drains.
                 # A subscriber timeout alone does not establish an idle owner.
@@ -414,10 +419,17 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 self._embedding_route_owner = owner
                 self._embedding_route_epoch += 1
             self._embedding_route_calls += 1
+            if require_current_owner:
+                self._embedding_candidate_route_calls += 1
+                shutdown = self._embedding_candidate_shutdown
         try:
-            return run()
+            # The explicit candidate receives a cancellation signal without
+            # acquiring this route lock while waiting for the GPU/encoder.
+            return run(shutdown) if require_current_owner else run()
         finally:
             with lock:
+                if require_current_owner:
+                    self._embedding_candidate_route_calls -= 1
                 self._embedding_route_calls -= 1
 
     def embedding_route_status(self) -> dict[str, Any]:
@@ -481,7 +493,12 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         with self._embedding_route_lock:
             self._embedding_routes_closed = True
-            if self._structural_embedding_model is not None and self._embedding_route_calls:
+            self._embedding_candidate_shutdown.set()
+            # A candidate is registered before it can acquire the physical
+            # GPU/encoder. Even with only the incumbent owner selected, do
+            # not close or mark it closed until that registration drains.
+            if (self._embedding_candidate_route_calls
+                    or (self._structural_embedding_model is not None and self._embedding_route_calls)):
                 return False
             owners = [self.embeddings]
             if self._structural_embedding_model is not None and self._structural_embedding_model is not self.embeddings:

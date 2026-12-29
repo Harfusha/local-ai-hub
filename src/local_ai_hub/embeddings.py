@@ -484,6 +484,9 @@ class EmbeddingModel:
         self.max_seq_length = _safe_int(cpu_cfg.get("embedding_max_seq_length"), 8192, 128)
         self.batch_size = _safe_int(cpu_cfg.get("embedding_batch_size"), 32, 1)
         self._model = None
+        self._nomic_candidate_owner = None
+        self._nomic_candidate_active = False
+        self._nomic_candidate_hold = False
         self._load_lock = threading.Lock()
         self._cpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
         self._embedding_gpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
@@ -558,8 +561,18 @@ class EmbeddingModel:
         self, texts: list[str], *, expected_model_digest: str, query: bool = False,
         priority: int = 3, wait_timeout_seconds: float | None = None, cancel_event: Any = None,
         expected_backend: str | None = None, expected_device: str | None = None, language: str = "en",
+        runtime_candidate_only: bool = False,
     ) -> dict[str, Any]:
         """Use a route-digest-bound Windows snapshot without changing ordinary loads."""
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required, run_nomic_runtime_candidate
+        if native_nomic_requested(self.backend, self.model_name) or (expected_backend == "llama_cpp" and is_nomic_v2_moe_model(self.model_name)):
+            if runtime_candidate_only is not True:
+                return native_nomic_candidate_required()
+            return run_nomic_runtime_candidate(self, texts, expected_model_digest=expected_model_digest,
+                expected_backend=expected_backend, expected_device=expected_device, query=query,
+                priority=priority, wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event, language=language)
+        if runtime_candidate_only is not False:
+            return native_nomic_candidate_required()
         if not isinstance(expected_model_digest, str) or len(expected_model_digest) != 64:
             return {"success": False, "error_code": "qualified_embedding_model_unavailable",
                     "error": "qualified route has no SHA-256 digest"}
@@ -992,6 +1005,9 @@ class EmbeddingModel:
         )
 
     def _candidate_specs(self, *, ollama_fallback: bool = False) -> list[tuple[str, str]]:
+        from .nomic_candidate_execution import native_nomic_requested
+        if native_nomic_requested(self.backend, self.model_name):
+            return []
         if ollama_fallback:
             return [("sentence-transformers", "cpu")]
         if self.backend == "auto":
@@ -1384,7 +1400,9 @@ class EmbeddingModel:
     def release(self, timeout_seconds: float = 3.0) -> bool:
         """Detach the local model; CUDA allocator cleanup remains best-effort."""
         with acquire_locks((self._encoder_lock, self._load_lock), timeout_seconds) as acquired:
-            if not acquired:
+            if (not acquired or getattr(self, "_nomic_candidate_active", False)
+                    or getattr(self, "_nomic_candidate_hold", False)
+                    or getattr(self, "_nomic_candidate_owner", None) is not None):
                 return False
             model = self._model
             if model is None:
@@ -1413,11 +1431,17 @@ class EmbeddingModel:
             return True
 
     def close(self, timeout_seconds: float = 3.0) -> bool:
+        if (getattr(self, "_nomic_candidate_active", False) or getattr(self, "_nomic_candidate_hold", False)
+                or getattr(self, "_nomic_candidate_owner", None) is not None):
+            return False
         if self._model is None:
             return True
         return self.release(timeout_seconds) or self._model is None
 
     def _ensure_model(self) -> bool:
+        from .nomic_candidate_execution import native_nomic_requested
+        if native_nomic_requested(self.backend, self.model_name):
+            return False
         if getattr(self, "_failed_owned_load", False):
             return False
         if not getattr(self, "enabled", True):
@@ -1696,7 +1720,7 @@ class EmbeddingModel:
         embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
         return embeddings.detach().cpu().numpy()
 
-    def _claim_embedding_gpu(self) -> tuple[str, str] | bool | None:
+    def _claim_embedding_gpu(self, *, exclusive_only: bool = False) -> tuple[str, str] | bool | None:
         from .opencode_priority import opencode_has_priority
         execution_local = getattr(self, "_execution_local", None)
         if execution_local is not None:
@@ -1709,6 +1733,8 @@ class EmbeddingModel:
 
         store = getattr(self, "_gpu_reservation_store", None)
         opencode_priority = opencode_has_priority()
+        if exclusive_only and (opencode_priority or store is None):
+            return denied("nomic_exclusive_reservation_unavailable")
         ordinary_cuda = False
         if (not opencode_priority and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
                 and self.backend in {"auto", "sentence-transformers"}):
@@ -1728,6 +1754,8 @@ class EmbeddingModel:
                         index = max(0, self._st_candidate_index + 1) if self._st_candidates == candidates else 0
                         route = candidates[index] if index < len(candidates) else (None, None)
                 ordinary_cuda = configured_device in {"auto", "cuda", "cuda:0"} and ordinary_cuda_route_matches("embedding", *route)
+        if exclusive_only and ordinary_cuda:
+            return denied("nomic_exclusive_reservation_unavailable")
         if opencode_priority or ordinary_cuda:
             from .gpu_sharing import (cached_snapshot, claim_shared_capacity, estimate_weight_budget,
                                       local_weight_bytes, ollama_weight_bytes)
@@ -1915,6 +1943,10 @@ class EmbeddingModel:
         import urllib.parse
         import urllib.request
 
+        from .nomic_candidate_execution import native_nomic_requested
+        if native_nomic_requested(self.backend, self.model_name):
+            self._load_error = "Native Nomic requires an owned runtime candidate"
+            return None
         models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
         llama_cfg = self.config.get("llama_cpp", {}) if isinstance(self.config.get("llama_cpp"), dict) else {}
         raw_url = str(models_cfg.get("embedding_url") or llama_cfg.get("embedding_url") or "").strip().rstrip("/")
@@ -2369,6 +2401,9 @@ class EmbeddingModel:
         self, texts: list[str], query: bool = False, priority: int = 3,
         wait_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+        if texts and native_nomic_requested(self.backend, self.model_name):
+            return native_nomic_candidate_required()
         if texts and not self.model_name:
             return {"success": False, "error_code": "embedding_route_unavailable",
                     "error": "No embedding model is configured.", "operation_not_started": True,
@@ -2469,6 +2504,9 @@ class EmbeddingModel:
         wait_timeout_seconds: float | None = None,
         *, cache_preflight: tuple[int, str, str, str] | None = None,
     ) -> dict[str, Any]:
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+        if texts and native_nomic_requested(self.backend, self.model_name):
+            return native_nomic_candidate_required()
         # An exact local cache hit needs no GPU gate or physical reservation.
         # The budgeted entry already checked this same stamp; a miss will
         # still read current vectors in the ordinary admitted compute path.
@@ -2542,6 +2580,9 @@ class EmbeddingModel:
         *, cpu_preflight_only: bool = False,
         cache_preflight: tuple[int, str, str, str] | None = None,
     ) -> dict[str, Any] | None:
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+        if texts and native_nomic_requested(self.backend, self.model_name):
+            return native_nomic_candidate_required()
         self._execution_local.snapshot = None
         self._execution_local.ollama_gpu_fenced = False
         self._execution_local.gpu_cleanup_event_bound = False
@@ -2765,6 +2806,9 @@ class EmbeddingModel:
                          *, cache_only: bool = False) -> dict[str, Any] | None:
         if not texts:
             return {"success": True, "model": self.model_name, "backend": self.backend, "embeddings": []}
+        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+        if native_nomic_requested(self.backend, self.model_name):
+            return None if cache_only else native_nomic_candidate_required()
 
         ollama_digest = None
         if (
