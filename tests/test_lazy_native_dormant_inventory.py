@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import sys
 import threading
 import time
 import tomllib
@@ -43,7 +44,11 @@ def _unexpected(*_, **__):
     pytest.fail("unapproved native/network/model call")
 
 
-def _fake_port(monkeypatch, *, busy=False, on_bind=None, on_close=None, windows=False):
+def _probe_cycle(windows=sys.platform == "win32"):
+    return ["open", *(["exclusive"] if windows else []), "bind", "close"]
+
+
+def _fake_port(monkeypatch, *, busy=False, on_bind=None, on_close=None, windows=None):
     calls = []
 
     class Probe:
@@ -77,8 +82,8 @@ def _fake_port(monkeypatch, *, busy=False, on_bind=None, on_close=None, windows=
     monkeypatch.setattr(native, "socket", SimpleNamespace(socket=create, AF_INET=1, SOCK_STREAM=2,
                                                                  SOL_SOCKET=3, SO_EXCLUSIVEADDRUSE=4,
                                                                  create_connection=_unexpected))
-    if windows:
-        monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32"))
+    if windows is not None:
+        monkeypatch.setattr(native, "sys", SimpleNamespace(platform="win32" if windows else "linux"))
     monkeypatch.setattr(native, "find_listening_pid", _unexpected)
     monkeypatch.setattr(native, "urlopen", _unexpected)
     return calls
@@ -102,7 +107,7 @@ def test_exact_lazy_dormant_receipt_does_not_query_start_or_cache(tmp_path, monk
     assert inventory["complete"] is True and inventory["models"] == []
     assert inventory["endpoints"] == {URL: "complete"}
     assert before <= inventory["dormant_endpoints"][URL] <= time.monotonic()
-    cycle = ["open", *(["exclusive"] if windows else []), "bind", "close"]
+    cycle = _probe_cycle(windows)
     assert scans == cycle
     assert runtime.llama_cpp.loaded_model_details() == []
     assert "__loaded_details__" not in runtime.llama_cpp._models
@@ -120,7 +125,12 @@ def test_any_unverified_owner_marker_is_not_a_dormant_receipt(tmp_path, monkeypa
     _never_query(runtime, monkeypatch)
     monkeypatch.setattr(runtime.llama_cpp, "_owned_exclusive_inventory_route", lambda _url: None)
     if marker == "broken_symlink":
-        managed.pid_path.symlink_to(tmp_path / "missing")
+        try:
+            managed.pid_path.symlink_to(tmp_path / "missing")
+        except OSError as exc:
+            if sys.platform == "win32" and getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows requires symlink creation privilege for a dangling file link")
+            raise
     elif marker == "inaccessible":
         original = Path.lstat
         def lstat(path, *args, **kwargs):
@@ -156,7 +166,7 @@ def test_foreign_listener_is_not_empty_even_if_foreign_models_would_claim_empty(
     result = runtime.llama_cpp.loaded_model_inventory()
     assert result["complete"] is False and result["endpoints"] == {URL: "unknown"}
     assert result["models"] == [] and "dormant_endpoints" not in result
-    assert scans == ["open", "bind", "close"]
+    assert scans == _probe_cycle()
 
 
 @pytest.mark.parametrize("when", ["bind", "close"])
@@ -168,7 +178,7 @@ def test_marker_drift_while_socket_held_rejects_empty(tmp_path, monkeypatch, whe
     _never_query(runtime, monkeypatch)
     monkeypatch.setattr(runtime.llama_cpp, "_owned_exclusive_inventory_route", lambda _url: None)
     assert runtime.llama_cpp.loaded_model_inventory()["complete"] is False
-    assert scans == ["open", "bind", "close"]
+    assert scans == _probe_cycle()
 
 
 @pytest.mark.parametrize("url", ["http://localhost:12438", "https://127.0.0.1:12438",
@@ -276,7 +286,7 @@ def test_aggregate_basalt_and_ordinary_inventory_accept_exact_dormant_once(tmp_p
     monkeypatch.setattr(runtime, "_basalt_inventory_rows", basalt)
     snapshot = runtime.loaded_model_inventory(force_refresh=True, single_attempt=True)
     assert snapshot["complete"] is True and snapshot["errors"] == {}
-    assert calls == ["ollama", "basalt", "native"] and scans == ["open", "bind", "close"]
+    assert calls == ["ollama", "basalt", "native"] and scans == _probe_cycle()
     assert {row["name"] for row in snapshot["models"]} == {"ordinary:model", "basalt:fixture"}
     assert snapshot["backends"]["llama_cpp"]["models"] == []
     assert URL in snapshot["backends"]["llama_cpp"]["dormant_endpoints"]
@@ -288,12 +298,12 @@ def test_next_aggregate_inventory_checks_new_foreign_listener_not_prior_dormancy
     _never_query(runtime, monkeypatch)
     monkeypatch.setattr(runtime, "request", lambda *_, **__: {"models": []})
     assert runtime.loaded_model_inventory(force_refresh=True)["complete"] is True
-    assert scans == ["open", "bind", "close"]
+    assert scans == _probe_cycle()
     scans2 = _fake_port(monkeypatch, busy=True)
     monkeypatch.setattr(runtime.llama_cpp, "_owned_exclusive_inventory_route", lambda _url: None)
     result = runtime.loaded_model_inventory(force_refresh=True)
     assert result["complete"] is False and "dormant_endpoints" not in result["backends"]["llama_cpp"]
-    assert scans2 == ["open", "bind", "close"]
+    assert scans2 == _probe_cycle()
 
 
 def test_actual_prior_unavailable_endpoint_gate_is_resolved_without_http(tmp_path, monkeypatch):
@@ -309,7 +319,7 @@ def test_actual_prior_unavailable_endpoint_gate_is_resolved_without_http(tmp_pat
     monkeypatch.setattr(runtime, "request", lambda *_, **__: {"models": []})
     result = runtime.loaded_model_inventory(force_refresh=True)
     assert result["complete"] is True, (result, seen)
-    assert seen == [] and scans == ["open", "bind", "close"]
+    assert seen == [] and scans == _probe_cycle()
 
 
 def test_actual_foreign_empty_http_response_cannot_attest_owned_route(tmp_path, monkeypatch):
@@ -322,7 +332,7 @@ def test_actual_foreign_empty_http_response_cannot_attest_owned_route(tmp_path, 
     monkeypatch.setattr(runtime.llama_cpp, "_model_info", lambda *_a, **_kw: seen.append("inventory") or {})
     result = runtime.llama_cpp.loaded_model_inventory(force_refresh=True)
     assert result["complete"] is False, (result, seen)
-    assert seen == [] and scans == ["open", "bind", "close"]
+    assert seen == [] and scans == _probe_cycle()
 
 
 @pytest.mark.parametrize("receipt,row", [({URL: float("nan")}, None), ({"other": 1.0}, None),

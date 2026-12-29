@@ -5,7 +5,7 @@ import posixpath
 import hashlib
 import json
 from contextlib import closing
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 _MAX_DEPENDENCY_RELATIONS = 64
@@ -182,11 +182,11 @@ def _dependency_units(edges: dict[str, set[str]]) -> list[list[str]]:
             members.append(key)
             pending.extend(reverse[key] - membership.keys())
         components.append(sorted(members))
-    remaining = {i: set() for i in range(len(components))}
+    remaining: dict[int, set[int]] = {i: set() for i in range(len(components))}
     for key, deps in edges.items():
         own = membership[key]
         remaining[own].update(membership[dep] for dep in deps if membership[dep] != own)
-    units = []
+    units: list[list[str]] = []
     while remaining:
         ready = sorted((i for i, deps in remaining.items() if not deps), key=components.__getitem__)
         if not ready:
@@ -194,8 +194,8 @@ def _dependency_units(edges: dict[str, set[str]]) -> list[list[str]]:
         units.extend(components[i] for i in ready)
         for i in ready:
             del remaining[i]
-        for deps in remaining.values():
-            deps.difference_update(ready)
+        for pending_components in remaining.values():
+            pending_components.difference_update(ready)
     return units
 
 
@@ -386,13 +386,13 @@ def annotate_dependencies(
                     for digest in workspace_hashes:
                         if not isinstance(digest, str):
                             continue
-                        matches = sorted(
+                        package_matches = sorted(
                             (group_key, candidate_path)
                             for group_key, candidate_path in package_providers.get(digest, set())
                             if group_key != key
                         )
-                        candidate_groups = sorted({group_key for group_key, _ in matches})
-                        candidate_paths = sorted({candidate_path for _, candidate_path in matches})
+                        candidate_groups = sorted({group_key for group_key, _ in package_matches})
+                        candidate_paths = sorted({candidate_path for _, candidate_path in package_matches})
                         item = {
                             "source_group_key": key, "source": path,
                             "kind": "workspace_package_dependency_candidate",
@@ -546,7 +546,7 @@ def annotate_dependencies(
 
 
 def advance_snapshot_dependency_graph(
-    database, session_id: str, *, finalization_state: dict[str, Any] | None = None,
+    database: Path | str, session_id: str, *, finalization_state: dict[str, Any] | None = None,
     input_scope: str = "git_visible_changes", max_records: int = 64,
 ) -> dict[str, Any]:
     """Prepare one persisted, bounded graph-index page for the session transaction."""
@@ -567,7 +567,7 @@ def advance_snapshot_dependency_graph(
     if not annotation_page and not verify_runtime_schema(database):
         raise RuntimeError("Git snapshot dependency database is unavailable or corrupt")
     if finalization_state is None:
-        phase_state = {"phase": "graph_index", "cursor": "", "state": {"paths": 0, "input_scope": input_scope}}
+        phase_state: dict[str, Any] = {"phase": "graph_index", "cursor": "", "state": {"paths": 0, "input_scope": input_scope}}
     else:
         phase_state = finalization_state
     if (not isinstance(phase_state, dict) or phase_state.get("phase") not in {
@@ -612,7 +612,7 @@ def advance_snapshot_dependency_graph(
         cluster = record.get("cluster")
         if not isinstance(cluster, dict) or not isinstance(cluster.get("group_key"), str):
             raise RuntimeError("Git snapshot path record has no finalized group")
-        declarations = set()
+        declarations: set[tuple[str, str]] = set()
         removed = False
         incomplete_declarations = False
         for change in cluster.get("changes", []):
@@ -685,7 +685,7 @@ def advance_snapshot_dependency_graph(
 
 
 def resolve_snapshot_dependency_import(
-    database, *, session_id: str, source_path: str, import_name: str, suffix: str, removal: bool = False,
+    database: Path | str, *, session_id: str, source_path: str, import_name: str, suffix: str, removal: bool = False,
 ) -> dict[str, Any]:
     if (not isinstance(source_path, str) or not source_path or not isinstance(import_name, str)
             or not import_name or len(import_name) > 4096 or not isinstance(suffix, str)):
@@ -780,7 +780,7 @@ def resolve_snapshot_dependency_import(
 
 
 def _advance_snapshot_dependency_edges(
-    database, session_id: str, phase_state: dict[str, Any], *, max_records: int,
+    database: Path | str, session_id: str, phase_state: dict[str, Any], *, max_records: int,
 ) -> dict[str, Any]:
     from .change_snapshot_sessions import count_graph_records, read_graph_record, read_graph_records, read_path_record
 
@@ -817,7 +817,8 @@ def _advance_snapshot_dependency_edges(
                 digest, source_group, source_path = (
                     dependency.get("digest"), dependency.get("source_group_key"), dependency.get("source"),
                 )
-                if not all(isinstance(value, str) for value in (digest, source_group, source_path)):
+                if (not isinstance(digest, str) or not isinstance(source_group, str)
+                        or not isinstance(source_path, str)):
                     raise RuntimeError("Git snapshot workspace package dependency is corrupt")
                 provider_type = f"workspace_package_provider_{digest}"
                 provider_count = count_graph_records(
@@ -827,24 +828,25 @@ def _advance_snapshot_dependency_edges(
                     database, session_id=session_id, record_type=provider_type,
                     limit=min(max_records, provider_count) if provider_count else 1,
                 )
-                matches = sorted({
-                    (provider.get("group_key"), provider.get("path"))
-                    for provider in providers
-                    if isinstance(provider.get("group_key"), str) and isinstance(provider.get("path"), str)
-                    and provider["group_key"] != source_group
-                })
+                matches: set[tuple[str, str]] = set()
+                for provider in providers:
+                    provider_group, provider_path = provider.get("group_key"), provider.get("path")
+                    if (isinstance(provider_group, str) and isinstance(provider_path, str)
+                            and provider_group != source_group):
+                        matches.add((provider_group, provider_path))
                 candidate_groups = sorted({group for group, _ in matches})
                 candidate_paths = sorted({path for _, path in matches})
+                candidate_kind = "workspace_package_dependency_candidate"
                 value = {
                     "source_group_key": source_group, "source": source_path,
-                    "kind": "workspace_package_dependency_candidate",
+                    "kind": candidate_kind,
                     "candidate_group_keys": candidate_groups[:16],
                     "candidate_groups_omitted": max(0, provider_count - len(candidate_groups)),
                     "candidate_paths": candidate_paths[:16],
                     "candidate_paths_omitted": max(0, provider_count - len(candidate_paths)),
                 }
                 identity_key = hashlib.sha256(identity(source_group, source_path, digest).encode("ascii")).hexdigest()
-                order_key = identity(source_path, source_group, identity_key, value["kind"])
+                order_key = identity(source_path, source_group, identity_key, candidate_kind)
                 graph_records[("uncertain_candidate", identity_key)] = value
                 graph_records[("uncertain_candidate_order", order_key)] = value
             if dependencies:
@@ -1096,7 +1098,7 @@ def _advance_snapshot_dependency_edges(
 
 
 def _advance_snapshot_dependency_scc(
-    database, session_id: str, phase_state: dict[str, Any], *, max_records: int,
+    database: Path | str, session_id: str, phase_state: dict[str, Any], *, max_records: int,
 ) -> dict[str, Any]:
     from .change_snapshot_sessions import read_graph_record, read_graph_records
 
@@ -1132,7 +1134,8 @@ def _advance_snapshot_dependency_scc(
         value = records.get((record_type, key))
         if value is not None:
             return {**value, "key": key}
-        return read_graph_record(database, session_id=session_id, record_type=record_type, record_key=key)
+        stored: dict[str, Any] | None = read_graph_record(database, session_id=session_id, record_type=record_type, record_key=key)
+        return stored
 
     def get_records(record_type: str, *, after_key: str = "", limit: int) -> list[dict[str, Any]]:
         page = {
@@ -1264,7 +1267,7 @@ def _advance_snapshot_dependency_scc(
 
 
 def _advance_snapshot_dependency_topology(
-    database, session_id: str, phase_state: dict[str, Any], *, max_records: int,
+    database: Path | str, session_id: str, phase_state: dict[str, Any], *, max_records: int,
 ) -> dict[str, Any]:
     from .change_snapshot_sessions import count_graph_records, read_graph_record, read_graph_records
 
@@ -1281,7 +1284,8 @@ def _advance_snapshot_dependency_topology(
         value = records.get((kind, key))
         if value is not None:
             return {**value, "key": key}
-        return read_graph_record(database, session_id=session_id, record_type=kind, record_key=key)
+        stored: dict[str, Any] | None = read_graph_record(database, session_id=session_id, record_type=kind, record_key=key)
+        return stored
 
     def get_records(kind: str, *, after_key: str = "", limit: int) -> list[dict[str, Any]]:
         page = {
@@ -1390,12 +1394,12 @@ def _advance_snapshot_dependency_topology(
                 active = component_id(ready[0].get("component_id"))
                 state.update(topology_active_component=active, topology_cursor=ready[0]["key"],
                              topology_member_cursor="", topology_in_edge_cursor="")
-                component = get_record("graph_component", f"component:{active:020d}")
-                if component is None:
+                active_component = get_record("graph_component", f"component:{active:020d}")
+                if active_component is None:
                     raise RuntimeError("Git snapshot topology component is missing")
                 unit_key = f"{state.get('topology_order_count', 0):020d}"
                 put("candidate_unit", unit_key, {
-                    "component_id": active, "member_count": component["member_count"],
+                    "component_id": active, "member_count": active_component["member_count"],
                 })
                 state["topology_order_count"] = state.get("topology_order_count", 0) + 1
                 budget -= 1
@@ -1447,7 +1451,7 @@ def _advance_snapshot_dependency_topology(
 
 
 def _advance_snapshot_dependency_annotations(
-    database, session_id: str, phase_state: dict[str, Any], *, max_records: int,
+    database: Path | str, session_id: str, phase_state: dict[str, Any], *, max_records: int,
 ) -> dict[str, Any]:
     from .change_snapshot_sessions import (
         MAX_REVALIDATION_PAGE_PATHS, _connect, count_graph_records, read_graph_record,
@@ -1474,7 +1478,9 @@ def _advance_snapshot_dependency_annotations(
             if not isinstance(group_key, str):
                 raise RuntimeError("Git snapshot dependency path index is corrupt")
             record = read_path_record(database, session_id=session_id, path=path, connection=read_db)
-            cluster = record.get("cluster") if isinstance(record, dict) else None
+            if not isinstance(record, dict):
+                raise RuntimeError("Git snapshot dependency path index no longer matches its stored path")
+            cluster = record.get("cluster")
             if not isinstance(cluster, dict) or cluster.get("group_key") != group_key:
                 raise RuntimeError("Git snapshot dependency path index no longer matches its stored path")
             membership = read_graph_record(
@@ -1559,7 +1565,7 @@ def _advance_snapshot_dependency_annotations(
         output = []
         for group in groups:
             source, target, kind = group.get("source_group_key"), group.get("target_group_key"), group.get("kind")
-            if not all(isinstance(item, str) for item in (source, target, kind)):
+            if not isinstance(source, str) or not isinstance(target, str) or not isinstance(kind, str):
                 raise RuntimeError("Git snapshot dependency relation is corrupt")
             relation_key = json.dumps([source, target, kind], ensure_ascii=True, separators=(",", ":"))
             item_type = f"dependency_relation_items_{severity}_{hashlib.sha256(relation_key.encode('ascii')).hexdigest()}"
@@ -1583,7 +1589,7 @@ def _advance_snapshot_dependency_annotations(
     uncertain_count = count_graph_records(
         database, session_id=session_id, record_type="uncertain_candidate_order",
     )
-    uncertain_records = []
+    uncertain_records: list[dict[str, Any]] = []
     uncertain_cursor = ""
     while len(uncertain_records) < 256:
         page = read_graph_records(

@@ -8,18 +8,27 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .budget import estimate_tokens, fit_text
+from .budget import PackedText, estimate_tokens, fit_text
 from .json_utils import loads_generated_json
 from .model_policy import ModelExecutionPolicy, preprocessing_generation_route, resource_device_for_model
 from .ollama import OllamaRuntime
 from .telemetry_attempts import inference_attempt_callback
 
 
-def _fit_compact_source(prefix: str, source: str, budget: int):
+_AssetSpec = tuple[str, int, str]
+_StartupState = tuple[int, bool, bool, float, str | None]
+
+
+class _NativeResolver(Protocol):
+    def __call__(self, config: dict[str, Any], model: str,
+                 missing_artifact: Callable[[], None] | None = None, /) -> dict[str, Any] | None: ...
+
+
+def _fit_compact_source(prefix: str, source: str, budget: int) -> PackedText | None:
     """Fit complete numbered lines without changing their citation IDs."""
     lines = source.splitlines()
     low, high = 0, len(lines)
@@ -186,7 +195,7 @@ def _native_gpu_preprocessing_config(config: dict[str, Any], model: str,
     if profile == "cpu":
         return None
 
-    def candidate(resolver):
+    def candidate(resolver: _NativeResolver) -> dict[str, Any] | None:
         return (resolver(config, model, missing_artifact)
                 if missing_artifact is not None else resolver(config, model))
 
@@ -196,7 +205,7 @@ def _native_gpu_preprocessing_config(config: dict[str, Any], model: str,
     return candidate(_isolated_cuda_config) or candidate(_isolated_igpu_config)
 
 
-def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, tuple] | None:
+def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, _AssetSpec] | None:
     """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
@@ -209,7 +218,7 @@ def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, t
         names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model"))
                      if name and not experimental_mini(name))
     names = list(dict.fromkeys(names))
-    entries = {}
+    entries: dict[str, _AssetSpec] = {}
     for name in names:
         registered = DISTRIBUTION_REGISTRY.get(name)
         asset = MANAGED_MODEL_ASSETS.get(name)
@@ -237,12 +246,13 @@ def preprocessing_model_roots(config: dict[str, Any]) -> list[Path]:
 
 
 def _local_preprocessing_artifacts(config: dict[str, Any], model: str,
-                                   missing_artifact: Callable[[], None] | None = None) -> tuple[Path, dict[str, tuple]] | None:
+                                   missing_artifact: Callable[[], None] | None = None) -> tuple[Path, dict[str, _AssetSpec]] | None:
     entries = preprocessing_asset_specs(config, model)
     if not entries:
         return None
     roots = preprocessing_model_roots(config)
-    def available(root, entry):
+
+    def available(root: Path, entry: _AssetSpec) -> bool:
         filename, size, _digest = entry
         try:
             path = root / filename
@@ -338,6 +348,7 @@ class IdleGPUWorker:
             idle_release_seconds = 30.0
         self._idle_release_seconds = idle_release_seconds if math.isfinite(idle_release_seconds) and idle_release_seconds >= 0 else 30.0
         self._cpu_slot = threading.Lock()
+        self._cpu_pending_task: dict[str, Any] | None = None
         self._cancel = threading.Event()
         self._closed = False
         self._active = 0
@@ -366,7 +377,7 @@ class IdleGPUWorker:
         self._startup_circuit_open = False
         self._startup_recovery_used = False
         self._startup_route_key: tuple[Any, ...] | None = None
-        self._startup_route_states: dict[tuple[Any, ...], tuple[int, bool, bool, float, str | None]] = {}
+        self._startup_route_states: dict[tuple[Any, ...], _StartupState] = {}
         self._stats = {
             "sessions": 0,
             "batches": 0,
@@ -408,7 +419,7 @@ class IdleGPUWorker:
         native_only = self.model in MANAGED_MODEL_ASSETS
         gpu_artifacts_missing = False
 
-        def note_missing_gpu_artifact():
+        def note_missing_gpu_artifact() -> None:
             nonlocal gpu_artifacts_missing
             gpu_artifacts_missing = True
 
@@ -491,17 +502,18 @@ class IdleGPUWorker:
                 entry.get("model_sha256"), entry.get("context_length"), entry.get("url"),
                 entry.get("served_model"), getattr(self, "parallel", 1))
 
-    def _current_startup_state(self) -> tuple[int, bool, bool, float, str | None]:
+    def _current_startup_state(self) -> _StartupState:
         return (getattr(self, "_consecutive_start_failures", 0), getattr(self, "_startup_circuit_open", False),
                 getattr(self, "_startup_recovery_used", False), getattr(self, "_retry_after", 0.0),
                 getattr(self, "_last_error", None))
 
-    def _startup_state_for(self, model: str) -> tuple[int, bool, bool, float, str | None]:
+    def _startup_state_for(self, model: str) -> _StartupState:
         key = self._gpu_startup_key(model)
         current = getattr(self, "_startup_route_key", None)
         if current is None or current == key:
             return self._current_startup_state()
-        return getattr(self, "_startup_route_states", {}).get(key, (0, False, False, 0.0, None))
+        states: dict[tuple[Any, ...], _StartupState] = getattr(self, "_startup_route_states", {})
+        return states.get(key, (0, False, False, 0.0, None))
 
     def _select_startup_route_locked(self, model: str) -> None:
         key = self._gpu_startup_key(model)
@@ -759,12 +771,15 @@ class IdleGPUWorker:
         if type(budget) is not int or type(available) is not int or self.runtime.is_online():
             return None
         managed = getattr(self.runtime, "llama_cpp_managed", None)
-        if managed is None or managed.llama_config is not self._bg_config.get("llama_cpp"):
+        if managed is None:
+            return None
+        llama_config = self._bg_config.get("llama_cpp")
+        if not isinstance(llama_config, dict) or managed.llama_config is not llama_config:
             return None
         # No repeated native planner processes for the same unchanged failed
         # headroom. A real model/preset/capacity change can retry immediately;
         # every eventual admission still rechecks the physical host budget.
-        entry = managed.llama_config.get("models", {}).get(model)
+        entry = llama_config.get("models", {}).get(model)
         key = (id(managed), model, repr(entry), budget, available)
         previous = getattr(self, "_partial_fit_attempt", None)
         if previous is not None and previous[0] == key and time.monotonic() < previous[2]:
@@ -813,8 +828,8 @@ class IdleGPUWorker:
             return False
         gpu_bytes = sum(gpu[0][key] for key in ("model_bytes", "context_bytes", "compute_bytes"))
         host_bytes = sum(item[key] for item in hosts for key in ("model_bytes", "context_bytes", "compute_bytes"))
-        return (gpu[0]["model_bytes"] > 0 and gpu_bytes <= plan.gpu_required_bytes - GPU_RESERVE
-                and host_bytes <= plan.host_required_bytes)
+        return bool(gpu[0]["model_bytes"] > 0 and gpu_bytes <= plan.gpu_required_bytes - GPU_RESERVE
+                    and host_bytes <= plan.host_required_bytes)
 
     @staticmethod
     def _measured_sycl_placement(row: dict[str, Any], device: Any) -> bool:
@@ -894,7 +909,7 @@ class IdleGPUWorker:
                 output_tokens=max(32, int(task.get("max_tokens", 320))), background=True,
                 fixed_resident_context_tokens=context, resource_device="gpu",
             )
-            return input_tokens <= profile.prompt_budget_tokens
+            return bool(input_tokens <= profile.prompt_budget_tokens)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             return False
 
@@ -904,7 +919,8 @@ class IdleGPUWorker:
         cuda = bool(config.get("_preprocessing_cuda"))
         igpu = bool(config.get("_preprocessing_igpu"))
         if not cuda and not igpu:
-            return self.runtime.loaded_model_details()
+            details: list[dict[str, Any]] = self.runtime.loaded_model_details()
+            return details
         if cuda and igpu:
             return []
         entry = config.get("llama_cpp", {}).get("models", {}).get(model)
@@ -1189,11 +1205,11 @@ class IdleGPUWorker:
 
     def _refresh_registered_cpu_route(self) -> None:
         """Recover eligible registered lanes after local artifacts appear, without starting a provider."""
-        def cpu_missing():
-            return (getattr(self, "_cpu_route_unavailable", False)
+        def cpu_missing() -> bool:
+            return (bool(getattr(self, "_cpu_route_unavailable", False))
                     and not _gpu_only_preprocessing_model(getattr(self, "model", "")))
 
-        def gpu_missing():
+        def gpu_missing() -> bool:
             return self.native_gpu_artifact_pending(getattr(self, "model", ""))
 
         if not (cpu_missing() or gpu_missing()):
@@ -1217,7 +1233,7 @@ class IdleGPUWorker:
             if not self._closed and gpu_missing():
                 still_missing = False
 
-                def note_missing_gpu_artifact():
+                def note_missing_gpu_artifact() -> None:
                     nonlocal still_missing
                     still_missing = True
 
@@ -1312,7 +1328,7 @@ class IdleGPUWorker:
                     return not self._cancel.is_set()
             elif admission != "available":
                 return cpu_available and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
-        return self.scheduler.foreground_idle_seconds() >= self._idle_grace()
+        return bool(self.scheduler.foreground_idle_seconds() >= self._idle_grace())
 
     def _defer_cpu_session(self, reason: str, *, stop_unleased: bool = False) -> None:
         if getattr(self, "_cpu_capacity_lease", None):
@@ -1560,6 +1576,8 @@ class IdleGPUWorker:
             deadline = time.monotonic() + self._idle_release_seconds
             shared_igpu = bool(getattr(self, "_bg_config", {}).get("_preprocessing_igpu"))
 
+            timer: threading.Timer | None = None
+
             def schedule(delay: float) -> None:
                 nonlocal timer
                 timer = threading.Timer(delay, release_if_idle)
@@ -1584,7 +1602,6 @@ class IdleGPUWorker:
                         return
                     self._stop_and_release_gpu()
 
-            timer: threading.Timer | None = None
             schedule(min(30.0, self._idle_release_seconds) if shared_igpu else self._idle_release_seconds)
 
     def _release_gpu_reservation(self) -> bool:
@@ -1677,7 +1694,8 @@ class IdleGPUWorker:
                     preemptible=preemptible, preprocessing=preprocessing,
                 )
         except BudgetExceededError as exc:
-            return exc.result()
+            failure: dict[str, Any] = exc.result()
+            return failure
         except ValueError as exc:
             if str(exc) != "context cannot fit requested output, reserve and prompt":
                 raise
@@ -1695,7 +1713,8 @@ class IdleGPUWorker:
         hold = getattr(self, "admission_hold", None)
         if hold is not None and hold.active():
             from .background_admission_hold import background_hold_deferred
-            return background_hold_deferred()
+            deferred: dict[str, Any] = background_hold_deferred()
+            return deferred
         # A queued batch may have waited while other work consumed memory.
         # Recheck before each new inference; never stop a call already running.
         reason = _host_memory_admission()
@@ -1909,7 +1928,8 @@ class IdleGPUWorker:
         hold = getattr(self, "admission_hold", None)
         if hold is not None and hold.active():
             from .background_admission_hold import background_hold_deferred
-            return background_hold_deferred()
+            held: dict[str, Any] = background_hold_deferred()
+            return held
         if native_file_card:
             verified_now, context_now = self._native_file_card_context(model, runtime, config)
             if not verified_now or context_now != resident_context:
@@ -2032,6 +2052,7 @@ class IdleGPUWorker:
             return [mini_plain_predispatch_rejection(
                 "Experimental MiniCPM admits only plain text, not structured preprocessing") for _ in tasks]
         all_results: list[dict[str, Any]] = []
+        result: dict[str, Any] | None
         batch_start = 0
         while batch_start < len(tasks):
             # Check shared host RAM before touching a sidecar, GPU lease, or
@@ -2068,7 +2089,7 @@ class IdleGPUWorker:
                                         "error": "background inference blocked by operational mode"} for _ in tasks[batch_start:])
                     break
                 model = tasks[batch_start].get("model") or getattr(self, "model", "")
-                if model and not self.supports_preprocessing_model(model):
+                if not isinstance(model, str) or (model and not self.supports_preprocessing_model(model)):
                     all_results.append({"success": False, "operation_not_started": True, "terminal": True,
                                         "retryable": False, "error_code": "background_model_not_configured"})
                     batch_start += 1

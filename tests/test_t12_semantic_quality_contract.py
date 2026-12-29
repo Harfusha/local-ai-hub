@@ -67,17 +67,31 @@ def test_queued_semantic_acknowledgement_is_preserved():
     assert result["advisory_only"] is True
 
 
-def test_mcp_reason_preserves_incomplete_backend_outcome(mcp_diagnostics_enabled):
+def test_mcp_reason_preserves_incomplete_backend_outcome(mcp_diagnostics_enabled, monkeypatch):
     import asyncio
     from unittest.mock import patch
     from local_ai_hub import mcp_server
 
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    features = FeatureSet({
+        "hardware": {"profile": "balanced"},
+        "features": {"local_models": True},
+        "ollama": {"enabled": True},
+        "models": {"primary": "fixture-reasoner"},
+    })
+    assert "reason" in features.supported_task_actions()
+    monkeypatch.setattr(mcp_server, "FEATURES", features)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **kwargs: False)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     with patch.object(mcp_server.CLIENT, "post", return_value={
         "success": True, "text": "partial answer", "outcome_unknown": True,
-    }):
+    }) as post:
         response = asyncio.run(mcp_server.mcp.call_tool(
             "local_ai_task", {"action": "reason", "problem": "Explain the example"},
         ))[1]
+    assert [call.args[0] for call in post.call_args_list if call.args[0] != "/api/telemetry/tool-accounting"] == ["/api/reason"]
     assert response["success"] is False
     assert response["outcome_unknown"] is True
     assert response["retryable"] is False

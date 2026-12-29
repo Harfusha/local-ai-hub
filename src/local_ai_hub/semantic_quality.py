@@ -102,6 +102,8 @@ def _diff_source_lines(source_diff: str | None, *, added_only: bool = False) -> 
         if in_hunk and line.startswith("\\"):
             continue
         if in_hunk and (old_remaining or new_remaining):
+            if current_line is None:
+                return None
             if line.startswith(("+", " ")):
                 if current_path is not None and (not added_only or line.startswith("+")):
                     key = (current_path, current_line)
@@ -153,7 +155,7 @@ def _review_source_lines(source: str | None, evidence_paths: Iterable[str] = (),
     if len(lines) > 4096 or any(line.startswith(("diff --git ", "--- ", "+++ ", "@@ ")) for line in lines):
         return None
     paths, error = _bounded_paths(evidence_paths)
-    if error or len(paths) > 1:
+    if error or paths is None or len(paths) > 1:
         return None
     label = paths[0] if paths else "input"
     return {(label, number): line for number, line in enumerate(lines, 1) if line}
@@ -279,15 +281,15 @@ def python_review_counterexamples(code: str) -> list[dict[str, Any]]:
     if not body:
         return []
 
-    def report(node, title, detail):
+    def report(node: ast.stmt | ast.expr, title: str, detail: str) -> list[dict[str, Any]]:
         return [{"title": title, "body": detail, "citation": {
             "line": node.lineno, "path": "input", "quote": code.splitlines()[node.lineno - 1],
         }}]
 
-    def param(node):
+    def param(node: ast.expr) -> str | None:
         return node.id if isinstance(node, ast.Name) and node.id in params else None
 
-    def length(node):
+    def length(node: ast.expr) -> str | None:
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
                 and "len" not in params and len(node.args) == 1 and not node.keywords):
             return param(node.args[0])
@@ -319,32 +321,33 @@ def python_review_counterexamples(code: str) -> list[dict[str, Any]]:
         return []
     value = first.value
     if isinstance(value, ast.BinOp):
+        operand = param(value.left)
         if (isinstance(value.op, ast.Mult) and isinstance(value.right, ast.Constant)
                 and type(value.right.value) is int and value.right.value == 1000
-                and param(value.left) and "milliseconds to seconds" in doc):
+                and operand and "milliseconds to seconds" in doc):
             return report(first, "Milliseconds are multiplied",
-                          f"With {value.left.id} = 1000 the result is 1000000. Conversion to seconds requires 1.")
+                          f"With {operand} = 1000 the result is 1000000. Conversion to seconds requires 1.")
         if (isinstance(value.op, ast.Mult) and isinstance(value.right, ast.BinOp)
                 and isinstance(value.right.op, ast.Add) and isinstance(value.right.left, ast.Constant)
                 and value.right.left.value == 1 and isinstance(value.right.right, ast.BinOp)
                 and isinstance(value.right.right.op, ast.Div) and isinstance(value.right.right.right, ast.Constant)
-                and value.right.right.right.value == 100 and param(value.left)
-                and param(value.right.right.left) and "subtract" in doc and "discount" in doc):
+                and value.right.right.right.value == 100 and operand
+                and (discount := param(value.right.right.left)) and "subtract" in doc and "discount" in doc):
             return report(first, "Discount increases the price",
-                          f"With {value.left.id} = 100 and {value.right.right.left.id} = 25 the result is 125 instead of 75.")
+                          f"With {operand} = 100 and {discount} = 25 the result is 125 instead of 75.")
     if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
-            and value.func.attr == "sort" and param(value.func.value) and not value.args
+            and value.func.attr == "sort" and (sort_target := param(value.func.value)) and not value.args
             and not value.keywords and "without changing" in doc and "return" in doc):
         return report(first, "In-place sort returns None",
-                      f"With {value.func.value.id} = [3, 1], sort mutates the list and returns None.")
-    if (isinstance(value, ast.Subscript) and param(value.value) and isinstance(value.slice, ast.Slice)
+                      f"With {sort_target} = [3, 1], sort mutates the list and returns None.")
+    if (isinstance(value, ast.Subscript) and (collection := param(value.value)) and isinstance(value.slice, ast.Slice)
             and value.slice.lower is None and value.slice.step is None
             and isinstance(value.slice.upper, ast.BinOp) and isinstance(value.slice.upper.op, ast.Add)
-            and param(value.slice.upper.left) and isinstance(value.slice.upper.right, ast.Constant)
+            and (count := param(value.slice.upper.left)) and isinstance(value.slice.upper.right, ast.Constant)
             and type(value.slice.upper.right.value) is int and value.slice.upper.right.value == 1
             and "at most" in doc and "first" in doc):
         return report(first, "Slice includes an extra element",
-                      f"With {value.value.id} = [1, 2] and {value.slice.upper.left.id} = 1 the result is [1, 2] instead of [1].")
+                      f"With {collection} = [1, 2] and {count} = 1 the result is [1, 2] instead of [1].")
     if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Div, ast.FloorDiv, ast.Mod)):
         seq = length(value.right)
         if (seq and "empty" in doc and "return" in doc and "raise" not in doc and isinstance(value.left, ast.Call)
@@ -354,9 +357,9 @@ def python_review_counterexamples(code: str) -> list[dict[str, Any]]:
                           f"With {seq} = [], sum and len both yield zero. The expression raises ZeroDivisionError.")
     if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or) and len(value.values) == 2:
         left, right = value.values
-        if (param(left) and isinstance(right, ast.Constant) and type(right.value) is int and 0 < right.value < 1000000 and "only" in doc and "none" in doc):
+        if ((fallback_input := param(left)) and isinstance(right, ast.Constant) and type(right.value) is int and 0 < right.value < 1000000 and "only" in doc and "none" in doc):
             return report(first, "Falsy values are replaced along with None",
-                          f"With {left.id} = 0 the expression returns {right.value!r}, even though zero is not None.")
+                          f"With {fallback_input} = 0 the expression returns {right.value!r}, even though zero is not None.")
         if (isinstance(left, ast.Compare) and isinstance(right, ast.Compare)
                 and len(left.ops) == len(right.ops) == 1 and isinstance(left.ops[0], ast.GtE)
                 and isinstance(right.ops[0], ast.LtE) and param(left.left) and param(left.left) == param(right.left)):

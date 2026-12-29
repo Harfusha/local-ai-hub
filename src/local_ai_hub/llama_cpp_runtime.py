@@ -21,7 +21,7 @@ import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator
+from typing import Any, Iterator, NoReturn
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -683,7 +683,7 @@ class LlamaCppManagedRuntime:
                 raise OSError("Model artifact changed before hashing")
             if sys.platform == "win32" and before.st_size >= 8 * 1024 * 1024:
                 from .windows_model_digest import sha256_stream
-                result = sha256_stream(source, expected_size=before.st_size)
+                result: str = sha256_stream(source, expected_size=before.st_size)
             else:
                 digest = hashlib.sha256()
                 remaining = before.st_size
@@ -715,7 +715,7 @@ class LlamaCppManagedRuntime:
                 if (path.is_symlink() or path.resolve(strict=True) != resolved
                         or resolved.parent != model_dir or not path.is_file()):
                     raise ValueError("unsafe managed model asset")
-                identity = model_file_stat_identity(resolved)
+                identity: tuple[int, ...] = model_file_stat_identity(resolved)
                 if hardlink_identity is not None and identity != hardlink_identity:
                     raise ValueError("managed hardlink identity changed")
                 return identity
@@ -1373,18 +1373,18 @@ class LlamaCppManagedRuntime:
         """
         reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
-        def regular(info):
+        def regular(info: os.stat_result) -> bool:
             return (stat.S_ISREG(info.st_mode) and info.st_ino > 0
                     and not getattr(info, "st_file_attributes", 0) & reparse)
 
-        def identity(info):
+        def identity(info: os.stat_result) -> tuple[int, int, int, int]:
             return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
-        def same_surface(info):
+        def same_surface(info: os.stat_result) -> tuple[int, int, int, int, int, int, int]:
             return (*identity(info), info.st_mode, info.st_ctime_ns,
                     getattr(info, "st_file_attributes", 0))
 
-        def unique(pairs):
+        def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
             obj = {}
             for key, value in pairs:
                 if key in obj:
@@ -1392,38 +1392,38 @@ class LlamaCppManagedRuntime:
                 obj[key] = value
             return obj
 
-        def invalid_constant(_):
+        def invalid_constant(_: str) -> NoReturn:
             raise ValueError("nonfinite receipt value")
 
-        def digest(value):
+        def digest(value: object) -> bool:
             return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
-        def observed_stat(value, lengths):
+        def observed_stat(value: object, lengths: tuple[int, ...]) -> bool:
             # Current strong identity is (dev, ino, size, mtime, ctime, change);
             # the existing lazy asset receipt uses (size, mtime, ctime, ino, dev).
             return (type(value) is list and len(value) in lengths
                     and all(type(item) is int and item >= 0 for item in value)
                     and value[0 if len(value) == 5 else 2] > 0)
 
-        def asset(value):
+        def asset(value: object) -> bool:
             return (type(value) is dict and set(value) == {"filename", "sha256", "stat"}
                     and type(value["filename"]) is str and Path(value["filename"]).name == value["filename"]
                     and value["filename"].lower().endswith(".gguf") and digest(value["sha256"])
                     and observed_stat(value["stat"], (5,)))
 
-        def preset_proof(value):
+        def preset_proof(value: object) -> bool:
             return (type(value) is dict and set(value) == {"route", "preset_sha256", "preset_stat", "assets"}
                     and digest(value["route"]) and digest(value["preset_sha256"])
                     and observed_stat(value["preset_stat"], (6,))
                     and type(value["assets"]) is dict and set(value["assets"]) == {"model_filename", "mmproj_filename"}
                     and all(asset(item) for item in value["assets"].values()))
 
-        def artifact_proof(value):
+        def artifact_proof(value: object) -> bool:
             return (type(value) is dict and set(value) == {"route", "preset_sha256", "executable_stat"}
                     and digest(value["route"]) and digest(value["preset_sha256"])
                     and observed_stat(value["executable_stat"], (5,)))
 
-        def model_proof(value):
+        def model_proof(value: object) -> bool:
             return (type(value) is dict and set(value) == {"alias", "digest", "stat"}
                     and valid_managed_alias(value["alias"]) and digest(value["digest"])
                     and observed_stat(value["stat"], (6,)))
@@ -1472,7 +1472,7 @@ class LlamaCppManagedRuntime:
             supervisor, native = receipt["supervisor"], receipt["native"]
             process_fields = {"pid", "executable", "creation_identity", "creation_identity_type"}
 
-            def exact_owner(record, required):
+            def exact_owner(record: object, required: set[str]) -> bool:
                 return (type(record) is dict and set(record) in (required, required | {"command"})
                         and ("command" not in record or
                              (type(record["command"]) is str and bool(record["command"]))))
@@ -2052,9 +2052,12 @@ class LlamaCppManagedRuntime:
 
     def _vision_route_digest(self) -> str:
         from .cache import stable_hash
-        return stable_hash({"llama_cpp": self.llama_config, "vision": self.vision_model_logical,
-                            "default_alias": self._default_alias(), "model_dir": str(self.model_dir.resolve()),
-                            "runtime_dir": str(self.runtime_dir.resolve())})
+        route_digest: str = stable_hash({
+            "llama_cpp": self.llama_config, "vision": self.vision_model_logical,
+            "default_alias": self._default_alias(), "model_dir": str(self.model_dir.resolve()),
+            "runtime_dir": str(self.runtime_dir.resolve()),
+        })
+        return route_digest
 
     @staticmethod
     def _read_vision_owner(path: Path) -> dict[str, Any] | None:
