@@ -15,8 +15,9 @@ import subprocess
 import sys
 import time
 import tomllib
-from typing import Any
+from typing import Any, TypedDict
 
+from .deterministic_state import DeterministicState
 from .api_spec_extraction import extract_api_spec as _extract_api_spec
 from .circular_dependency_analysis import find_circular_dependencies as find_indexed_circular_dependencies
 from .code_invariants import run_code_invariants
@@ -62,7 +63,15 @@ from .sqlite_counts import global_row_counts
 from .sqlite_support import connect_sqlite
 
 
-class DeterministicEditingMixin:
+_Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+
+
+class _StatusEntry(TypedDict):
+    time: float
+    data: dict[str, Any]
+
+
+class DeterministicEditingMixin(DeterministicState):
     def security_audit(self, root: str, limit: int = 50) -> dict[str, Any]:
         """Deterministic static security analysis (hardcoded secrets, unsafe deserialization, SQL injection)."""
         if type(limit) is not int or not 1 <= limit <= 100000:
@@ -228,7 +237,7 @@ class DeterministicEditingMixin:
         return _fold_brace_blocks(code, target_symbols)
 
     def ast_outline(self, root: str, path: str) -> dict[str, Any]:
-        return _source_ast_outline(self._root(root), path)
+        return dict(_source_ast_outline(self._root(root), path))
 
     def secret_scan(
         self,
@@ -251,7 +260,7 @@ class DeterministicEditingMixin:
             max_line_bytes=_SECRET_SCAN_MAX_LINE_BYTES,
             max_seconds=_SECRET_SCAN_MAX_SECONDS,
             max_findings=_SECRET_SCAN_MAX_FINDINGS,
-            patterns=_SECRET_SCAN_PATTERNS,
+            patterns=tuple(_SECRET_SCAN_PATTERNS),
             run_hidden_callable=run_hidden,
         )
 
@@ -513,7 +522,7 @@ class DeterministicEditingMixin:
         now = time.monotonic()
         key = str(root or "__all__")
         if not hasattr(self, "_status_cache"):
-            self._status_cache = {}
+            self._status_cache: dict[str, _StatusEntry] = {}
         cached = self._status_cache.get(key)
         if cached and now - cached["time"] < 5.0:
             return dict(cached["data"])
@@ -521,6 +530,7 @@ class DeterministicEditingMixin:
             # SQLite's WAL snapshot, rather than the index writer's Python lock,
             # isolates this read of committed metadata.
             with closing(self._connect()) as con:
+                args: tuple[str, ...]
                 if root:
                     r = self._root(root); where = " WHERE root=?"; args = (r,)
                 else:
@@ -675,7 +685,7 @@ class DeterministicEditingMixin:
         skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__"}
 
         target_file: Path | None = None
-        target_node: ast.AST | None = None
+        target_node: _Definition | None = None
         file_lines: list[str] = []
 
         files_to_check: list[Path] = []
@@ -734,7 +744,7 @@ class DeterministicEditingMixin:
         target_code = "\n".join(file_lines[target_node.lineno - 1: getattr(target_node, "end_lineno", target_node.lineno + 10)])
         snippets.append(f"# === Target Symbol: {symbol} ({target_file.name}:{target_node.lineno}) ===\n{target_code}")
 
-        definitions: dict[str, tuple[Path, ast.AST, list[str]]] = {}
+        definitions: dict[str, tuple[Path, _Definition, list[str]]] = {}
         for candidate in dict.fromkeys([target_file] + files_to_check[:10]):
             try:
                 content = candidate.read_text(encoding="utf-8", errors="replace")
@@ -806,9 +816,9 @@ class DeterministicEditingMixin:
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 }
                 for alias in stmt.names:
-                    node = imported_nodes.get(alias.name)
-                    if node is not None:
-                        definitions.setdefault(alias.asname or alias.name, (imported_file, node, imported_lines))
+                    imported_node = imported_nodes.get(alias.name)
+                    if imported_node is not None:
+                        definitions.setdefault(alias.asname or alias.name, (imported_file, imported_node, imported_lines))
                 if imported_file not in parsed:
                     pending.append(imported_file)
             for name, node in local_nodes.items():
@@ -823,11 +833,11 @@ class DeterministicEditingMixin:
                 seen.add(name)
                 if name not in definitions:
                     continue
-                dep_path, node, lines = definitions[name]
-                dep_code = "\n".join(lines[node.lineno - 1: getattr(node, "end_lineno", node.lineno + 15)])
-                snippets.append(f"# --- Dependency: {name} ({dep_path.name}:{node.lineno}) ---\n{dep_code}")
+                dep_path, dependency, lines = definitions[name]
+                dep_code = "\n".join(lines[dependency.lineno - 1: getattr(dependency, "end_lineno", dependency.lineno + 15)])
+                snippets.append(f"# --- Dependency: {name} ({dep_path.name}:{dependency.lineno}) ---\n{dep_code}")
                 found_deps.append(name)
-                following.update(called_names(node))
+                following.update(called_names(dependency))
                 if len(found_deps) >= 100:
                     break
             if len(found_deps) >= 100 or not following - seen:

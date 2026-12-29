@@ -54,11 +54,11 @@ def collect_exact_evidence(
                 bounds = bounds_reader(str(base), path, line, content_hash=digest)
             except (OSError, sqlite3.DatabaseError, TypeError, ValueError):
                 bounds = None
-        valid_bounds = (
+        if (
             isinstance(bounds, tuple) and len(bounds) == 2
             and all(isinstance(value, int) and not isinstance(value, bool) for value in bounds)
-        )
-        if valid_bounds and 1 <= bounds[0] <= line <= bounds[1] <= len(lines):
+            and 1 <= bounds[0] <= line <= bounds[1] <= len(lines)
+        ):
             start, end = bounds
         else:
             bounds = None

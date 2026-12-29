@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 
+from .deterministic_state import DeterministicState
 from . import __version__
 from .cache import MemoryLRUCache, SQLiteCache
 from .config_flattening import flatten_config_values
@@ -35,7 +36,7 @@ from .state_paths import configured_state_dir
 logger = logging.getLogger(__name__)
 
 
-class DeterministicIndexMixin:
+class DeterministicIndexMixin(DeterministicState):
     def __init__(self, config: dict[str, Any] | None = None, repo_tools: Any = None, code_index: Any = None, evidence: Any | None = None):
         config = config or {}
         self.config = config
@@ -58,7 +59,7 @@ class DeterministicIndexMixin:
         self.db_path = configured_state_dir(config) / "deterministic.sqlite3"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._stats = Counter()
+        self._stats: Counter[str] = Counter()
         self._query_l1: dict[tuple[str, int, str], tuple[float, dict[str, Any]]] = {}
         self._query_l1_max = int(cfg.get("query_cache_l1_entries", 512))
         self._query_l1_ttl = float(cfg.get("query_cache_l1_ttl_seconds", 300))
@@ -465,7 +466,8 @@ class DeterministicIndexMixin:
             row = self._query_l1.get(cache_key)
             if row and now - row[0] <= self._query_l1_ttl:
                 self._stats["query_l1_hits"] += 1
-                return json.loads(json_dumps(row[1]))
+                snapshot: dict[str, Any] = json.loads(json_dumps(row[1]))
+                return snapshot
             if row:
                 self._query_l1.pop(cache_key, None)
         try:
@@ -482,7 +484,8 @@ class DeterministicIndexMixin:
                     if len(self._query_l1) > self._query_l1_max:
                         oldest = min(self._query_l1.items(), key=lambda kv: kv[1][0])[0]
                         self._query_l1.pop(oldest, None)
-                return json.loads(json_dumps(value))
+                snapshot = json.loads(json_dumps(value))
+                return snapshot
         except (sqlite3.DatabaseError, json.JSONDecodeError):
             return None
         return None
@@ -662,7 +665,7 @@ class DeterministicIndexMixin:
 
     def _fact_blob_get(self, content_hash: str, language: str) -> list[dict[str, Any]] | None:
         key = f"{content_hash}:{__version__}:{language}"
-        cached = self._fact_blob_l1.get(key)
+        cached: list[dict[str, Any]] | None = self._fact_blob_l1.get(key)
         if cached is not None:
             self._stats["fact_blob_hits"] += 1
             return cached
@@ -896,9 +899,9 @@ class DeterministicIndexMixin:
                 with self._lock, closing(self._connect()) as con:
                     rows = []
                     con.execute("BEGIN")
-                    for batch in sqlite_batches(pairs):
-                        clauses = " OR ".join("(content_hash=? AND language=?)" for _ in batch)
-                        params = [value for pair in batch for value in pair]
+                    for pair_batch in sqlite_batches(pairs):
+                        clauses = " OR ".join("(content_hash=? AND language=?)" for _ in pair_batch)
+                        params = [value for pair in pair_batch for value in pair]
                         rows.extend(con.execute(
                             f"SELECT content_hash,language,facts_json FROM fact_blobs WHERE analyzer_version=? AND ({clauses})",
                             (__version__, *params),
@@ -939,7 +942,7 @@ class DeterministicIndexMixin:
                     con.executemany("INSERT OR REPLACE INTO fact_blobs(content_hash,analyzer_version,language,facts_json,updated_at) VALUES(?,?,?,?,?)", blob_rows)
                 # FTS root/path filters scan its unindexed columns. Scope one
                 # scan to this batch instead of scanning once per parsed file.
-                fts_by_path = {}
+                fts_by_path: dict[str, list[dict[str, Any]]] = {}
                 for path, _, _, facts in parsed_rows:
                     # Repeated paths originally delete/reinsert their FTS rows.
                     # Keep last-occurrence order for bounded BM25 tie candidates.

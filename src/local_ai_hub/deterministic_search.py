@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 from typing import Any
 
+from .deterministic_state import DeterministicState
 from .batch_replace_dirty_hunks import parse_dirty_hunks
 from .deterministic_constants import (
     _MAX_SCHEMA_DB_BYTES,
@@ -115,6 +116,7 @@ def _unresolved_dynamic_import_lines(tree: ast.AST) -> list[int]:
     """Find runtime-derived module names that make static reachability incomplete."""
     top_level_literals: dict[str, list[Any]] = {}
     literal_targets: set[int] = set()
+    value: ast.expr | None
     for statement in tree.body if isinstance(tree, ast.Module) else []:
         if isinstance(statement, ast.Assign):
             targets = statement.targets
@@ -328,7 +330,7 @@ def _literal_module_dispatch_candidates(tree: ast.Module) -> list[tuple[ast.Call
             other_bindings.add(node.rest)
     if "importlib" in bindings or "importlib" in other_bindings or "getattr" in bindings or "getattr" in other_bindings:
         return []
-    candidates = []
+    candidates: list[tuple[ast.Call, str, str]] = []
     for statement in tree.body:
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
             continue
@@ -363,7 +365,7 @@ def _literal_module_dispatch_candidates(tree: ast.Module) -> list[tuple[ast.Call
     return candidates
 
 
-class DeterministicSearchMixin:
+class DeterministicSearchMixin(DeterministicState):
     def migration_drift(self, root: str, db_path: str | None = None) -> dict[str, Any]:
         return detect_migration_drift(
             root,
@@ -700,9 +702,9 @@ class DeterministicSearchMixin:
                 {"file": rel, "line": line}
                 for line in _unresolved_dynamic_import_lines(tree)
             )
-            candidates = _literal_module_dispatch_candidates(tree)
-            if candidates:
-                pending_dispatches.append((rel, tree, candidates))
+            dispatches = _literal_module_dispatch_candidates(tree)
+            if dispatches:
+                pending_dispatches.append((rel, tree, dispatches))
             else:
                 unresolved_module_dispatches.extend(
                     {"file": rel, "line": line}
@@ -737,15 +739,17 @@ class DeterministicSearchMixin:
                     file_calls.add(node.id)
             module_calls[rel] = file_calls
 
-        for rel, tree, candidates in pending_dispatches:
+        for rel, tree, dispatches in pending_dispatches:
             resolved_calls: set[int] = set()
-            for call, module, name in candidates:
+            for call, module, name in dispatches:
                 stem = module.replace(".", "/")
-                matches = {path for path in (f"{stem}.py", f"{stem}/__init__.py",
-                           f"src/{stem}.py", f"src/{stem}/__init__.py") if path in module_calls}
-                if len(matches) != 1 or len(defs_by_name.get(name, [])) != 1:
+                module_matches = {
+                    path for path in (f"{stem}.py", f"{stem}/__init__.py", f"src/{stem}.py", f"src/{stem}/__init__.py")
+                    if path in module_calls
+                }
+                if len(module_matches) != 1 or len(defs_by_name.get(name, [])) != 1:
                     continue
-                target = next(iter(matches))
+                target = next(iter(module_matches))
                 if (len(top_level_functions.get((target, name), [])) != 1
                         or target in dispatch_star_imports or name in dispatch_unsafe_names.get(target, set())):
                     continue
@@ -942,7 +946,8 @@ class DeterministicSearchMixin:
                 return {"success": False, "terminal": True, "retryable": False,
                         "error_code": "indexed_skeleton_unavailable",
                         "error": "indexed outline requires an active index and no retained target bodies; otherwise supply source text"}
-            return indexed(root, path)
+            indexed_result: dict[str, Any] = indexed(root, path)
+            return indexed_result
         try:
             tree = ast.parse(code)
         except Exception:

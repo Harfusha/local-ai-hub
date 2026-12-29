@@ -48,14 +48,27 @@ def test_exact_evidence_contains_complete_function_and_deduplicates_ranges(tmp_p
     assert evidence[0]['end_line'] == 42
     exact = engine.evidence.get(evidence[0]['evidence_id'], verify=True)
     assert '    return value_39' in exact['text']
-    engine.query = lambda *a, **kw: {'evidence': evidence}
+    engine.query = lambda *a, **kw: {'success': True, 'evidence': evidence}
     full = engine.context_pack(str(tmp_path), 'calculate', max_chars=5000)
+    assert full['success'] is True
     assert '    return value_39' in full['context']
     small = engine.context_pack(str(tmp_path), 'calculate', max_chars=128)
     assert len(small['context']) <= 128
     assert 'def calculate' not in small['context']
     assert small['truncated'] is True
     assert small['omitted_evidence'][0]['evidence_id'] == evidence[0]['evidence_id']
+
+
+def test_context_pack_rejects_unconfirmed_query_even_with_verified_evidence(tmp_path):
+    engine, _ = _engine(tmp_path)
+    evidence = engine._exact_evidence(str(tmp_path), [{'path': 'module.py', 'line': 1}])
+    assert evidence[0]['symbol_complete'] is True
+    engine.query = lambda *a, **kw: {'evidence': evidence}
+    result = engine.context_pack(str(tmp_path), 'calculate')
+    assert result['success'] is False
+    assert result['error_code'] == 'deterministic_context_unavailable'
+    assert result['context'] == ''
+    assert result['evidence'] == []
 
 
 def test_stale_index_bounds_are_not_presented_as_complete_symbol(tmp_path):
@@ -70,7 +83,7 @@ def test_stale_index_bounds_are_not_presented_as_complete_symbol(tmp_path):
 
 def test_context_pack_multi_term_query_symbol_fallback(tmp_path):
     engine, _ = _engine(tmp_path)
-    engine.query = lambda *a, **kw: {"evidence": [], "facts": [], "code_index": {}}
+    engine.query = lambda *a, **kw: {"success": True, "evidence": [], "facts": [], "code_index": {}}
     engine.code_index = SimpleNamespace(
         find_symbol=lambda root, pat, **kw: {
             "symbols": [{"name": "calculate", "kind": "function", "name_path": "calculate", "path": "module.py", "line": 1, "signature": "def calculate()"}]

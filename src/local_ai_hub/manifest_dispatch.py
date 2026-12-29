@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from .manifest_packages import parse_package_manifest
 from .manifest_python import parse_python_manifest
@@ -25,7 +26,7 @@ _MANIFEST_IDENTIFIER_REGEX = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?:[^=]|$)")
 _MANIFEST_IDENTIFIER_REGEX_PATTERN = re.compile(r"^([A-Za-z0-9_.-]+)\s*(?:[^:=]*)?:\s*$")
 
 
-def parse_manifest_dispatch(name: str, suffix: str, raw: bytes, purpose: str) -> ManifestRows:
+def parse_manifest_dispatch(name: str, suffix: str, raw: bytes, purpose: Callable[[str], str]) -> ManifestRows:
     """Route a snapshotted manifest to its format-specific pure parser."""
     filename = name.lower()
     suffix = suffix.lower()

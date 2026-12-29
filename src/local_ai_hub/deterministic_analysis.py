@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from .deterministic_state import DeterministicState
 from .breaking_change_detection import compare_api_definitions
 from .call_graph_diff import analyze_call_graph_diff
 from .deterministic_answer_rendering import render_deterministic_answer
@@ -30,7 +31,7 @@ from .search_pagination import pagination_bounds_error
 from .unified_diff_parser import parse_unified_diff
 
 
-class DeterministicAnalysisMixin:
+class DeterministicAnalysisMixin(DeterministicState):
     def file_card(self, root: str, path: str, *, expected_hash: str | None = None) -> dict[str, Any]:
         """Build a reusable semantic-ish card using only parsed deterministic facts."""
         root_s = self._root(root)
@@ -124,10 +125,9 @@ class DeterministicAnalysisMixin:
         """
         paths = [str(x.get("path", "")) for x in file_cards if x.get("path")]
         # Exact parser facts can add route/entrypoint/test coordinates without prose inference.
-        rows = []
+        rows: list[sqlite3.Row] = []
         if paths:
             with self._lock, closing(self._connect()) as con:
-                rows = []
                 con.execute("BEGIN")
                 for batch in sqlite_batches(sorted(set(paths))):
                     placeholders = ",".join("?" for _ in batch)
@@ -273,7 +273,7 @@ class DeterministicAnalysisMixin:
             # a disabled engine must not generate a facts header or run another
             # code-index lookup behind the caller's back.
             disabled = getattr(self, "enabled", True) is False
-            failure = {
+            failure: dict[str, Any] = {
                 "success": False, "terminal": True, "retryable": False,
                 "status_code": 403 if disabled else 503,
                 "error_code": "capability_feature_disabled" if disabled else "deterministic_context_unavailable",

@@ -9,6 +9,7 @@ import stat
 import time
 from typing import Any
 
+from .deterministic_state import DeterministicState
 from .deterministic_test_paths import (
     build_test_file_result,
     build_test_matrix_response,
@@ -28,7 +29,7 @@ from .topology_labels import classify_topology_layer
 from .topology_summary import build_topology_summary_markdown
 
 
-class DeterministicTestMixin:
+class DeterministicTestMixin(DeterministicState):
     def cross_repo_contract(
         self,
         backend_root: str,
@@ -43,8 +44,8 @@ class DeterministicTestMixin:
         backend_routes: dict[tuple[str, str], dict[str, Any]] = {}
         for ep in backend_endpoints:
             m = str(ep.get("method", "GET")).upper()
-            p = str(ep.get("path", "")).strip()
-            norm_p = re.sub(r"\{[a-zA-Z0-9_]+\}", ":param", p)
+            endpoint_path = str(ep.get("path", "")).strip()
+            norm_p = re.sub(r"\{[a-zA-Z0-9_]+\}", ":param", endpoint_path)
             norm_p = re.sub(r"<[a-zA-Z0-9_:]+>", ":param", norm_p)
             backend_routes[(m, norm_p)] = ep
 
@@ -133,7 +134,7 @@ class DeterministicTestMixin:
         max_file_bytes = min(int(getattr(self.repo_tools, "max_file_bytes", 1_000_000)), 256_000)
         max_total_bytes = 2_000_000
         deadline = time.monotonic() + 5.0
-        target_paths: list[tuple[str, Path, os.stat_result]] = []
+        target_paths: list[tuple[str, Path, object]] = []
         enumerated = 0
         explicit_paths = changed_paths is not None
         if explicit_paths:
@@ -258,10 +259,12 @@ class DeterministicTestMixin:
         incomplete = incomplete or selection_incomplete
         warnings.extend(selection_warnings)
 
-        def _extract_file_info(item: tuple[str, Path, os.stat_result]) -> dict[str, Any] | None:
+        def _extract_file_info(item: tuple[str, Path, object]) -> dict[str, Any] | None:
             rel, f, before = item
             suffix = f.suffix.lower()
             try:
+                if not isinstance(before, os.stat_result):
+                    raise TypeError("test matrix snapshot metadata unavailable")
                 if time.monotonic() >= deadline:
                     raise TimeoutError("test matrix read deadline exceeded")
                 # Match the read ceiling to the prevalidated size. The snapshot
@@ -399,10 +402,10 @@ class DeterministicTestMixin:
         graph_complete = False
         for t_linked in self.get_test_source_links(str(resolved_root), norm_changed):
             test_paths_set.add(t_linked)
-        for p in norm_changed:
-            p_lower = p.lower()
+        for changed_path in norm_changed:
+            p_lower = changed_path.lower()
             if "test" in p_lower or "spec" in p_lower:
-                test_paths_set.add(p)
+                test_paths_set.add(changed_path)
 
         stems = {Path(p).stem.lower().replace("test_", "").replace("_test", "").replace(".test", "").replace(".spec", "") for p in norm_changed}
         for t in all_tests:

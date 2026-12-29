@@ -11,6 +11,7 @@ import time
 from typing import Any
 import urllib.request
 
+from .deterministic_state import DeterministicState
 from . import __version__
 from .cache import stable_hash
 from .deterministic_constants import _GIT_INSIGHT_STREAM_LIMIT
@@ -74,7 +75,7 @@ def _python_package_source_root(root: Path) -> str | None:
         return None
 
 
-class DeterministicSecurityMixin:
+class DeterministicSecurityMixin(DeterministicState):
     def precompute_dead_code(self, root: str, limit: int = 500) -> dict[str, Any]:
         """Precompute unreferenced symbols across the repository and persist them."""
         resolved = self._root(root)
@@ -539,9 +540,9 @@ class DeterministicSecurityMixin:
             if parsed is None:
                 return {"success": False, "is_git": True, "status_complete": False,
                         "error_code": "git_status_malformed", "terminal": True, "retryable": False}
-            branch, modified, staged, untracked, conflicts = (
-                parsed[key] for key in ("branch", "modified", "staged", "untracked", "conflicts")
-            )
+            branch = parsed["branch"]
+            modified, staged = parsed["modified"], parsed["staged"]
+            untracked, conflicts = parsed["untracked"], parsed["conflicts"]
                     
             return {
                 "success": True,

@@ -13,6 +13,7 @@ import threading
 import time
 from typing import Any
 
+from .deterministic_state import DeterministicState
 from . import __version__
 from .cache import stable_hash
 from .deterministic_exact_evidence import collect_exact_evidence
@@ -39,7 +40,6 @@ _MANIFEST_PROJECTION_MAX_ROWS = 100_000
 
 _ManifestRows = tuple[tuple[str, str, str], ...]
 _ManifestPrefix = tuple[_ManifestRows, _ManifestRows]
-_PREFIX_UNCOMPUTED = object()
 
 
 def _freeze_manifest_rows(rows: Any) -> _ManifestRows:
@@ -70,8 +70,8 @@ class _ManifestBlob:
     deps: _ManifestRows
     scripts: _ManifestRows
     payload_chars: int | None
-    _prefix: Any = field(default=_PREFIX_UNCOMPUTED, init=False, repr=False, compare=False)
-    _prefix_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _prefix: _ManifestPrefix | None = field(default=None, init=False, repr=False, compare=False)
+    _prefix_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def projection(self) -> _ManifestPrefix | None:
         if (self.payload_chars is None or self.payload_chars > _MANIFEST_PROJECTION_MAX_CHARS
@@ -81,12 +81,12 @@ class _ManifestBlob:
         # existing L1 entry, shared across exact digests but never reinserted or
         # TTL-extended if that entry is concurrently evicted.
         with self._prefix_lock:
-            if self._prefix is _PREFIX_UNCOMPUTED:
+            if self._prefix is None:
                 object.__setattr__(self, "_prefix", _manifest_projection_prefix((self.deps, self.scripts)))
             return self._prefix
 
 
-class DeterministicBuildMixin:
+class DeterministicBuildMixin(DeterministicState):
     def build(self, root: str, paths: list[str] | None = None, limit: int = 0) -> dict[str, Any]:
         base = Path(root).expanduser().resolve()
         root_s = str(base)
@@ -145,7 +145,7 @@ class DeterministicBuildMixin:
 
     def _manifest_blob_entry(self, content_hash: str, filename: str, *, max_payload_chars: int | None = None) -> _ManifestBlob | None:
         key = f"{content_hash}:{_MANIFEST_BLOB_VERSION}:{filename.lower()}"
-        cached = self._manifest_blob_l1.get(key)
+        cached: _ManifestBlob | None = self._manifest_blob_l1.get(key)
         if cached is not None:
             if max_payload_chars is not None and (cached.payload_chars is None or cached.payload_chars > max_payload_chars):
                 self._stats["manifest_blob_misses"] += 1
@@ -275,8 +275,8 @@ class DeterministicBuildMixin:
         # Parse/content-cache outside the project write transaction. This avoids a
         # second connection contending on our own SQLite writer and keeps the lock
         # window tiny for foreground deterministic queries.
-        dep_rows = []
-        script_rows = []
+        dep_rows: list[tuple[str, str, str, str, str]] = []
+        script_rows: list[tuple[str, str, str, str, str]] = []
         for path in manifests:
             rel = str(path.relative_to(base)).replace("\\", "/")
             parsed = self._parse_manifest(path, rel, manifest_hashes[rel])
@@ -428,7 +428,7 @@ class DeterministicBuildMixin:
             "v": __version__,
             **deterministic_query_cache_identity(query, intent, terms, int(limit or self.max_query_results)),
         })
-        cached = self._query_cache_get(root_s, generation, query_key)
+        cached: dict[str, Any] | None = self._query_cache_get(root_s, generation, query_key)
         if cached is not None:
             cached["query_cache_hit"] = True
             return cached
@@ -575,6 +575,8 @@ class DeterministicBuildMixin:
                 "SELECT kind,name,value,line FROM facts WHERE root=? AND path=? ORDER BY kind,line LIMIT 400",
                 (root_s, path),
             ).fetchall()
+            deps: Sequence[tuple[str, str, str]]
+            scripts: Sequence[tuple[str, str, str]]
             if expected_hash is None:
                 deps = con.execute(
                     "SELECT name,version,scope FROM dependencies WHERE root=? AND source=? ORDER BY name LIMIT 400",
