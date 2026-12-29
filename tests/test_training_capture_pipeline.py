@@ -6,77 +6,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.laya_training_collector import LayaTrainingCollector
-from local_ai_hub.reranker import Reranker
 from local_ai_hub.app import LocalAIApp
-
-
-class _MockCrossEncoder:
-    def __init__(self, scores: list[float]):
-        self.model = SimpleNamespace(config=SimpleNamespace(_commit_hash="c" * 40))
-        self.scores = scores
-
-    def predict(self, pairs, **_kwargs):
-        return self.scores[:len(pairs)]
-
-
-@pytest.mark.parametrize("top_k", [None, 1])
-def test_reranker_only_counts_unbound_success(tmp_path: Path, top_k: int | None) -> None:
-    triplet_file = tmp_path / "retrieval_triplets.jsonl"
-    (tmp_path / "src").mkdir()
-    docs = ["def acquire_lock(): pass", "def send_email(): pass"]
-    rows = []
-    for i, text in enumerate(docs):
-        relative = f"src/source{i}.py"
-        path = tmp_path / relative
-        path.write_text(text, encoding="utf-8")
-        info = path.stat()
-        rows.append((relative, info.st_mtime_ns, info.st_size))
-    collector = LayaTrainingCollector(
-        mode="personal", personal_roots=[str(tmp_path)], personal_code_roots=[str(tmp_path / "src")],
-        triplet_inbox_path=triplet_file, enabled=True,
-    )
-
-    reranker = Reranker(
-        {
-            "server": {"state_dir": str(tmp_path)},
-            "models": {"reranker": "test-reranker", "reranker_backend": "torch", "reranker_device": "cpu"},
-            "features": {"reranker": True},
-            "cache": {"reranker": False},
-        },
-        training_collector=collector,
-    )
-    reranker._model = _MockCrossEncoder([0.95, 0.10])
-    reranker.active_backend = "torch"
-    reranker.active_device = "cpu"
-    qualification = {
-        "generation_id": "synthetic-test-generation",
-        "model": reranker.model_name,
-        "model_digest": "a" * 64,
-        "receipt_id": "synthetic-test-receipt",
-        "host_fingerprint": "synthetic-test-host",
-        "runtime_fingerprint": reranker._runtime_fingerprint("torch", "cpu"),
-        "backend": "torch",
-        "device": "cpu",
-        "max_candidates": 8,
-        "max_length": reranker.max_length,
-    }
-    reranker._configured_qualification = lambda: qualification
-    reranker._snapshot_digest_value = qualification["model_digest"]
-    reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
-
-    with collector.scoped_code_rows(tmp_path, rows):
-        res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs, top_k=top_k,
-                              qualification=qualification)
-
-    assert res["success"] is True
-    assert len(res["results"]) == (2 if top_k is None else top_k)
-
-    assert collector.flush(timeout=2.0) is True
-    assert not triplet_file.exists()
-    assert collector.get_stats()["metadata_observations"]["retrieval"] == 1
-    assert collector.get_stats()["retrieval_candidates"]["persisted"] == 0
-
-    collector.close()
 
 
 class _DummyApp:

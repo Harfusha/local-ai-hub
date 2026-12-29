@@ -4,7 +4,6 @@ import hashlib
 import struct
 import time
 
-from local_ai_hub import reranker_contracts
 from local_ai_hub.rag_structural_index import managed_chunk_hash, _sha
 from local_ai_hub.rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
 from test_managed_structural_index import prepared, update, rows, service
@@ -28,7 +27,7 @@ def test_managed_repository_search_requires_current_owned_source(prepared):
         len(original), source.stat().st_mtime_ns, hashlib.sha1(original, usedforsecurity=False).hexdigest(),
     )
     service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {"features": {"rag": True, "reranker": False}}
+    service.config = {"features": {"rag": True}}
     service.rag = store
     service.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
     current, current_meta = service._repo_rag_search(str(root), "work", 8)
@@ -145,29 +144,6 @@ def test_wrong_space_no_reindex_and_raw_lexical_fallback(prepared,monkeypatch):
         assert store._stored_workspace_reindex_target(con,ws) is None
 
 
-def test_context_only_rerank_never_claims_raw_window(prepared,monkeypatch):
-    from types import SimpleNamespace
-    from local_ai_hub.rag_structural_store import create_managed_e5_structural_store
-    a,b,store,svc,owner,legacy,_=prepared
-    (a/'a.py').write_bytes(b'def work(): return 42')
-    assert update(store,a,'a.py')['success']
-    rr=SimpleNamespace(config={'models':{'reranker':reranker_contracts.BGE_RERANKER,
-                       'reranker_revision':reranker_contracts.BGE_REVISION,
-                       'reranker_backend':'openvino','reranker_device':'NPU.0'}},
-                       model_name=reranker_contracts.BGE_RERANKER,max_length=512,backend='openvino',device='NPU.0')
-    reopened=create_managed_e5_structural_store(svc,embedding_model=owner,reranker=rr)
-    def rerank(model,query,docs,**options):
-        assert model is rr and options['allow_cpu_fallback'] is False
-        assert docs[0]!='def work(): return 42' and query=='different  query'
-        return {'success':True,'model':rr.model_name,'backend':'openvino','device':'NPU.0',
-                'results':[{'index':0,'score':.9,'rerank_window':{'start_char':0,'end_char':1,
-                           'coordinate_space':'stored_candidate_text','protocol':reranker_contracts.WINDOW_PROTOCOL}}]}
-    monkeypatch.setattr(reranker_contracts,'windowed_rerank',rerank)
-    result=reopened.search('different  query',workspace=store.workspace_id(str(a)),semantic_only=True)
-    assert result['success'] and result['reranked'],result
-    hit=result['results'][0]
-    assert hit['rerank_context_only'] and hit['rerank_window'] is None and hit['text']=='def work(): return 42'
-
 def test_question_variant_policy_preserves_code_and_raw():
     from local_ai_hub.rag_structural_retrieval import managed_question_variant
 
@@ -253,34 +229,6 @@ def test_managed_question_fusion_rejects_bad_second_vector(prepared,monkeypatch)
     assert result["success"] is False and not result["results"],result
     assert result["error_code"] in {"invalid_structural_query_variants","embedding_route_identity_mismatch"}
 
-def test_managed_fusion_keeps_raw_rerank_and_sixteen_candidate_budget(prepared,monkeypatch):
-    from types import SimpleNamespace
-    from local_ai_hub.rag_structural_store import create_managed_e5_structural_store
-    a,b,store,svc,owner,legacy,_=prepared
-    for i in range(20):
-        (a/f"file_{i}.py").write_text(f"# witness {i}", encoding="utf-8")
-    ws=store.workspace_id(str(a))
-    assert store.index_paths_step(str(a),workspace=ws,paths=[f"file_{i}.py" for i in range(20)])["success"]
-    rr=SimpleNamespace(config={"models":{"reranker":reranker_contracts.BGE_RERANKER,
-                       "reranker_revision":reranker_contracts.BGE_REVISION,
-                       "reranker_backend":"openvino","reranker_device":"NPU.0"}},
-                       model_name=reranker_contracts.BGE_RERANKER,max_length=512,backend="openvino",device="NPU.0")
-    reopened=create_managed_e5_structural_store(svc,embedding_model=owner,reranker=rr)
-    raw="What does a library allow?"
-    seen=[]
-    def rerank(model,query,docs,**options):
-        assert query==raw and len(docs)==16 and options["allow_cpu_fallback"] is False
-        seen.append((query,len(docs)))
-        return {"success":True,"model":rr.model_name,"backend":"openvino","device":"NPU.0",
-                "results":[{"index":i,"score":1-i/10,"rerank_window":{"start_char":0,"end_char":1,
-                           "coordinate_space":"stored_candidate_text","protocol":reranker_contracts.WINDOW_PROTOCOL}}
-                           for i in range(8)]}
-    monkeypatch.setattr(reranker_contracts,"windowed_rerank",rerank)
-    result=reopened.search(raw,workspace=ws,language="en",semantic_only=True)
-    assert result["success"] and result["reranked"] and len(result["results"])==8,result
-    assert result["vector_rows_scored"]==20 and seen==[(raw,16)]
-    assert owner.calls[-1]==([raw,raw[:-1]],True)
-
 def test_managed_default_repository_and_tool_callers_without_language(prepared,monkeypatch):
     import threading
     from local_ai_hub.scheduler import AffinityScheduler
@@ -296,7 +244,6 @@ def test_managed_default_repository_and_tool_callers_without_language(prepared,m
     svc.rag=store
     monkeypatch.setattr(svc,"scheduler",SimpleNamespace(
         auxiliary_foreground=lambda _deadline: nullcontext(True)),raising=False)
-    svc.config["features"]["reranker"]=False
     # The deliberately bare services fixture does not construct an app
     # scheduler. Exercise the real foreground admission context with a
     # synthetic local condition, never a worker or serving model.

@@ -382,3 +382,113 @@ def test_benchmark_harness_and_nomic_training_manifest():
     leaked = [valid_rows[0], dict(valid_rows[1], group_id="projA")]
     with pytest.raises(ValueError, match="partition leakage"):
         validate_disjoint_partitions(leaked)
+
+
+def test_non_destructive_shadow_reindex_bge_384d_to_nomic_256d(tmp_path: Path):
+    from contextlib import closing
+    import math
+    import struct
+    from local_ai_hub.nomic_contract import build_embedding_space_migration_plan
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "billing.py").write_text(
+        "def compute_invoice_total(items: list[float], tax_rate: float) -> float:\n"
+        "    return sum(items) * (1.0 + tax_rate)\n",
+        encoding="utf-8",
+    )
+    (repo / "runbook.md").write_text(
+        "# Billing Runbook\n\n## Invoice Recovery\n\nReplay failed invoices from SQLite checkpoint.\n",
+        encoding="utf-8",
+    )
+    state_dir = tmp_path / "state"
+
+    def _make_store(model: str, dim: int, space_id: str) -> RAGStore:
+        cfg = {
+            "server": {"state_dir": str(state_dir)},
+            "models": {"embedding": model, "embedding_dimension": dim},
+            "rag": {"extensions": [".py", ".md"], "hybrid_candidates": 32},
+            "features": {"rag": True},
+        }
+
+        class _Svc:
+            def embed(self, texts: list[str], *, query: bool = False, **_kw: object) -> dict:
+                vecs = [truncate_and_normalize_vector(_deterministic_vec(t, 768), dim) for t in texts]
+                return {
+                    "success": True,
+                    "embeddings": vecs,
+                    "embedding_space_id": space_id,
+                    "dimension": dim,
+                    "model": model,
+                    "backend": "fixture",
+                    "device": "cpu",
+                    "model_digest": ("b" if dim == 384 else "a") * 64,
+                }
+
+            embeddings = SimpleNamespace(
+                embedding_space_id=lambda *_a, **_k: space_id,
+                _configured_embedding_dimension=lambda: dim,
+            )
+
+        store = RAGStore(cfg, _Svc())
+        store._embedding_retrieval_route = lambda operation, *, language=None: {
+            "operation": operation,
+            "language": language,
+            "model": model,
+            "backend": "fixture",
+            "device": "cpu",
+            "model_digest": ("b" if dim == 384 else "a") * 64,
+        }
+        return store
+
+    legacy_store = _make_store("Harfusha/local-ai-hub-bge-small-en-v1-5-code", 384, "legacy-bge-384-v1")
+    legacy_ws = legacy_store.workspace_id(str(repo))
+    assert legacy_store.index(str(repo), workspace=legacy_ws)["success"] is True
+
+    with closing(legacy_store._connect()) as con:
+        old_count = con.execute("SELECT COUNT(*) FROM chunks WHERE workspace=?", (legacy_ws,)).fetchone()[0]
+    assert old_count >= 2
+
+    plan = build_embedding_space_migration_plan(
+        workspace=legacy_ws,
+        old_embedding_space="legacy-bge-384-v1",
+        new_embedding_space="nomic-v2-moe-256-v1",
+        old_dimension=384,
+        new_dimension=256,
+        old_vector_count=old_count,
+    )
+    assert plan.requires_reindex is True
+    assert plan.strategy == "shadow_build_then_atomic_swap"
+    assert plan.preserve_existing_until_swapped is True
+    assert "embedding_space_changed" in plan.reasons
+    assert "embedding_dimension_changed" in plan.reasons
+    shadow_ws = plan.shadow_workspace
+    assert shadow_ws != legacy_ws
+
+    nomic_store = _make_store(NOMIC_V2_MOE_MODEL, 256, "nomic-v2-moe-256-v1")
+    assert nomic_store.index(str(repo), workspace=shadow_ws)["success"] is True
+
+    # Legacy 384d workspace remains readable and intact during shadow migration.
+    legacy_res = legacy_store.search("compute_invoice_total", workspace=legacy_ws, top_k=3)
+    assert legacy_res["success"] is True and legacy_res["results"][0]["path"] == "billing.py"
+
+    # Shadow 256d Nomic workspace serves normalized 256d hybrid results without reranker fields.
+    shadow_res = nomic_store.search("compute_invoice_total tax_rate", workspace=shadow_ws, top_k=3)
+    assert shadow_res["success"] is True and shadow_res["results"][0]["path"] == "billing.py"
+    assert "reranked" not in shadow_res
+    assert "hybrid_score" in shadow_res["results"][0]
+
+    # Verify stored shadow vectors are 256d unit vectors while legacy stays 384d.
+    with closing(nomic_store._connect()) as con:
+        leg_emb, leg_space = con.execute(
+            "SELECT embedding, embedding_space FROM chunks WHERE workspace=? LIMIT 1", (legacy_ws,)
+        ).fetchone()
+        shd_emb, shd_space = con.execute(
+            "SELECT embedding, embedding_space FROM chunks WHERE workspace=? LIMIT 1", (shadow_ws,)
+        ).fetchone()
+    leg_bytes = bytes(leg_emb)
+    shd_bytes = bytes(shd_emb)
+    assert leg_space == "legacy-bge-384-v1" and len(leg_bytes) // 4 == 384
+    assert shd_space == "nomic-v2-moe-256-v1" and len(shd_bytes) // 4 == 256
+    shd_vec = struct.unpack(f"<{len(shd_bytes) // 4}f", shd_bytes)
+    assert abs(math.sqrt(sum(v * v for v in shd_vec)) - 1.0) < 1e-4

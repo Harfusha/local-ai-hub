@@ -4,62 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import embeddings, gpu_sharing, model_lifecycle, owned_model, reranker
-
-
-def test_reranker_keeps_guard_until_exact_worker_drains(monkeypatch):
-    entered, exited, drained, released = (threading.Event() for _ in range(4))
-    calls = []
-
-    @contextmanager
-    def guard(store, token, generation):
-        calls.append((store, token, generation))
-        entered.set()
-        try:
-            yield threading.Event()
-        finally:
-            exited.set()
-
-    instance = reranker.Reranker.__new__(reranker.Reranker)
-    instance._gpu_reservation_store = object()
-    monkeypatch.setattr(gpu_sharing, "capacity_guard", guard)
-    monkeypatch.setattr(instance, "_release_gpu_reservation", lambda reservation: released.set())
-    instance._retain_gpu_until_drained(("token", "generation"), drained)
-    assert entered.wait(2)
-    assert not released.is_set() and not exited.is_set()
-    drained.set()
-    assert released.wait(2) and exited.wait(2)
-    assert calls == [(instance._gpu_reservation_store, "token", "generation")]
-
-
-def test_reranker_drain_releases_exclusive_reservation(tmp_path, monkeypatch):
-    from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
-
-    store = ExternalGpuReservationStore(tmp_path / "reservation", ttl_seconds=30)
-    instance = reranker.Reranker.__new__(reranker.Reranker)
-    instance._gpu_reservation_store = store
-    digest = "a" * 64
-    generation = store.reserve(digest, owner="reranker:fixture", owner_vram_budget_bytes=2 * 1024**3)["generation"]
-    assert store.renew(digest, generation, state="active")
-    drained, finished = threading.Event(), threading.Event()
-    release = instance._release_gpu_reservation
-    outcomes = []
-
-    def observe_release(reservation):
-        outcomes.append((reservation, release(reservation)))
-        finished.set()
-        return outcomes[-1][1]
-
-    monkeypatch.setattr(instance, "_release_gpu_reservation", observe_release)
-    instance._retain_gpu_until_drained((digest, generation), drained)
-    try:
-        assert store.read()["state"] == "active"
-        assert not finished.is_set()
-    finally:
-        drained.set()
-    assert finished.wait(4)
-    assert outcomes == [((digest, generation), True)]
-    assert store.read() is None
+from local_ai_hub import embeddings, model_lifecycle, owned_model
 
 
 def test_unconfirmed_process_tree_keeps_cleanup_event_unset(monkeypatch):
@@ -111,32 +56,3 @@ def test_e5_mismatch_preserves_worker_when_close_fails():
     with pytest.raises(owned_model.ModelLoadCleanupUnconfirmed) as error:
         owner._finish_owned_embedding(worker, "expected", "cuda:0", object(), None)
     assert error.value.owner is worker
-
-
-@pytest.mark.parametrize("already_cancelled", [False, True])
-def test_rerank_cancel_preserves_completed_uncertainty(monkeypatch, already_cancelled):
-    cancel = threading.Event()
-    class Future:
-        def add_done_callback(self, callback):
-            callback(self)
-
-        def result(self, timeout=None):
-            cancel.set()
-            return {"success": False, "outcome_unknown": True, "cleanup_unconfirmed": True}
-
-        def cancel(self):
-            return False
-
-        def done(self):
-            return True
-
-    def submit(*args):
-        if already_cancelled:
-            cancel.set()
-        return Future()
-
-    monkeypatch.setattr(reranker, "_RERANKER_DEADLINE_EXECUTOR", SimpleNamespace(submit=submit))
-    result = reranker._bounded_rerank(None, "query", ["doc"], {}, None, cancel)
-    assert result["cancelled"]
-    assert result["outcome_unknown"] and result["cleanup_unconfirmed"]
-    assert not result["terminal"]

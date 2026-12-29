@@ -103,10 +103,9 @@ def test_owned_model_stderr_reader_bounds_retained_tail():
     assert process._stderr_tail[-1:] == b"z"
 
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
     from local_ai_hub.embeddings import EmbeddingModel
-    from local_ai_hub.reranker import Reranker
     from local_ai_hub import model_lifecycle
     class Model:
         owned_process = True
@@ -115,20 +114,13 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
             self.calls += 1
             if self.calls == 1:
                 raise RuntimeError("model process cleanup unconfirmed")
-    owner = object.__new__(EmbeddingModel if kind == "embedding" else Reranker)
+    owner = object.__new__(EmbeddingModel)
     owner._load_lock = threading.Lock()
     owner._encoder_lock = threading.Lock()
     owner._predict_lock = threading.Lock()
     owner.model_name = "fake"
-    pin = Mock() if kind == "embedding" else None
-    if pin is not None:
-        owner._snapshot_pin = pin
-    if kind == "reranker":
-        # This test deliberately bypasses __init__ to control the model state.
-        # Seed the release coordination state used by the real Reranker.release().
-        owner._release_state_lock = threading.Lock()
-        owner._release_pending = False
-        owner._deferred_cleanup_state = "idle"
+    pin = Mock()
+    owner._snapshot_pin = pin
     model = Model()
     owner._model = model_lifecycle.load_model(owner, uses_cuda=True, factory=lambda: model)
     owner.active_backend, owner.active_device = "torch", "cuda"
@@ -137,18 +129,16 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
             owner.release()
         assert owner._model is model
         assert owner.active_device == "cuda"
-        if pin is not None:
-            assert owner._snapshot_pin is pin
-            pin.close.assert_not_called()
+        assert owner._snapshot_pin is pin
+        pin.close.assert_not_called()
         assert owner.release() is True
-        if pin is not None:
-            assert owner._snapshot_pin is None
-            pin.close.assert_called_once_with()
+        assert owner._snapshot_pin is None
+        pin.close.assert_called_once_with()
     finally:
         model_lifecycle.release_model(owner, used_cuda=True)
 
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypatch, kind):
     from local_ai_hub.owned_model import OwnedNLPModel
     (tmp_path / "sentence_transformers.py").write_text(
@@ -177,7 +167,7 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
     assert transport.process.poll() is not None
 
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 @pytest.mark.parametrize("allow_downloads", [True, False])
 def test_owned_snapshot_failure_preserves_cause_and_never_switches_model(
     tmp_path, monkeypatch, kind, allow_downloads,
@@ -238,16 +228,15 @@ def test_owned_worker_returns_protocol_error_for_nonfinite_model_output(tmp_path
         "class SentenceTransformer:\n"
         " def __init__(self,*args,**kwargs):\n"
         "  self.max_seq_length=128;self.prompts={};self.config=SimpleNamespace(_commit_hash='c'*40)\n"
-        "class CrossEncoder(SentenceTransformer):\n"
-        " def predict(self,items,**kwargs):return [float('nan') for item in items]\n",
+        " def encode(self,items,**kwargs):return [[float('nan')] for item in items]\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    model = OwnedNLPModel("reranker", "fake", {"device": "cuda"}, max_length=64)
+    model = OwnedNLPModel("embedding", "fake", {"device": "cuda"}, max_length=64)
     transport = model._transport
     try:
         with pytest.raises(RuntimeError, match="model response is not valid JSON"):
-            model.predict([["query", "document"]])
+            model.encode(["query"])
         assert model._transport is None
         assert transport.process.poll() is not None
     finally:
@@ -270,11 +259,10 @@ def test_owned_model_release_avoids_parent_cuda_driver(monkeypatch):
     assert model.closed
 
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 def test_cuda_nlp_candidate_uses_worker_without_importing_models_in_parent(monkeypatch, kind):
     from local_ai_hub import owned_model, model_lifecycle
     from local_ai_hub.embeddings import EmbeddingModel
-    from local_ai_hub.reranker import Reranker
     calls = []
     class Model:
         owned_process = True
@@ -285,13 +273,10 @@ def test_cuda_nlp_candidate_uses_worker_without_importing_models_in_parent(monke
             pass
     monkeypatch.setattr(owned_model, "OwnedNLPModel", Model)
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)
-    owner = (EmbeddingModel if kind == "embedding" else Reranker)({"models": {}})
+    owner = EmbeddingModel({"models": {}})
     owner._candidate_specs = lambda **_kwargs: [("sentence-transformers", "cuda")]
     owner.model_name, owner.config = "example", {"models": {"allow_hf_downloads": False}}
     owner.trust_remote_code, owner.max_seq_length, owner.max_length = False, 512, 512
-    if kind == "reranker":
-        # _runtime_fingerprint() consumes the normal constructor's batch_size.
-        owner.batch_size = 16
     owner._record_model_provenance = lambda *args, **kwargs: None
     try:
         assert owner._load_candidate(0) is True
@@ -408,14 +393,6 @@ def test_owned_model_error_categories_do_not_expose_worker_content(detail, categ
     from local_ai_hub.owned_model import _safe_worker_error
 
     assert _safe_worker_error(detail) == category
-
-
-def test_owned_model_memory_category_preserves_reranker_backoff():
-    from local_ai_hub.owned_model import _safe_worker_error
-    from local_ai_hub.reranker import _reranker_load_retry_seconds
-
-    error = RuntimeError(_safe_worker_error("OSError: OS error 1455 private path"))
-    assert _reranker_load_retry_seconds(error) == 300
 
 
 def test_owned_model_response_error_does_not_expose_worker_content():

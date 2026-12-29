@@ -13,10 +13,9 @@ import pytest
 
 from local_ai_hub.config import ConfigError, load_config
 from local_ai_hub.embeddings import EmbeddingModel
-from local_ai_hub.reranker import Reranker
 
 
-@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("kind", ["embedding"])
 @pytest.mark.parametrize("opt_in", [None, False, True, "true"])
 @pytest.mark.parametrize("cache_present", [False, True])
 def test_cache_loading_requires_explicit_network_opt_in(tmp_path, monkeypatch, kind, opt_in, cache_present):
@@ -32,12 +31,12 @@ def test_cache_loading_requires_explicit_network_opt_in(tmp_path, monkeypatch, k
     monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(
         SentenceTransformer=constructor, CrossEncoder=constructor))
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(get_num_threads=lambda: 1))
-    settings = {kind: "BAAI/bge-small-en-v1.5" if kind == "embedding" else "cached-reranker",
-                f"{kind}_backend": "sentence-transformers" if kind == "embedding" else "torch",
+    settings = {kind: "BAAI/bge-small-en-v1.5",
+                f"{kind}_backend": "sentence-transformers",
                 f"{kind}_device": "cpu"}
     if opt_in is not None:
         settings["allow_hf_downloads"] = opt_in
-    instance = (EmbeddingModel if kind == "embedding" else Reranker)(
+    instance = EmbeddingModel(
         {"server": {"state_dir": str(tmp_path)}, "models": settings})
     try:
         assert instance._load_candidate(0) is (cache_present or opt_in is True)
@@ -72,10 +71,11 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
         with path.open("rb") as source:
             defaults = tomllib.load(source)
         assert defaults["models"]["allow_hf_downloads"] is False
-        for kind in ("embedding", "reranker"):
+        for kind in ("embedding",):
             assert defaults["models"][kind] in TRAINED_MODEL_FILES
             assert re.fullmatch(r"[0-9a-f]{40}", defaults["models"][f"{kind}_revision"])
             assert re.fullmatch(r"[0-9a-f]{64}", defaults["models"][f"{kind}_sha256"])
+        assert "reranker" not in defaults["models"]
         laya = defaults["laya"]["runtime"]
         assert laya["hf_repo_id"] in TRAINED_MODEL_FILES
         assert re.fullmatch(r"[0-9a-f]{40}", laya["hf_revision"])
@@ -90,7 +90,6 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
     assert set(TRAINED_MODEL_FILES) == {
         "Harfusha/local-ai-hub-laya-run-expanded",
         "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
-        "BAAI/bge-reranker-v2-m3",
     }
 
 

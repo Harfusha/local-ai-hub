@@ -7,7 +7,6 @@ from local_ai_hub.laya_lifecycle import LayaSessionLifecycle
 from local_ai_hub.scheduler import AffinityScheduler
 from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
 from local_ai_hub.embeddings import EmbeddingModel
-from local_ai_hub.reranker import Reranker
 from local_ai_hub.gpu_sharing import (capacity_guard, claim_shared_capacity, estimate_weight_budget,
                                       release_shared_capacity, sharing_budget)
 from tests.test_laya_runtime import FakeAgent, adapter, candidate
@@ -254,11 +253,11 @@ def test_shared_leases_account_for_concurrent_claims_and_release(tmp_path, monke
     store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
     first = claim_shared_capacity(store, 4 * 1024**3, {}, "embedding")
     assert isinstance(first, tuple)
-    assert claim_shared_capacity(store, 2 * 1024**3, {}, "reranker") is False
+    assert claim_shared_capacity(store, 2 * 1024**3, {}, "embedding") is False
     with capacity_guard(store, *first) as lost:
         assert not lost.is_set()
     assert release_shared_capacity(store, *first) is True
-    assert isinstance(claim_shared_capacity(store, 2 * 1024**3, {}, "reranker"), tuple)
+    assert isinstance(claim_shared_capacity(store, 2 * 1024**3, {}, "embedding"), tuple)
 
 
 def test_unknown_weight_estimate_cannot_claim():
@@ -295,7 +294,7 @@ def test_embedding_capacity_uses_configured_trained_snapshot(tmp_path, monkeypat
     assert estimates == ([estimate_weight_budget(7)] if valid else [])
 
 
-def test_embedding_and_reranker_use_releasable_shared_leases(tmp_path, monkeypatch):
+def test_embedding_uses_releasable_shared_lease(tmp_path, monkeypatch):
     import local_ai_hub.gpu_monitor as monitor
     import local_ai_hub.gpu_sharing as sharing
 
@@ -309,15 +308,9 @@ def test_embedding_and_reranker_use_releasable_shared_leases(tmp_path, monkeypat
     embedding._execution_local = __import__("threading").local()
     embedding.backend, embedding.model_name = "ollama", "example:latest"
     embedding._ollama_model_name, embedding.ollama_url, embedding.config = "example:latest", "http://localhost:11434", {}
-    reranker = Reranker.__new__(Reranker)
-    reranker._gpu_reservation_store, reranker.config = store, {}
-    reranker.active_backend, reranker._model = None, None
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
-    reranker._local_snapshot_for_model = lambda: tmp_path
-    first, second = embedding._claim_embedding_gpu(), reranker._claim_gpu_reservation()
-    assert isinstance(first, tuple) and isinstance(second, tuple)
+    first = embedding._claim_embedding_gpu()
+    assert isinstance(first, tuple)
     assert embedding._release_embedding_gpu(first)
-    assert reranker._release_gpu_reservation(second)
     assert store.capacity_snapshot()["leases"] == []
 
 
@@ -362,46 +355,6 @@ def test_laya_integrated_gpu_is_not_evicted_for_idle_opencode(tmp_path, monkeypa
         assert model._close_with_capacity(session)
 
 
-@pytest.mark.parametrize("free_mib, both_fit", [(8192, True), (7500, False)])
-def test_ordinary_pinned_cuda_auxiliaries_share_actual_measured_fit(tmp_path, monkeypatch, free_mib, both_fit):
-    import time
-
-    from local_ai_hub import trained_models, reranker_contracts, gpu_monitor
-
-    monkeypatch.setattr(priority, "opencode_has_priority", lambda: False)
-    monkeypatch.setattr(gpu_monitor, "get_gpu_telemetry", lambda **_kwargs: {
-        "available": True, "timestamp": time.time(), "vram_total_mb": 16384, "vram_available_mb": free_mib})
-    monkeypatch.setattr(trained_models, "local_trained_bge_weight_bytes", lambda: 133_462_128)
-    monkeypatch.setattr(reranker_contracts, "local_bge_weight_bytes", lambda: 2_271_071_852)
-    store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
-    embedding = EmbeddingModel.__new__(EmbeddingModel)
-    embedding._gpu_reservation_store = store
-    embedding.backend, embedding.device = "auto", "cuda"
-    embedding.model_name = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-    embedding.config = {"models": {"embedding_revision": trained_models.TRAINED_BGE_REVISION,
-                                   "embedding_sha256": trained_models.TRAINED_BGE_WEIGHT_SHA256}}
-    reranker = Reranker.__new__(Reranker)
-    reranker._gpu_reservation_store = store
-    reranker.backend, reranker.device = "auto", "cuda"
-    reranker.model_name = reranker_contracts.BGE_RERANKER
-    reranker.config = {"models": {"reranker": reranker_contracts.BGE_RERANKER,
-                                  "reranker_revision": reranker_contracts.BGE_REVISION,
-                                  "reranker_sha256": reranker_contracts.BGE_WEIGHT_SHA256}}
-    monkeypatch.setattr(reranker, "_resident_cuda_storage", lambda: (0, None))
-
-    first = embedding._claim_embedding_gpu()
-    second = reranker._claim_gpu_reservation()
-    assert isinstance(first, tuple) and first[0].startswith("capacity:")
-    assert (isinstance(second, tuple) and second[0].startswith("capacity:")) if both_fit else second is False
-    snapshot = store.capacity_snapshot()
-    assert snapshot["reservation"] is None and len(snapshot["leases"]) == (2 if both_fit else 1)
-    assert sum(lease["requested_bytes"] for lease in snapshot["leases"]) <= free_mib * 1024**2
-    assert embedding._release_embedding_gpu(first)
-    if both_fit:
-        assert reranker._release_gpu_reservation(second)
-    assert store.capacity_snapshot()["leases"] == []
-
-
 def test_ordinary_shared_claim_cannot_join_foreign_exclusive_reservation(tmp_path, monkeypatch):
     import local_ai_hub.gpu_monitor as monitor
     import local_ai_hub.opencode_priority as opencode
@@ -412,6 +365,6 @@ def test_ordinary_shared_claim_cannot_join_foreign_exclusive_reservation(tmp_pat
     store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
     record = store.reserve("a" * 64, owner="foreign:123:task", owner_vram_budget_bytes=16 * 1024**3)
     assert record is not None
-    assert claim_shared_capacity(store, 1024**3, {}, "reranker", ordinary_cuda=True) is False
+    assert claim_shared_capacity(store, 1024**3, {}, "embedding", ordinary_cuda=True) is False
     assert store.read()["generation"] == record["generation"]
     assert store.capacity_snapshot()["leases"] == []

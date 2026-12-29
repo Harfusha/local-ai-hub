@@ -71,7 +71,7 @@ def test_docset_rag(tmp_path: Path) -> None:
     assert search_res["success"] is True
     rag.search.assert_called_once_with(
         "DataFrame", workspace="docset:pandas", top_k=8,
-        use_reranker=True, language=None,
+        language=None,
     )
 
 

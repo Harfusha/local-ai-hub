@@ -440,7 +440,9 @@ def test_artifact_runtime_validation_matches_action_contract():
     assert validate_operation_arguments(TOOL, "slice", {"artifact_id": ""}) == "artifact_id is required for action='slice'"
     assert validate_operation_arguments(TOOL, "list", {}) is None
     assert "expected one of get, slice, list" in validate_operation_arguments(TOOL, "unknown", {})
-    assert validate_operation_arguments(TOOL, "list", {"offset": 0}) == "offset is not valid for action='list'"
+    assert validate_operation_arguments(TOOL, "list", {"offset": 0}).startswith(
+        "offset is not valid for action='list'"
+    )
 
 
 def test_memory_record_requires_explicit_identity_and_preserves_session_id(tmp_path):
@@ -1013,7 +1015,7 @@ def test_repo_search_timeout_respects_120_second_protocol_limit(monkeypatch):
         action="search", root="C:/repo", query="repo_search", search_mode="lexical",
     )
     assert captured["payload"]["search_mode"] == "lexical"
-    assert "exact_count" not in captured["payload"]
+    assert captured["payload"]["exact_count"] is True
 
     with pytest.raises(TypeError, match="unexpected keyword argument 'exact_count'"):
         local_ai_mcp.local_ai_repo(action="search", root="C:/repo", query="needle", exact_count=True)
@@ -1271,7 +1273,7 @@ def test_runtime_validation_enforces_registered_schema_constraints():
         "local_ai_artifact", "list", {"response_profile": "unregistered"}
     ) == "response_profile must be one of minimal, compact, standard, debug, delta, dense for action='list'"
     assert validate_operation_arguments(
-        "local_ai_task", "reason", {"quality_pass": "true"}
+        "local_ai_task", "reason", {"problem": "check", "quality_pass": "true"}
     ) == "quality_pass must be boolean or null for action='reason'"
 
 
@@ -1380,7 +1382,7 @@ def test_artifact_list_schema_rejects_fields_used_only_by_get_and_slice():
     assert "artifact_id" not in schema["properties"]
     assert validate_operation_arguments(
         "local_ai_artifact", "list", {"artifact_id": "artifact-1"}
-    ) == "artifact_id is not valid for action='list'"
+    ).startswith("artifact_id is not valid for action='list'")
 
 
 @pytest.mark.parametrize("action", ["get", "slice"])

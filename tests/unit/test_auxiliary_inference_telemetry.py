@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import Mock
-
 from local_ai_hub.embeddings import EmbeddingModel
-from local_ai_hub.reranker import Reranker
 from whisper_fixture_support import _verified_whisper_cache
 
 
@@ -49,31 +46,6 @@ def test_embedding_records_only_physical_encode_attempt(tmp_path):
     assert event["model"] == "fixture-embedding"
     assert event["stage"] == "auxiliary_inference_attempt"
     assert event["success"] is True
-
-
-def test_reranker_records_physical_predict_attempt():
-    reranker = Reranker({
-        "models": {"reranker": "fixture-reranker", "reranker_backend": "sentence-transformers",
-                   "reranker_device": "cpu"},
-    })
-    reranker.active_backend = "sentence-transformers"
-    reranker.active_device = "cpu"
-    reranker.telemetry = _Telemetry()
-    reranker._model = Mock()
-    reranker._model.predict.return_value = [0.8]
-    reranker._ensure_model = Mock(return_value=True)
-    reranker._admit_pairs = lambda _pairs, **_kwargs: None
-    reranker._reranking_input_tokens = lambda _payload: 1
-
-    scores = reranker._predict([("query", "candidate")], priority=3)
-
-    assert list(scores) == [0.8]
-    assert reranker.telemetry.events == [{
-        "action": "auxiliary.reranking", "model": "fixture-reranker",
-        "stage": "auxiliary_inference_attempt",
-        "created_at": reranker.telemetry.events[0]["created_at"],
-        "success": True, "error_type": "",
-    }]
 
 
 def test_whisper_worker_handoff_records_bounded_attempt(tmp_path, monkeypatch, _verified_whisper_cache):

@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from local_ai_hub import rag_structural_retrieval as retrieval, reranker_contracts
+from local_ai_hub import rag_structural_retrieval as retrieval
 from local_ai_hub.rag_structural_index import _embedding_text, _sha, managed_chunk_hash
 from local_ai_hub.rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
 from test_managed_structural_index import prepared, update, rows, service
@@ -122,39 +122,6 @@ def test_large_actual_managed_page_encodes_each_prefix_character_at_most_once(pr
         assert row["end_byte"] == byte + len(parts[index].encode("utf-8"))
     assert len(reads) == 1 and len(owner.calls) == before_calls
     assert len(sizes) == 200 and sum(sizes) == starts[399][0]
-
-
-def test_unicode_crlf_out_of_order_duplicate_starts_keep_exact_raw_window(prepared, monkeypatch):
-    parts = [f"{i} čé e combining e\u0301 😀\r\n" for i in range(12)]
-    seed = _seed(prepared, parts)
-    _, _, owner, _, items, starts, _, _, _ = seed
-    positions = [9, 0, 9, 3, 7]
-    # The window is in stored context+raw coordinates. Its projected byte
-    # coordinates must remain exact even for multi-byte and combining chars.
-    context_len = len("Context\n")
-    items[9]["rerank_window"] = {"start_char": context_len + 2,
-                                 "end_char": context_len + 7,
-                                 "coordinate_space": "stored_candidate_text",
-                                 "protocol": reranker_contracts.WINDOW_PROTOCOL}
-    before_calls = len(owner.calls)
-    sizes, reads = _count_source_prefixes(monkeypatch)
-    result = _verify(seed, positions)
-    assert [row["chunk_no"] for row in result["results"]] == positions
-    for index, row in zip(positions, result["results"]):
-        assert (row["start_char"], row["start_byte"]) == starts[index]
-        assert row["text"] == parts[index] and row["source_current_verified"]
-        if index == 9:
-            char, byte = starts[9]
-            assert row["rerank_context_only"] is False
-            assert row["rerank_window"] == {
-                "text": parts[9][2:7], "start_char": char+2, "end_char": char+7,
-                "start_byte": byte+len(parts[9][:2].encode("utf-8")),
-                "end_byte": byte+len(parts[9][:7].encode("utf-8")),
-                "coordinate_space": "original_source", "protocol": reranker_contracts.WINDOW_PROTOCOL,
-            }
-    assert len(reads) == 1 and len(owner.calls) == before_calls
-    # Zero and repeated start positions require no new encoding.
-    assert len(sizes) == 3 and sum(sizes) == starts[9][0]
 
 
 @pytest.mark.parametrize("forged", ["bytes", "characters"])

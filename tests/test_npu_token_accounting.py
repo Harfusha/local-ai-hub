@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import embeddings as emb, gpu_sharing, npu_static_shapes as shapes, reranker as rank
+from local_ai_hub import embeddings as emb, gpu_sharing, npu_static_shapes as shapes
 from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError, auxiliary_model_tokens
 
 
@@ -116,38 +116,6 @@ def _embedding(monkeypatch, *, bucket=True, device="NPU", unknown=False):
     return runtime, model, tokenizer, shape, admitted, charged
 
 
-def _reranker(monkeypatch, *, bucket=True, device="NPU", unknown=False, batch=4):
-    charged = _shared(monkeypatch, rank)
-    tokenizer = Tokenizer(unknown=unknown)
-    ov = FakeOV()
-    shape = shapes.NpuStaticShape(ov, max_length=512, batch_size=batch) if bucket else None
-    model = FakeModel(tokenizer, shape)
-    rr = object.__new__(rank.Reranker)
-    rr._model = model
-    rr.active_backend = rr.backend = "openvino" if device == "NPU" else "torch"
-    rr.active_device = rr.device = device
-    rr.model_name = "synthetic-reranker"
-    rr.config = {}
-    rr._predict_lock = threading.RLock()
-    rr._cpu_gate = SimpleNamespace(slot=lambda *_args, **_kw: nullcontext())
-    rr._execution_local = threading.local()
-    rr.batch_size = batch
-    rr.max_length = 512
-    rr._ensure_model = lambda **_kwargs: rr._model is not None
-    rr._release_is_pending = lambda: False
-    rr._uses_gpu_route = lambda *_args: False
-    rr._candidate_specs = lambda: [(rr.active_backend, rr.active_device)]
-    rr._execution_identity = lambda: "synthetic-model-identity"
-    rr._cache_identity = lambda **_kwargs: "synthetic-cache-identity"
-    rr.cache_enabled = True
-    rr.cache = _FakeCache()
-    rr._cache_hits = 0
-    rr._computed = 0
-    admitted = []
-    rr._admit_pairs = lambda pairs, **kwargs: admitted.append((list(pairs), kwargs))
-    return rr, model, tokenizer, shape, admitted, charged
-
-
 def test_exact_inventory_counts_all_semantic_inputs_or_none():
     tokenizer = Tokenizer()
     model = FakeModel(tokenizer)
@@ -201,78 +169,6 @@ def test_embedding_nonbucket_path_keeps_existing_one_pass(monkeypatch, device):
     assert charged == [4] and admitted[0][1]["input_tokens"] == 4
     assert "static_sequence_length" not in admitted[0][1]
     assert len(tokenizer.calls) == 1 and len(model.predictions) == 1
-
-
-def test_rerank_static_physical_padding_charged_without_retokenizing(monkeypatch):
-    rr, model, tokenizer, shape, examples, charged = _reranker(monkeypatch)
-    pairs = [("q", "one"), ("q", "word " * 125)]
-    assert rr._predict(pairs, priority=3) == [0.5, 0.5]
-    assert charged == [4 + 128 * 3]
-    assert examples[0][1]["input_tokens"] == charged[0]
-    assert examples[0][1]["payload"]["input"] == pairs + [pairs[-1]] * 2
-    assert examples[0][1]["static_sequence_length"] == 128
-    assert len(tokenizer.calls) == 2
-    assert model.predictions[0][0] == pairs + [pairs[-1]] * 2
-    assert shape.active_width == 128
-
-
-def test_rerank_cache_width_scan_preserved_and_cached_result_is_identical(monkeypatch):
-    rr, model, tokenizer, shape, admitted, charged = _reranker(monkeypatch)
-    docs = ["one", "word " * 125]
-    first = rr._rerank_uncached_impl("q", docs)
-    assert first["success"] is True and first["computed"] == 2 and first["cache_hits"] == 0
-    assert len(tokenizer.calls) == 4  # two for cache-width, two for physical admission
-    before = len(tokenizer.calls)
-    second = rr._rerank_uncached_impl("q", docs)
-    assert second["success"] is True and second["computed"] == 0 and second["cache_hits"] == 2
-    assert second["results"] == first["results"]
-    assert len(tokenizer.calls) - before == 2  # retain cache-width identity scan
-    assert len(model.predictions) == 1 and len(admitted) == 1 and charged == [4 + 128 * 3]
-    assert shape.active_width == 128
-
-
-def test_rerank_unknown_full_shape_and_padded_conservative_charge(monkeypatch):
-    rr, model, tokenizer, shape, examples, charged = _reranker(monkeypatch, unknown=True)
-    pairs = [("q", "žlutý")]
-    assert rr._predict(pairs, priority=3) == [0.5]
-    expected = (len("q".encode()) + len("žlutý".encode()) + 32) * 4
-    assert charged == [expected] and examples[0][1]["input_tokens"] == expected
-    assert examples[0][1]["static_sequence_length"] == 512
-    assert len(tokenizer.calls) == 5  # first unknown + all padded conservative admissions
-    assert len(model.predictions) == 1 and shape.active_width == 512
-
-
-def test_rerank_unknown_cannot_authorize_frozen_short_shape(monkeypatch):
-    rr, model, tokenizer, shape, examples, charged = _reranker(monkeypatch, unknown=True)
-    assert rr._predict([("q", "one")], priority=3, static_sequence_length=128) is None
-    assert len(tokenizer.calls) == 1
-    assert not model.predictions and not examples and not charged and shape.active_width is None
-
-
-@pytest.mark.parametrize("device,expected_calls,expected_charge", [("NPU", 4, 16), ("cpu", 2, 8)])
-def test_rerank_nonbucket_paths_keep_existing_physical_charge(monkeypatch, device, expected_calls, expected_charge):
-    rr, model, tokenizer, _shape, examples, charged = _reranker(monkeypatch, bucket=False, device=device)
-    pairs = [("q", "one"), ("q", "two")]
-    assert rr._predict(pairs, priority=3) == [0.5, 0.5]
-    assert charged == [expected_charge]
-    assert "static_sequence_length" not in examples[0][1]
-    assert len(tokenizer.calls) == expected_calls
-    assert len(model.predictions[0][0]) == expected_calls
-
-
-def test_rerank_full_padded_payload_identity_is_required_for_reuse(monkeypatch):
-    rr, model, tokenizer, _shape, examples, charged = _reranker(monkeypatch)
-    original = rr._prediction_payload
-    def changed(pairs, **kwargs):
-        payload = original(pairs, **kwargs)
-        payload["input"] = [("q", "different padded payload")]
-        return payload
-    rr._prediction_payload = changed
-    assert rr._predict([("q", "one")], priority=3) == [0.5]
-    assert charged == [6]  # existing admission counts actual changed payload
-    assert len(tokenizer.calls) == 2
-    assert examples[0][1]["payload"]["input"] == [("q", "different padded payload")]
-    assert len(model.predictions) == 1
 
 
 def test_existing_auxiliary_limit_error_and_cpu_counts_unchanged():

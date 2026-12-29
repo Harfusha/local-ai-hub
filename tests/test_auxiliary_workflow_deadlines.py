@@ -10,7 +10,6 @@ from local_ai_hub.request_budget import (
 @pytest.mark.parametrize(("module", "name", "seconds"), [
     ("local_ai_hub.embeddings", "encode", 120),
     ("local_ai_hub.service_repository", "embed", 120),
-    ("local_ai_hub.reranker", "rerank", 120),
     ("local_ai_hub.app_laya_runtime", "evaluate_laya_context_source", 300),
     ("local_ai_hub.app_laya_runtime", "evaluate_laya_decision", 300),
 ])
@@ -57,7 +56,7 @@ def test_direct_auxiliary_batches_use_server_ceiling():
                                            action="auxiliary_inference")
     from local_ai_hub.request_budget import BudgetExceededError
     with pytest.raises(BudgetExceededError):
-        limited.reserve_auxiliary_batches("local", [10] * 3, kind="rerank", shared_work_id="test")
+        limited.reserve_auxiliary_batches("local", [10] * 3, kind="embedding", shared_work_id="test")
 
 
 def test_embedding_entry_accepts_more_than_eight_batches(tmp_path, monkeypatch):
@@ -153,47 +152,6 @@ def test_embedding_startup_consumes_subscriber_wait(tmp_path, monkeypatch):
     assert model.encode(["text"], wait_timeout_seconds=1)["wait"] == 0.25
 
 
-def test_rerank_wait_observes_inherited_cancellation(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
-    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
-    from local_ai_hub.reranker import Reranker
-
-    model = Reranker({"server": {"state_dir": str(tmp_path)},
-                      "models": {"reranker": "test-model"}})
-    started, release, finished, cancel = Event(), Event(), Event(), Event()
-
-    def slow_load(**kwargs):
-        started.set()
-        try:
-            assert release.wait(5)
-            return False
-        finally:
-            finished.set()
-
-    monkeypatch.setattr(model, "_ensure_model", slow_load)
-
-    def invoke():
-        token = CURRENT_REQUEST_CANCEL_EVENT.set(cancel)
-        try:
-            return model.rerank("query", ["document"])
-        finally:
-            CURRENT_REQUEST_CANCEL_EVENT.reset(token)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(invoke)
-        try:
-            assert started.wait(3)
-            cancel.set()
-            result = future.result(timeout=3)
-            assert result["cancelled"] is True
-            assert result["cleanup_unconfirmed"] is True
-        finally:
-            release.set()
-            assert finished.wait(3)
-
-
 @pytest.mark.parametrize("installed", [True, False])
 def test_embedding_cold_load_completes_and_reuses_model(tmp_path, monkeypatch, installed):
     from local_ai_hub.embeddings import EmbeddingModel
@@ -220,61 +178,6 @@ def test_embedding_cold_load_completes_and_reuses_model(tmp_path, monkeypatch, i
     for text in ("first", "second"):
         assert model.encode([text], wait_timeout_seconds=3)["embeddings"] == [[1.0]]
     assert len(loads) == 1
-
-
-def test_rerank_first_subscriber_cancel_does_not_cancel_shared_work(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event, Lock
-
-    from local_ai_hub.reranker import Reranker
-
-    model = Reranker({"_execution_manifest": {}, "server": {"state_dir": str(tmp_path)},
-                      "models": {"reranker": "test-model"}})
-    started, joined, release, first_cancel = Event(), Event(), Event(), Event()
-    lock = Lock()
-    subscriptions = []
-    original = model.flight_group.get_or_compute_shared
-
-    def track(key, compute, **kwargs):
-        subscribe = kwargs["on_subscribe"]
-
-        def on_subscribe(work):
-            subscribe(work)
-            with lock:
-                subscriptions.append(1)
-                if len(subscriptions) == 2:
-                    joined.set()
-
-        return original(key, compute, **{**kwargs, "on_subscribe": on_subscribe})
-
-    def owned(*args, **kwargs):
-        worker_cancel = kwargs["cancel_event"]
-        started.set()
-        assert release.wait(5)
-        assert not worker_cancel.is_set()
-        return {"success": True, "results": [{"index": 0, "score": 1.0}]}
-
-    # Synthetic already-loaded CPU model owner; the actual shared
-    # orchestration still binds this identity before scheduling the callback.
-    model._model = object()
-    model.active_backend, model.active_device = "torch", "cpu"
-    model._runtime_fingerprint_value = "e" * 64
-    monkeypatch.setattr(model, "_ensure_model", lambda **kwargs: True)
-    monkeypatch.setattr(model, "_rerank_uncached", lambda *args, **kwargs: None)
-    monkeypatch.setattr(model, "_rerank_without_admission", owned)
-    monkeypatch.setattr(model.flight_group, "get_or_compute_shared", track)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        try:
-            first = pool.submit(model.rerank, "q", ["doc"], cancel_event=first_cancel)
-            assert started.wait(3)
-            second = pool.submit(model.rerank, "q", ["doc"])
-            assert joined.wait(3)
-            first_cancel.set()
-            assert first.result(timeout=3)["cancelled"] is True
-            release.set()
-            assert second.result(timeout=3)["success"] is True
-        finally:
-            release.set()
 
 
 @pytest.mark.parametrize("installed", [True, False])
