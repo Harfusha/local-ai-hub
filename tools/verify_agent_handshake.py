@@ -477,38 +477,31 @@ def check_gemini_cli_mcp_route(settings_path: Path, extension_dir: Path) -> tupl
         )
     return status, detail
 
-def opencode_config_dirs() -> list[Path]:
-    """Use OpenCode's canonical global root or its explicit override."""
-    configured = os.environ.get("OPENCODE_HOME", "").strip()
-    if configured:
-        return [Path(configured).expanduser()]
-    return [Path.home() / ".config" / "opencode"]
-
-def load_opencode_config(path: Path) -> dict[str, Any]:
-    """Reuse setup's JSON/JSONC parser without starting a provider or Hub."""
+def _opencode_setup():
+    """Use setup's profile and route detection without starting the client."""
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from tools.setup import _load_opencode_config
-    return _load_opencode_config(path)
+    from tools import setup
+    return setup
+
+
+def opencode_config_dirs() -> list[Path]:
+    return _opencode_setup().opencode_config_dirs()
+
 
 def check_opencode_config(config_dir: Path) -> tuple[str, str]:
     files = [path for path in (config_dir / "opencode.json", config_dir / "opencode.jsonc") if path.is_file()]
     if not files:
         return "CONFIGURED_WHEN_OPENCODE_INSTALLED", f"No user config found in {config_dir}"
-    hub_routes: list[str] = []
-    for path in files:
-        try:
-            data = load_opencode_config(path)
-        except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
-            return "INVALID_CONFIG", f"{path}: {exc}"
-        mcp = data.get("mcp")
-        servers = mcp.get("servers") if isinstance(mcp, dict) else None
-        if isinstance(servers, dict) and "local-ai" in servers:
-            hub_routes.append(f"standalone MCP in {path.name}")
-        plugins = data.get("plugins")
-        if isinstance(plugins, list) and any("local-ai-hub" in str(plugin).casefold() for plugin in plugins):
-            hub_routes.append(f"plugin in {path.name}")
+    setup = _opencode_setup()
+    try:
+        direct = setup.opencode_hub_mcp_paths(config_dir)
+        plugins = setup.opencode_hub_plugin_paths(config_dir)
+    except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+        return "INVALID_CONFIG", str(exc)
+    hub_routes = [f"standalone MCP in {path.name}" for path in direct]
+    hub_routes.extend(f"plugin in {path.name}" for path in plugins)
     if hub_routes:
         return "HUB_ROUTE_CONFIGURED", "Hub MCP route configured: " + "; ".join(hub_routes)
     return "CONFIG_PRESENT_NO_HUB_ROUTE", ", ".join(path.name for path in files)
@@ -581,12 +574,43 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
         return False, f"MCP handshake advertised disabled tools: {', '.join(unexpected)}"
     return True, f"MCP stdio handshake OK ({len(names)} tools: {', '.join(sorted(names))})"
 
+def probe_hub_readiness() -> tuple[bool, str]:
+    """Check only the selected local listener without auto-start or redirects."""
+    import http.client
+
+    root = Path(__file__).resolve().parents[1]
+    explicit = os.environ.get("LOCAL_AI_CONFIG")
+    config = root / Path(explicit).expanduser() if explicit else root / "config.toml"
+    port = 11435
+    if explicit or config.is_file():
+        source = str(root / "src")
+        if source not in sys.path:
+            sys.path.insert(0, source)
+        from local_ai_hub.config import load_config
+        cfg = load_config(config, probe_hardware=False, include_capability_evidence=False)
+        port = int(cfg["server"]["port"])
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("GET", "/ready")
+        response = connection.getresponse()
+        if response.status != 200:
+            return False, f"Hub readiness at 127.0.0.1:{port} returned HTTP {response.status}"
+        raw = response.read(65537)
+        if len(raw) > 65536:
+            return False, "Hub readiness response exceeds 64 KiB"
+        data = json.loads(raw)
+        ready = isinstance(data, dict) and data.get("ready") is True
+        return ready, f"Hub readiness at 127.0.0.1:{port} (ready={ready})"
+    finally:
+        connection.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Inspect provider configuration and optionally probe Hub/MCP readiness.")
     parser.add_argument(
         "--probe-hub",
         action="store_true",
-        help="Make an HTTP readiness request to the local Hub at 127.0.0.1:11435.",
+        help="Check local Hub readiness on the configured loopback port (default 11435).",
     )
     parser.add_argument(
         "--probe-mcp",
@@ -720,15 +744,14 @@ def main() -> int:
         print(f"{status_sym} {r['agent']:<32} | {r['status']:<32} | {r['detail']}")
 
     print("-" * 60)
+    hub_failed = False
     if args.probe_hub:
         try:
-            import urllib.request
-            req = urllib.request.Request("http://127.0.0.1:11435/ready")
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read().decode())
-                print(f"[OK] Hub readiness at 127.0.0.1:11435 (ready={data.get('ready', False)})")
+            ok, detail = probe_hub_readiness()
         except Exception as exc:
-            print(f"[WARN] Hub readiness probe failed: {exc}")
+            ok, detail = False, f"Hub readiness probe failed ({type(exc).__name__})"
+        print(f"[{'OK' if ok else 'FAIL'}] {detail}")
+        hub_failed = not ok
     else:
         print("[SKIP] Hub readiness probe skipped; pass --probe-hub to opt in.")
 
@@ -741,7 +764,7 @@ def main() -> int:
         print("[SKIP] MCP stdio handshake skipped; pass --probe-mcp to opt in.")
 
     print("=" * 60)
-    return 1 if mcp_failed else 0
+    return 1 if hub_failed or mcp_failed else 0
 
 if __name__ == "__main__":
     sys.exit(main())

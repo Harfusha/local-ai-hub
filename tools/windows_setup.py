@@ -406,7 +406,9 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             models.append({"model": model, "source": source, "purpose": purpose, "selected": selected, "bytes": size})
 
     candidates = setup._configured_ollama_model_candidates(cfg) if setup.ollama_setup_required(cfg) else []
-    requested = request.get("ollama_models", candidates)
+    requested = request.get("ollama_models")
+    if "ollama_models" not in request:
+        requested = setup._configured_ollama_model_candidates(cfg, defaults_only=True) if candidates else []
     if not isinstance(requested, list) or not all(isinstance(item, str) and item in candidates for item in requested):
         raise ValueError("A selected Ollama model is outside the configured profile. Refresh the model selection.")
     for model in candidates:

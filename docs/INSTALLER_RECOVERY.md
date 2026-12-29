@@ -10,6 +10,8 @@ Run the platform bootstrap from a clean, verified **source checkout**, supplying
 
 Use `--interactive` / `-Interactive` to open the wizard explicitly and save profile/component choices. A terminal also opens it automatically when no profile/component flags suppress it; see [setup mode selection](INSTALLATION.md#choose-the-source-revision). For scripted runs, use `--non-interactive` / `-NonInteractive` with the intended choices. Both wrappers accept `--config` / `-Config` and explicit `--setup-choices` / `-SetupChoices` JSON for non-interactive setup. Reruns preserve the installed configuration unless an explicit config imports/replaces it. Component skip flags do not erase saved preferences or disable the corresponding persistent settings; `--skip-desktop` separately persists the headless marker.
 
+For an opted-in Ollama download, setup uses both the selected profile and detected hardware. Below the balanced tier, bulk selection skips separate models for heavy coding, reasoning, drafting and vision. You can still select a configured model explicitly in the Windows wizard or with `--ollama-model`. A shared model selected for a basic role is downloaded only once. Runtime admission remains separate.
+
 Use Python outside the managed installation's `.venv`. Source setup stages
 configuration migrations and checks paths before replacing the installed files.
 Source verification also checks tracked content through a fresh temporary Git

@@ -16,7 +16,7 @@ def test_configuration_check_does_not_probe_hub_or_claim_handshake(tmp_path, mon
     def unexpected_probe(*args, **kwargs):
         raise AssertionError("Hub readiness must be opt-in")
 
-    monkeypatch.setattr("urllib.request.urlopen", unexpected_probe)
+    monkeypatch.setattr(verify_agent_handshake, "probe_hub_readiness", unexpected_probe)
 
     assert verify_agent_handshake.main() == 0
     output = capsys.readouterr().out
@@ -29,28 +29,49 @@ def test_configuration_check_does_not_probe_hub_or_claim_handshake(tmp_path, mon
 def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py", "--probe-hub"])
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
     calls = []
 
-    class Response:
-        def __enter__(self):
-            return self
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path)
+            self.send_response(self.server.code)
+            self.end_headers()
+            self.wfile.write(self.server.payload)
 
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"ready": true}'
-
-    def probe(request, timeout):
-        calls.append((request.full_url, timeout))
-        return Response()
-
-    monkeypatch.setattr("urllib.request.urlopen", probe)
-
-    assert verify_agent_handshake.main() == 0
-    output = capsys.readouterr().out
-    assert calls == [("http://127.0.0.1:11435/ready", 3)]
-    assert "Hub readiness" in output
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        config = tmp_path / "config.toml"
+        config.write_text(
+            "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
+            f"port = {server.server_port}\nstate_dir = {json.dumps(str(tmp_path / 'state'))}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cases = [
+            (200, b'{"ready":true}', 0),
+            (200, b'{"ready":false}', 1),
+            (200, b'{"ready":"false"}', 1),
+            (200, b'{}', 1),
+            (200, b'[]', 1),
+            (200, b'{', 1),
+            (200, b'{"ready":true}' + b' ' * 65536, 1),
+            (503, b'{"ready":true}', 1),
+        ]
+        try:
+            for server.code, server.payload, expected in cases:
+                assert verify_agent_handshake.main() == expected
+                output = capsys.readouterr().out
+                assert ("[FAIL] Hub readiness" if expected else "[OK] Hub readiness") in output
+            assert calls == ["/ready"] * len(cases)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+    assert verify_agent_handshake.main() == 1
+    assert "[FAIL] Hub readiness" in capsys.readouterr().out
 
 
 def test_mcp_probe_performs_stdio_initialize_and_lists_tools(tmp_path, monkeypatch, capsys):
@@ -192,7 +213,29 @@ def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path, 
     assert closed.read_text(encoding="utf-8") == "closed"
 
 
+def test_opencode_verifier_matches_setup_profile_and_route_selection(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    profile = xdg / "opencode"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("OPENCODE_HOME", str(tmp_path / "other"))
+    assert verify_agent_handshake.opencode_config_dirs() == [profile]
+    config = profile / "opencode.json"
+    for settings in (
+        {"mcp": {"servers": {"local-ai-hub": {"type": "local"}}}},
+        {"plugin": ["local-ai-hub"]},
+        {"plugins": [{"package": "local-ai-hub"}]},
+    ):
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        assert verify_agent_handshake.check_opencode_config(profile)[0] == "HUB_ROUTE_CONFIGURED"
+    config.write_text('{"plugins":[{"package":"other","description":"local-ai-hub"}]}', encoding="utf-8")
+    assert verify_agent_handshake.check_opencode_config(profile)[0] == "CONFIG_PRESENT_NO_HUB_ROUTE"
+    config.write_text("{", encoding="utf-8")
+    assert verify_agent_handshake.check_opencode_config(profile)[0] == "INVALID_CONFIG"
+
+
 def test_opencode_configuration_check_uses_jsonc_and_explicit_home(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     opencode_home = tmp_path / "custom-opencode"
     opencode_home.mkdir()
     (opencode_home / "opencode.jsonc").write_text(

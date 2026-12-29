@@ -3748,11 +3748,20 @@ def test_dynamic_generation_uses_only_an_explicitly_verified_source_baseline(tmp
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
-    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+    monkeypatch.setattr(setup, "VERIFIED_INSTALL_ROOT", target)
+    monkeypatch.setattr(setup, "VERIFIED_ALLOW_DIRTY_SOURCE", False)
+    verified = []
+
+    def verify(revision, *, source_root, install_root, allow_dirty_source):
+        verified.append((revision, source_root, install_root, allow_dirty_source))
+        return revision
+
+    monkeypatch.setattr(setup, "verify_source_revision", verify)
     monkeypatch.setattr(generated_assets, "publish_generation", capture)
 
     setup.write_generated_agent_manifests(target, Path(sys.executable), None, {})
 
+    assert verified == [("a" * 40, source, target, False)]
     assert observed == [source]
 
 

@@ -60,9 +60,13 @@ and runtime verification. Preserve explicit unknown or not-probed states.
 [`tools/verify_agent_handshake.py`](../tools/verify_agent_handshake.py) inspects
 configuration by default. `HUB_ROUTE_CONFIGURED`, `PLUGIN_ENABLED_CONFIGURED`
 and `PLUGIN_MANIFEST_PRESENT` identify their respective configuration evidence;
-they are not successful handshakes. Its optional `--probe-hub` checks readiness
-separately. Only a real host session can establish actual tool visibility and a
-successful bounded call.
+they are not successful handshakes. The optional `--probe-hub` checks
+`/ready` on loopback using the port from `LOCAL_AI_CONFIG` or the checkout's
+`config.toml` (default 11435). It requires HTTP 200 and JSON `ready: true`.
+The separate `--probe-mcp` initializes the bundled stdio server and checks its
+tool catalog. If either requested check fails, the command exits with code 1.
+Only a real host session can establish actual tool visibility and a successful
+bounded call.
 
 Provider hooks provide bounded guidance or deterministic denials. They cannot
 approve a host permission, turn a denied command into an allowed one, or mint

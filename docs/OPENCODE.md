@@ -81,7 +81,9 @@ probe. The second command prints the managed launcher's current state without
 launching OpenCode. On non-Windows systems it reports `unsupported_platform`.
 
 After setup, inspect the selected OpenCode client's actual MCP connection and
-visible tools. A successful config parse or `connected` indicator alone does
+visible tools. On OpenCode 2.2.5 a cold `mcp list` can return an empty list
+before the server finishes connecting. Check the same running server after
+the MCP connection event. A fresh `--standalone` process starts another server. A successful config parse or `connected` indicator alone does
 not prove that a model can invoke a tool. For runtime validation, make a bounded
 read using `local_ai_status` or a repository action with an explicit absolute
 `root`; preserve the real result and any failure. Do not issue model requests,

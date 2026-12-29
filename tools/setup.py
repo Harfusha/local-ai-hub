@@ -4671,8 +4671,9 @@ def prepare_isolated_laya_runtime(install_dir: Path, cfg: dict[str, Any], *, all
     return runtime_ok, gpu_verified
 
 
-def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
+def _configured_ollama_model_candidates(cfg: dict[str, Any], *, defaults_only: bool = False) -> list[str]:
     from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operation_contracts import capability_profile_available
     from local_ai_hub.model_retirement import is_retired_model_on_host
 
     features = FeatureSet(cfg)
@@ -4686,6 +4687,12 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     if features.tasks:
         for key in ("background_code", "fast_code", "general"):
             append(model_cfg.get(key))
+    # Discovery permits configured advisory routes on every tier. A bulk
+    # download must not preselect extra models for those routes on small hosts.
+    # Shared model IDs already selected above remain available for those roles.
+    if features.tasks and (
+        not defaults_only or capability_profile_available(features.text_capability_profile, "balanced")
+    ):
         if features.complex_text_enabled and any(features.operation_enabled(tool, action) for tool, action in (
             ("local_ai_task", "review"), ("local_ai_repo", "review_diff"),
             ("local_ai_task", "reason"), ("local_ai_repo", "solve"),
@@ -4736,12 +4743,12 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
 
 def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
     """Select configured models for an explicitly requested provisioning run."""
-    candidates = _configured_ollama_model_candidates(cfg)
     explicit = cfg.get("_setup_ollama_models")
     if explicit is not None:
+        candidates = _configured_ollama_model_candidates(cfg)
         return [name for name in candidates if isinstance(explicit, (set, list, tuple)) and name in explicit]
     if cfg.get("features", {}).get("pull_models_during_setup") is True:
-        return candidates
+        return _configured_ollama_model_candidates(cfg, defaults_only=True)
     return []
 
 
