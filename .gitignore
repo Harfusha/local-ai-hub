@@ -12,6 +12,7 @@ __pycache__/
 tool-envs/
 
 # Runtime state and generated local configuration
+config.runtime.toml.recovery-*.bak
 state/
 /.state.activation.lock
 /.state.migration-*/
