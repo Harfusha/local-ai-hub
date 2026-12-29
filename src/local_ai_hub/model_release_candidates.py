@@ -309,3 +309,146 @@ def select_release_candidate(raw: bytes, *, expected_sha256: str, preset_id: str
     selected = tuple(m for m in release.artifacts
                      if m.filename in (preset.model_filename, preset.draft_filename))
     return CandidateSelection(release.manifest_sha256, preset, selected)
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateDeclarationReceipt:
+    """A matching proposed declaration, never installed/native evidence."""
+    manifest_sha256: str
+    preset_sha256: str
+    preset_id: str
+    role: str
+    model: str
+    route_settings_sha256: str
+    runtime_artifact_reference_matched: bool
+    paired_settings_sha256: str | None
+    candidate_state: str
+    state: str
+
+    @property
+    def runnable(self) -> bool:
+        return False
+
+    @property
+    def promotion_allowed(self) -> bool:
+        return False
+
+
+def inspect_configured_release_candidate(
+    raw: bytes, *, expected_sha256: str, preset_id: str, proposed_config: dict[str, Any],
+    expected_runtime_artifact_sha256: str | None = None,
+) -> CandidateDeclarationReceipt:
+    """Bind V2 metadata to one explicitly proposed CUDA role, without activation.
+
+    The caller supplies its stable, isolated declaration snapshot, not an
+    active runtime, a native receipt or a file handle. Hardware is the
+    declared inventory fingerprint, not a live resource sample. Optional
+    runtime artifact digests are references only; no bytes are inspected.
+    """
+    from .managed_routes import managed_model_names, loopback_url, valid_managed_alias
+    from .model_capability_matrix import current_hardware_fingerprint
+    from .model_release_bundle import managed_route_settings_digest
+    from .paired_preprocessing_resources import (
+        RUNTIME_REVISION, PairedResourceEvidenceError, expected_paired_resource_identity,
+    )
+    from .preprocessing_speculative_presets import RUNNER_SHA256
+    from .nomic_managed_preset import (
+        NOMIC_Q5_SHA256, managed_nomic_preset, validate_managed_nomic_space,
+    )
+
+    _check(type(proposed_config) is dict and type(proposed_config.get("_hardware")) is dict,
+           "candidate_config_invalid")
+    selection = select_release_candidate(
+        raw, expected_sha256=expected_sha256, preset_id=preset_id,
+        hardware_fingerprint=current_hardware_fingerprint(proposed_config),
+    )
+    hardware = proposed_config["_hardware"]
+    nvidia = [row for row in hardware["gpus"] if isinstance(row, dict)
+              and "nvidia" in str(row.get("vendor", "")).casefold()]
+    _check(len(nvidia) == 1 and nvidia[0].get("integrated") is not True
+           and nvidia[0].get("shared_memory") is not True,
+           "candidate_config_cuda_device_mismatch")
+    p = selection.preset
+    runtime = p.runtime
+    _check((runtime.backend, runtime.revision, runtime.executable_sha256,
+            runtime.accelerator, runtime.device_kind, runtime.device) ==
+           ("llama_cpp", RUNTIME_REVISION, RUNNER_SHA256, "cuda", "gpu", "cuda:0"),
+           "candidate_config_runtime_mismatch")
+    _check((expected_runtime_artifact_sha256 is None or _sha(expected_runtime_artifact_sha256))
+           and runtime.runtime_artifact_sha256 == expected_runtime_artifact_sha256,
+           "candidate_config_runtime_artifact_reference_mismatch")
+    llama = proposed_config.get("llama_cpp")
+    _check(type(llama) is dict and llama.get("mode") == "on"
+           and llama.get("backend") == "cuda" and managed_model_names(llama) == (p.model,)
+           and llama.get("lazy_load_models") is True
+           and type(llama.get("parallel", 1)) is int and llama.get("parallel", 1) == 1
+           and llama.get("managed_with_ollama") is False
+           and llama.get("fallback_to_ollama") is False
+           and llama.get("allow_cpu_fallback") is False, "candidate_config_route_mismatch")
+    routes = llama.get("models")
+    route = routes.get(p.model) if type(routes) is dict else None
+    _check(type(route) is dict and managed_route_settings_digest(route) == p.route_settings_sha256
+           and type(route.get("context_length")) is int
+           and route["context_length"] == p.scope.max_context_tokens
+           and bool(loopback_url(route.get("url")))
+           and valid_managed_alias(route.get("served_model", p.model)),
+           "candidate_config_route_mismatch")
+    target = next(member for member in selection.members if member.kind == "model")
+    draft = next((member for member in selection.members if member.kind == "draft"), None)
+    _check(route.get("model_filename") == target.filename
+           and route.get("model_sha256") == target.sha256, "candidate_config_target_mismatch")
+    paired_digest = None
+    if p.role == "preprocessing":
+        prep = proposed_config.get("preprocessing")
+        bg = proposed_config.get("background_gpu", {})
+        _check(type(prep) is dict and prep.get("model") == p.model and type(bg) is dict
+               and p.speculation in ("draft-dflash2", "draft-mtp") and draft is not None
+               and route.get("spec_type") == p.speculation
+               and route.get("spec_draft_model_filename") == draft.filename
+               and route.get("spec_draft_model_sha256") == draft.sha256,
+               "candidate_config_preprocessing_mismatch")
+        cache = bg.get("prompt_cache_mib", 512)
+        _check(type(cache) is int and 0 <= cache <= 8192, "candidate_config_preprocessing_preset_mismatch")
+        try:
+            # Reuse the actual isolated renderer declaration's exact named
+            # settings and allowed route keys. This is not a fit assessment.
+            pair = expected_paired_resource_identity(
+                p.model, route, target_size_bytes=target.size_bytes, draft_size_bytes=draft.size_bytes,
+                prompt_cache_mib=cache,
+                runtime_package_manifest_sha256=None, host_fingerprint=None,
+                hardware_fingerprint=p.hardware_fingerprint, device_fingerprint=None,
+            )
+        except PairedResourceEvidenceError:
+            raise BundleError("candidate_config_preprocessing_preset_mismatch") from None
+        paired_digest = pair.settings_sha256
+        state = "named_preprocessing_public_activation_hold"
+    elif p.role == "embedding":
+        _check(p.model == NOMIC_V2_MOE_MODEL and target.sha256 == NOMIC_Q5_SHA256
+               and p.embedding is not None and p.embedding.execution_protocol == NOMIC_DIRECT_PROTOCOL
+               and draft is None and p.speculation == "none"
+               and "nomic_candidate_encoding_format" not in route,
+               "candidate_config_embedding_mismatch")
+        try:
+            nomic = managed_nomic_preset(p.model, route, llama)
+            _check(nomic is not None, "candidate_config_embedding_mismatch")
+            validate_managed_nomic_space(proposed_config, nomic)
+        except ValueError:
+            raise BundleError("candidate_config_embedding_preset_mismatch") from None
+        # The published direct owner has these additional measured controls.
+        # Do not accept the optional private Base64 successor in this float lane.
+        models = proposed_config["models"]
+        _check(models.get("embedding_device") == "cuda:0" and route.get("flash_attention") == "on"
+               and all(type(route.get(key)) is int and route[key] == value
+                       for key, value in (("threads", 2), ("threads_batch", 2), ("gpu_layers", 99)))
+               and all(not isinstance(proposed_config.get(key), dict)
+                       for key in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu")),
+               "candidate_config_embedding_owner_mismatch")
+        state = "nomic_native_runtime_candidate_only"
+    else:
+        raise BundleError("candidate_config_role_not_supported")
+
+    return CandidateDeclarationReceipt(
+        selection.manifest_sha256, p.preset_sha256, p.preset_id, p.role, p.model,
+        p.route_settings_sha256, expected_runtime_artifact_sha256 is not None,
+        paired_digest, selection.state, state,
+    )

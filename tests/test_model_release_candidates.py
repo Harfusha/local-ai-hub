@@ -244,5 +244,189 @@ class ReleaseCandidateTests(unittest.TestCase):
                 load(value)
 
 
+class ReleaseCandidateDeclarationTests(unittest.TestCase):
+    @staticmethod
+    def fixture(model, profile="short-q4"):
+        from local_ai_hub.model_capability_matrix import current_hardware_fingerprint
+        from local_ai_hub.model_release_bundle import managed_route_settings_digest
+        from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_FILENAME
+
+        hardware = {"ram": {"total_gb": 32}, "cpu": {"name": "fictional CPU"},
+                    "gpus": [{"vendor": "nvidia", "name": "fictional GPU", "vram_mb": 16384,
+                              "integrated": False, "shared_memory": False}]}
+        url = "http://127.0.0.1:12438"
+        if model == NOMIC_V2_MOE_MODEL:
+            value = nomic_doc()
+            route = {"embedding": True, "model_filename": NOMIC_Q5_FILENAME, "model_sha256": NOMIC,
+                     "model_dir": "fictional-local-dir", "url": url, "served_model": "nomic-fixture",
+                     "context_length": 512, "batch_size": 512, "ubatch_size": 512, "parallel": 1,
+                     "fit": "off", "cache_type_k": "f16", "cache_type_v": "f16",
+                     "flash_attention": "on", "gpu_layers": 99, "threads": 2, "threads_batch": 2}
+            config = {"models": {"embedding": model, "embedding_backend": "llama_cpp",
+                                 "embedding_device": "cuda:0", "embedding_url": url,
+                                 "embedding_digest": NOMIC, "embedding_normalized": True,
+                                 "embedding_dimension": 256, "embedding_input_protocol": nomic_input_protocol_id(256)},
+                      "cpu_retrieval": {"embedding_max_seq_length": 512, "embedding_batch_size": 64}}
+        else:
+            route = {**short_speculation_parameters(model, profile=profile), "model_dir": "fictional-local-dir",
+                     "url": url, "served_model": "preprocess-fixture"}
+            value = text_doc(model.startswith("gemma"))
+            value["artifacts"][1]["filename"] = route["spec_draft_model_filename"]
+            value["presets"] = [value["presets"][0]]
+            value["presets"][0].update(draft_filename=route["spec_draft_model_filename"], fallback_preset_id=None)
+            value["presets"][0]["scope"].update(max_input_tokens=route["context_length"]-512,
+                                                max_context_tokens=route["context_length"])
+            config = {"preprocessing": {"model": model}, "background_gpu": {"prompt_cache_mib": 512}}
+        config.update(_hardware=hardware, llama_cpp={"mode": "on", "backend": "cuda",
+                      "lazy_load_models": True, "managed_with_ollama": False, "fallback_to_ollama": False,
+                      "allow_cpu_fallback": False, "managed_model_logicals": [model], "models": {model: route}})
+        value["presets"][0].update(model=model, hardware_fingerprint=current_hardware_fingerprint(config),
+                                    route_settings_sha256=managed_route_settings_digest(route))
+        return value, config, route
+
+    @staticmethod
+    def inspect(value, config, *, artifact=None):
+        from local_ai_hub.model_release_candidates import inspect_configured_release_candidate
+        raw, sha = encoded(value)
+        return inspect_configured_release_candidate(raw, expected_sha256=sha, preset_id="cuda",
+                                                    proposed_config=config, expected_runtime_artifact_sha256=artifact)
+
+    @staticmethod
+    def repin(value, config, route):
+        from local_ai_hub.model_capability_matrix import current_hardware_fingerprint
+        from local_ai_hub.model_release_bundle import managed_route_settings_digest
+        value["presets"][0].update(hardware_fingerprint=current_hardware_fingerprint(config),
+                                    route_settings_sha256=managed_route_settings_digest(route))
+
+    def test_exact_named_and_dedicated_nomic_proposals_remain_held(self):
+        for model in ("qwen3.5:4b-q4_K_M", "gemma4:e2b-it-qat-q4_0", NOMIC_V2_MOE_MODEL):
+            profiles = ("short-q4", "short-f16", "long-q4") if model != NOMIC_V2_MOE_MODEL else ("short-q4",)
+            for profile in profiles:
+                with self.subTest(model=model, profile=profile):
+                    value, config, route = self.fixture(model, profile)
+                    before = deepcopy((value, config))
+                    out = self.inspect(value, config)
+                    self.assertEqual((value, config), before)
+                    self.assertIs(out.runnable, False)
+                    self.assertIs(out.promotion_allowed, False)
+                    self.assertIs(out.runtime_artifact_reference_matched, False)
+                    self.assertEqual(out.candidate_state, "awaiting_native_receipt")
+                    self.assertEqual(out.model, model)
+                    self.assertEqual(out.route_settings_sha256, value["presets"][0]["route_settings_sha256"])
+                    if model == NOMIC_V2_MOE_MODEL:
+                        self.assertEqual(out.state, "nomic_native_runtime_candidate_only")
+                        self.assertIsNone(out.paired_settings_sha256)
+                    else:
+                        self.assertEqual(out.state, "named_preprocessing_public_activation_hold")
+                        self.assertEqual(len(out.paired_settings_sha256), 64)
+                        from local_ai_hub.config import ConfigError, require_public_preprocessing_profile_available
+                        with self.assertRaises(ConfigError):require_public_preprocessing_profile_available(config)
+
+    def test_valid_metadata_does_not_bind_drifted_route_or_assets(self):
+        model = "qwen3.5:4b-q4_K_M"
+        for mutate in ("target", "draft", "profile", "context", "scope", "digest", "runtime_revision", "runtime_exe",
+                       "role_model", "other_selected", "fallback", "no_gpu", "bad_alias", "remote_url", "extra_override", "global_parallel"):
+            value, config, route = self.fixture(model)
+            preset = value["presets"][0]
+            if mutate == "target":
+                value["artifacts"][0]["sha256"] = route["model_sha256"] = "9" * 64
+            elif mutate == "draft":
+                value["artifacts"][1]["filename"] = preset["draft_filename"] = route["spec_draft_model_filename"] = "wrong-draft.gguf"
+            elif mutate == "profile":
+                route["preprocessing_speculative_profile"] = "short-f16"
+            elif mutate == "context":
+                route["context_length"] = 8192
+            elif mutate == "scope":
+                preset["scope"]["max_context_tokens"] = 8192
+            elif mutate == "runtime_revision":
+                preset["runtime"]["revision"] = "9" * 40
+            elif mutate == "runtime_exe":
+                preset["runtime"]["executable_sha256"] = "9" * 64
+            elif mutate == "role_model":
+                config["preprocessing"]["model"] = "different"
+            elif mutate == "other_selected":
+                config["llama_cpp"]["managed_model_logicals"].append("different")
+            elif mutate == "fallback":
+                config["llama_cpp"]["fallback_to_ollama"] = True
+            elif mutate == "no_gpu":
+                config["_hardware"]["gpus"] = []
+            elif mutate == "bad_alias":
+                route["served_model"] = "not valid alias"
+            elif mutate == "remote_url":
+                route["url"] = "https://example.invalid"
+            elif mutate == "extra_override":
+                route["no_host"] = True
+            elif mutate == "global_parallel":
+                config["llama_cpp"]["parallel"] = 2
+            self.repin(value, config, route)
+            if mutate == "digest":
+                preset["route_settings_sha256"] = "9" * 64
+            with self.subTest(mutate=mutate):
+                # Before the new consumer these are all syntactically valid
+                # candidate metadata and select successfully.
+                self.assert_held_metadata(value)
+                with self.assertRaises(BundleError):
+                    self.inspect(value, config)
+
+    def assert_held_metadata(self, value):
+        raw, sha = encoded(value)
+        candidate = select_release_candidate(raw, expected_sha256=sha, preset_id="cuda",
+                    hardware_fingerprint=value["presets"][0]["hardware_fingerprint"])
+        self.assertIs(candidate.runnable, False)
+
+    def test_nomic_per_role_binding_and_float_owner(self):
+        value, config, route = self.fixture(NOMIC_V2_MOE_MODEL)
+        value["presets"][0]["scope"]["purpose"] = "embedding_retrieval.document.v1"
+        self.assertEqual(self.inspect(value, config).state, "nomic_native_runtime_candidate_only")
+        for mutate in ("backend", "device", "dimension", "protocol", "batch", "model", "artifact", "execution",
+                       "flash", "threads", "layers", "other_owner", "base64", "sidecar", "hardware"):
+            value, config, route = self.fixture(NOMIC_V2_MOE_MODEL)
+            models = config["models"]; preset = value["presets"][0]
+            if mutate == "backend":models["embedding_backend"] = "gguf"
+            elif mutate == "device":models["embedding_device"] = "cpu"
+            elif mutate == "dimension":models["embedding_dimension"] = 768
+            elif mutate == "protocol":models["embedding_input_protocol"] = "old-protocol"
+            elif mutate == "batch":config["cpu_retrieval"]["embedding_batch_size"] = 128
+            elif mutate == "model":models["embedding"] = "different"
+            elif mutate == "artifact":value["artifacts"][0]["sha256"] = route["model_sha256"] = models["embedding_digest"] = "9" * 64
+            elif mutate == "execution":preset["embedding"]["execution_protocol"] = None
+            elif mutate == "flash":route["flash_attention"] = "off"
+            elif mutate == "threads":route["threads"] = 4
+            elif mutate == "layers":route["gpu_layers"] = False
+            elif mutate == "other_owner":config["_preprocessing_cuda"] = {}
+            elif mutate == "base64":route["nomic_candidate_encoding_format"] = "base64"
+            elif mutate == "sidecar":route["spec_draft_model_filename"] = "wrong.gguf"
+            elif mutate == "hardware":config["_hardware"]["gpus"][0]["integrated"] = True
+            self.repin(value, config, route)
+            with self.subTest(mutate=mutate):
+                self.assert_held_metadata(value)
+                with self.assertRaises(BundleError):
+                    self.inspect(value, config)
+
+    def test_runtime_reference_only_and_paired_cache_separate(self):
+        value, config, route = self.fixture("gemma4:e2b-it-qat-q4_0")
+        before = self.inspect(value, config)
+        config["background_gpu"]["prompt_cache_mib"] = 0
+        changed = self.inspect(value, config)
+        self.assertEqual(before.route_settings_sha256, changed.route_settings_sha256)
+        self.assertNotEqual(before.paired_settings_sha256, changed.paired_settings_sha256)
+        for invalid in (False, None, -1, 8193):
+            config["background_gpu"]["prompt_cache_mib"] = invalid
+            with self.assertRaises(BundleError):self.inspect(value, config)
+        config["background_gpu"]["prompt_cache_mib"] = 512
+        value["presets"][0]["runtime"]["runtime_artifact_sha256"] = "9" * 64
+        with self.assertRaises(BundleError):self.inspect(value, config)
+        with self.assertRaises(BundleError):self.inspect(value, config, artifact="8" * 64)
+        out = self.inspect(value, config, artifact="9" * 64)
+        self.assertIs(out.runtime_artifact_reference_matched, True)
+        self.assertIs(out.runnable, False)
+        value["presets"][0]["native_receipt"] = {"receipt_sha256": "1" * 64,
+            "preset_sha256": out.preset_sha256, "host_fingerprint": "2" * 64}
+        ref = self.inspect(value, config, artifact="9" * 64)
+        self.assertEqual(ref.candidate_state, "native_receipt_reference_unverified")
+        self.assertIs(ref.promotion_allowed, False)
+
+
 if __name__ == "__main__":
     unittest.main()
