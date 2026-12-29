@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 
 from tools.check_package_artifacts import (
     required_contents,
@@ -14,6 +16,18 @@ def test_config_recovery_cli_is_required_in_source_release():
     wheel, source = required_contents(root)
     assert source["tools/recover_config.py"] == (root / "tools/recover_config.py").read_bytes()
     assert "tools/recover_config.py" not in wheel
+
+
+def test_source_release_requires_both_opencode_goal_entrypoints_and_shared_rpc():
+    root = Path(__file__).resolve().parents[1]
+    _, source = required_contents(root)
+    required = {name: data for name, data in source.items() if name.startswith("tools/opencode_goal/")}
+    for filename in ("index.js", "rpc.js", "tui.js"):
+        missing = f"tools/opencode_goal/{filename}"
+        assert required[missing] == (root / missing).read_bytes()
+        assert _compare_contents(required.keys() - {missing}, required.__getitem__, required, "sdist") == [
+            f"sdist: missing build input or runtime asset: {missing}"
+        ]
 
 
 def test_archive_rejects_stale_runtime_modules_and_assets():
@@ -43,7 +57,7 @@ def test_console_script_modules_must_exist_in_wheel():
     assert _check_script_modules(["hub/main.py"], {"hub": "hub.missing:main"}, "wheel", read)
 
 
-def test_pure_python_wheel_can_load_simhash_without_native_extension():
+def test_pure_python_wheel_can_load_simhash_without_native_extension(tmp_path):
     package = Path(__file__).resolve().parents[1] / "src/local_ai_hub"
     members = {
         "local_ai_hub/__init__.py": b"",
@@ -53,6 +67,33 @@ def test_pure_python_wheel_can_load_simhash_without_native_extension():
         members, {"fixture": "local_ai_hub.native_kernels:is_native_available"},
         "wheel", members.__getitem__,
     ) == []
+
+    # Only the two pure Python wheel members are importable outside the stdlib.
+    for name, data in members.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+    subprocess.run([sys.executable, "-I", "-S", "-c", """
+import array, sys
+sys.path.insert(0, sys.argv[1])
+from local_ai_hub import native_kernels
+assert not native_kernels.is_native_available()
+assert native_kernels.simhash_votes(array.array('Q', [1, 3, 5])) == 1
+""", str(tmp_path)], check=True, timeout=15)
+
+
+def test_native_extension_is_still_required_outside_its_optional_probe():
+    source = Path(__file__).resolve().parents[1] / "src/local_ai_hub/native_kernels.py"
+    members = {
+        "local_ai_hub/__init__.py": b"",
+        "local_ai_hub/native_kernels.py": (
+            source.read_bytes() + b'\nimport_module("._simhash_native", package=__package__)\n'
+        ),
+    }
+    assert _check_import_closure(
+        members, {"fixture": "local_ai_hub.native_kernels:is_native_available"},
+        "wheel", members.__getitem__,
+    ) == ["wheel: missing or ambiguous internal module: local_ai_hub._simhash_native"]
 
 
 def test_import_closure_follows_nested_and_constant_dynamic_imports():

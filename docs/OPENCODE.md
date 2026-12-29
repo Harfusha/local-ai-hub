@@ -62,6 +62,12 @@ and `benchmark`.
 /goal {"goal":"Verify the API contract","criteria":["api-contract"],"verified_execution":{"version":1,"units":{"api-contract":{"evidence_type":"test"}}}}
 ```
 
+Use `/goal status` or `/local-ai-goal status` to see the current session's
+state, turn count and reason in a terminal notification. The command leaves
+the conversation unchanged and does not request another model turn. Headless
+clients can subscribe to the `status` event on the `local-ai-hub.goal` RPC
+channel and filter events by session ID.
+
 Run `goal_verify` with a configured verification alias to record a receipt.
 Completion requires fresh receipts for the bound task. If a pause checkpoint has
 an unknown outcome, the goal stays blocked until Agent OS confirms that pause.

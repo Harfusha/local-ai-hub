@@ -174,7 +174,7 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             shutil.copy2(package_root / plugin_path / name, staged_plugin / name)
         staged_goal = stage / goal_path
         staged_goal.mkdir(parents=True, exist_ok=False)
-        for name in ("index.js", "core.js", "transport.js", "package.json"):
+        for name in ("index.js", "core.js", "rpc.js", "transport.js", "tui.js", "package.json"):
             shutil.copy2(package_root / goal_path / name, staged_goal / name)
         staged_executable = stage / "opencode.exe"
         shutil.copy2(executable, staged_executable)

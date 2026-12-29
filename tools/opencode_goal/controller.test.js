@@ -4,6 +4,33 @@ import test from "node:test"
 import { makeGoalController } from "./index.js"
 import { createGoal } from "./core.js"
 import { saveGoalState } from "./transport.js"
+import terminal from "./tui.js"
+import { GoalStatus } from "./rpc.js"
+
+test("goal status shows only a known session and releases its subscription", () => {
+  const notices = []
+  let receive
+  const stop = () => { receive = undefined }
+  const cleanup = terminal.setup({
+    client: { rpc(definition) {
+      assert.equal(definition, GoalStatus)
+      return { events: { on(name, callback) {
+        assert.equal(name, "status")
+        receive = callback
+        return stop
+      } } }
+    } },
+    data: { session: { get: (id) => id === "known" ? { id } : undefined } },
+    ui: { toast: { show: (notice) => notices.push(notice) } },
+  })
+  receive({ data: { sessionID: "other", status: "BLOCKED" } })
+  receive({ data: { sessionID: "known", status: "CONTINUE", turns: 0, maxTurns: 3 } })
+  assert.deepEqual(notices, [
+    { sessionID: "known", title: "Local AI Hub", message: "CONTINUE · 0/3", variant: "info" },
+  ])
+  cleanup()
+  assert.equal(receive, undefined)
+})
 
 function taskScope(repoRoot) {
   return { version: 4, repo_root: repoRoot, project_id: "fixture-project", worktree_id: "fixture-worktree", snapshot_id: "fixture-snapshot" }

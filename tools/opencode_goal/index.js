@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
+import { GoalStatus } from "./rpc.js"
 import { createGoal, hasCurrentTaskScope, pauseGoal, requireVerifiedExecution, resumeGoal, settleGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
 import { initializeMcpClient, openManagedMcpPipe, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
@@ -703,6 +704,7 @@ export default {
         return { content: JSON.stringify(await controller.verifyProject(context.sessionID, alias, context.signal)) }
       },
     }))
+    const statusChannel = await ctx.rpc.register(GoalStatus, {})
     const executeGoalCommand = async ({ sessionID, prompt, delivery }) => {
       const text = String(prompt.text ?? "").replace(/^\s*\/(?:goal|local-ai-goal)\b/i, "").trim()
       if (text === "pause") { await controller.pause(sessionID); return }
@@ -711,7 +713,8 @@ export default {
       if (!text || text === "status") {
         const state = await controller.status(sessionID)
         const summary = state ? { status: state.status, reason: state.reason, turns: state.turns, maxTurns: state.maxTurns } : { status: "NO_GOAL" }
-        throw new Error(`Goal status: ${JSON.stringify(summary)}`)
+        await statusChannel.events.emit("status", { sessionID, ...summary })
+        return
       }
       await controller.start(sessionID, JSON.parse(text), delivery)
     }

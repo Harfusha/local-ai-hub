@@ -392,7 +392,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(
     }
     assert session.plugin_files == [
         ["index.js", "package.json"],
-        ["core.js", "index.js", "package.json", "transport.js"],
+        ["core.js", "index.js", "package.json", "rpc.js", "transport.js", "tui.js"],
     ]
 
 

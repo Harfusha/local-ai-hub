@@ -44,7 +44,7 @@ def test_real_opencode_stops_at_turn_limit_without_receipts(live_api, tmp_path, 
     stage = tmp_path / "host"
     project = tmp_path / "project"
     for folder, files in (
-        ("tools/opencode_goal", ("index.js", "core.js", "transport.js", "package.json")),
+        ("tools/opencode_goal", ("index.js", "core.js", "transport.js", "package.json", "rpc.js", "tui.js")),
         ("plugins/opencode/local-ai-hub", ("index.js", "package.json")),
     ):
         (stage / folder).mkdir(parents=True)
@@ -57,6 +57,27 @@ def test_real_opencode_stops_at_turn_limit_without_receipts(live_api, tmp_path, 
         env[key] = str(stage)
     for feature in ("AUTOUPDATE", "TELEMETRY", "MODELS_FETCH", "DEFAULT_PLUGINS", "CLAUDE_CODE", "PROJECT_CONFIG"):
         env["OPENCODE_DISABLE_" + feature] = "1"
+    # Subscribe through the real host RPC client. Capture only the terminal
+    # adapter's toast boundary, without opening a user-facing terminal.
+    observer = stage / "observer"
+    observer.mkdir()
+    (observer / "package.json").write_text('{"name":"goal-observer","type":"module"}', encoding="utf-8")
+    (observer / "index.js").write_text("""
+import { appendFileSync } from "node:fs"
+import terminal from "../tools/opencode_goal/tui.js"
+export default {
+  id: "goal-observer",
+  setup(ctx) {
+    return terminal.setup({
+      client: ctx,
+      data: { session: { get: (id) => ({ id }) } },
+      ui: { toast: { show(data) {
+        appendFileSync(new URL("./events.jsonl", import.meta.url), JSON.stringify(data) + "\\n")
+      } } },
+    })
+  },
+}
+""", encoding="utf-8")
     config_path = stage / "opencode.json"
     env.update(OPENCODE_PASSWORD=secrets.token_urlsafe(32), OPENCODE_CONFIG=str(config_path))
     with socket.socket() as sock:
@@ -85,7 +106,8 @@ def test_real_opencode_stops_at_turn_limit_without_receipts(live_api, tmp_path, 
         provider.roles = []
         config_path.write_text(json.dumps({
             "plugins": [{"package": str(stage / "tools/opencode_goal"),
-                         "options": {"hubURL": f"http://127.0.0.1:{app.config['server']['port']}"}}],
+                         "options": {"hubURL": f"http://127.0.0.1:{app.config['server']['port']}"}},
+                        {"package": str(observer)}],
             "providers": {"local-ai-hub": {
                 "name": "Local AI Hub", "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": f"http://127.0.0.1:{provider.server_port}/api"},
@@ -112,6 +134,10 @@ def test_real_opencode_stops_at_turn_limit_without_receipts(live_api, tmp_path, 
             commands = json.loads(api("command.list"))["data"]
             assert {"goal", "local-ai-goal"} <= {item["name"] for item in commands}
             session = json.loads(api("session.create", "--data", "{}"))["data"]["id"]
+            api("session.command", "--param", "sessionID=" + session,
+                "--data", json.dumps({"name": "local-ai-goal", "text": "status"}))
+            assert not json.loads(api("session.context", "--param", "sessionID=" + session))["data"]
+            assert not provider.roles
             spec = {"goal": "Isolated host verification", "criteria": ["verified"], "maxTurns": 2,
                     "verified_execution": {"version": 1, "units": {"verified": {"evidence_type": "test"}}}}
             api("session.command", "--param", "sessionID=" + session,
@@ -122,6 +148,17 @@ def test_real_opencode_stops_at_turn_limit_without_receipts(live_api, tmp_path, 
             assert state["turns"] == state["maxTurns"] == len(set(state["eventIds"])) == 2
             assert state["status"] == "FAILED" and state["reason"] == "continuation limit reached"
             assert task.status.value != "completed"
+            before = api("session.context", "--param", "sessionID=" + session)
+            calls = len(provider.roles)
+            api("session.command", "--param", "sessionID=" + session,
+                "--data", json.dumps({"name": "goal", "text": "status"}))
+            assert api("session.context", "--param", "sessionID=" + session) == before
+            assert len(provider.roles) == calls
+            events = (observer / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            assert [(event["sessionID"], event["message"]) for event in map(json.loads, events)] == [
+                (session, "No goal for this session"),
+                (session, "FAILED · 2/2 · continuation limit reached"),
+            ]
             assert any(roles[-3:] == ["user", "assistant", "user"] for roles in provider.roles)
         finally:
             if server.poll() is None:

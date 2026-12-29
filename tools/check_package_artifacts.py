@@ -52,7 +52,11 @@ def required_contents(root: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
                 source[path.relative_to(root).as_posix()] = path.read_bytes()
     for name in ("pyproject.toml", "MANIFEST.in", "requirements-core.txt", "LICENSE",
                  "tools/hubctl.py", "tools/recover_config.py", "tools/setup.py",
-                 "tools/update_install.py", "tools/release-runtime-constraints.txt"):
+                 "tools/update_install.py", "tools/release-runtime-constraints.txt",
+                 "tools/opencode_local.py", "tools/opencode_pipe_client.cjs", "tools/opencode_policy.py",
+                 "tools/opencode_goal/package.json", "tools/opencode_goal/index.js",
+                 "tools/opencode_goal/core.js", "tools/opencode_goal/transport.js",
+                 "tools/opencode_goal/rpc.js", "tools/opencode_goal/tui.js"):
         source[name] = (root / name).read_bytes()
     return wheel, source
 
@@ -262,6 +266,15 @@ def _check_import_closure(names: Iterable[str], scripts: dict[str, str], label: 
             for child in ast.iter_child_nodes(node):
                 yield from runtime_nodes(child)
 
+        # native_kernels._load_optional_simhash catches ImportError from this
+        # exact probe. A separate import of the same name is still mandatory.
+        optional_probe = None
+        if module == "local_ai_hub.native_kernels":
+            for statement in tree.body:
+                if (isinstance(statement, ast.FunctionDef) and statement.name == "_load_package_simhash"
+                        and len(statement.body) == 1 and isinstance(statement.body[0], ast.Return)):
+                    optional_probe = statement.body[0].value
+
         reachable_nodes = list(runtime_nodes(tree))
         for node in reachable_nodes:
             if isinstance(node, ast.Import):
@@ -324,6 +337,10 @@ def _check_import_closure(names: Iterable[str], scripts: dict[str, str], label: 
                 except (ImportError, ValueError):
                     errors.append(f"{label}: invalid relative dynamic import in {member}:{node.lineno}")
                     continue
+            if (node is optional_probe and module_name == "local_ai_hub._simhash_native"
+                    and "local_ai_hub/_simhash_native.py" not in members
+                    and "local_ai_hub/_simhash_native/__init__.py" not in members):
+                continue
             if module_name.split(".")[0] in roots:
                 pending.append(module_name)
     return sorted(set(errors))
