@@ -92,7 +92,6 @@ def run(root: Path, repeats: int, use_cache: bool = False, search_mode: str = "l
                          "index_coverage": result.get("index_coverage"),
                          "result_source": result.get("result_source"), "degraded": result.get("degraded"),
                          "degradation_reason": result.get("degradation_reason"),
-                         "reranker": result.get("reranker"),
                          "search_mode": result.get("search_mode"),
                          "top_results": [
                              {"path": item.get("path"), "score": item.get("score")}

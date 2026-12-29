@@ -13,13 +13,12 @@ if str(SRC) not in sys.path:
 
 from local_ai_hub.config import load_config
 from local_ai_hub.embeddings import EmbeddingModel
-from local_ai_hub.reranker import Reranker
 
 
 def run_prefetch_local_nlp(
     cfg: dict[str, Any], *, allow_hf_downloads: bool | None = None,
 ) -> dict[str, Any]:
-    """Preload embedding and reranker models according to configuration."""
+    """Preload embedding models according to configuration."""
     clean_cfg = dict(cfg) if isinstance(cfg, dict) else {}
     features = clean_cfg.get("features")
     if not isinstance(features, dict):
@@ -35,7 +34,6 @@ def run_prefetch_local_nlp(
     report: dict[str, Any] = {
         "success": True,
         "embedding": None,
-        "reranker": None,
         "downloads_enabled": models.get("allow_hf_downloads") is True,
     }
 
@@ -57,29 +55,6 @@ def run_prefetch_local_nlp(
                 "model": result.get("model", emb.model_name),
                 "backend": result.get("backend"),
                 "device": result.get("device", str(emb.device)),
-            }
-
-    if features.get("reranker", True):
-        rr = Reranker(clean_cfg)
-        if not rr._ensure_model():
-            report["success"] = False
-            rr_status = rr.status()
-            report["reranker_error"] = rr_status.get("load_error")
-            report["reranker"] = {
-                "status": "unavailable",
-                "model": rr_status.get("model", rr.model_name),
-                "backend": rr_status.get("active_backend", rr_status.get("backend")),
-                "device": rr_status.get("active_device", rr_status.get("device")),
-            }
-        else:
-            rr_status = rr.status()
-            if not isinstance(rr_status, dict):
-                rr_status = {}
-            report["reranker"] = {
-                "status": "ready",
-                "model": rr_status.get("model", rr.model_name),
-                "backend": rr_status.get("active_backend", rr_status.get("backend")),
-                "device": rr_status.get("active_device", rr_status.get("device")),
             }
 
     return report
@@ -112,16 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     if not report.get("success"):
         if report.get("embedding_error"):
             print(f"Embedding preload failed: {report.get('embedding_error')}", file=sys.stderr)
-        if report.get("reranker_error"):
-            print(f"Reranker preload failed: {report.get('reranker_error')}", file=sys.stderr)
         return 1
 
     if report.get("embedding"):
         emb_info = report["embedding"]
         print(f"Embedding ready: {emb_info.get('model')} on {emb_info.get('device')}")
-    if report.get("reranker"):
-        rr_info = report["reranker"]
-        print(f"Reranker ready: {rr_info.get('model')} on {rr_info.get('device')}")
 
     return 0
 

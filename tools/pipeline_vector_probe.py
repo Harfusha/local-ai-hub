@@ -49,7 +49,7 @@ class SyntheticSymbolEmbeddings:
 
 def make_vector_store(config: dict[str, Any]) -> tuple[RAGStore, SyntheticSymbolEmbeddings]:
     isolated = copy.deepcopy(config)
-    isolated.setdefault("features", {}).update(rag=True, local_models=True, reranker=False)
+    isolated.setdefault("features", {}).update(rag=True, local_models=True)
     encoder = SyntheticSymbolEmbeddings()
     store = RAGStore(isolated, encoder)
     # This route identifies the fixture adapter only; no provider is contacted.
@@ -80,7 +80,7 @@ def verify_vectors(store: RAGStore, encoder: SyntheticSymbolEmbeddings, workspac
     for index in samples:
         check_budget()
         result = store.search(f"symbol_{index}", workspace=workspace, top_k=1,
-                              use_reranker=False, semantic_only=True)
+                              semantic_only=True)
         matches = result.get("results") or []
         if not result.get("success") or not matches or matches[0].get("path") != f"module_{index}.py":
             raise RuntimeError(f"synthetic vector retrieval failed for fixture {index}: {result.get('error_code')}")

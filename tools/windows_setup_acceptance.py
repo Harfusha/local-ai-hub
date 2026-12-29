@@ -122,7 +122,7 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
             "service": True, "agent_config": True,
         },
         "settings": {
-            "semantic_search": False, "search_reranking": False, "background_indexing": False,
+            "semantic_search": False, "background_indexing": False,
             "image_analysis": False, "transcription": False, "laya": False, "laya_downloads": False,
         },
         "extra_agent_files": {"extra_vscode_mcp_paths": [str(profile)]},

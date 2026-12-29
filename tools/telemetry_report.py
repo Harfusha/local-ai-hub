@@ -133,7 +133,7 @@ def main() -> int:
             "code_index": status.get("code_index"), "deterministic": status.get("deterministic"),
             "learning": status.get("learning"), "autotune": status.get("autotune"),
             "circuit_breakers": status.get("circuit_breakers"), "fallback_count": status.get("fallback_count"),
-            "embeddings": status.get("embeddings"), "reranker": status.get("reranker"),
+            "embeddings": status.get("embeddings"),
         },
         "tuning": _safe_tuning(cfg),
         "telemetry": telemetry.get("report", telemetry),

@@ -103,7 +103,6 @@ def run(
                     hits.append(result.get("cache_hit"))
                 succeeded = result.get("success") is True
                 paths = [item["path"] for item in result.get("results", [])] if succeeded else []
-                reranker = result.get("reranker")
                 rows.append({"query": case["query"], "expected": case["relevant"], "paths": paths,
                              **evaluate(paths, case["relevant"]), "samples_ms": timings, "cache_hits": hits,
                              **search_coverage_metadata(result),
@@ -112,9 +111,7 @@ def run(
                              "result_source": result.get("result_source"),
                              "degraded": result.get("degraded"),
                              "degradation_reason": result.get("degradation_reason"),
-                             "query_expansion_applied": result.get("query_expansion_applied"),
-                             "reranker_requested": reranker.get("requested") if isinstance(reranker, dict) else None,
-                             "reranker_used": reranker.get("used") if isinstance(reranker, dict) else None})
+                             "query_expansion_applied": result.get("query_expansion_applied")})
             return {"scope": "isolated local supervisor and HTTP /api/search; CPU profile, preprocessing disabled",
                     "suite": suite, "search_mode": search_mode, "noise_files": noise_files,
                     "noise_language_counts": noise_language_counts(noise_files),

@@ -199,7 +199,6 @@ REVIEWED = {
     "MCP action local_ai_coord::claim": ("tests/test_mcp_repo_source_range.py::test_mcp_batch_replace_roundtrip", "claim", "Claims a file lease required for a dirty-file replacement."),
     "MCP action local_ai_coord::release": ("tests/test_mcp_repo_source_range.py::test_mcp_batch_replace_roundtrip", "release", "Releases the claimed file lease after replacement."),
     "MCP action local_ai_repo::batch_replace": ("tests/test_mcp_repo_source_range.py::test_mcp_batch_replace_roundtrip", "batch_replace", "Previews and applies a leased replacement, rejects an unleased write and a conflicting replacement."),
-    "HTTP POST::/api/rerank": ("tests/test_http_route_operation_acceptance.py::test_http_rerank_reports_candidate_limit_without_dispatch", "/api/rerank", "Reports the candidate limit before reranker dispatch."),
     "HTTP POST::/api/patch/validate": ("tests/test_http_route_operation_acceptance.py::test_http_patch_validate_returns_successful_result_for_invalid_diff", "/api/patch/validate", "Returns the validation result for an invalid diff."),
     "MCP action local_ai_coord::task_claim": ("tests/test_mcp_explicit_task_fencing.py::test_generic_mcp_claim_checkpoint_and_stale_fence_rejection", "task_claim", "Claims a scoped task and returns the owner fence."),
     "MCP action local_ai_coord::task_checkpoint": ("tests/test_mcp_explicit_task_fencing.py::test_generic_mcp_claim_checkpoint_and_stale_fence_rejection", "task_checkpoint", "Persists the checkpoint and renews the fence."),

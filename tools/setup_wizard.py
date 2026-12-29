@@ -251,8 +251,8 @@ def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
     choices["profile"] = _ask_profile(str(configured_defaults["profile"]))
     prompts = {
         "pull_ollama_models": "Stáhnout vybrané lokální modely (nativní CUDA nebo Ollama)",
-        "download_hf_models": "Stáhnout chybějící Hugging Face modely pro embeddingy a reranker",
-        "local_nlp": "Instalovat lokální NLP závislosti pro embeddingy a reranker",
+        "download_hf_models": "Stáhnout chybějící Hugging Face modely pro embeddingy",
+        "local_nlp": "Instalovat lokální NLP závislosti pro embeddingy",
         "openvino": "Povolit automatickou instalaci OpenVINO při potřebě Intel akcelerace",
         "laya_runtime": "Instalovat volitelné runtime balíčky Laya",
         "ast_index": "Instalovat Tree-sitter jazykové balíčky pro širší AST podporu",

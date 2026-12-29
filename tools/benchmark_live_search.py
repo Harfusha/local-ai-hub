@@ -197,13 +197,11 @@ def run(
                 last_status, last_result = status, response
                 sample_result = response if isinstance(response, dict) else {}
                 sample_rows = sample_result.get("results")
-                sample_reranker = sample_result.get("reranker")
                 samples.append({
                     "result_source": sample_result.get("result_source"),
                     "degraded": sample_result.get("degraded"),
                     "truncated": sample_result.get("truncated"),
                     "read_errors": sample_result.get("read_errors"),
-                    "reranker_used": sample_reranker.get("used") if isinstance(sample_reranker, dict) else None,
                     "quality": evaluate_case(sample_rows, case) if sample_result.get("success") is True
                     and isinstance(sample_rows, list) else None,
                     "latency_ms": round(elapsed, 3),
@@ -251,7 +249,6 @@ def run(
                 "stale_candidate_details": last_result.get("stale_candidate_details"),
                 "degraded": last_result.get("degraded"),
                 "degradation_reason": last_result.get("degradation_reason"),
-                "reranker": last_result.get("reranker"),
                 "samples": samples,
                 "median_ms": statistics.median(times) if times else None,
                 "p95_ms": _percentile(times, 0.95),
@@ -262,8 +259,6 @@ def run(
         "scope": "configured installed loopback Hub HTTP /api/search; real repository; no configuration mutation",
         "root": str(root), "base_url": f"http://{host}:{port}",
         "hardware_profile": config.get("hardware", {}).get("profile"),
-        "reranker_configured": config.get("features", {}).get("reranker"),
-        "reranker_model": config.get("models", {}).get("reranker"),
         "model_downloads": False,
         "modes": list(modes), "repeats": repeats,
         "timeout_seconds": timeout_seconds, "cases": rows,

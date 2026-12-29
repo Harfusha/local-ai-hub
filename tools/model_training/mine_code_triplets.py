@@ -1,6 +1,6 @@
 """Code Triplet Mining Engine with Hard Negative Sampling.
 
-Extracts high-value training triplets for Embeddings and Reranker fine-tuning:
+Extracts high-value training triplets for Embedding fine-tuning:
 - Anchor (Query): Natural language description / intent synthesized from docstring, section header, or symbol.
 - Positive (Code Chunk): Exact implementation of the function, procedure, method, or semantic block.
 - Hard Negative (Confuser Chunk): A sibling function from the same module/subsystem sharing

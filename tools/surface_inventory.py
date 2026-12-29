@@ -3039,7 +3039,7 @@ def _http_operation_owner_task(path: str) -> str:
         return "T21"
     if normalized.startswith(("/api/repo", "/api/code", "/api/git", "/api/ast", "/api/preprocess", "/api/affected_tests", "/api/topology")):
         return "T10"
-    if normalized.startswith(("/api/rag", "/api/embed", "/api/rerank", "/api/ingest")):
+    if normalized.startswith(("/api/rag", "/api/embed", "/api/ingest")):
         return "T11"
     if normalized.startswith(("/api/models", "/api/model", "/api/router", "/api/inference", "/api/ollama", "/api/llama", "/api/hardware", "/api/scheduler")):
         return "T12"

@@ -1,4 +1,4 @@
-"""Retrieval Accuracy Evaluator for Embeddings and Rerankers.
+"""Retrieval Accuracy Evaluator for Embeddings and Hybrid Retrieval.
 
 Calculates standard Information Retrieval (IR) benchmark metrics:
 - Mean Reciprocal Rank (MRR@k)

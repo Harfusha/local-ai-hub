@@ -3763,7 +3763,6 @@ def run_benchmark(
                     "corpus_fingerprint": rag_search_corpus_fingerprint,
                     "query": query,
                     "top_k": 10,
-                    "use_reranker": False,
                     "expected_relevant_chunk_numbers": list(range(relevant_chunk_count)),
                 })
                 rag_search_cases.append({
@@ -3776,7 +3775,6 @@ def run_benchmark(
                 "stage": "hub_rag_search_workload_v1",
                 "corpus_fingerprint": rag_search_corpus_fingerprint,
                 "top_k": 10,
-                "use_reranker": False,
                 "cases": rag_search_sample_ids,
                 "cache_scope": {
                     "search_results": "isolated_by_workspace_and_revision",
@@ -3826,7 +3824,7 @@ def run_benchmark(
                 calls_before = rag_query_embedding_calls
                 result = app.rag.search(
                     query, workspace=rag_search_workspaces[regime], top_k=10,
-                    use_reranker=False, priority=3, language="en",
+                    priority=3, language="en",
                 )
                 if result.get("success") is True:
                     quality_by_regime[regime].append(retrieval_quality(result))
@@ -3853,7 +3851,7 @@ def run_benchmark(
                 case = rag_search_cases[index]
                 result = app.rag.search(
                     case["query"], workspace=rag_search_workspaces["warm"],
-                    top_k=10, use_reranker=False, priority=3, language="en",
+                    top_k=10, priority=3, language="en",
                 )
                 if result.get("success") is not True:
                     raise RuntimeError("RAG search warm preparation failed synthetic case")
@@ -3880,20 +3878,12 @@ def run_benchmark(
                 cache_identity_known = app.rag._embedding_space_cache_identity_known()
                 embedding_space = app.rag._embedding_space_id()
                 embedding_dimension = app.rag._embedding_dimension_cache_identity()
-                reranker = getattr(app.rag, "reranker", None)
-                backend = getattr(reranker, "active_backend", None) or getattr(reranker, "backend", None)
-                openvino = app.rag.config.get("openvino", {})
-                allow_cpu_fallback = (backend == "openvino" and isinstance(openvino, dict)
-                                      and openvino.get("cpu_fallback") is True)
                 cache_key = cache_stable_hash({
                     "workspace": workspace,
                     "revision": revision,
                     "generation": generation,
                     "query": clean_query,
                     "top_k": 10,
-                    "reranker": False,
-                    "reranker_execution_identity": "unused",
-                    "allow_cpu_fallback": allow_cpu_fallback,
                     "semantic_only": False,
                     "lexical_only": False,
                     "language": "en",
@@ -3926,7 +3916,7 @@ def run_benchmark(
                 )
 
             stages["hub_rag_search"] = _measure_stage_regimes(
-                "RAGStore.search top_k=10 without reranker; deterministic fixture embeddings",
+                "RAGStore.search top_k=10; deterministic fixture embeddings",
                 lambda index: rag_search(rag_search_cases[index]["query"], "cold"),
                 lambda index: rag_search(rag_search_cases[index]["query"], "warm"),
                 comparison_repetitions,

@@ -255,8 +255,7 @@ def summarize_repository_measurement(
         case_id = str(row.get("case_id", "unknown"))
         if (row.get("search_mode") != "lexical" or row.get("result_source") != "lexical"
                 or row.get("success") is not True
-                or row.get("degraded") is True or not isinstance(row.get("reranker"), dict)
-                or row["reranker"].get("used") is not False):
+                or row.get("degraded") is True):
             issues.append(f"{case_id}: incomplete_or_degraded_response")
         quality = row.get("quality")
         if not isinstance(quality, dict) or not (
@@ -284,7 +283,7 @@ def summarize_repository_measurement(
             )
             if (sample.get("result_source") != "lexical" or sample.get("degraded") is True
                     or sample.get("truncated") is True or sample.get("read_errors") not in (None, 0)
-                    or sample.get("reranker_used") is not False or not quality_ok):
+                    or not quality_ok):
                 issues.append(f"{case_id}: incomplete_or_degraded_sample")
                 continue
             (first if index == 0 else repeated).append(float(latency))

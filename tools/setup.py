@@ -4556,7 +4556,6 @@ def needs_openvino_for_setup(cfg: dict[str, Any]) -> bool:
     )
     return (
         str(models.get("embedding_backend", "")).lower() == "openvino"
-        or str(models.get("reranker_backend", "")).lower() == "openvino"
         or has_intel_npu
         or has_integrated_intel_profile
     )
@@ -4573,27 +4572,13 @@ def needs_laya_openvino_for_setup(cfg: dict[str, Any]) -> bool:
                     cfg.get("_hardware", {}).get("npus", []) if isinstance(npu, dict)))
 
 
-def needs_onnx_reranker_for_setup(cfg: dict[str, Any]) -> bool:
-    """Install the ONNX extra only when the configured reranker selects it."""
-    models = cfg.get("models", {}) if isinstance(cfg.get("models"), dict) else {}
-    features = cfg.get("features", {}) if isinstance(cfg.get("features"), dict) else {}
-    if not bool(features.get("reranker", True)):
-        return False
-    backend = str(models.get("reranker_backend", "torch") or "torch").strip().casefold()
-    device = str(models.get("reranker_device", "cpu") or "cpu").strip().casefold()
-    onnx_devices = {"directml", "dml", "dmlexecutionprovider", "vitisai", "vitisai-executionprovider"}
-    return backend.startswith("onnx") or (backend == "auto" and device in onnx_devices)
-
-
 def selected_main_dependency_manifests(cfg: dict[str, Any], setup_choices: dict[str, Any], *,
                                        token_economy: bool) -> tuple[str, ...]:
     """The selected groups in the shared Hub interpreter, never isolated Laya."""
     names = {"requirements-core.txt"}
     features, models = cfg.get("features", {}), cfg.get("models", {})
     embed = str(models.get("embedding_backend", "sentence-transformers")).lower()
-    rerank = str(models.get("reranker_backend", "torch")).lower()
-    local = (bool(features.get("reranker", True)) and rerank != "openvino"
-             or bool(features.get("rag", True)) and embed in {"sentence-transformers", "auto"})
+    local = bool(features.get("rag", True)) and embed in {"sentence-transformers", "auto"}
     ov = cfg.get("openvino", {})
     needs_ov = needs_openvino_for_setup(cfg)
     selected_ov = (needs_ov and features.get("install_openvino_dependencies", True)
@@ -4601,8 +4586,7 @@ def selected_main_dependency_manifests(cfg: dict[str, Any], setup_choices: dict[
     if selected_ov:
         names.add("requirements-openvino.txt")
     if (local or needs_ov and not selected_ov) and features.get("install_local_nlp_dependencies", True):
-        names.add("requirements-local-nlp-onnx.txt" if needs_onnx_reranker_for_setup(cfg)
-                  else "requirements-local-nlp.txt")
+        names.add("requirements-local-nlp.txt")
     if token_economy:
         names.add("requirements-token-economy.txt")
     for choice, requirement in (("ast_index", "requirements-ast-index.txt"),
@@ -7139,15 +7123,8 @@ def install_managed_runtime(
     features = cfg.get("features", {})
     model_cfg = cfg.get("models", {})
     embedding_backend = str(model_cfg.get("embedding_backend", "sentence-transformers")).lower()
-    reranker_backend = str(model_cfg.get("reranker_backend", "torch")).lower()
-    local_nlp_requirements = install_dir / (
-        "requirements-local-nlp-onnx.txt" if needs_onnx_reranker_for_setup(cfg)
-        else "requirements-local-nlp.txt"
-    )
-    needs_local_nlp = (
-        (bool(features.get("reranker", True)) and reranker_backend != "openvino")
-        or (bool(features.get("rag", True)) and embedding_backend in {"sentence-transformers", "auto"})
-    )
+    local_nlp_requirements = install_dir / "requirements-local-nlp.txt"
+    needs_local_nlp = bool(features.get("rag", True)) and embedding_backend in {"sentence-transformers", "auto"}
     local_nlp_ok = False
     local_nlp_preload_ok: bool | None = None
     local_nlp_model_report: dict[str, Any] = {
@@ -7178,8 +7155,7 @@ def install_managed_runtime(
                     local_nlp_model_report = {
                         "status": "ready" if parsed.get("success") is True else "unavailable",
                         "models": {
-                            name: parsed.get(name)
-                            for name in ("embedding", "reranker")
+                            "embedding": parsed.get("embedding"),
                         },
                     }
                     local_nlp_preload_ok = parsed.get("success") is True
@@ -7229,7 +7205,6 @@ def install_managed_runtime(
                     parsed = None
                 requested_models = {
                     "embedding": embedding_backend == "openvino" and bool(features.get("rag", True)),
-                    "reranker": reranker_backend == "openvino" and bool(features.get("reranker", True)),
                 }
                 model_results: dict[str, Any] = {}
                 for name, requested in requested_models.items():
@@ -7463,7 +7438,7 @@ def install_managed_runtime(
         manual_actions.append(runtime_cleanup_detail)
     manual_actions.extend(agent_config_manual_actions)
     if needs_local_nlp and not features.get("install_local_nlp_dependencies", True):
-        manual_actions.append("Local NLP dependencies were disabled; use the installation guide if embeddings or reranking are needed.")
+        manual_actions.append("Local NLP dependencies were disabled; use the installation guide if embeddings are needed.")
     elif needs_local_nlp and not local_nlp_ok:
         manual_actions.append("Local NLP dependency installation failed; CPU/runtime fallback may be limited.")
     if local_nlp_preload_ok is False:

@@ -33,7 +33,7 @@ BACKENDS = ("preserve", "off", "external", "managed", "ollama")
 OPTION_LABELS = {
     "pull_ollama_models": "Provision selected local models (native CUDA or Ollama)",
     "download_hf_models": "Allow pinned Hugging Face model downloads",
-    "local_nlp": "Local embeddings and reranking dependencies",
+    "local_nlp": "Local embedding dependencies",
     "openvino": "OpenVINO for compatible Intel hardware",
     "laya_runtime": "Laya runtime dependencies",
     "ast_index": "Tree-sitter language packages",
@@ -55,7 +55,6 @@ AGENT_NAMES = {
 }
 INSTALLER_SETTINGS = {
     "semantic_search": ("features", "rag", True, "Search by meaning", "Use local embeddings to find relevant project files."),
-    "search_reranking": ("features", "reranker", True, "Improve search ranking", "Use a second local model to rank search results."),
     "background_indexing": ("features", "preprocessing", True, "Prepare project indexes in the background", "Index explicitly registered projects while the Hub is idle."),
     "local_ai_tasks": ("features", "tasks", True, "Local model tools for coding agents", "Expose the Hub's local model tools to configured coding agents."),
     "image_analysis": ("features", "vision", True, "Analyze screenshots and images", "Enable the local vision tool and include its configured model in the Ollama recommendations."),
@@ -70,7 +69,7 @@ INSTALLER_SETTINGS = {
 MODEL_ROLES = {
     "background_code": "Background work", "fast_code": "Fast code", "heavy_code": "Heavy code",
     "reasoning": "Reasoning", "general": "General", "opencode": "OpenCode", "vision": "Vision",
-    "embedding": "Embeddings", "reranker": "Search ranking", "draft_code": "Draft code",
+    "embedding": "Embeddings", "draft_code": "Draft code",
 }
 
 
@@ -80,7 +79,7 @@ def _settings_schema() -> dict[str, tuple]:
         **{
             f"model_{key}": ("models", key, "", label, "Model ID for this role.")
             for key, label in MODEL_ROLES.items()
-            if key not in {"embedding", "reranker"}
+            if key != "embedding"
         },
         "model_preprocessing": ("preprocessing", "model", "", "Repository preprocessing", "Model ID for background preprocessing."),
     }
@@ -368,7 +367,7 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
     )
     laya_cfg = cfg.get("laya", {})
     laya = defaults["laya_runtime"] and laya_cfg.get("enabled", True)
-    search = bool(cfg["features"].get("rag", True) or cfg["features"].get("reranker", True))
+    search = bool(cfg["features"].get("rag", True))
     companion = defaults["companion_skills"] and any(agents.values())
     choices = {
         "pull_ollama_models": False, "download_hf_models": False,
@@ -384,8 +383,8 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
                 if backend == "preserve" else "Auxiliary and deterministic tools only by default; no qualified automatic foreground route for this hardware."
         ),
         "pull_ollama_models": "Opt in to provision the selected local models. Native candidates are listed before review; inference starts only when requested.",
-        "download_hf_models": "Opt in to download models for semantic search and ranking." if search else "Semantic search and reranking are disabled.",
-        "local_nlp": "Install dependencies for local search and ranking when those features are enabled.",
+        "download_hf_models": "Opt in to download models for semantic search." if search else "Semantic search is disabled.",
+        "local_nlp": "Install dependencies for local search when enabled.",
         "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
         "laya_runtime": "Available on all profiles. Setup verifies the pinned model on CPU when CPU use is permitted." if laya else "Laya is disabled or has no configured checkpoint.",
         "ast_index": "Adds language-aware code navigation.",
@@ -424,7 +423,7 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
         )
         models[-1]["runtime_admitted"] = None  # Runtime checks the actual provider at dispatch.
     local_preload = not request.get("skip_local_nlp_preload", False)
-    for key, feature, purpose in (("embedding", "rag", "Semantic search"), ("reranker", "reranker", "Search ranking")):
+    for key, feature, purpose in (("embedding", "rag", "Semantic search"),):
         add(str(cfg["models"].get(key, "")), "Hugging Face", purpose,
             local_preload and choices["download_hf_models"] and cfg["features"].get(feature, True)
             and cfg["models"].get(f"{key}_backend") != "ollama" and (choices["local_nlp"] or choices["openvino"]))

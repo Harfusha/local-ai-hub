@@ -290,22 +290,19 @@ def _write_config(path: Path, state_dir: Path) -> None:
 
 def _new_app(config_path: Path) -> LocalAIApp:
     # Avoid hardware discovery/probing and eager model loads. The service path
-    # under test is deterministic; optional embeddings/reranking are disabled.
+    # under test is deterministic; optional embeddings are disabled.
     import local_ai_hub.hardware as hardware
     import local_ai_hub.app as app_module
 
     original_detect = hardware.detect_hardware
     original_embedding_init = app_module.EmbeddingModel.__init__
-    original_reranker_init = app_module.Reranker.__init__
     hardware.detect_hardware = lambda _profile="auto": {"profile": "cpu", "gpu": False, "benchmark": "disabled"}
     app_module.EmbeddingModel.__init__ = lambda _self, _config: None
-    app_module.Reranker.__init__ = lambda _self, _config: None
     try:
         return LocalAIApp(config_path=str(config_path))
     finally:
         hardware.detect_hardware = original_detect
         app_module.EmbeddingModel.__init__ = original_embedding_init
-        app_module.Reranker.__init__ = original_reranker_init
 
 
 def _request(root: Path, request_id: str = "bench") -> ConsistencyRequest:
@@ -457,7 +454,6 @@ def _run_benchmark(*, repetitions: int, concurrency_requests: int, progress: dic
                 "serena": {"exercised": False, "status": "disabled_by_benchmark_config"},
                 "rag": {"exercised": False, "status": "disabled_by_benchmark_config"},
                 "embedding_model": {"exercised": False, "status": "constructor_stubbed"},
-                "reranker": {"exercised": False, "status": "constructor_stubbed"},
                 "gpu": {"exercised": False, "status": "hardware_probe_and_worker_disabled"},
                 "deterministic": {"status": str(backend_states.get("deterministic", "not_reported"))},
                 "code_index": {"status": str(backend_states.get("code_index", "not_reported"))},

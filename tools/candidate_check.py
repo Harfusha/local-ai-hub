@@ -291,7 +291,7 @@ CHECKS = {
     "package_native": (
         "tests/test_native_kernels.py", "tests/test_packaging_assets.py", "tests/test_t19_packaging_contract.py",
     ),
-    "transport_reranker": (
+    "transport_retrieval": (
         "tests/test_embedding_gpu_gate.py",
         "tests/test_gpu_capacity_status.py",
         "tests/test_vram_balancer.py",
@@ -301,16 +301,10 @@ CHECKS = {
         "tests/test_rag_search_deadlines.py",
         "tests/test_rag_search_execution_receipts.py",
         "tests/test_t12_scheduler_scenarios.py",
-
-        "tests/test_rag_reranker_scores.py", "tests/test_rag_fallback_execution_evidence.py",
-
+        "tests/test_rag_fallback_execution_evidence.py",
         "tests/test_owned_cleanup_heartbeat.py",
-        "tests/test_rag_reranker_uncertainty.py",
-        "tests/test_reranker_idle_reclaim.py",
-
         "tests/test_client_transport.py",
         "tests/test_native_fallback_loopback.py",
-        "tests/unit/test_fast_reranker_output_integrity.py",
         "tests/test_async_jobs.py", "tests/test_rag_route_reauthorization.py",
     ),
     "agent_reads": (

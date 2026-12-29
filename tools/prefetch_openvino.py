@@ -14,7 +14,6 @@ if str(SRC) not in sys.path:
 from local_ai_hub.accelerators import accelerator_status  # noqa: E402
 from local_ai_hub.config import load_config  # noqa: E402
 from local_ai_hub.embeddings import EmbeddingModel  # noqa: E402
-from local_ai_hub.reranker import Reranker  # noqa: E402
 
 
 def run_prefetch_openvino(
@@ -42,11 +41,6 @@ def run_prefetch_openvino(
         embedding = EmbeddingModel(clean_cfg)
         report["embedding"] = embedding.encode(["local ai hub accelerator warmup"], query=False, priority=1)
         report["embedding_status"] = embedding.status()
-
-    if bool(features.get("reranker", True)) and str(models.get("reranker_backend", "")) == "openvino":
-        reranker = Reranker(clean_cfg)
-        report["reranker"] = reranker.rerank("local ai", ["local ai hub accelerator warmup"], top_k=1, priority=1)
-        report["reranker_status"] = reranker.status()
 
     return report
 

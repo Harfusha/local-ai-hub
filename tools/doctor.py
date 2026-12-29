@@ -168,15 +168,12 @@ def _openvino_fallback_reason(
         missing = []
         if not sentence_transformers_installed:
             missing.append("sentence-transformers")
-        if component == "reranking" and not torch_installed:
-            missing.append("torch")
         if missing:
             outcomes.append(
                 f"CPU fallback for {component} is unavailable (missing {', '.join(missing)})."
             )
         else:
-            verb = "uses" if component == "reranking" else "use"
-            outcomes.append(f"{component} {verb} CPU fallback.")
+            outcomes.append(f"{component} use CPU fallback.")
     return " ".join(outcomes)
 
 
@@ -206,8 +203,6 @@ def _optional_component_status(
     if fallback_required:
         if openvino_cpu_fallback_enabled:
             fallback_dependencies["sentence-transformers"] = bool(sentence_transformers_installed)
-            if "reranking" in openvino_requested_components:
-                fallback_dependencies["torch"] = bool(torch_installed)
             cpu_fallback_available = all(fallback_dependencies.values())
         else:
             cpu_fallback_available = False
@@ -287,7 +282,7 @@ def _optional_component_lines(components):
 warnings: list[str] = []
 openvino_requested_components = [
     component
-    for config_key, component in (("embedding_backend", "embeddings"), ("reranker_backend", "reranking"))
+    for config_key, component in (("embedding_backend", "embeddings"),)
     if str(models.get(config_key, "")).lower() == "openvino"
 ]
 openvino_requested = bool(openvino_requested_components)
@@ -295,13 +290,7 @@ openvino_config = cfg.get("openvino") if isinstance(cfg.get("openvino"), dict) e
 openvino_cpu_fallback_enabled = bool(openvino_config.get("cpu_fallback", True))
 openvino_installed = runtime_module_available("openvino")
 sentence_transformers_installed = runtime_module_available("sentence_transformers")
-torch_installed = (
-    runtime_module_available("torch")
-    if "reranking" in openvino_requested_components
-    and not openvino_installed
-    and openvino_cpu_fallback_enabled
-    else None
-)
+torch_installed = None
 tree_sitter_installed = runtime_module_available("tree_sitter")
 whisper_command = shutil.which("whisper")
 if openvino_requested and not openvino_installed:
