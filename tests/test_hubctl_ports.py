@@ -80,3 +80,44 @@ def test_cleanup_preserves_online_endpoint_without_autostart_or_unowned_signals(
         assert result["server_status"] == "offline"
 
 
+@pytest.mark.parametrize("ports", [False, True])
+@pytest.mark.parametrize("vacuum", [False, True])
+@pytest.mark.parametrize("raw_json", [False, True])
+@pytest.mark.parametrize("explicit_config", [False, True])
+def test_cleanup_preview_refuses_without_touching_service_or_storage(
+    monkeypatch, capsys, ports, vacuum, raw_json, explicit_config,
+):
+    from local_ai_hub import sqlite_support
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("cleanup preview touched service or storage")
+
+    monkeypatch.setattr(hubctl, "HubClient", forbidden)
+    monkeypatch.setattr(hubctl, "_config_arg", forbidden)
+    monkeypatch.setattr(hubctl, "load_config", forbidden)
+    monkeypatch.setattr(process_utils, "find_listening_pid", forbidden)
+    monkeypatch.setattr(sqlite_support, "optimize_db", forbidden)
+    args = ["hubctl.py", "cleanup", "--dry-run"]
+    if ports:
+        args.append("--ports")
+    if vacuum:
+        args.append("--vacuum")
+    if raw_json:
+        args.append("--json")
+    if explicit_config:
+        args.extend(["--config", "preview-config.toml"])
+    monkeypatch.setattr(sys, "argv", args)
+
+    assert hubctl.main() == 1
+    output = capsys.readouterr()
+    if raw_json:
+        assert output.err == ""
+        assert json.loads(output.out) == {
+            "success": False, "dry_run": True,
+            "error_code": "cleanup_preview_unsupported",
+            "error": "Service cleanup has no read-only preview; no cleanup or VACUUM was performed.",
+        }
+    else:
+        assert output.out == ""
+        assert "no read-only preview" in output.err
+        assert "no cleanup or VACUUM was performed" in output.err

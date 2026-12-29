@@ -412,6 +412,18 @@ def main() -> int:
         or args.current_observation_revision is not None or args.continuation_token is not None
     ):
         parser.error("change pagination options require the changes action")
+    if args.dry_run and args.action == "cleanup":
+        if args.sub_arg is not None:
+            parser.error(f"Unrecognized argument '{args.sub_arg}' for action '{args.action}'")
+        detail = "Service cleanup has no read-only preview; no cleanup or VACUUM was performed."
+        if args.raw_json:
+            print(json.dumps({
+                "success": False, "dry_run": True,
+                "error_code": "cleanup_preview_unsupported", "error": detail,
+            }, indent=2, ensure_ascii=False))
+        else:
+            print(detail, file=sys.stderr)
+        return 1
     if args.config is not None:
         config_path = _config_arg(args.config)
         if config_path is None:
