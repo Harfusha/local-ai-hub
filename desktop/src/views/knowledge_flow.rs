@@ -17,6 +17,7 @@ struct Edge {
 
 struct Diagram {
     nodes: Vec<Node>,
+    display_titles: Vec<String>,
     edges: Vec<Edge>,
     entry: usize,
     positions: Vec<egui::Vec2>,
@@ -24,6 +25,40 @@ struct Diagram {
 }
 
 const NODE_SIZE: egui::Vec2 = egui::vec2(180.0, 52.0);
+
+// A flow identifies steps by ID, not by title. Keep all ordinary titles unchanged,
+// and make repeated titles distinguishable in both the diagram and text overview.
+pub(super) fn disambiguated_titles<'a>(
+    titles: HashMap<&'a str, &'a str>,
+) -> HashMap<&'a str, String> {
+    let mut counts = HashMap::new();
+    for &title in titles.values() {
+        *counts.entry(title).or_insert(0usize) += 1;
+    }
+    // Reserve original titles, including unique titles that happen to look like
+    // a generated label. Process IDs in a stable order to resolve any collision.
+    let mut used: HashSet<String> = titles.values().map(|&title| title.to_owned()).collect();
+    let mut entries: Vec<_> = titles.into_iter().collect();
+    entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    entries
+        .into_iter()
+        .map(|(id, title)| {
+            let label = if counts[title] == 1 {
+                title.to_owned()
+            } else {
+                let base = format!("{title} · {id}");
+                let mut label = base.clone();
+                let mut suffix = 2usize;
+                while !used.insert(label.clone()) {
+                    label = format!("{base} · {suffix}");
+                    suffix += 1;
+                }
+                label
+            };
+            (id, label)
+        })
+        .collect()
+}
 
 impl Diagram {
     fn parse(flow: &Value) -> Option<Self> {
@@ -78,8 +113,15 @@ impl Diagram {
             size.y = size.y.max(position.y + NODE_SIZE.y + 36.0);
             positions.push(position);
         }
+        let display_titles = {
+            let titles = disambiguated_titles(
+                nodes.iter().map(|node| (node.id.as_str(), node.title.as_str())).collect(),
+            );
+            nodes.iter().map(|node| titles[node.id.as_str()].clone()).collect()
+        };
         Some(Self {
             nodes,
+            display_titles,
             edges,
             entry,
             positions,
@@ -132,12 +174,19 @@ impl Diagram {
                 .line_segment([end, back - normal * 4.0], stroke);
         }
         for (index, node) in self.nodes.iter().enumerate() {
-            let mut button = egui::Button::new(&node.title);
+            let mut button = egui::Button::new(&self.display_titles[index]);
             if index == *selected {
                 button = button.fill(ui.visuals().selection.bg_fill);
             }
             if ui
-                .push_id(&node.id, |ui| ui.put(rects[index], button).clicked())
+                .push_id(&node.id, |ui| {
+                    let response = ui.put(rects[index], button);
+                    if self.display_titles[index] != node.title {
+                        response.on_hover_text(&self.display_titles[index]).clicked()
+                    } else {
+                        response.clicked()
+                    }
+                })
                 .inner
             {
                 *selected = index;
@@ -158,7 +207,7 @@ impl Diagram {
                 self.canvas(ui, &mut selected);
             });
         ui.memory_mut(|memory| memory.data.insert_temp(id, selected));
-        ui.strong(&self.nodes[selected].title);
+        ui.strong(&self.display_titles[selected]);
         let mut seen = HashSet::new();
         if self.edges.iter().any(|edge| edge.from == selected) {
             ui.small(translations::text(locale, "Next process steps"));
@@ -174,7 +223,7 @@ impl Diagram {
                             .replace("{value}", &edge.condition),
                     );
                 }
-                if ui.button(&self.nodes[edge.to].title).clicked() {
+                if ui.button(&self.display_titles[edge.to]).clicked() {
                     ui.memory_mut(|memory| memory.data.insert_temp(id, edge.to));
                 }
             });
@@ -196,7 +245,7 @@ impl Diagram {
                 continue;
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button(&self.nodes[edge.from].title).clicked() {
+                if ui.button(&self.display_titles[edge.from]).clicked() {
                     ui.memory_mut(|memory| memory.data.insert_temp(id, edge.from));
                 }
                 if !edge.condition.is_empty() {
@@ -266,6 +315,58 @@ mod tests {
         invalid = flow();
         invalid["steps"][1]["id"] = json!("check");
         assert!(Diagram::parse(&invalid).is_none());
+    }
+
+    #[test]
+    fn repeated_process_titles_keep_distinct_steps_and_shared_overview_labels() {
+        let mut fixture = flow();
+        fixture["steps"][1]["title"] = json!("Save result");
+        fixture["steps"][2]["title"] = json!("Save result");
+        // A genuine unique source title is never replaced by a generated label.
+        fixture["steps"][3]["title"] = json!("Save result · accept");
+        let diagram = Diagram::parse(&fixture).unwrap();
+        assert_eq!(diagram.display_titles, vec![
+            "Check eligibility", "Save result · accept · 2",
+            "Save result · reject", "Save result · accept",
+        ]);
+        assert_eq!(diagram.nodes[1].title, "Save result");
+        assert_eq!(diagram.nodes[2].title, "Save result");
+        let record = json!({"payload":{"flow": fixture.clone()}});
+        let (entry, transitions) = super::super::project_process_flow_overview(&record).unwrap();
+        assert_eq!(entry, "Check eligibility");
+        assert_eq!(transitions, vec![
+            ("Check eligibility".to_owned(), "eligible".to_owned(), "Save result · accept · 2".to_owned()),
+            ("Check eligibility".to_owned(), "ineligible".to_owned(), "Save result · reject".to_owned()),
+            ("Save result · accept · 2".to_owned(), "retry".to_owned(), "Check eligibility".to_owned()),
+        ]);
+        fixture["steps"].as_array_mut().unwrap().reverse();
+        fixture["entry"] = json!("accept");
+        let reversed = Diagram::parse(&fixture).unwrap();
+        assert_eq!(reversed.display_titles[reversed.entry], "Save result · accept · 2");
+        assert_eq!(
+            super::super::project_process_flow_overview(&json!({"payload":{"flow":fixture}}))
+                .unwrap().0,
+            "Save result · accept · 2",
+        );
+
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        let mut selected = diagram.entry;
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| { diagram.canvas(ui, &mut selected); },
+        );
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        for expected in &diagram.display_titles {
+            assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(expected.as_str())),
+                "Missing accessible step label: {expected}");
+        }
     }
 
     #[test]

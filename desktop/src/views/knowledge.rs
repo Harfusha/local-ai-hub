@@ -778,10 +778,11 @@ fn project_process_flow_overview(
     let flow = &record["payload"]["flow"];
     let entry_id = flow["entry"].as_str()?;
     let steps = flow["steps"].as_array()?;
-    let titles = steps
-        .iter()
-        .filter_map(|step| Some((step["id"].as_str()?, step["title"].as_str()?)))
-        .collect::<std::collections::HashMap<_, _>>();
+    let titles = knowledge_flow::disambiguated_titles(
+        steps.iter()
+            .filter_map(|step| Some((step["id"].as_str()?, step["title"].as_str()?)))
+            .collect(),
+    );
     let entry_title = titles.get(entry_id)?.to_string();
     let transitions = flow["transitions"]
         .as_array()?
