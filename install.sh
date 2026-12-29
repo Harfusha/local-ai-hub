@@ -30,7 +30,7 @@ validate_arguments() {
             if [ "${#2}" -ne 64 ]; then fail_usage "--expected-install-config must be a SHA-256 revision."; fi ;;
         esac
         shift 2 ;;
-      --skip-model-pull|--skip-tools|--skip-agent-config|--skip-service|--skip-ollama-install|--skip-local-nlp-preload|--skip-laya-runtime|--skip-ast-index|--skip-performance|--skip-profiling|--skip-token-economy|--skip-companion-skills|--adopt-existing-hub-blocks|--progress-events)
+      --skip-model-pull|--skip-tools|--skip-agent-config|--skip-service|--leave-managed-ollama-running|--skip-ollama-install|--skip-local-nlp-preload|--skip-laya-runtime|--skip-ast-index|--skip-performance|--skip-profiling|--skip-token-economy|--skip-companion-skills|--adopt-existing-hub-blocks|--progress-events)
         shift ;;
       --interactive) INTERACTIVE=1; shift ;;
       --non-interactive) NON_INTERACTIVE=1; shift ;;
@@ -49,6 +49,7 @@ Usage: ./install.sh [options]
   --ollama-model <model>           Limit model provisioning; repeat for each model
   --full-reinstall --confirm-full-reinstall 'DELETE <state path>'
   --skip-model-pull, --skip-tools, --skip-agent-config, --skip-service,
+  --leave-managed-ollama-running  Stop Hub without attempting to stop Ollama
   --skip-ollama-install, --skip-local-nlp-preload, --skip-laya-runtime,
   --skip-ast-index, --skip-performance, --skip-profiling, --skip-token-economy,
   --skip-companion-skills, --adopt-existing-hub-blocks, --progress-events

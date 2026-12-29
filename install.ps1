@@ -21,6 +21,7 @@ param(
     [switch]$SkipTools,
     [switch]$SkipAgentConfig,
     [switch]$SkipService,
+    [switch]$LeaveManagedOllamaRunning,
     [switch]$SkipDesktop,
     [switch]$WithDesktop,
     [switch]$SkipOllamaInstall,
@@ -139,6 +140,7 @@ if ($NoBackupExistingState) { $argsList += '--no-backup-existing-state' }
 if ($SkipTools) { $argsList += '--skip-tools' }
 if ($SkipAgentConfig) { $argsList += '--skip-agent-config' }
 if ($SkipService) { $argsList += '--skip-service' }
+if ($LeaveManagedOllamaRunning) { $argsList += '--leave-managed-ollama-running' }
 if ($SkipDesktop) { $argsList += '--skip-desktop' }
 if ($WithDesktop) { $argsList += '--with-desktop' }
 if ($SkipOllamaInstall) { $argsList += '--skip-ollama-install' }
