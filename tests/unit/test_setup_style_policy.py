@@ -125,3 +125,31 @@ def test_style_policy_installs_only_when_explicitly_selected(tmp_path: Path, mon
     )
 
     assert calls == [tmp_path / ".gemini" / "AGENTS.md", tmp_path / "project" / "AGENTS.md"]
+
+
+def test_antigravity_mcp_only_does_not_install_optional_style(tmp_path: Path, monkeypatch) -> None:
+    gemini = tmp_path.resolve() / ".gemini"
+    project = tmp_path.resolve() / "project"
+    install = tmp_path.resolve() / "install"
+    install.mkdir()
+    calls = []
+    monkeypatch.setattr(setup, "gemini_cli_extension_active", lambda *a, **k: False)
+    monkeypatch.setattr(setup, "antigravity_plugin_installed", lambda *a, **k: False)
+    monkeypatch.setattr(setup, "sync_antigravity_mcp_config", lambda *a, **k: calls.append("mcp"))
+    monkeypatch.setattr(setup, "sync_antigravity_config_json", lambda *a, **k: None)
+    for name in ("install_agent_skills", "install_superpowers_skills", "merge_global_policy",
+                 "merge_token_economy_policy", "merge_antigravity_skill_policy"):
+        monkeypatch.setattr(setup, name, lambda *a, **k: calls.append("unexpected"))
+    components = {
+        f"agent_{agent}_{component}": False
+        for agent in ("gemini", "antigravity")
+        for component in ("instructions", "skills", "mcp", "hooks", "plugin")
+    }
+    components["agent_antigravity_mcp"] = True
+    setup.configure_gemini_instance(
+        gemini, install, tmp_path / "python.exe", None, {}, False, True,
+        project_root=project, agent_components=components,
+    )
+    assert calls == ["mcp"]
+    assert not (gemini / "AGENTS.md").exists()
+    assert not (project / "AGENTS.md").exists()

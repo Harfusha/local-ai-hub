@@ -87,7 +87,15 @@ def test_ordinary_vision_omission_preserves_existing_route():
 
 @pytest.fixture
 def vision_scheduler():
-    runtime = Runtime()
+    class VisionRuntime(Runtime):
+        @staticmethod
+        def managed_vision_candidate(runtime, model):
+            return {"success": True, "model": model}
+
+        def managed_vision_preflight(self, model, candidate, *, resident_context_tokens, should_stop, deadline, proof):
+            return None
+
+    runtime = VisionRuntime()
     manager = AffinityScheduler(runtime, {'models': {'vision': MODEL},
         'scheduler': {'idle_timeout_seconds': 0, 'max_parallel': 1,
                       'model_vram_estimates_bytes': {MODEL: 1024**2}}, 'preprocessing': {'idle_grace_seconds': 0}})
@@ -228,7 +236,7 @@ def test_strict_service_never_calls_ordinary_submit_or_retries_native_error(post
         assert result['success'] is True
 
 
-def test_opt_in_config_requires_selected_pinned_cuda_vision_and_allows_separate_ollama():
+def test_explicit_model_load_requires_selected_cuda_vision_and_allows_separate_ollama():
     import copy
     import tomllib
     from local_ai_hub.config import ConfigError, validate_config
@@ -251,13 +259,19 @@ def test_opt_in_config_requires_selected_pinned_cuda_vision_and_allows_separate_
     bad_dir['llama_cpp']['model_dir'] = 'relative/models'
     with pytest.raises(ConfigError, match='model_dir'):
         validate_config(bad_dir)
-    for invalid in ('boolean', 'lazy', 'projector', 'vision_disabled'):
+    for invalid in ('boolean', 'fallback', 'projector', 'vision_disabled'):
         bad = copy.deepcopy(config)
         if invalid == 'boolean': bad['llama_cpp']['explicit_model_loads'] = 1
-        elif invalid == 'lazy': bad['llama_cpp']['lazy_load_models'] = False
-        elif invalid == 'projector': bad['llama_cpp']['models'][MODEL].pop('mmproj_sha256')
+        elif invalid == 'fallback': bad['llama_cpp']['fallback_to_ollama'] = True
+        elif invalid == 'projector': bad['llama_cpp']['models'][MODEL].pop('mmproj_filename')
         else: bad['features']['vision'] = False
-        with pytest.raises(ConfigError, match='explicit_model_loads'):
+        expected = {
+            'boolean': 'explicit_model_loads must be a boolean',
+            'fallback': 'lazy_load_models requires explicit managed CUDA routes',
+            'projector': 'explicit_model_loads requires the selected managed CUDA vision route',
+            'vision_disabled': 'explicit_model_loads requires the selected managed CUDA vision route',
+        }[invalid]
+        with pytest.raises(ConfigError, match=expected):
             validate_config(bad)
 
 
@@ -301,11 +315,10 @@ def test_explicit_false_preserves_auto_native_profile_default(tmp_path, monkeypa
 
 def test_strict_specific_pre_cancelled_scheduler_is_unsent_and_does_not_prepare(vision_scheduler):
     import threading
-    from local_ai_hub.scheduler import SchedulerCancelledError
     manager, runtime = vision_scheduler
     cancelled = threading.Event(); cancelled.set()
-    with pytest.raises(SchedulerCancelledError) as error:
-        manager.submit_resident_vision(MODEL, context_tokens=CONTEXT, wait_timeout=2, cancel_event=cancelled,
-            execute=lambda: pytest.fail('cancelled resident vision must never dispatch'))
-    assert error.value.state == 'pending' and error.value.job.done.is_set()
+    result = manager.submit_resident_vision(MODEL, context_tokens=CONTEXT, wait_timeout=2, cancel_event=cancelled,
+        execute=lambda: pytest.fail('cancelled resident vision must never dispatch'))
+    assert result['error_code'] == 'resident_vision_unavailable'
+    assert result['operation_not_started'] and result['request_not_sent']
     assert runtime.operations == [] and not manager._internal_gpu_uncertain

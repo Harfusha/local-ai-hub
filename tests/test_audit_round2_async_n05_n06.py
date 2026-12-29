@@ -8,6 +8,14 @@ from pathlib import Path
 
 from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.execution_pool import ExecutionPool
+from local_ai_hub.features import FeatureSet
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _enable_reason_capability(monkeypatch):
+    monkeypatch.setattr(FeatureSet, "async_job_action_enabled", lambda self, action: action == "reason")
 
 
 class _DummyScheduler:
@@ -112,17 +120,18 @@ def test_n05_async_burst_worker_threads_bounded(tmp_path: Path):
         artifacts=SimpleArtifacts(),
         executor=slow_exec,
     )
+    manager._resource_admission = lambda: {"state": "accepted"}
     try:
         job_ids = []
         for i in range(16):
             sub = manager.submit("reason", {"prompt": f"job-{i}"})
-            if sub.get("job_id"):
-                job_ids.append(sub["job_id"])
+            assert sub.get("job_id"), sub
+            job_ids.append(sub["job_id"])
 
         for jid in job_ids:
-            manager.wait(jid, timeout_seconds=5.0)
+            assert manager.wait(jid, timeout_seconds=5.0)["success"] is True
 
-        assert max_running_observed <= max_workers, f"Observed {max_running_observed} concurrent workers > limit {max_workers}"
+        assert 0 < max_running_observed <= max_workers, f"Observed {max_running_observed} concurrent workers > limit {max_workers}"
     finally:
         manager.close()
 
@@ -144,6 +153,7 @@ def test_n05_dispatch_uses_shared_bounded_io_pool(tmp_path: Path):
         lambda action, payload: {"success": True},
         execution_pool=pool,
     )
+    manager._resource_admission = lambda: {"state": "accepted"}
     try:
         submitted = manager.submit("reason", {"prompt": "bounded dispatch"})
         result = manager.wait(submitted["job_id"], timeout_seconds=5.0)

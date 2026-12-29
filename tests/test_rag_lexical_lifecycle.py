@@ -101,6 +101,7 @@ def _exercise_mcp_http_sqlite_document_lifecycle(tmp_path, monkeypatch, *, netwo
     import asyncio
     import logging
     import threading
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from mcp.shared.memory import create_connected_server_and_client_session
@@ -116,8 +117,10 @@ def _exercise_mcp_http_sqlite_document_lifecycle(tmp_path, monkeypatch, *, netwo
     }
     store = RAGStore(config)
     store._init_db()
+    scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
+    services = SimpleNamespace(_touch_project=lambda _root: None, scheduler=scheduler)
     app = SimpleNamespace(config=config, logger=logging.getLogger(__name__), rag=store,
-                          telemetry=None, services=SimpleNamespace(_touch_project=lambda _root: None))
+                          telemetry=None, services=services)
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     server.daemon_threads = True

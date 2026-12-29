@@ -8,7 +8,7 @@ import sys
 import types
 import pytest
 
-from local_ai_hub import reranker as reranker_module
+from local_ai_hub import accelerators, reranker as reranker_module
 from local_ai_hub.reranker import Reranker
 
 
@@ -19,6 +19,9 @@ from local_ai_hub.reranker import Reranker
         ("onnx-directml", "DmlExecutionProvider", [("onnx-directml", "DmlExecutionProvider")]),
         ("onnx-vitisai", "auto", [("onnx-vitisai", "VitisAIExecutionProvider")]),
         ("onnx", "CPUExecutionProvider", [("onnx-cpu", "CPUExecutionProvider")]),
+        ("onnx", "DmlExecutionProvider:2", [("onnx-directml", "DmlExecutionProvider:2")]),
+        ("onnx-directml", "cpu", []),
+        ("onnx-unknown", "auto", []),
     ],
 )
 def test_explicit_onnx_backend_builds_matching_candidate_specs(backend, device, expected):
@@ -28,6 +31,9 @@ def test_explicit_onnx_backend_builds_matching_candidate_specs(backend, device, 
     instance.config = {"models": {}}
 
     assert instance._candidate_specs() == expected
+    assert accelerators._configured_candidates(
+        instance.config, backend, device, cpu_backend="torch",
+    ) == expected
 
 
 def test_explicit_onnx_backend_rejects_conflicting_or_unknown_provider():
@@ -44,7 +50,7 @@ def test_explicit_onnx_backend_rejects_conflicting_or_unknown_provider():
 
 def test_generic_onnx_auto_uses_detected_onnx_providers_then_cpu(monkeypatch):
     monkeypatch.setattr(
-        reranker_module,
+        accelerators,
         "automatic_embedding_candidates",
         lambda _config: [
             ("openvino", "GPU.0"),
@@ -129,10 +135,14 @@ def test_onnx_candidate_reports_the_optional_runtime_extra_before_export(tmp_pat
     instance._loaded_onnx_artifact_sha256 = None
     instance.active_backend = None
     instance.active_device = None
+    instance._model = None
+    instance._execution_local = threading.local()
     monkeypatch.setitem(sys.modules, "optimum.onnxruntime", None)
 
     assert not instance._load_candidate(0)
     assert "local-nlp-onnx" in instance._load_error
+    assert instance._model is None
+    assert instance._execution_local.load_failure_code == "reranker_load_failed"
 
 
 @pytest.mark.parametrize("device", ["DmlExecutionProvider", "DmlExecutionProvider:1"])

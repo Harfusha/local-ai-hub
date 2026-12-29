@@ -26,13 +26,15 @@ def layout(root, version):
         value = "shared package baseline" if name in {"skills", "plugins"} else version
         (directory / "version.txt").write_text(value, encoding="utf-8")
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
+    for name in update_install.PAYLOAD_FILES:
+        (root / name).touch(exist_ok=True)
     publish_generation(root, {}, capability_generation=f"test-layout-{version}")
     (root / INSTALL_MANIFEST_NAME).write_text(json.dumps({
         "schema_version": 2,
         "product": "local-ai-hub",
         "install_id": f"test-install-{version}",
         "install_root": str(root.resolve()),
-        "managed_paths": ["src", "tools", "skills", "plugins", "pyproject.toml"],
+        "managed_paths": ["src", "tools", "skills", "plugins", *update_install.PAYLOAD_FILES],
         "external_ownership": [],
     }), encoding="utf-8")
 
@@ -428,7 +430,43 @@ def test_runtime_rejects_legacy_commit_journal_until_update(tmp_path):
         assert db.execute("SELECT id, root, digest FROM git_tree_checks_v1").fetchall() == [("old", "/repo", "digest")]
 
 
-@pytest.mark.parametrize("failure", [None, "activation", "migration", "rollback_stop", "missing_step", "backup"])
+@pytest.mark.parametrize("marker, reason", [
+    ("future", "newer than supported"),
+    ("corrupt", "marker is corrupt"),
+    ("absent", "unversioned state contains unsupported data"),
+])
+def test_update_rejects_unknown_offline_state_before_runtime_work(tmp_path, monkeypatch, marker, reason):
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "8.2.1")
+    layout(source, "8.2.2")
+    state = install / "state"
+    state.mkdir()
+    (state / "operator.bin").write_bytes(b"keep")
+    if marker == "future":
+        write_state_version(state, version=CURRENT_STATE_VERSION + 1)
+    elif marker == "corrupt":
+        (state / "state_version.json").write_bytes(b"{")
+    config = install / "config.toml"
+    config.write_text(
+        f'[setup]\ninstall_dir = "{install.as_posix()}"\n'
+        f'[server]\nstate_dir = "{state.as_posix()}"\n', encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in install.rglob("*") if path.is_file()}
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("unknown state must fail preflight before dependency preparation or service stop")
+
+    monkeypatch.setattr(update_install, "prepare_dependencies", unexpected)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", unexpected)
+    with pytest.raises(RuntimeError, match=reason):
+        update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1")
+    assert {path: path.read_bytes() for path in install.rglob("*") if path.is_file()} == before
+    assert not update_install.update_recovery_path(install).exists()
+
+
+@pytest.mark.parametrize("failure", [
+    None, "activation", "migration", "rollback_stop", "missing_step", "backup", "corrupt_backup",
+])
 def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypatch, failure):
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "6.1.1")
@@ -506,7 +544,10 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
         installed = (install / "src/version.txt").read_text(encoding="utf-8")
         assert restoring is (installed == "6.1.1")
         events.append(f"start {installed}")
-        if failure in {"activation", "rollback_stop"} and installed == "6.1.2":
+        if failure == "corrupt_backup" and installed == "6.1.2":
+            saved, = state.parent.glob("state.backup-v1-*/records.json")
+            saved.write_bytes(saved.read_bytes().replace(b"original", b"modified"))
+        if failure in {"activation", "rollback_stop", "corrupt_backup"} and installed == "6.1.2":
             payload.write_text(json.dumps({"records": ["written by failed candidate"]}), encoding="utf-8")
             raise RuntimeError("candidate health failed")
 
@@ -537,6 +578,7 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
     expected_records = {
         None: ["original", "2", "3"], "activation": ["original"],
         "migration": ["original"], "rollback_stop": ["written by failed candidate"], "backup": ["original"],
+        "corrupt_backup": ["written by failed candidate"],
     }
     assert json.loads(payload.read_text())["records"] == expected_records[failure]
     assert (venv / "runtime.txt").read_text() == ("old" if restored else "new")
@@ -548,6 +590,7 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
         None: ["stop", "start 6.1.2"], "activation": ["stop", "start 6.1.2", "stop", "start 6.1.1"],
         "migration": ["stop", "start 6.1.1"], "rollback_stop": ["stop", "start 6.1.2", "stop"],
         "backup": ["stop", "start 6.1.1"],
+        "corrupt_backup": ["stop", "start 6.1.2", "stop"],
     }
     assert events == expected_events[failure]
     backup, = state.parent.glob("state.backup-v1-*")
@@ -557,8 +600,13 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
     else:
         assert result["backups"] == [str(backup)]
         assert read_state_version(backup) == 1
-        assert json.loads((backup / "records.json").read_text()) == {"records": ["original"]}
-    if failure == "rollback_stop":
+        saved_record = "modified" if failure == "corrupt_backup" else "original"
+        assert json.loads((backup / "records.json").read_text()) == {"records": [saved_record]}
+    if failure == "corrupt_backup":
+        assert "state backup verification failed for records.json" in result["message"]
+        assert "previous_install_restored" not in result
+        assert Path(result["recovery_directory"]) == update_install.update_recovery_path(install)
+    if failure in {"rollback_stop", "corrupt_backup"}:
         assert "rollback blocked" in result["message"]
         assert (update_install.update_recovery_path(install) / ".venv/runtime.txt").read_text() == "old"
         with pytest.raises(RuntimeError, match="previous update requires recovery"):
@@ -1010,6 +1058,117 @@ def test_update_rejects_state_inside_optional_payload_before_stopping(tmp_path, 
     with pytest.raises(ValueError, match="state overlaps the install payload"):
         update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.1", "8.2.0")
     assert record.read_bytes() == b'{"preserve":true}'
+
+
+def _serve_update_probe(install, port, listening):
+    """Stand in for the service executable on an isolated loopback port."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+    payload = json.dumps({
+        "ready": True,
+        "version": (install / "src/version.txt").read_text(encoding="utf-8"),
+        "install_id": update_install.read_install_identity(install).install_id,
+        "runtime_source_sha256": package_source_fingerprint(install / "src/local_ai_hub"),
+        "pid": os.getpid(),
+    }).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/ready":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with HTTPServer(("127.0.0.1", port), Handler) as server:
+        listening.set()
+        server.serve_forever()
+
+
+@pytest.mark.parametrize("fail_migration", [False, True])
+def test_update_restarts_selected_payload_over_loopback(tmp_path, monkeypatch, fail_migration):
+    import multiprocessing
+    import socket
+    from http.client import HTTPConnection
+
+    install, source = tmp_path / "install", tmp_path / "source"
+    previous, candidate = "8.2.1", "8.2.2"
+    for root, version in ((install, previous), (source, candidate)):
+        layout(root, version)
+        package = root / "src/local_ai_hub"
+        package.mkdir()
+        (package / "__init__.py").write_text(f'VERSION = "{version}"', encoding="utf-8")
+    (install / ".venv").mkdir()
+    state = install / "state"
+    state.mkdir()
+    state_migrations.run_state_migrations(state)
+    mark_state_owned(state, install)
+    (state / "service.managed").touch()
+    record = state / "operator.txt"
+    record.write_text("original", encoding="utf-8")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    config = install / "config.toml"
+    config.write_text(
+        f'[setup]\ninstall_dir = "{install.as_posix()}"\nbackup_existing_configs = true\n'
+        f'[server]\nstate_dir = "{state.as_posix()}"\nport = {port}\n',
+        encoding="utf-8",
+    )
+    original_config = config.read_bytes()
+    ctx = multiprocessing.get_context("spawn")
+    processes = []
+
+    def launch(args, *, env, timeout):
+        assert args[1:] == [str(install / "tools/service.py"), "start"]
+        assert env["LOCAL_AI_CONFIG"] == str(config)
+        listening = ctx.Event()
+        process = ctx.Process(target=_serve_update_probe, args=(install, port, listening), daemon=True)
+        process.start()
+        processes.append(process)
+        assert listening.wait(min(timeout, 15))
+
+    def stop(*_args):
+        process = processes[-1]
+        process.terminate()
+        process.join(5)
+        return not process.is_alive(), "probe stopped"
+
+    def fail_after_write(path):
+        (path / "operator.txt").write_text("partial", encoding="utf-8")
+        raise RuntimeError("injected migration failure")
+
+    if fail_migration:
+        monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", fail_after_write)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(update_install, "run", launch)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", stop)
+    try:
+        update_install.start_service(install, Path("python"), previous)
+        result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", candidate, previous)
+        assert result["success"] is not fail_migration, result
+        if fail_migration:
+            assert "injected migration failure" in result["message"]
+            assert config.read_bytes() == original_config
+            assert result["previous_install_restored"] is True
+        assert record.read_text(encoding="utf-8") == "original"
+        assert len(processes) == 2 and not processes[0].is_alive()
+        # Rollback restores the previous config schema. Probe the port directly.
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/ready")
+            response = client.getresponse()
+            assert response.status == 200
+            ready = json.load(response)
+        assert ready["pid"] == processes[1].pid
+        assert ready["version"] == (previous if fail_migration else candidate)
+    finally:
+        if processes and processes[-1].is_alive():
+            stop()
 
 
 def _test_runtime_fingerprint(root):
@@ -1480,6 +1639,52 @@ def test_dashboard_update_migration_selects_only_identified_legacy_manifests(tmp
     assert retired == ("package.json", "package-lock.json", "tsconfig.json")
     assert set(digests) == set(retired)
     assert (tmp_path / "user-data.json").exists()
+
+
+def test_standard_update_retires_dashboard_once_and_preserves_operator_files(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    layout(install, "8.2.1")
+    (install / ".venv").mkdir()
+    state = install / "state"
+    state.mkdir()
+    state_migrations.run_state_migrations(state)
+    mark_state_owned(state, install)
+    (install / "config.toml").write_text(
+        f'[setup]\ninstall_dir = "{install.as_posix()}"\nbackup_existing_configs = true\n'
+        f'[server]\nstate_dir = "{state.as_posix()}"\n', encoding="utf-8",
+    )
+    retired = install / "auto-update-dashboard.json"
+    retired.write_bytes(b'{"status":"complete"}\n')
+    asset = install / "src/local_ai_hub/ui_static/dashboard.html"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"old dashboard")
+    package = install / "package.json"
+    package.write_bytes(b'{"name":"local-ai-hub-frontend","description":"Hub dashboard",'
+                        b'"scripts":{"build":"node tools/build_dashboard.mjs"}}')
+    owned = {
+        install / "package-lock.json": b'{"name":"operator","packages":{}}\r\n',
+        install / "tsconfig.json": b'{"compilerOptions":{"rootDir":"custom"}}\n',
+        state / "dashboard-notes.txt": b"operator notes\r\n",
+    }
+    for path, content in owned.items():
+        path.write_bytes(content)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "offline"))
+
+    for previous, candidate in (("8.2.1", "8.2.2"), ("8.2.2", "8.2.3")):
+        source = tmp_path / candidate
+        layout(source, candidate)
+        result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", candidate, previous)
+        assert result["success"], result
+        assert ("one-time dashboard cleanup" in result["message"]) is (candidate == "8.2.2")
+        assert not retired.exists() and not asset.exists()
+        assert {path: path.read_bytes() for path in owned} == owned
+        if candidate == "8.2.2":
+            assert not package.exists()
+            # The operator reuses a retired filename before the next release.
+            owned[package] = b'{"name":"operator","scripts":{"build":"vite build"}}\r\n'
+            package.write_bytes(owned[package])
 
 
 def test_dashboard_update_migration_preserves_unrelated_package_manifest(tmp_path):

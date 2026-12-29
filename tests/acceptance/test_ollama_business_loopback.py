@@ -3,7 +3,10 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+import pytest
 
 from local_ai_hub.ollama import OllamaRuntime
 from tests.test_http_route_operation_acceptance import running_http_hub
@@ -13,7 +16,10 @@ def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path
     base, app = running_http_hub
     calls = []
     digest = "a" * 64
-    state = {"rebind_on_show": False, "rebound": False}
+    resident_digest = "c" * 64
+    state = {"rebind_on_show": False, "rebound": False, "fixture_loaded": False, "partial_ps": False}
+
+    unload_reasons = iter(("stop", "unload"))
 
     class NativeHandler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -26,17 +32,23 @@ def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path
             if self.path == "/api/tags":
                 body = {"models": [{"name": "fixture:latest", "digest": "b" * 64 if state["rebound"] else digest,
                                      "size": 123},
-                                    {"name": "resident:latest", "digest": digest, "size": 123}]}
+                                    {"name": "resident:latest", "digest": resident_digest, "size": 123}]}
             elif self.path == "/api/show":
                 if state["rebind_on_show"]:
                     state["rebound"] = True
                 body = {"template": "native fixture template", "details": {"quantization_level": "Q4"},
                         "model_info": {"fixture": True}}
             elif self.path == "/api/ps":
-                body = {"models": [{"name": "resident:latest", "digest": digest, "size": 123,
+                name, loaded_digest = (("fixture:latest", digest) if state["fixture_loaded"]
+                                       else ("resident:latest", resident_digest))
+                body = {"models": [{"name": name, "digest": loaded_digest, "size": 123,
                                     "size_vram": 123, "context_length": 4096}]}
+                if state["partial_ps"]:
+                    body = {"models": [{"name": name, "size": 123}]}
             elif self.path == "/api/version":
                 body = {"version": "fixture"}
+            elif self.path == "/api/generate":
+                body = {"model": "fixture:latest", "done": True, "done_reason": next(unload_reasons)}
             elif self.path == "/api/chat":
                 body = {"model": "fixture:latest", "done": True,
                         "message": {"role": "assistant", "content": "Fixture response"},
@@ -73,9 +85,19 @@ def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
 
-        assert read("/api/tags")["models"][0]["digest"] == digest
-        assert read("/api/ps")["inventory_complete"] is True
+        tags = read("/api/tags")
+        assert {row["name"]: row["digest"] for row in tags["models"]} == {
+            "fixture:latest": digest, "resident:latest": resident_digest,
+        }
+        ps = read("/api/ps")
+        assert ps["inventory_complete"] is True
+        resident, = ps["models"]
+        assert (resident["name"], resident["digest"]) == ("resident:latest", resident_digest)
+        assert resident["identity_state"] == "verified"
+        assert (resident["context_length"], resident["size_vram"]) == (4096, 123)
         assert read("/api/show", {"model": "fixture:latest"})["digest"] == digest
+        # Simulate the provider loading the requested weights after metadata discovery.
+        state["fixture_loaded"] = True
         identity = runtime.execution_identity("fixture:latest", provider="ollama",
                                               payload={"options": {"num_ctx": 4096}})
         assert identity is not None and identity["model_digest"] == digest
@@ -88,8 +110,34 @@ def test_ollama_metadata_and_chat_cross_http_boundary(running_http_hub, tmp_path
         assert (result["prompt_eval_count"], result["eval_count"]) == (4, 8)
         chat = [payload for method, path, payload in calls if (method, path) == ("POST", "/api/chat")]
         assert len(chat) == 1 and chat[0]["stream"] is False
+        assert chat[0]["model"] == result["model"] == "fixture:latest"
         assert chat[0]["messages"][-1] == {"role": "user", "content": "Hello"}
         assert all(message["role"] == "system" for message in chat[0]["messages"][:-1])
+        # A fresh partial observation must not inherit prior placement or installed identity.
+        state["partial_ps"] = True
+        with pytest.raises(HTTPError) as failure:
+            read("/api/ps")
+        with failure.value as response:
+            assert response.code == 503
+            partial = json.load(response)
+        assert partial["partial"] is True and partial["complete"] is False
+        assert partial["identity_complete"] is False
+        unknown, = partial["models"]
+        assert unknown["name"] == "fixture:latest"
+        assert unknown["identity_state"] == "unknown"
+        assert unknown["identity_available"] is False
+        assert unknown["identity_matches_installed"] is None
+        assert unknown["digest"] is None and unknown["context_length"] is None
+        assert unknown["placement_observed"] is False and unknown["placement_source"] == "unknown"
+        assert unknown["size"] is None and unknown["size_vram"] is None
+        state["partial_ps"] = False
+        # A normal generation finish is not an unload acknowledgement.
+        assert runtime.unload_model("fixture:latest") is False
+        assert runtime.unload_model("fixture:latest") is True
+        unloads = [payload for method, path, payload in calls if (method, path) == ("POST", "/api/generate")]
+        assert len(unloads) == 2
+        assert all(p["model"] == "fixture:latest" and p["keep_alive"] == 0 and p["prompt"] == ""
+                   for p in unloads)
         state["rebind_on_show"] = True
         assert runtime.execution_identity("fixture:latest", provider="ollama",
                                           payload={"options": {"num_ctx": 4096}}) is None

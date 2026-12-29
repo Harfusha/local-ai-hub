@@ -208,6 +208,27 @@ def test_structured_schemas_keep_source_spans_and_literal_values():
     assert status["value"]["type"] == ["integer", "null"]
 
 
+def test_extraction_requires_null_pair_without_numeric_source_literals():
+    text = "The search returned three results. The server measured one computation and zero retries."
+    fields = dict.fromkeys(("results", "computations", "retries"), "integer")
+    schema = _structured_assist_schema("extract", text, fields)
+    for name in fields:
+        entry = schema["properties"]["fields"]["properties"][name]["properties"]
+        assert entry["span"]["enum"] == [None]
+        assert entry["value"]["enum"] == [None]
+
+    request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
+               "text": text, "fields": fields}
+    output = {"fields": {name: {"value": None, "span": None} for name in fields}}
+    service = Fake(output=output)
+    result = service.assist(request)
+    assert result["success"] is True and result["complete"] is False
+    output["fields"]["results"] = {"value": 3, "span": "3"}
+    assert service.assist(request)["validation_reason"] == "invalid_source_span"
+    output["fields"]["results"] = {"value": 3, "span": "three"}
+    assert service.assist(request)["validation_reason"] == "literal_or_type_mismatch"
+
+
 def test_extraction_accepts_equivalent_json_number_representation():
     request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
                "text": "Temperature: 12.", "fields": {"temperature": "number"}}

@@ -34,19 +34,27 @@ def _request(base: str, path: str, payload=None, *, method: str | None = None):
 
 def test_isolated_http_mode_and_registered_projects(tmp_path: Path):
     root = Path(__file__).resolve().parents[1]
-    with socket.socket() as sock:
+    with socket.socket() as sock, socket.socket() as unused:
         sock.bind(("127.0.0.1", 0))
+        unused.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+        unused_port = unused.getsockname()[1]
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'''[server]
 bind="127.0.0.1"
 port={port}
 state_dir="{state.as_posix()}"
+ollama_url="http://127.0.0.1:{unused_port}"
 auto_start_ollama=false
 [hardware]
 profile="cpu"
 auto_tune=true
+[llama_cpp]
+mode="off"
+[headless]
+autostart_ollama=false
+manage_ollama=false
 [prewarm]
 enabled=false
 [preprocessing]
@@ -73,6 +81,7 @@ enabled=false
         project = tmp_path / f"project-{index}"
         project.mkdir()
         (project / "main.py").write_text("def example():\n    return 42\n", encoding="utf-8")
+        (project / ".local-ai.toml").write_text('skip_phases = ["rag"]\n', encoding="utf-8")
         projects.append(project)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")

@@ -76,3 +76,55 @@ def test_mixed_inventory_lists_both_managed_models_and_preserves_ollama_vision()
     runtime._meta_cache = {}; runtime._meta_cache_at = {}; runtime._online_llama_cpp_models = Mock(return_value=None)
     assert runtime.installed_models() == ['vision']
     assert runtime.model_listing_inventory()['complete'] is False
+
+def test_explicit_route_directory_preserves_pinned_identity_and_confinement(tmp_path):
+    import hashlib
+    import pytest
+
+    external = tmp_path / "canonical"
+    external.mkdir()
+    content = b"GGUF" + bytes(32)
+    model = external / "candidate.gguf"
+    model.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    entry = {"url": "http://127.0.0.1:12438", "served_model": "candidate-alias",
+             "model_dir": str(external), "model_filename": model.name,
+             "model_sha256": digest, "context_length": 131072}
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "llama_cpp": {"mode": "on", "backend": "cuda",
+                            "managed_model_logicals": ["candidate"], "models": {"candidate": entry}}}
+    runtime = LlamaCppManagedRuntime(config)
+    runtime._write_preset(device="CUDA0")
+    preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    assert "[candidate-alias]" in preset and "ctx-size = 131072" in preset
+    assert model.as_posix() in preset
+    assert LlamaCppRouter(config).supports_model("candidate")
+    assert runtime.verified_preset_model_digest("candidate") == digest
+    entry["model_dir"] = str(tmp_path)
+    assert runtime.verified_preset_model_digest("candidate") is None
+    entry["model_dir"] = str(external)
+    entry["model_filename"] = "../candidate.gguf"
+    with pytest.raises(ValueError, match="asset filename"):
+        runtime._write_preset(device="CUDA0")
+    entry["model_filename"] = model.name
+    entry["model_sha256"] = "0" * 64
+    with pytest.raises(RuntimeError, match="wrong SHA-256"):
+        runtime._write_preset(device="CUDA0")
+    entry["model_dir"] = "relative"
+    with pytest.raises(ValueError, match="absolute directory"):
+        runtime._write_preset(device="CUDA0")
+
+
+def test_legacy_managed_model_directory_still_applies(tmp_path):
+    import hashlib
+
+    content = b"GGUF" + bytes(32)
+    entry = {"url": "http://127.0.0.1:12438", "model_filename": "legacy.gguf",
+             "model_sha256": hashlib.sha256(content).hexdigest()}
+    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)},
+        "llama_cpp": {"mode": "on", "backend": "cuda", "managed_model_logicals": ["legacy"],
+                      "models": {"legacy": entry}}})
+    runtime.model_dir.mkdir(parents=True)
+    (runtime.model_dir / "legacy.gguf").write_bytes(content)
+    runtime._write_preset(device="CUDA0")
+    assert runtime.verified_preset_model_digest("legacy") == entry["model_sha256"]

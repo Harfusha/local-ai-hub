@@ -159,7 +159,9 @@ def test_profile_contract_matches_generated_action_surfaces(profile):
     # checks actual resources; AST review also works without a text route.
     complex_tasks = True
     review = complex_tasks
-    whole_work = complex_tasks
+    # Bounded mutations retain their effective hardware floor even though
+    # configured advisory text routes remain discoverable on every profile.
+    whole_work = profile in {"balanced", "medium", "high", "max"}
     assert features.tasks and features.has_any_model() and features.search_summaries
     assert features.complex_text_enabled is complex_tasks
     assert features.bounded_work_enabled is whole_work
@@ -401,7 +403,8 @@ def test_exclusive_managed_cuda_vision_requires_pinned_projector_declaration(tmp
                          "allow_cpu_fallback": False, "fallback_to_ollama": False,
                          "managed_model_logicals": ["fixture"], "models": {"fixture": route}}}
     validate_config(cfg)
-    owner = SimpleNamespace(model_dir=tmp_path, _port_and_url=lambda: (12438, route["url"]))
+    owner = SimpleNamespace(model_dir=tmp_path, _port_and_url=lambda: (12438, route["url"]),
+                            _route_model_dir=lambda entry: tmp_path)
     runtime = SimpleNamespace(config=cfg, llama_cpp_managed=owner, basalt=None,
                               llama_cpp=SimpleNamespace(managed_runtime=owner))
     candidate = OllamaRuntime.managed_vision_candidate(runtime, "fixture")

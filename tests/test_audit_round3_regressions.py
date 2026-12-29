@@ -14,6 +14,7 @@ from local_ai_hub.agent_blackboard import BlackboardSection, merge_sections
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_semaphores import SemaphoreStore
 from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskCheckpoint, TaskStore
+from local_ai_hub.agent_task_models import TaskPage
 from local_ai_hub.source_slice import read_source_slice
 from local_ai_hub.swarm import execute_swarm_dag
 from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -77,7 +78,7 @@ def test_t3_02_session_briefing_handles_taskstate_objects(tmp_path: Path):
             "_agent_task_scope": _task_scope(repo_b),
         }),
     )
-    task_store.list_tasks = MagicMock(return_value=[foreign_task, task, local_task])
+    task_store.list_tasks = MagicMock(return_value=TaskPage(tasks=(foreign_task, task, local_task)))
 
     from local_ai_hub.services import LocalAIServices
 

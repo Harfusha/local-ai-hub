@@ -175,3 +175,43 @@ def test_reset_preserves_state_when_writer_cannot_drain(tmp_path: Path, monkeypa
     assert store.reset() is False
     assert store._stats == before
     assert store._queue.qsize() == 1
+
+
+def test_writer_recovers_after_transient_sqlite_busy_error(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    original_flush_batch = store._flush_batch
+    flush_attempts = 0
+
+    def fail_once_then_flush(batch) -> None:
+        nonlocal flush_attempts
+        flush_attempts += 1
+        if flush_attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
+        original_flush_batch(batch)
+
+    store._flush_batch = fail_once_then_flush
+    try:
+        store.record(event_type="inference", action="test", success=True)
+
+        assert store.flush(timeout=2.0) is True
+
+        writer = store._writer_snapshot()
+        assert flush_attempts >= 2
+        assert writer["writer_errors"] == 1
+        assert writer["accepted"] == 1
+        assert writer["written"] == 1
+        assert writer["lost_after_acceptance"] == 0
+        assert writer["accounting_balanced"] is True
+
+        connection = sqlite3.connect(store.path)
+        try:
+            stored_rows = connection.execute(
+                "SELECT event_type, action, success FROM events"
+            ).fetchall()
+        finally:
+            connection.close()
+        assert stored_rows == [("inference", "test", 1)]
+    finally:
+        store.close()

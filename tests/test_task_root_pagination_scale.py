@@ -52,3 +52,84 @@ def test_scoped_query_filters_before_scan_limit_and_pagination(tmp_path, monkeyp
                                include_stale=True)
     assert len(wide.tasks) == 3
     assert wide.query_truncated
+
+
+def test_equal_timestamp_root_pages_survive_reopen(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    roots = [tmp_path / name for name in ("alpha", "beta")]
+    projects = {root: bootstrap_project(root) for root in roots}
+    database = tmp_path / "mixed.sqlite3"
+    store = TaskStore(AgentStateStore(database, enabled=True))
+    timestamp = 1_800_000_000.0
+    with monkeypatch.context() as patch:
+        clock = Mock(wraps=agent_task_core.time)
+        clock.time.return_value = timestamp
+        patch.setattr(agent_task_core, "time", clock)
+        for index in (2, 4, 1, 0, 3):
+            for root in roots:
+                store.create(
+                    task_contract(f"needle {index}" if index != 2 else "unrelated"),
+                    ScopeContext(repository_id=projects[root]),
+                    task_id=f"task-{index}-{root.name}", actor="fixture", repo_root=str(root),
+                )
+
+    monkeypatch.setattr(agent_task_core, "MAX_TASK_QUERY_SCAN_ROWS", 5)
+    for root in roots:
+        for query, expected in ((None, [4, 3, 2, 1, 0]), ("needle", [4, 3, 1, 0])):
+            reader = store
+            for offset in (0, 2, 4, 6):
+                if offset == 2:
+                    reader = TaskStore(AgentStateStore(database, enabled=True))
+                page = reader.list_tasks(
+                    repo_root=str(root), query=query, limit=2, offset=offset,
+                    include_counts=True, include_stale=True,
+                )
+                assert page.total_count == 5
+                assert page.active_count == 0
+                assert not page.query_truncated
+                assert [task.task_id for task in page.tasks] == [
+                    f"task-{index}-{root.name}" for index in expected[offset:offset + 2]
+                ]
+                assert all(task.updated_at == timestamp for task in page.tasks)
+
+
+def test_reopen_repairs_only_damaged_search_grams(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    root = tmp_path / "project"
+    project_id = bootstrap_project(root)
+    database = tmp_path / "tasks.sqlite3"
+    writer = TaskStore(AgentStateStore(database, enabled=True))
+    for task_id in ("intact", "damaged"):
+        writer.create(
+            task_contract(f"needle {task_id}"), ScopeContext(repository_id=project_id),
+            task_id=task_id, actor="fixture", repo_root=str(root),
+        )
+
+    with closing(agent_task_core.connect_sqlite(database)) as con:
+        removed = con.execute("DELETE FROM agent_task_search_grams WHERE task_id = 'damaged'")
+        assert removed.rowcount > 0
+        con.commit()
+
+    parsed = []
+    original = TaskStore._searchable_task_fields
+
+    def track(task_id, *args, **kwargs):
+        parsed.append(task_id)
+        return original(task_id, *args, **kwargs)
+
+    monkeypatch.setattr(TaskStore, "_searchable_task_fields", staticmethod(track))
+    for _ in range(2):
+        reader = TaskStore(AgentStateStore(database, enabled=True))
+        reader._init_projection_table()
+        assert parsed == ["damaged"]
+        with closing(agent_task_core.connect_sqlite(database)) as con:
+            count = con.execute(
+                "SELECT COUNT(*) FROM agent_task_search_grams WHERE task_id = 'damaged'"
+            ).fetchone()[0]
+            assert count == removed.rowcount
+
+    # Query-time matching has separate parsing costs from startup backfill.
+    page = reader.list_tasks(repo_root=str(root), query="needle", include_stale=True)
+    assert {task.task_id for task in page.tasks} == {"intact", "damaged"}

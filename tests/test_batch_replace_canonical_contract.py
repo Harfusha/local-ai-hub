@@ -60,7 +60,11 @@ def test_staged_and_partial_lease_are_not_silently_ignored(monkeypatch):
         assert err and err[0]==400
         with pytest.raises(RequestBodyError): HttpAuthorizationMixin._validate_payload(POST,{"edits":[GOOD],**arguments})
     monkeypatch.setattr(mcp_server,"FEATURES",FEATURES)
-    monkeypatch.setattr(mcp_server.CLIENT,"post",lambda *a,**kw:pytest.fail("unexpected dispatch"))
+    class NoBatchReplaceDispatch:
+        def post(self,path,*args,**kwargs):
+            if path==POST: pytest.fail("unexpected batch-replace dispatch")
+            return {"success":True}
+    monkeypatch.setattr(mcp_server,"CLIENT",NoBatchReplaceDispatch())
     result=mcp_server.local_ai_repo(action="batch_replace",root="C:/synthetic",edits=[GOOD],staged=True)
     assert result["success"] is False and result["status_code"]==400 and "dry_run" in result["error"]
 

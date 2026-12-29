@@ -14,13 +14,13 @@ from local_ai_hub.operation_contracts import (
     validate_operation_call,
 )
 from local_ai_hub.repo_plan import host_hooks
-from work_qualification_support import qualified_work_config
 
 
 @pytest.mark.parametrize("profile", HARDWARE_PROFILE_ORDER)
 def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile):
     config = {
         "hardware": {"profile": profile},
+        "models": {"fast_code": "fixture-text"},
         "ollama": {"enabled": True},
         "features": {
             "local_semantic_analysis": True,
@@ -32,9 +32,10 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
     }
     features = FeatureSet(config)
     schemas = generate_mcp_tool_schemas(config)
-    if features.work_orchestrator:
-        assert features.bounded_work_enabled is True
-        assert "submit" in features.supported_work_actions()
+    expect_submit = profile in {"balanced", "medium", "high", "max"}
+    assert features.work_orchestrator
+    assert features.bounded_work_enabled is expect_submit
+    assert ("submit" in features.supported_work_actions()) is expect_submit
     for tool, schema in schemas.items():
         selector = OPERATION_CONTRACTS[tool]["selector_field"]
         actions = schema["parameters"]["properties"][selector]["enum"]
@@ -54,7 +55,7 @@ def test_installed_metadata_matches_enabled_selector_and_nested_schemas(profile)
 
 
 def test_bounded_work_is_discoverable_without_model_qualification():
-    config = qualified_work_config({"hardware": {"profile": "high"}})
+    config = {"hardware": {"profile": "high"}, "models": {"fast_code": "fixture-text"}}
     features = FeatureSet(config)
     schema = generate_mcp_tool_schemas(config)["local_ai_work"]
 
@@ -112,11 +113,12 @@ def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path,
     from local_ai_hub.features import FeatureSet
     advertised = "laya_decision" in FeatureSet({"laya": {"enabled": enabled}}).supported_coord_actions()
     assert ("Laya" in advice) is advertised
-    assert "indexed repository evidence" in advice
+    assert "Reuse evidence" in advice
+    assert "local_ai_repo/search(root,query,limit)" in advice
     assert "permissions" in advice
     assert "private prompt" not in advice
     if advertised:
-        assert "advertised and ready" in advice
+        assert "Laya: ready, typed advice only" in advice
 
 
 def test_hook_configuration_failure_or_disabled_coord_keeps_exact_guidance(monkeypatch):

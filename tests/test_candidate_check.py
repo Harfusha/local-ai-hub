@@ -5,12 +5,315 @@ import pytest
 from tools import candidate_check
 
 
+def test_reopen_gpu_and_desktop_selectors():
+    expected = {
+        "telemetry_reopen": (
+            "tests/unit/test_mcp_retry_telemetry_reopen.py",
+            "tests/test_telemetry_writer_recovery.py",
+            "tests/unit/test_telemetry_recovery_reopen.py",
+        ),
+        "task_checkpoint_reopen": ("tests/test_task_checkpoint_reopen_regression.py",),
+        "gpu_freshness_and_sharing": (
+            "tests/unit/test_gpu_capacity_budget_freshness.py",
+            "tests/unit/test_gpu_sharing_sample_expiry.py",
+        ),
+        "laya_annotation_contracts": (
+            "tests/test_desktop_laya_annotation.py",
+            "tests/test_laya_operator_annotation_auth.py",
+            "tests/test_laya_decision_input_mutability_regression.py",
+        ),
+        "desktop_release_staging": ("tests/test_desktop_release_stage_atomic.py",),
+        "model_lifecycle": (
+            "tests/test_desktop_model_lifecycle_outcomes.py",
+            "tests/test_retired_model_http_route.py",
+            "tests/test_client_model_delivery.py",
+        ),
+    }
+    for name, selectors in expected.items():
+        assert candidate_check.CHECKS[name] == selectors
+
+
+def test_freshness_recovery_and_pagination_selectors():
+    expected = {
+        "home_activity_freshness": ("tests/unit/test_home_activity_freshness.py",),
+        "rag_source_recovery": (
+            "tests/test_rag_http_source_freshness.py",
+            "tests/test_rag_idle_chunk_recovery.py",
+            "tests/test_rag_maintenance_publish_rollback.py",
+            "tests/test_rag_preempted_delete.py",
+            "tests/unit/test_watcher_rag_retry_lifecycle.py",
+        ),
+        "mcp_project_and_rag_wire": (
+            "tests/test_mcp_all_projects_http_paging.py",
+            "tests/test_mcp_rag_result_projection.py",
+        ),
+        "project_read_pagination": (
+            "tests/test_project_missing_pagination.py",
+            "tests/unit/test_reference_http_pagination.py",
+        ),
+    }
+    for name, selectors in expected.items():
+        assert candidate_check.CHECKS[name] == selectors
+
+
 def test_candidate_checks_include_release_search_and_configuration_contracts():
     assert "tests/test_search_count_projection.py" in candidate_check.CHECKS["search_provenance"]
     assert "tests/test_search_response_provenance.py" in candidate_check.CHECKS["search_provenance"]
     assert "tests/test_project_config_write.py" in candidate_check.CHECKS["project_configuration"]
     assert "tests/test_release_hygiene_diagnostics.py" in candidate_check.CHECKS["release_contracts"]
     assert "tests/test_audit_critical_coverage_contract.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_release_candidate_status.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_install_bootstrap.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_release_assets_root_policy.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_release_setup_copy_failure_rollback.py" in candidate_check.CHECKS["release_contracts"]
+    assert "tests/test_preprocess_watcher_recovery.py" in candidate_check.CHECKS["deterministic_preprocessing"]
+    assert "tests/test_agent_diagnostic_surface.py" in candidate_check.CHECKS["diagnostics"]
+    assert "tests/test_candidate_check.py" in candidate_check.CHECKS["release_candidate_identity"]
+    assert "tests/test_release_candidate_identity.py" in candidate_check.CHECKS["release_candidate_identity"]
+    assert "tests/test_models_resident_benchmark_behavior.py" in candidate_check.CHECKS["qualification"]
+    assert "tests/test_resident_vision_prepare.py" in candidate_check.CHECKS["qualification"]
+    assert "tests/unit/test_feature_manifest_not_dispatch_gate.py::test_missing_green_evaluation_manifest_does_not_disable_configured_model_routes" in candidate_check.CHECKS["qualification"]
+    assert "tests/unit/test_feature_status_evidence.py::test_missing_task_qualification_does_not_disable_configured_model_actions" in candidate_check.CHECKS["qualification"]
+    assert "tests/unit/test_mcp_status_adapter_capabilities.py::test_advisory_status_omits_qualification_fields_when_no_quality_gate" in candidate_check.CHECKS["qualification"]
+    assert "tests/acceptance/test_preprocess_cross_surface_lifecycle.py" in candidate_check.CHECKS["project_transport_lifecycle"]
+    assert "tests/test_native_fallback_loopback.py" in candidate_check.CHECKS["transport_reranker"]
+    assert "tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_session_briefing_forwards_scope_and_selection" in candidate_check.CHECKS["execution"]
+    assert "tests/test_agent_task_budget_increase.py" in candidate_check.CHECKS["execution_budget"]
+    assert "tests/acceptance/test_ollama_business_loopback.py::test_ollama_metadata_and_chat_cross_http_boundary" in candidate_check.CHECKS["ollama_native_identity"]
+    assert "tests/test_laya_decisions.py::test_direct_decision_input_construction_uses_validation_and_redaction" in candidate_check.CHECKS["laya"]
+    assert "tests/test_laya_decisions.py::test_direct_decision_input_construction_rejects_untyped_state" in candidate_check.CHECKS["laya"]
+    assert "tests/test_laya_decisions.py" not in candidate_check.CHECKS["laya"]
+
+
+def test_evidence_and_source_bounds_covers_each_contract_once():
+    assert candidate_check.CHECKS["evidence_and_source_bounds"] == (
+        "tests/unit/test_evidence_merge.py",
+        "tests/unit/test_source_outline.py",
+        "tests/test_audit_acceptance_truth.py",
+        "tests/test_mcp_search_budget_provenance.py",
+    )
+
+
+def test_status_and_qualification_selects_only_offline_regressions():
+    assert candidate_check.CHECKS["status_and_qualification"] == (
+        "tests/test_task_qualification_restart_selection.py",
+        "tests/unit/test_brief_status_authority.py",
+        "tests/unit/test_preprocess_qualification_comparison.py",
+        "tests/test_task_qualification.py::test_persist_insufficient_evidence_keeps_registry_unchanged",
+        "tests/test_task_qualification.py::test_persist_short_verified_failure_still_revokes_route",
+    )
+
+
+def test_checkpoint_and_lifecycle_selectors_match_platform():
+    import os
+
+    selectors = candidate_check.CHECKS["checkpoint_and_lifecycle"]
+    expected = {
+        "tests/test_http_checkpoint_cas.py",
+        "tests/test_mcp_checkpoint_replay.py",
+        "tests/test_mcp_task_idempotent_retry_http_acceptance.py",
+        "tests/test_agent_task_query.py::test_opencode_cached_fence_expiry",
+        "tests/test_agent_task_query.py::test_opencode_mcp_reclaims_expired_cached_attempt_fence",
+        "tests/test_rag_golden_lifecycle.py",
+    }
+    if os.name == "nt":
+        expected.add("tests/test_project_junction_status.py")
+    assert set(selectors) == expected
+    assert len(selectors) == len(expected)
+
+
+def test_scoped_identity_ignores_only_unselected_files(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    for name in ("selected.py", "other.py"):
+        (tmp_path / name).write_text("initial", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial")
+    selected = ("selected.py",)
+    scoped = candidate_check.candidate_identity(tmp_path, scope_paths=selected)
+    full = candidate_check.candidate_identity(tmp_path)
+    (tmp_path / "other.py").write_text("changed", encoding="utf-8")
+    (tmp_path / "new.py").write_text("new", encoding="utf-8")
+    assert candidate_check.candidate_identity(tmp_path, scope_paths=selected) == scoped
+    assert candidate_check.candidate_identity(tmp_path) != full
+    (tmp_path / "selected.py").write_text("changed", encoding="utf-8")
+    assert candidate_check.candidate_identity(tmp_path, scope_paths=selected) != scoped
+    git("add", "selected.py")
+    assert candidate_check.candidate_identity(tmp_path, scope_paths=selected) != scoped
+    with pytest.raises(ValueError):
+        candidate_check.candidate_identity(tmp_path, scope_paths=("missing.py",))
+    with pytest.raises(ValueError):
+        candidate_check.candidate_identity(tmp_path, scope_paths=("../outside.py",))
+
+
+def test_scoped_receipt_cannot_satisfy_full_gate(tmp_path, monkeypatch):
+    result = _successful_receipt_result()
+    paths = candidate_check._scope_for_checks(["knowledge"], ["src/example.py"])
+    assert {"tools/checkout_source.py", "tools/__init__.py", "tests/conftest.py", "pyproject.toml"} <= set(paths)
+    result["candidate"].update(scope="explicit-git-visible-files", scope_paths=list(paths))
+    result["evidence_scope"] = "scoped_local_focused_checks"
+    receipt = {"schema_version": 3, "result": result}
+    assert candidate_check.validate_scoped_candidate_receipt(receipt) == result
+    with pytest.raises(ValueError):
+        candidate_check.validate_candidate_receipt(receipt)
+    root = tmp_path / "checkout"
+    root.mkdir()
+    path = tmp_path / "receipt.json"
+    candidate_check.write_candidate_receipt(path, root, result)
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda root, scope_paths: result["candidate_after"])
+    assert candidate_check.verify_candidate_receipt(path, root, scope_paths=["src/example.py"])["success"]
+    with pytest.raises(ValueError):
+        candidate_check.verify_candidate_receipt(path, root)
+    with pytest.raises(ValueError):
+        candidate_check.verify_candidate_receipt(path, root, scope_paths=["src/other.py"])
+    result["candidate"]["scope_paths"] = ["src/example.py"]
+    with pytest.raises(ValueError):
+        candidate_check.validate_scoped_candidate_receipt(receipt)
+
+
+def test_concurrent_mutation_selectors():
+    assert candidate_check.CHECKS["concurrent_mutation_contracts"] == (
+        "tests/test_plan_concurrent_edit_regression.py",
+        "tests/test_settings_concurrent_http_acceptance.py",
+    )
+
+
+def test_latest_restart_and_source_regression_selectors():
+    expected = {
+        "deterministic_preprocessing": "tests/unit/test_hot_query_source_verification.py",
+        "telemetry_reopen": "tests/unit/test_mcp_retry_telemetry_reopen.py",
+        "project_transport_lifecycle": "tests/acceptance/test_http_project_lifecycle_restart.py",
+        "status_and_qualification": "tests/test_task_qualification_restart_selection.py",
+        "concurrent_mutation_contracts": "tests/test_plan_concurrent_edit_regression.py",
+    }
+    for name, selector in expected.items():
+        assert selector in candidate_check.CHECKS[name]
+    assert "tests/test_settings_concurrent_http_acceptance.py" in candidate_check.CHECKS["concurrent_mutation_contracts"]
+    assert "tests/test_client_model_delivery.py" in candidate_check.CHECKS["model_lifecycle"]
+
+
+def test_latest_lifecycle_and_drift_selectors():
+    expected = {
+        "rag_source_recovery": (
+            "tests/test_rag_lexical_lifecycle.py",
+        ),
+        "ollama_native_identity": (
+            "tests/test_process_utils_startup_cleanup_regression.py",
+        ),
+        "git_change_evidence": (
+            "tests/test_change_commit_execution.py",
+            "tests/test_split_changes_status_drift.py",
+        ),
+        "project_configuration": (
+            "tests/test_settings_agent_sync_http_acceptance.py",
+            "tests/test_settings_persistence_http_acceptance.py",
+            "tests/test_settings_refresh_recovery_http_acceptance.py",
+        ),
+        "release_contracts": (
+            "tests/test_release_assets_ancestor_escape_acceptance.py",
+        ),
+    }
+    for group, paths in expected.items():
+        selected = {selector.split("::", 1)[0] for selector in candidate_check.CHECKS[group]}
+        assert set(paths).issubset(selected)
+
+
+def test_latest_restart_and_producer_selectors():
+    expected = {
+        "project_transport_lifecycle": "tests/acceptance/test_http_project_unregister_restart.py",
+        "execution_budget": "tests/unit/test_scheduler_capacity_restart_fence.py",
+        "task_checkpoint_reopen": "tests/test_receipt_timestamp_ambiguity_regression.py",
+        "qualification": "tests/test_task_qualification_producer_routing.py",
+        "inventory_and_probes": "tests/test_pipeline_performance_probe.py",
+    }
+    for group, path in expected.items():
+        assert path in candidate_check.CHECKS[group]
+
+
+def test_search_snapshot_and_recovery_selectors():
+    expected = {
+        "search_provenance": (
+            "tests/test_search_pagination_budget_acceptance.py",
+            "tests/test_search_snapshot.py",
+        ),
+        "rag_source_recovery": (
+            "tests/unit/test_rag_disabled_embedding_route.py",
+            "tests/test_managed_structural_search.py",
+        ),
+        "deterministic_preprocessing": (
+            "tests/unit/test_preprocess_hash_replacement.py",
+        ),
+    }
+    for group, paths in expected.items():
+        selected = {selector.split("::", 1)[0] for selector in candidate_check.CHECKS[group]}
+        assert set(paths).issubset(selected)
+
+
+def test_nested_execution_budget_selectors():
+    selected = candidate_check.CHECKS["execution_budget"]
+    assert "tests/test_nested_execution_admission_budget.py" in selected
+    assert "tests/test_nested_request_budget_limits.py" in selected
+
+
+def test_failure_diagnostics_are_opt_in_bounded_and_exclusive(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(candidate_check, "candidate_identity", lambda *_args, **_kwargs: {"sha256": "same"})
+    monkeypatch.setattr(candidate_check, "CHECKS", {f"check{i}": ("tests/test_example.py",) for i in range(10)})
+
+    def run(*_args, stdout, **_kwargs):
+        stdout.write(b"x" * (candidate_check.MAX_DIAGNOSTIC_TAIL_BYTES + 20) + b"private traceback")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(candidate_check.subprocess, "run", run)
+    ordinary = candidate_check.run_candidate_checks(root, ["check0"])
+    assert "private traceback" not in str(ordinary)
+    failures = []
+    result = candidate_check.run_candidate_checks(root, list(candidate_check.CHECKS), failure_diagnostics=failures)
+    assert "private traceback" not in str(result)
+    assert len(failures) == candidate_check.MAX_DIAGNOSTIC_CHECKS
+    assert all(f["tail_truncated"] and f["output_tail"].endswith("private traceback") for f in failures)
+    assert all(len(f["output_tail"]) == candidate_check.MAX_DIAGNOSTIC_TAIL_BYTES for f in failures)
+    assert failures[0]["output_sha256"] == result["checks"][0]["output_sha256"]
+    destination = tmp_path / "failure.json"
+    candidate_check.write_failure_diagnostics(destination, root, failures)
+    import json
+    assert json.loads(destination.read_text(encoding="utf-8"))["failures"] == failures
+    with pytest.raises(FileExistsError):
+        candidate_check.write_failure_diagnostics(destination, root, failures)
+    with pytest.raises(ValueError):
+        candidate_check.write_failure_diagnostics(root / "failure.json", root, failures)
+    with pytest.raises(ValueError):
+        candidate_check.write_failure_diagnostics(candidate_check.Path("relative.json"), root, failures)
+
+
+def test_latest_recovery_privacy_and_publication_selectors():
+    expected = {
+        "diagnostics": (
+            "tests/unit/test_sqlite_contention_recovery.py",
+            "tests/test_browser_bridge_capture_failure_privacy.py",
+        ),
+        "rag_source_recovery": (
+            "tests/unit/test_rag_fts_status.py",
+        ),
+        "laya": (
+            "tests/test_laya_split_publication.py",
+        ),
+        "release_contracts": (
+            "tests/test_package_artifact_parity.py",
+            "tests/test_config_recovery_cli.py",
+        ),
+        "business_evidence": (
+            "tests/unit/test_business_writer_failure_codes.py",
+        ),
+    }
+    for group, paths in expected.items():
+        selected = {selector.split("::", 1)[0] for selector in candidate_check.CHECKS[group]}
+        assert set(paths).issubset(selected)
 
 
 def _successful_receipt_result():

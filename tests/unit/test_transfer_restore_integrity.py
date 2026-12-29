@@ -396,3 +396,34 @@ def test_windows_junction_reparse_tag_is_recognized_from_lstat_metadata(
 
     info.st_reparse_tag = 0xA000000C
     assert rollback_snapshot._is_junction(junction) is False
+
+
+@pytest.mark.parametrize("failure", ["partial_copy", "payload_changed"])
+def test_failed_staging_preserves_originals_and_cleans_partial_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    roots = _roots(tmp_path)
+    coverage = ("code", "config", "state")
+    snapshot = rollback_snapshot.create_snapshot(
+        tmp_path / "snapshot", roots, coverage=coverage, service_stopped=True,
+    )
+    roots["code"].write_bytes(b"candidate")
+    original = _digests(roots)
+    copy = rollback_snapshot._copy
+
+    def interrupted_copy(source: Path, destination: Path, kind: str) -> None:
+        if source.name == "001":
+            if failure == "partial_copy":
+                destination.write_bytes(b"partial")
+                raise OSError("copy interrupted")
+            source.write_bytes(b"changed after manifest verification")
+        copy(source, destination, kind)
+
+    monkeypatch.setattr(rollback_snapshot, "_copy", interrupted_copy)
+    error = OSError if failure == "partial_copy" else rollback_snapshot.SnapshotError
+    with pytest.raises(error, match="copy interrupted|staged restore integrity check failed"):
+        rollback_snapshot.restore_snapshot(
+            snapshot, roots, coverage=coverage, service_stopped=True,
+        )
+    assert _digests(roots) == original
+    assert not list(tmp_path.glob(".*.restore-*"))

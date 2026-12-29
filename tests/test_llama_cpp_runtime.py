@@ -26,6 +26,46 @@ from local_ai_hub.inference_route import scoped_required_inference_device
 from local_ai_hub.ollama import OllamaRuntime
 
 
+@pytest.mark.parametrize("separate_directory", [False, True])
+def test_vision_preset_matches_route_model_and_global_projector(tmp_path, separate_directory):
+    from local_ai_hub.model_file_identity import model_file_stat_identity
+
+    route = {"model_filename": "model.gguf", "mmproj_filename": "proj.gguf"}
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path / "state")},
+        "models": {"vision": "candidate"},
+        "llama_cpp": {"managed_model_logicals": ["candidate"], "models": {"candidate": route}},
+    })
+    runtime.model_dir.mkdir(parents=True, exist_ok=True)
+    runtime.runtime_dir.mkdir(parents=True, exist_ok=True)
+    directory = runtime.model_dir
+    if separate_directory:
+        directory = tmp_path / "other-models"
+        directory.mkdir()
+        route["model_dir"] = str(directory)
+        (runtime.model_dir / "model.gguf").write_bytes(b"wrong model")
+    model = directory / "model.gguf"
+    projector = runtime.model_dir / "proj.gguf"
+    model.write_bytes(b"model")
+    projector.write_bytes(b"projector")
+    preset = runtime.runtime_dir / "hub.models.ini"
+    preset.write_bytes(b"preset")
+    proof = {
+        "route": runtime._vision_route_digest(),
+        "preset_stat": list(model_file_stat_identity(preset)),
+        "assets": {
+            "model_filename": {"filename": model.name, "stat": runtime._lazy_asset_stat(model)},
+            "mmproj_filename": {"filename": projector.name, "stat": runtime._lazy_asset_stat(projector)},
+        },
+    }
+    assert runtime._vision_preset_matches(proof)
+    if separate_directory:
+        proof["assets"]["model_filename"]["stat"] = runtime._lazy_asset_stat(runtime.model_dir / "model.gguf")
+    else:
+        model.write_bytes(b"changed model")
+    assert not runtime._vision_preset_matches(proof)
+
+
 def test_managed_preset_hash_reused_until_preset_changes(tmp_path, monkeypatch):
     runtime = object.__new__(LlamaCppManagedRuntime)
     runtime.runtime_dir = tmp_path
@@ -1494,12 +1534,17 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             cfg = {"server": {"state_dir": temp}, "features": {}, "llama_cpp": {
                 "managed_model_logicals": [logical], "models": {logical: {"model_filename": filename}}}}
             runtime = LlamaCppManagedRuntime(cfg)
+            runtime.model_dir = Path(temp) / "models"
             runtime.model_dir.mkdir(parents=True)
             def fetch(url, destination, expected_sha256, max_bytes, timeout):
                 self.assertEqual(expected_sha256, asset[4])
                 self.assertEqual(max_bytes, len(payload))
                 destination.write_bytes(payload)
-            with patch("local_ai_hub.llama_cpp_runtime.MANAGED_MODEL_ASSETS", {logical: asset}), patch.object(runtime, "_download", side_effect=fetch) as download:
+            with (
+                patch("local_ai_hub.llama_cpp_runtime.MANAGED_MODEL_ASSETS", {logical: asset}),
+                patch("local_ai_hub.llama_cpp_runtime.shutil.disk_usage", return_value=SimpleNamespace(free=2 * 1024**3)),
+                patch.object(runtime, "_download", side_effect=fetch) as download,
+            ):
                 runtime._provision_catalog_models()
                 download.assert_not_called()
                 cfg["features"]["pull_models_during_setup"] = True

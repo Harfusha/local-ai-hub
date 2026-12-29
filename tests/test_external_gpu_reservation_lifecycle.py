@@ -307,6 +307,33 @@ def test_idle_expiration_reaps_before_new_owner_reserves(tmp_path):
     assert replacement["owner"] == "second"
 
 
+def test_live_external_operation_survives_delayed_heartbeat_and_releases_on_confirmation(tmp_path):
+    now = [100.0]
+    path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(path, ttl_seconds=60, clock=lambda: now[0])
+    peer = ExternalGpuReservationStore(path, ttl_seconds=60, clock=lambda: now[0])
+    token = _digest("external-request")
+    assert not path.exists()
+    lease = store.reserve(token, owner="request", owner_vram_budget_bytes=1024)
+    generation = lease["generation"]
+    with store.keepalive(token, generation) as lost:
+        assert not lost.is_set()
+        # Simulate several missed heartbeat intervals without sleeping.
+        now[0] += 180
+        assert not peer.reap_expired()
+        assert not peer.release_current_with_consent(consent=True, audit_reason="Synthetic active owner")
+        assert peer.operator_release_marker() is None
+        assert peer.scheduler_snapshot()[1]["generation"] == generation
+        assert not peer.claim_internal(_digest("competitor"))
+        assert peer.reserve(_digest("other"), owner="other", owner_vram_budget_bytes=1024) is None
+        assert store.renew(token, generation, state="active")
+    assert store.renew(token, generation, state="idle")
+    assert store.release(token, generation)
+    assert peer.read() is None
+    assert peer.claim_internal(_digest("next"))
+    assert peer.release_internal(_digest("next"))
+
+
 def test_active_lease_heartbeat_prevents_expiry_until_owner_finishes(tmp_path, monkeypatch):
     path = tmp_path / "external-gpu-reservation"
     now = [100.0]

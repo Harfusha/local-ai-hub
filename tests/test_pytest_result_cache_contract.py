@@ -25,6 +25,68 @@ class _Item:
         self._markers.append(SimpleNamespace(name=marker.name))
 
 
+def _cache_config(monkeypatch, cache):
+    for name in ("CI", "NO_TEST_CACHE", "RUN_ALL_TESTS", "RUN_FULL_SUITE", "COVERAGE_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    return SimpleNamespace(
+        getoption=lambda key, default: key == "--test-result-cache",
+        cache=cache,
+        hook=_Hook(),
+    )
+
+
+def test_no_test_cache_skips_hashing_and_cache_io(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("disabled result cache attempted fingerprinting or cache I/O")
+
+    config = _cache_config(monkeypatch, SimpleNamespace(get=forbidden, set=forbidden))
+    assert conftest._result_cache_enabled(config)
+    monkeypatch.setenv("NO_TEST_CACHE", "1")
+    for name in ("_file_hash", "_suite_dependency_signature", "_test_item_signature"):
+        monkeypatch.setattr(conftest, name, forbidden)
+    item = _Item("tests/unit/test_pure.py::test_case", {"unit"})
+    items = [item]
+    conftest.pytest_collection_modifyitems(config, items)
+    conftest.pytest_sessionfinish(SimpleNamespace(config=config), pytest.ExitCode.OK)
+    assert items == [item] and item._cached_sig is None
+    assert not config.hook.deselected
+
+
+@pytest.mark.parametrize("dependency", [
+    "src/local_ai_hub/indirect.py", "src/local_ai_hub/defaults.toml",
+    "tests/shared_helper.py", "tests/conftest.py", "tests/fixtures/example.json",
+    "pyproject.toml", "defaults.toml", "config.toml.example",
+])
+def test_changed_dependency_invalidates_pure_test(monkeypatch, tmp_path, dependency):
+    monkeypatch.setattr(conftest, "ROOT", tmp_path)
+    monkeypatch.setattr(conftest, "SRC", tmp_path / "src")
+    target = tmp_path / "tests/unit/test_pure.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_case(): pass", encoding="utf-8")
+    source = tmp_path / dependency
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"1")
+    passed = {}
+
+    def collect():
+        # Simulate fresh pytest invocations with only the passed signatures shared.
+        monkeypatch.setattr(conftest, "_HASH_CACHE", {})
+        monkeypatch.setattr(conftest, "_SUITE_SIGNATURE", None)
+        config = _cache_config(monkeypatch, SimpleNamespace(get=lambda *_: passed))
+        item = _Item("tests/unit/test_pure.py::test_case", {"unit"})
+        item.fspath = target
+        items = [item]
+        conftest.pytest_collection_modifyitems(config, items)
+        return items
+
+    first, = collect()
+    passed[first.nodeid] = first._cached_sig
+    assert collect() == []
+    source.write_bytes(b"2")
+    changed, = collect()
+    assert changed._cached_sig != first._cached_sig
+
+
 @pytest.mark.unit
 def test_cache_skips_only_pure_unit_items(monkeypatch):
     items = [

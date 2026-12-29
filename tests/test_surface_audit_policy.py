@@ -287,7 +287,7 @@ def test_status_keeps_operational_health_but_moves_component_internals_to_detail
     assert not {"repo_cache", "commands", "http_concurrency", "runtime_stats"}.intersection(projected)
     assert projected["scheduler"] == original["scheduler"]
     assert projected["degraded"] is True
-    assert projected["dependency_status"] == {"models": {"degraded": True, "error": "offline"}}
+    assert projected["dependency_status"] == {"models": {"degraded": True}}
     assert project_status_response(original, enabled=True) == original
 
 

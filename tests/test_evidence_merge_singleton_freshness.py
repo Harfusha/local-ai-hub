@@ -25,3 +25,22 @@ def test_singleton_evidence_cannot_claim_current_snapshot_after_source_changes(t
     assert merged.get("revision_verified") is not True
     assert merged.get("freshness") != "verified"
     assert not merged.get("slice_recovery")
+
+
+@pytest.mark.parametrize(
+    ("text", "end_line", "reason"),
+    [("invented", 1, "source_text_mismatch"), ("actual", 2, "source_range_invalid")],
+)
+def test_singleton_hash_alone_cannot_verify_text_or_bounds(tmp_path, text, end_line, reason):
+    source = tmp_path / "sample.py"
+    source.write_bytes(b"actual\n")
+    record = {
+        "path": "sample.py", "start_line": 1, "end_line": end_line, "text": text,
+        "content_hash": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "snapshot_verified": True, "revision_verified": True, "freshness": "verified",
+    }
+    merged, = merge_overlapping_evidence([record], root=tmp_path)
+    assert merged["snapshot_verified"] is False
+    assert merged["revision_verified"] is False
+    assert merged["fallback_reason"] == reason
+    assert merged["freshness"] != "verified"

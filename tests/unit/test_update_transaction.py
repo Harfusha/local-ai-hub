@@ -28,6 +28,8 @@ class UpdateTransactionTests(unittest.TestCase):
         # exercise the production rejection of linked caller-supplied paths.
         self.root = Path(self.temp.name).resolve()
         self.source = self.root / "source"
+        self.source.mkdir()
+        (self.source / "requirements.txt").write_text("new requirements\n", encoding="utf-8")
         self.install = self.root / "install"
         self.config = self.root / "input-config.toml"
         self.config.write_text("new config\n", encoding="utf-8")
@@ -291,6 +293,25 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertEqual(captured["env"]["LOCAL_AI_CONFIG"], str(self.install / "config.toml"))
         self.assertEqual(captured["env"]["F31_KEEP"], "keep-me")
         self.assertEqual(captured["timeout"], 45)
+
+    def test_leave_managed_ollama_running_is_forwarded_to_service(self) -> None:
+        python = self.install / ".venv" / "python.exe"
+        service = self.install / "tools" / "service.py"
+        python.write_text("fake python", encoding="utf-8")
+        service.write_text("fake service", encoding="utf-8")
+        captured: dict[str, object] = {}
+
+        def runner(command: list[str], **kwargs: object) -> SimpleNamespace:
+            captured["command"] = command
+            return SimpleNamespace(returncode=0)
+
+        stopped, detail = update_transaction.stop_existing_runtime(
+            self.install, python, service, runner, leave_managed_ollama_running=True,
+        )
+
+        self.assertTrue(stopped, detail)
+        self.assertIn("--leave-managed-ollama-running", captured["command"])
+        self.assertIn("process state unverified", detail)
 
     def test_stop_requires_regular_installed_config(self) -> None:
         python = self.install / ".venv" / "python.exe"

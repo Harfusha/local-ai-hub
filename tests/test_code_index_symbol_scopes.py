@@ -2,6 +2,42 @@ from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_call_graph_expands_indexed_edges_in_both_directions(tmp_path):
+    from local_ai_hub.services import LocalAIServices
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "sample.py").write_text(
+        "def top(): return start()\n"
+        "def start(): return center()\n"
+        "def center(): return lower()\n"
+        "def lower(): return bottom()\n"
+        "def bottom(): return 1\n",
+        encoding="utf-8",
+    )
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.code_index = CodeIndex(config, RepositoryTools(config))
+    assert service.code_index.update_files_batch(str(root), ["sample.py"])["success"]
+    graph = service.call_graph(str(root), "center", depth=2)
+    assert graph["found_in"] == {"path": "sample.py", "line": 3, "kind": "function"}
+    caller, = graph["hierarchy"]["expanded_callers"]
+    callee, = graph["hierarchy"]["expanded_callees"]
+    assert caller["symbol"] == "start" and caller["called_by"][0]["caller"] == "top"
+    assert callee["symbol"] == "lower" and callee["calls"][0]["callee"] == "bottom"
+
+
+def test_disabled_declaration_reports_unavailable():
+    from local_ai_hub.service_coordination import ServiceCoordinationMixin
+
+    service = ServiceCoordinationMixin()
+    service.code_index = None
+    result = service.code_find_declaration(".", "example")
+    assert result["status_code"] == 503
+    assert result["error_code"] == "code_index_disabled"
+    assert result["terminal"] is True and result["retryable"] is False
+
+
 def test_symbol_and_directory_scopes_are_literal(tmp_path):
     root = tmp_path / "repo"
     for folder, source in (
@@ -40,4 +76,10 @@ def test_declaration_does_not_return_body_from_changed_source(tmp_path):
     result = index.find_symbol(str(root), "example", include_body=True)
     assert result["symbols"][0]["body_status"] == "stale_or_unavailable"
     assert result["symbols"][0]["body"] == ""
-    assert index.find_declaration(str(root), "example")["error_code"] == "declaration_stale"
+    stale = index.find_declaration(str(root), "example")
+    assert stale["error_code"] == "declaration_stale"
+    assert stale["status_code"] == 409
+    assert "declaration" not in stale
+    assert index.update_files_batch(str(root), ["module.py"])["success"]
+    assert index.find_declaration(str(root), "example")["status_code"] == 404
+    assert index.find_declaration(str(root), "another")["success"]

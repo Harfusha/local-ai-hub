@@ -530,7 +530,8 @@ def test_specific_review_diff_operation_is_not_implicitly_promoted_by_general_an
     assert ("local_ai_task", "review_diff") not in TASK_ACTIONS["semantic_analysis"]
 
 
-def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch):
+@pytest.mark.parametrize("physical_profile", ["cpu", "high"])
+def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch, physical_profile):
     from local_ai_hub import model_capability_matrix
     from local_ai_hub.features import FeatureSet
     from local_ai_hub.http_server import _http_hardware_capability_error
@@ -542,13 +543,19 @@ def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch
     monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _cfg: manifest)
     cfg = {**config("high"), "models": {"general": "fixture-text:1"},
            "features": {"local_semantic_analysis": True, "bounded_local_work": True}}
+    if physical_profile == "high":
+        cfg["_hardware"]["gpus"] = [
+            {"name": "Synthetic GPU", "vendor": "nvidia", "integrated": False, "vram_mb": 16384},
+        ]
 
     assert _http_hardware_capability_error("/api/solve/repo", {}, cfg) is None
     assert _http_hardware_capability_error("/api/reason", {}, cfg) is None
     features = FeatureSet({**cfg, "_execution_manifest": manifest})
     assert "solve" in features.supported_repo_actions()
     assert "reason" in features.supported_task_actions()
-    assert "submit" in features.supported_work_actions()
+    # Bounded mutation still requires physical capacity even with a high configured profile.
+    assert features.text_capability_profile == physical_profile
+    assert ("submit" in features.supported_work_actions()) is (physical_profile == "high")
     for name in ("semantic_analysis", "cross_file_design"):
         status = features.capability_status()[name]
         assert status["available"] is True

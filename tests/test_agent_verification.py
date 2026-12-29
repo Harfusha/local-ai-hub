@@ -615,10 +615,10 @@ def test_current_revision_rejects_fresh_receipt_from_other_revision(stores: tupl
     )
     verif_store.record(receipt_for(
         "revision-task", "tests", artifact_store=verif_store.artifact_store,
-        repository_revision="old-revision", expires_at=100.0,
+        repository_revision="old-revision",
     ))
 
-    result = verif_store.completion("revision-task", now=50.0, current_revision="new-revision")
+    result = verif_store.completion("revision-task", current_revision="new-revision")
 
     assert result.complete is False
     assert result.satisfied_criteria == ()
@@ -635,7 +635,7 @@ def test_all_criteria_must_pass_for_completion(stores: tuple[TaskStore, Verifica
     verif_store.record(receipt_for("task-2", "tests", passed=True, artifact_store=verif_store.artifact_store))
     verif_store.record(receipt_for("task-2", "lint", passed=False, artifact_store=verif_store.artifact_store))
 
-    comp = verif_store.completion("task-2", now=100.0)
+    comp = verif_store.completion("task-2")
     assert comp.complete is False
     assert "lint" in comp.unsatisfied_criteria
     assert "tests" in comp.satisfied_criteria

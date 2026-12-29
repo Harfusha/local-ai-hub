@@ -13,6 +13,37 @@ import pytest
 from tools import desktop
 
 
+def test_reset_base_config_rejection_preserves_only_verified_prewrite_failure():
+    from urllib.error import HTTPError
+
+    control = MagicMock()
+    client = control._client.return_value
+    receipt = {
+        "success": False, "error_code": "config_update_rejected",
+        "error": "configuration update rejected", "failure_stage": "reload",
+        "terminal": True, "retryable": False,
+    }
+    exc = HTTPError("http://localhost/api/config/update", 400, "Bad Request", {},
+                    io.BytesIO(json.dumps(receipt).encode()))
+    failure = desktop.HubClient._error_response(exc, "reset-test", replay_safe=False)
+    client.post.return_value = failure
+    request = {"op": "config_reset", "args": {"confirmed": True, "expected_revision": "a" * 64}}
+    assert desktop.dispatch(control, request) == {
+        **receipt, "status_code": 400, "request_id": "reset-test", "action": "reset",
+    }
+    client.post.assert_called_once()
+    client.close.assert_called_once()
+
+    for change in ({"failure_stage": "persistence"}, {"retryable": True},
+                   {"terminal": False}, {"error_code": "revision_conflict"}, {"status_code": 500}):
+        client.post.return_value = {**failure, **change}
+        with pytest.raises(RuntimeError, match="configuration update rejected"):
+            desktop.dispatch(control, request)
+    client.post.return_value = {**failure, "outcome_unknown": True}
+    with pytest.raises(desktop.DesktopOutcomeUnknownError):
+        desktop.dispatch(control, request)
+
+
 def test_stored_vector_measurement_is_explicit_and_scoped(tmp_path):
     root = str(tmp_path.resolve())
     response = {"success": True, "projects": [{"root": root}]}
@@ -251,7 +282,7 @@ def test_projects_inventory_keeps_global_scope_and_observed_details(selected_roo
         assert [project["root"] for project in result["projects"]] == ["/repo/first", "/repo/second"]
         assert "files" not in result["projects"][1]
         client.get.assert_called_once()
-        assert client.get.call_args.args[0] == "/api/preprocess/projects?page=1&offset=0&limit=100"
+        assert client.get.call_args.args[0] == "/api/preprocess/projects?page=1&offset=0&limit=8"
         assert 0 < client.get.call_args.kwargs["timeout"] <= 15
         assert client.get.call_args.kwargs["requires_heavy_work"] is False
         client.post.assert_not_called()

@@ -1077,6 +1077,7 @@ def test_context_compile_caps_normalized_changed_paths_with_diagnostic(tmp_path:
             target_id=f"src/{index}.py",
             relationship="modifies",
             path=f"src/{index}.py",
+            root=str(tmp_path),
         )
     changed_paths = tuple(["src/0.py", "src/0.py"] + [f"src/{index}.py" for index in range(1, 40)])
 
@@ -1087,9 +1088,9 @@ def test_context_compile_caps_normalized_changed_paths_with_diagnostic(tmp_path:
         token_budget=300,
     ))
 
-    assert compiler.get_active_links("src/0.py") == []
-    assert compiler.get_active_links("src/31.py") == []
-    assert compiler.get_active_links("src/32.py")
+    assert compiler.get_active_links("src/0.py", root=str(tmp_path)) == []
+    assert compiler.get_active_links("src/31.py", root=str(tmp_path)) == []
+    assert compiler.get_active_links("src/32.py", root=str(tmp_path))
     diagnostics = [element for element in context.elements if element.source_kind == "context_diagnostics"]
     assert diagnostics
     assert "changed_paths_truncated=true" in diagnostics[0].content

@@ -1,5 +1,6 @@
 """Actual embedding dispatch and real GPU lease storage; only fake model I/O."""
-import threading,time
+import threading
+import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 import pytest

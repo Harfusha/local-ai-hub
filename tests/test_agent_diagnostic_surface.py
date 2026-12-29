@@ -5,6 +5,7 @@ import pytest
 from local_ai_hub.agent_diagnostics import (
     detailed_diagnostics_enabled,
     project_agent_response,
+    project_status_response,
 )
 from local_ai_hub.agent_surface import diagnostics_disabled_response
 
@@ -226,6 +227,38 @@ def test_live_store_is_authoritative_over_startup_config():
     assert detailed_diagnostics_enabled(
         {"telemetry": {"mode": "full"}}, store=SimpleNamespace(enabled=False),
     ) is False
+
+
+def test_compact_status_keeps_dependency_health_but_hides_probe_details():
+    value = {
+        "dependency_status": {
+            "preprocessing.status": {
+                "degraded": True,
+                "deadline_ms": 1000,
+                "reason": "probe_timeout",
+                "error_type": "TimeoutError",
+            },
+            "preprocessing": {
+                "status": {
+                    "degraded": False,
+                    "deadline_ms": 1000,
+                    "reason": "probe_error",
+                    "error_type": "RuntimeError",
+                },
+                "stats": {"degraded": False, "dependency_cached": True},
+            },
+        },
+    }
+
+    assert project_status_response(value, enabled=False) == {
+        "dependency_status": {
+            "preprocessing.status": {"degraded": True},
+            "preprocessing": {
+                "status": {"degraded": False},
+            },
+        },
+    }
+    assert project_status_response(value, enabled=True) == value
 
 
 @pytest.mark.parametrize("arguments", [

@@ -14,6 +14,21 @@ from local_ai_hub.split_changes import (
 from local_ai_hub.process_utils import ProcessCancelledError
 
 
+@pytest.mark.parametrize(("status", "kind", "similarity"), [
+    ("R050", "rename", 50), ("R099", "rename", 99),
+    ("C075", "copy", 75), ("R100", "rename", 100),
+])
+def test_file_relation_accepts_git_padded_similarity(status, kind, similarity):
+    from local_ai_hub.split_changes import _file_relation_index
+
+    raw = status.encode("ascii") + b"\0old.py\0new.py\0"
+    relations = _file_relation_index(raw, root="repo", scope="staged", visible_paths={"old.py": "D "})
+    assert relations["new.py"][0]["kind"] == kind
+    assert relations["new.py"][0]["similarity_percent"] == similarity
+    assert ("old.py" in relations) == (kind == "rename")
+
+
+
 def _git(root: Path, *args: str) -> bytes:
     return subprocess.check_output(["git", *args], cwd=root)
 

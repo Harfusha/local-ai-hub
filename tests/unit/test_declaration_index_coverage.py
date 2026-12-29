@@ -55,14 +55,32 @@ def test_unindexed_declaration_through_loopback_mcp(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     try:
-        _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-            "action": "declaration", "root": str(project), "query": "normalize_path",
-            "response_profile": "compact",
-        }))
+        def declaration():
+            _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+                "action": "declaration", "root": str(project), "query": "normalize_path",
+                "response_profile": "compact",
+            }))
+            return result
+
+        result = declaration()
         assert result["success"] is False, result
         assert result["error_code"] == "declaration_not_found"
         assert result["coverage"]["complete"] is False
         assert result["freshness"]["status"] == "not_checked"
+        assert app.services.code_index.update_files_batch(str(project), ["module.py"])["success"]
+        indexed = declaration()
+        assert indexed["success"] is True, indexed
+        (project / "module.py").write_text("def renamed(): return 1\n", encoding="utf-8")
+        stale = declaration()
+        assert stale["status_code"] == 409, stale
+        assert stale["error_code"] == "declaration_stale"
+        assert "declaration" not in stale
+        with monkeypatch.context() as disabled_index:
+            disabled_index.setattr(app.services, "code_index", None)
+            disabled = declaration()
+        assert disabled["status_code"] == 503, disabled
+        assert disabled["error_code"] == "code_index_disabled"
+        assert disabled["terminal"] is True and disabled["retryable"] is False
     finally:
         client.close()
         server.shutdown()

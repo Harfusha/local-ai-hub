@@ -114,6 +114,26 @@ def test_probe_host_capabilities(tmp_path: Path):
     assert report3.support_level == "advisory"
 
 
+def test_instruction_probe_matches_only_declared_host_targets(tmp_path: Path):
+    from local_ai_hub.client_adapters.registry import ClientRegistry
+
+    for host in ("cursor", "windsurf", "claude", "vscode", "gemini_cli"):
+        adapter = ClientRegistry.get(host)
+        target = adapter.capabilities.instruction_targets[0]
+        path = tmp_path / host / target.value
+        path.parent.mkdir(parents=True)
+        path.write_text(adapter.get_instructions(target), encoding="utf-8")
+        report = adapter.capability_report(str(tmp_path / host))
+        assert report["instructions_integrated"], host
+        assert report["support_level"] == "advisory"
+        assert not probe_host_capabilities("codex", tmp_path / host).instructions_integrated
+
+    (tmp_path / "AGENTS.md").write_text(inject_managed_instructions(""), encoding="utf-8")
+    assert not probe_host_capabilities("opencode", tmp_path).instructions_integrated
+    assert not probe_host_capabilities("unknown_client", tmp_path).instructions_integrated
+    assert probe_host_capabilities("codex", tmp_path).instructions_integrated
+
+
 def test_instruction_probe_reads_bounded_files_and_gemini_instructions(tmp_path: Path):
     from local_ai_hub.repo_plan.host_adapters import probe_host_capabilities
 

@@ -46,6 +46,7 @@ def test_gpu_lease_loss_distinguishes_unstarted_from_unknown(monkeypatch, kind, 
         result = model._encode_owned_impl(["query"])
     else:
         model = Reranker.__new__(Reranker)
+        model._execution_local = threading.local()
         model.enabled = True
         model.backend = "sentence-transformers"
         model._candidate_specs = lambda: [("sentence-transformers", "cuda")]
@@ -59,7 +60,7 @@ def test_gpu_lease_loss_distinguishes_unstarted_from_unknown(monkeypatch, kind, 
 
     assert result["success"] is False
     assert result["error_code"] == "gpu_reservation_lost"
-    assert bool(calls) is during
+    assert calls == ([True] if during else [])
     if during:
         assert result["outcome_unknown"] is True
         assert result["retryable"] is False

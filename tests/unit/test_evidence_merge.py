@@ -110,6 +110,74 @@ def test_evidence_merge_lineage_and_id_provenance():
     assert merged[0]["score"] == 0.9
 
 
+def test_git_evidence_provenance_survives_merge_and_detects_worktree_drift(tmp_path):
+    import hashlib
+    import subprocess
+
+    from local_ai_hub.process_utils import clean_git_env
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), "-c", "core.autocrlf=false", *args],
+            env=clean_git_env(), timeout=10,
+        )
+
+    git("init", "--quiet")
+    source = tmp_path / "sample.py"
+    source.write_bytes(b"first\nsecond\n")
+    git("add", "--", source.name)
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "fixture")
+    head = git("rev-parse", "HEAD").decode("ascii").strip()
+    blob = git("cat-file", "blob", f"{head}:{source.name}")
+    assert blob == source.read_bytes()
+    digest = hashlib.sha256(blob).hexdigest()
+    records = [
+        {"path": source.name, "start_line": n, "end_line": n, "text": line,
+         "content_hash": digest, "repository_revision": head, "revision_verified": True,
+         "source_kind": "git", "evidence_id": f"ev{n}", "score": n,
+         "projection_recovery": {"path": source.name, "content_hash": digest, "start_line": n}}
+        for n, line in enumerate(blob.decode().splitlines(), 1)
+    ]
+    clean, = merge_overlapping_evidence(records, root=tmp_path)
+    assert clean["snapshot_verified"] is True and clean["revision_verified"] is True
+    assert clean["text"] == "first\nsecond"
+    assert clean["original_source_kind"] == "git"
+    assert clean["repository_revision"] == head
+    unverified, = merge_overlapping_evidence(
+        [dict(item, revision_verified="false") for item in records], root=tmp_path,
+    )
+    assert unverified["snapshot_verified"] is True
+    assert unverified["revision_verified"] is False
+    assert clean["parent_evidence_ids"] == ["ev1", "ev2"]
+
+    source.write_bytes(b"first\nchanged\n")
+    assert git("status", "--porcelain") == b" M sample.py\n"
+    dirty, = merge_overlapping_evidence(records, root=tmp_path)
+    assert dirty["snapshot_verified"] is False and dirty["revision_verified"] is False
+    assert dirty["freshness"] == "stale"
+    assert dirty["fallback_reason"] == "disk_hash_mismatch"
+    assert dirty["text"] == clean["text"]
+    assert dirty["repository_revision"] == head
+    assert not dirty.get("projection_recovery")
+    assert not clean.get("projection_recovery")
+    assert records[1]["projection_recovery"]["start_line"] == 2
+
+
+def test_evidence_line_numbers_reject_negative_values_but_scores_preserve_signed_ranking():
+    from local_ai_hub.evidence_merge import _safe_line_number, _safe_score
+
+    for value in (True, False, float("nan"), float("inf"), float("-inf")):
+        assert _safe_line_number(value, default=-1) == -1
+        assert _safe_score(value, default=3.0) == 3.0
+    assert merge_overlapping_line_ranges([(-1, 2), (3, "-4"), (5, 6)]) == [(5, 6)]
+    merged, = merge_overlapping_evidence([
+        {"path": "a.py", "start_line": 1, "end_line": 1, "score": -0.75},
+        {"path": "a.py", "start_line": 2, "end_line": 2, "score": "-0.25"},
+    ])
+    assert merged["score"] == -0.25
+
+
 def test_evidence_merge_falls_back_when_disk_hash_mismatches(tmp_path):
     import hashlib
 

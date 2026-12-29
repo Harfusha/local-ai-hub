@@ -477,6 +477,27 @@ def test_gemini_extension_route_is_not_reported_missing_from_settings(tmp_path, 
     assert "standalone mcpservers.local-ai route is not required" in settings_line.casefold()
 
 
+def test_gemini_cli_extension_rejects_invalid_hooks_schema(tmp_path):
+    extension = tmp_path / ".gemini" / "extensions" / "local-ai-hub"
+    (extension / "hooks").mkdir(parents=True)
+    (extension / "gemini-extension.json").write_text(
+        '{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8"
+    )
+    (extension / "hooks" / "hooks.json").write_text(
+        '{"local-ai-hub":{"enabled":true,"SessionStart":[]}}', encoding="utf-8"
+    )
+
+    status, detail = verify_agent_handshake.check_gemini_cli_extension(extension)
+    assert status == "INVALID_CONFIG"
+    assert '"hooks" object' in detail
+
+    (extension / "hooks" / "hooks.json").write_text(
+        '{"hooks":{"SessionStart":[]}}', encoding="utf-8"
+    )
+    status, _detail = verify_agent_handshake.check_gemini_cli_extension(extension)
+    assert status == "EXTENSION_MANIFEST_PRESENT"
+
+
 def test_cursor_native_plugin_manifest_is_not_misreported_as_missing_mcp(tmp_path):
     manifest = tmp_path / ".cursor-plugin" / "plugin.json"
     manifest.parent.mkdir(parents=True)

@@ -298,7 +298,7 @@ def test_export_project_wide_draft_only_keeps_claims_with_all_current_citations(
 
 @pytest.mark.parametrize("value,message", [
     ("{invalid", "Project card is invalid."),
-    ("x" * (1048576 + 1), "Project card exceeds the bounded export read limit."),
+    pytest.param("x" * (1048576 + 1), "Project card exceeds the bounded export read limit.", id="oversized-card"),
     (json.dumps({"business_logic": {"epistemic_class": "unsupported"}}), "No admitted project-wide generated draft is stored."),
     (json.dumps({"business_logic": {"epistemic_class": "llm_draft", "evidence": []}}), "No current project-wide cited evidence is available."),
 ])

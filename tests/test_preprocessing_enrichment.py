@@ -1125,9 +1125,12 @@ def test_project_business_inventory_includes_source_guards_without_model(tmp_pat
     (root / "export.py").write_bytes(source)
     row = _business_logic_card_row(root, "export.py", source, {}, model="deterministic")
     result = _project_business_logic_evidence(str(root), [row], total_files=1)
-    assert len(result["evidence"]) == 1
-    assert result["evidence"][0]["source_kind"] == "python_guard"
-    assert "member.active" in result["evidence"][0]["statement"]
+    guard, process = result["evidence"]
+    assert guard["source_kind"] == "python_guard"
+    assert "member.active" in guard["statement"]
+    assert process["source_kind"] == "python_call_sequence"
+    assert "raise PermissionError()" in process["statement"]
+    assert "return member.data" in process["statement"]
     (root / "export.py").write_bytes(source.replace(b"active", b"verified"))
     assert _refresh_project_business_logic_freshness(str(root), result)["evidence"] == []
 

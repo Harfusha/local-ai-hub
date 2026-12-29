@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -139,12 +140,15 @@ def test_same_size_index_replacement_changes_signature(tmp_path: Path):
     tools = make_tools()
 
     first = tools.git_snapshot(str(repo))
-    first_size = Path(first.index_path).stat().st_size
+    original = Path(first.index_path).stat()
+    first_size = original.st_size
 
     alternate_snapshot = tools.git_snapshot(str(alternate))
     replacement = Path(alternate_snapshot.index_path).read_bytes()
     assert len(replacement) == first_size
     Path(first.index_path).write_bytes(replacement)
+    os.utime(first.index_path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert Path(first.index_path).stat().st_mtime_ns == original.st_mtime_ns
 
     second = tools.git_snapshot(str(repo))
     second_size = Path(second.index_path).stat().st_size

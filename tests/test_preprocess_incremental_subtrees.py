@@ -43,6 +43,15 @@ def test_incremental_addition_cannot_bypass_inventory_limit(indexed_project, mon
     (root / "new.py").write_text("value = 1\n", encoding="utf-8")
     row = dict(pre._project_row(str(root)))
     assert not pre._step_incremental_inventory(row, {"new.py"})
-    assert not pre._step_inventory(row)
+    pre._set_project(str(root), phase="inventory", status="running")
+    row = dict(pre._project_row(str(root)))
+    assert pre._step_inventory(row)
     assert _paths(pre, root) == {"orders.py"}
-    assert pre._project_row(str(root))["last_error"] == "inventory_incomplete:file_limit"
+    # A full paged pass must verify coverage before publishing the addition.
+    for _ in range(12):
+        row = dict(pre._project_row(str(root)))
+        if row["phase"] == "hash":
+            break
+        assert pre._step_inventory(row)
+    assert pre._project_row(str(root))["phase"] == "hash"
+    assert _paths(pre, root) == {"orders.py", "new.py"}

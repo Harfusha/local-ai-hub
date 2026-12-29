@@ -569,6 +569,104 @@ def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_
     assert app.agent_tasks.get("fenced-task").checkpoint.phase == "current"
 
 
+@pytest.mark.parametrize("expiry", [None, True, "101", float("nan"), float("inf"), 10**400, 99, 100, 101])
+def test_opencode_cached_fence_expiry(monkeypatch, expiry):
+    from types import SimpleNamespace
+    from local_ai_hub import mcp_tools_coord
+
+    key = ("session", "task")
+    cache = {key: {"expires_at": expiry}, ("other", "task"): {"expires_at": 200}}
+    monkeypatch.setattr(mcp_server, "_OPENCODE_TASK_ATTEMPT_FENCES", cache)
+    monkeypatch.setattr(mcp_tools_coord, "time", SimpleNamespace(time=lambda: 100))
+
+    live = mcp_tools_coord._has_live_opencode_task_fence(mcp_server, *key)
+    assert live is (expiry == 101)
+    assert (key in cache) is live
+    assert ("other", "task") in cache
+
+
+def test_opencode_mcp_reclaims_expired_cached_attempt_fence(
+    live_api, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import json
+    import time
+    from types import SimpleNamespace
+
+    from mcp.server.lowlevel.server import request_ctx
+    import local_ai_hub.mcp_tools_coord as coord_tools
+
+    app, client = live_api
+    root = str(app.config["security"]["allowed_roots"][0])
+    session_id = "opencode-reclaim-expired-session"
+    task_id = "opencode-reclaim-expired-task"
+    client.agent = "opencode-local"
+    now = [time.time()]
+    app.agent_tasks.fencing_store._clock = lambda: now[0]
+    monkeypatch.setattr(coord_tools, "time", SimpleNamespace(time=lambda: now[0]))
+    app.agent_tasks.create(
+        _contract("Recover an expired OpenCode task claim"),
+        ScopeContext(repository_id=project_scope_id(root), session_id=session_id, task_id=task_id),
+        task_id=task_id,
+        actor="opencode-local",
+        repo_root=root,
+    )
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "_OPENCODE_TASK_ATTEMPT_FENCES", {})
+    request_token = request_ctx.set(SimpleNamespace(meta={
+        "ai.opencode/sessionID": session_id,
+    }))
+
+    def call(arguments):
+        raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", arguments))
+        content = raw[0][0] if isinstance(raw, tuple) else raw[0]
+        return json.loads(content.text)
+
+    try:
+        first = call({"action": "task_claim", "root": root, "task_id": task_id, "owner": "opencode-local"})
+        old_fence = mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[(session_id, task_id)]
+        assert first.get("success") is True, first
+        live_repeat = call({"action": "task_claim", "root": root, "task_id": task_id, "owner": "opencode-local"})
+        live_fence = mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[(session_id, task_id)]
+        assert live_repeat.get("success") is True, live_repeat
+        assert live_fence["attempt_id"] == old_fence["attempt_id"]
+
+        now[0] += 301
+        recovered = call({"action": "task_claim", "root": root, "task_id": task_id, "owner": "opencode-local"})
+        new_fence = mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[(session_id, task_id)]
+        assert recovered.get("success") is True, recovered
+        assert new_fence["fencing_token"] > old_fence["fencing_token"]
+        assert new_fence["attempt_id"] != old_fence["attempt_id"]
+
+        current = call({"action": "task_get", "root": root, "task_id": task_id})
+        task = current.get("task", {})
+        assert current.get("success") is True, current
+        now[0] += 1
+        checkpointed = call({
+            "action": "task_checkpoint",
+            "root": root,
+            "task_id": task_id,
+            "expected_revision": task["checkpoint_revision"],
+            "expected_binding_revision": task["binding_revision"],
+            "idempotency_key": "expired-opencode-fence-recovered",
+            "checkpoint": {
+                "phase": "execution",
+                "next_action": "continue with refreshed fence",
+                "affected_paths": [],
+                "evidence_ids": [],
+                "blockers": [],
+                "state_data": {},
+            },
+        })
+        assert checkpointed.get("success") is True, checkpointed
+        assert checkpointed["task"]["checkpoint"]["phase"] == "execution"
+        persisted = app.agent_tasks.get(task_id)
+        assert persisted.checkpoint.phase == "execution"
+    finally:
+        request_ctx.reset(request_token)
+
+
 def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
     live_api, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

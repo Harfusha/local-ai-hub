@@ -822,6 +822,101 @@ def test_persist_preserves_other_routes_and_revalidates_current_manifest(tmp_pat
     assert len(json.loads(path.read_text())["qualifications"]) == 1
 
 
+@pytest.mark.parametrize("reason", [
+    "minimum_case_count_not_met", "minimum_group_count_not_met", "run_incomplete",
+    "requested_case_count_mismatch", "execution_identity_not_reconfirmed", "transport_dispatch_unverified",
+])
+def test_persist_insufficient_evidence_keeps_registry_unchanged(tmp_path, reason):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    store = ArtifactStore(tmp_path)
+    persist_task_qualification(store, cfg, recorded_run(), reviewed=True, activate=True)
+    path = tmp_path / "model-capability-evidence.json"
+    before = path.read_bytes()
+    run = recorded_run(2 if reason == "minimum_case_count_not_met" else 40)
+    if reason == "minimum_group_count_not_met":
+        for case in run["cases"]:
+            case["group"] = "only"
+    elif reason == "run_incomplete":
+        run["complete"] = False
+    elif reason == "requested_case_count_mismatch":
+        run["requested_case_count"] += 1
+    elif reason == "execution_identity_not_reconfirmed":
+        run["identity_recheck"] = "changed"
+    elif reason == "transport_dispatch_unverified":
+        run["cases"][0].pop("transport_dispatches")
+    result = persist_task_qualification(store, cfg, run, reviewed=True, activate=True)
+    assert result["ineligibility_reasons"] == [reason]
+    assert not result["activated"] and not result["quality_eligible"] and not result["host_qualified"]
+    assert result["artifact_id"] and result["qualification"]["evidence_artifact_id"]
+    assert path.read_bytes() == before
+    profiles = profile_evidence_rows([run], qualifications=[result["qualification"]])
+    assert next(row for row in profiles if row["profile"] == "cpu")["observations"][0]["quality_state"] == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("measurement", [
+    {"outcome_unknown": True}, {"in_progress": True}, {"error": "execution_identity_changed"},
+    {"error": "verified_model_digest_changed_or_missing"}, {"transport_success": False},
+    {"response_received": False}, {},
+])
+def test_persist_unobservable_dispatch_is_not_a_quality_failure(tmp_path, measurement):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    run = recorded_run(2)
+    for case in run["cases"]:
+        case.update(success=False, output=None, source_shape_valid=False, measurement=measurement)
+    result = persist_task_qualification(ArtifactStore(tmp_path), cfg, run, reviewed=True, activate=True)
+    assert not result["activated"]
+    assert "case_outcome_unverified" in result["ineligibility_reasons"]
+    assert "quality_floor_not_met" not in result["ineligibility_reasons"]
+    assert result["qualification"]["metrics"]["case_count"] == 0
+    assert not (tmp_path / "model-capability-evidence.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["hallucination", "malformed"])
+def test_persist_missing_dispatch_does_not_hide_verified_failure(tmp_path, failure):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    store = ArtifactStore(tmp_path)
+    persist_task_qualification(store, cfg, recorded_run(), reviewed=True, activate=True)
+    run = recorded_run(2)
+    run["cases"][0].pop("transport_dispatches")
+    case = run["cases"][1]
+    if failure == "hallucination":
+        case["output"]["path"] = "invented/file.py"
+    else:
+        case.update(output=None, source_shape_valid=False, measurement={
+            "transport_success": True, "response_received": True, "response_valid": False,
+        })
+    result = persist_task_qualification(store, cfg, run, reviewed=True, activate=True)
+    assert "transport_dispatch_unverified" in result["ineligibility_reasons"]
+    assert result["qualification"]["metrics"]["case_count"] == 1
+    assert result["activated"] and not result["quality_eligible"]
+    assert not load_execution_manifest(cfg)["available_kinds"]
+
+
+@pytest.mark.parametrize("change", [{"identity_recheck": "changed"}, {"measurement_mode": "simulation"}])
+def test_persist_unverified_run_vetoes_apparent_quality_failure(tmp_path, change):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    run = recorded_run(2)
+    run.update(change)
+    run["cases"][0]["output"]["path"] = "invented/file.py"
+    result = persist_task_qualification(ArtifactStore(tmp_path), cfg, run, reviewed=True, activate=True)
+    assert not result["activated"]
+    assert not (tmp_path / "model-capability-evidence.json").exists()
+
+
+def test_persist_short_verified_failure_still_revokes_route(tmp_path):
+    cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
+    store = ArtifactStore(tmp_path)
+    persist_task_qualification(store, cfg, recorded_run(), reviewed=True, activate=True)
+    run = recorded_run(2)
+    run["cases"][0]["output"]["path"] = "invented/file.py"
+    result = persist_task_qualification(store, cfg, run, reviewed=True, activate=True)
+    assert "critical_failures_present" in result["ineligibility_reasons"]
+    assert result["activated"] and not result["quality_eligible"]
+    assert not load_execution_manifest(cfg)["available_kinds"]
+    profiles = profile_evidence_rows([run], qualifications=[result["qualification"]])
+    assert next(row for row in profiles if row["profile"] == "cpu")["observations"][0]["quality_state"] == "reviewed_fail"
+
+
 def test_persist_without_explicit_latency_budget_stays_host_unqualified(tmp_path):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)}}
     run = recorded_run()

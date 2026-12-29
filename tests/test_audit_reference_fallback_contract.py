@@ -22,6 +22,97 @@ def _fallback(index, root, *, limit=20):
     )
 
 
+def test_reference_fallback_honors_large_limit(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "calls.py").write_text("def run():\n" + "    target()\n" * 150, encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    assert index.update_files_batch(str(root), ["calls.py"])["success"]
+    result = _fallback(index, root, limit=150)
+    assert result["references_count"] == 150
+    assert result["has_more"] is False and result["truncated"] is False
+
+
+def test_reference_next_limit_fits_remaining_window(tmp_path, monkeypatch):
+    from local_ai_hub import code_index_symbols
+
+    monkeypatch.setattr(code_index_symbols, "MAX_PAGE_WINDOW", 203)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "calls.py").write_text("def run():\n" + "    target()\n" * 205, encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    assert index.update_files_batch(str(root), ["calls.py"])["success"]
+    page = index.find_referencing_symbols(str(root), "target", limit=100, offset=100)
+    assert page["next_offset"] == 200 and page["next_limit"] == 3
+    last = index.find_referencing_symbols(str(root), "target", limit=3, offset=200)
+    assert last["references_count"] == 3 and last["window_exhausted"]
+    assert "next_offset" not in last
+
+
+@pytest.mark.parametrize("count", [100, 101])
+def test_reference_cap_reports_only_observed_overflow(tmp_path, count):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "calls.py").write_text("def run():\n" + "    target()\n" * count, encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    assert index.update_files_batch(str(root), ["calls.py"])["success"]
+    for result in (
+        index.find_referencing_symbols(str(root), "target"),
+        index.find_referencing_symbols(str(root), "target", path="calls.py"),
+        _fallback(index, root, limit=100),
+    ):
+        assert result["references_count"] == len(result["references"]) == 100
+        assert result["references"][-1]["line"] == 101
+        assert result["has_more"] is (count > 100)
+        assert result["truncated"] is (count > 100)
+
+
+def test_reference_pages_preserve_locations_and_cache_scope(tmp_path):
+    from local_ai_hub.service_coordination import ServiceCoordinationMixin
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    module = root / "calls.py"
+    module.write_text("def run():\n" + "    target()\n" * 205, encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    assert index.update_files_batch(str(root), ["calls.py"])["success"]
+    service = ServiceCoordinationMixin()
+    service.code_index = index
+    service._code_index_generation = lambda: 1
+    cache = {}
+
+    def cached(operation, project, params, compute):
+        key = (operation, project, tuple(sorted(params.items())))
+        if key not in cache:
+            cache[key] = compute()
+        return cache[key]
+
+    service._repo_cached = cached
+    for path in (None, "calls.py"):
+        pages = [service.code_find_referencing_symbols(str(root), "target", path=path, offset=offset)
+                 for offset in (0, 100, 200)]
+        assert [p.get("next_offset") for p in pages] == [100, 200, None]
+        assert [p["references_count"] for p in pages] == [100, 100, 5]
+        assert [p.get("next_limit") for p in pages] == [100, 100, None]
+        assert pages[-1]["total_matches"] == 205
+        assert [r["line"] for p in pages for r in p["references"]] == list(range(2, 207))
+    assert service.code_find_referencing_symbols(str(root), "target", limit=1)["references_count"] == 1
+    assert len(cache) == 4
+    module.write_text("def run(): pass\n", encoding="utf-8")
+    stale = service.code_find_referencing_symbols(str(root), "target", path="calls.py", offset=100)
+    assert stale["status_code"] == 409 and stale["references"] == []
+
+
+@pytest.mark.parametrize("limit, offset", [(True, 0), (0, 0), (201, 0), (1, -1), (2, 2047)])
+def test_reference_page_rejects_invalid_bounds(limit, offset):
+    result = CodeIndex.find_referencing_symbols(None, ".", "target", limit=limit, offset=offset)
+    assert result["status_code"] == 400 and result["terminal"] and not result["retryable"]
+
+
 def test_real_index_fallback_finds_multiple_callers_instead_of_definition(tmp_path):
     root = tmp_path / "repository"
     root.mkdir()
@@ -49,7 +140,8 @@ def test_real_index_fallback_finds_multiple_callers_instead_of_definition(tmp_pa
     assert result["coverage"] == {"complete": False, "scope": "indexed_lexical_references"}
     limited = _fallback(index, root, limit=1)
     assert limited["references"] == raw["references"][:1]
-    assert limited["has_more"] is True
+    assert limited["has_more"] is True and limited["truncated"] is True
+    assert limited["references_count"] == limited["returned_count"] == 1
     assert limited["coverage"]["complete"] is False
 
 

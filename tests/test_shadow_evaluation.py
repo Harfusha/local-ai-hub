@@ -55,6 +55,26 @@ def test_projection_exports_only_allowlisted_shadow_metadata():
     assert "private_checkpoint_text" not in str(projected)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("proposal", "action", []),
+        ("proposal", "status", {}),
+        ("source_state", "task_status", []),
+    ],
+)
+def test_projection_and_scoring_reject_non_string_states(section, field, value):
+    event = _event(1, "recommend_pause", "proposed")
+    exported = project_shadow_observation("task-1", event["kind"], event)
+    event["payload"][section][field] = value
+    exported[section][field] = value
+
+    with pytest.raises(ValueError, match="invalid"):
+        project_shadow_observation("task-1", event["kind"], event)
+    with pytest.raises(ValueError, match="invalid exported"):
+        score_shadow_annotations([exported], [])
+
+
 def test_projection_fails_closed_on_wrong_task_or_non_shadow_event():
     with pytest.raises(ValueError, match="task stream"):
         project_shadow_observation("task-2", "host.shadow.observation.v3", _event(1, "none", "not_proposed"))

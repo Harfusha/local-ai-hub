@@ -12,12 +12,13 @@ from tools.benchmark_preprocess_demand import _read_learned_query, run
 
 
 def _lexical_fixture_schema(con):
-    con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,PRIMARY KEY(root,path))")
+    con.execute("""CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,
+                                             text_origin TEXT NOT NULL DEFAULT 'unknown',PRIMARY KEY(root,path))""")
     preprocess_lexical._create_shared_schema(con, "source_fts")
 
 
 def _lexical_fixture_row(con, root, path, digest, text):
-    con.execute("INSERT INTO source_index(root,path,content_hash,text,updated_at) VALUES(?,?,?,?,0)",
+    con.execute("INSERT INTO source_index(root,path,content_hash,text,updated_at,text_origin) VALUES(?,?,?,?,0,'source')",
                 (root, path, digest, text))
     preprocess_lexical.insert_fts_rows(con, [(root, path, text)])
 
@@ -95,11 +96,13 @@ def test_rag_batches_reserve_regular_work_when_demand_is_hot(tmp_path):
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, size INTEGER, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, centrality_score REAL DEFAULT 0)")
         _ensure_file_refs_revision_tracking(con, allow_create=True)
         _lexical_fixture_schema(con)
-        content_hash = hashlib.sha256(b"body").hexdigest()
-        for name in ["a.py", "b.py", "z_hot.py"]:
-            (root / name).write_text("body", encoding="utf-8")
-            con.execute("INSERT INTO file_refs(root,path,size,content_hash,needs_hash,rag_hash,last_accessed_at) VALUES(?,?,10,?,0,NULL,0)", (str(root), name, content_hash))
-            _lexical_fixture_row(con, str(root), name, content_hash, "rare_demand" if name == "z_hot.py" else "other")
+        for name in ["a.py", "b.py", "z_hot.py", "zz_hot.py"]:
+            text = "rare_demand" if name.endswith("_hot.py") else "other"
+            (root / name).write_text(text, encoding="utf-8")
+            content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            con.execute("INSERT INTO file_refs(root,path,size,content_hash,needs_hash,rag_hash,last_accessed_at) VALUES(?,?,?,?,0,NULL,0)",
+                        (str(root), name, len(text), content_hash))
+            _lexical_fixture_row(con, str(root), name, content_hash, text)
         con.commit()
 
     def connect():
@@ -115,6 +118,7 @@ def test_rag_batches_reserve_regular_work_when_demand_is_hot(tmp_path):
     class Rag:
         def index_paths_step(self, root, *, workspace, paths, should_yield, content_overrides):
             self.paths = paths
+            self.overrides = content_overrides
             return {"preempted": True}
 
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
@@ -126,6 +130,7 @@ def test_rag_batches_reserve_regular_work_when_demand_is_hot(tmp_path):
 
     assert pre._step_rag({"root": str(root), "workspace": "fixture"}) is False
     assert pre.rag.paths == ["z_hot.py", "a.py"]
+    assert pre.rag.overrides == {"z_hot.py": "rare_demand", "a.py": "other"}
 
 
 def test_demand_benchmark_reports_actual_batch_selection():

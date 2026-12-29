@@ -106,10 +106,10 @@ def test_background_memory_admission_respects_cgroup_limit(monkeypatch):
     from local_ai_hub.background_gpu import _host_memory_admission
 
     monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
-    def cgroup_path(path):
-        value = str(4 * 1024**3 if path.endswith("memory.max") else 4 * 1024**3 - 100 * 1024**2)
-        return SimpleNamespace(exists=lambda: True, read_text=lambda **_kwargs: value)
-    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path",
+                        lambda _path: SimpleNamespace(exists=lambda: True))
+    monkeypatch.setattr("local_ai_hub.hardware.linux_cgroup_headroom_bytes",
+                        lambda: (True, 100 * 1024**2))
     assert _host_memory_admission() == "system_memory_pressure"
 
 
@@ -131,33 +131,14 @@ def test_background_memory_admission_fails_closed_when_sensor_raises(monkeypatch
     assert _host_memory_admission() == "system_memory_telemetry_unavailable"
 
 
-@pytest.mark.parametrize("values", [("broken", "0"), ("0", "0"), ("max", "broken")])
-def test_background_memory_admission_fails_closed_on_invalid_cgroup(monkeypatch, values):
+def test_background_memory_admission_fails_closed_when_cgroup_unavailable(monkeypatch):
     from local_ai_hub.background_gpu import _host_memory_admission
 
     monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
-
-    def cgroup_path(path):
-        value = values[0] if path.endswith("memory.max") else values[1]
-        return SimpleNamespace(exists=lambda: True, read_text=lambda **_kwargs: value)
-
-    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
-    assert _host_memory_admission() == "system_memory_telemetry_unavailable"
-
-
-def test_background_memory_admission_fails_closed_on_partial_cgroup(monkeypatch):
-    from local_ai_hub.background_gpu import _host_memory_admission
-
-    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
-
-    def cgroup_path(path):
-        def read(**_kwargs):
-            if path.endswith("memory.current"):
-                raise OSError("missing counter")
-            return str(4 * 1024**3)
-        return SimpleNamespace(exists=lambda: True, read_text=read)
-
-    monkeypatch.setattr("local_ai_hub.background_gpu.Path", cgroup_path)
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path",
+                        lambda _path: SimpleNamespace(exists=lambda: True))
+    monkeypatch.setattr("local_ai_hub.hardware.linux_cgroup_headroom_bytes",
+                        lambda: (False, None))
     assert _host_memory_admission() == "system_memory_telemetry_unavailable"
 
 

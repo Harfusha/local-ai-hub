@@ -32,6 +32,36 @@ def test_reranker_keeps_guard_until_exact_worker_drains(monkeypatch):
     assert calls == [(instance._gpu_reservation_store, "token", "generation")]
 
 
+def test_reranker_drain_releases_exclusive_reservation(tmp_path, monkeypatch):
+    from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
+
+    store = ExternalGpuReservationStore(tmp_path / "reservation", ttl_seconds=30)
+    instance = reranker.Reranker.__new__(reranker.Reranker)
+    instance._gpu_reservation_store = store
+    digest = "a" * 64
+    generation = store.reserve(digest, owner="reranker:fixture", owner_vram_budget_bytes=2 * 1024**3)["generation"]
+    assert store.renew(digest, generation, state="active")
+    drained, finished = threading.Event(), threading.Event()
+    release = instance._release_gpu_reservation
+    outcomes = []
+
+    def observe_release(reservation):
+        outcomes.append((reservation, release(reservation)))
+        finished.set()
+        return outcomes[-1][1]
+
+    monkeypatch.setattr(instance, "_release_gpu_reservation", observe_release)
+    instance._retain_gpu_until_drained((digest, generation), drained)
+    try:
+        assert store.read()["state"] == "active"
+        assert not finished.is_set()
+    finally:
+        drained.set()
+    assert finished.wait(4)
+    assert outcomes == [((digest, generation), True)]
+    assert store.read() is None
+
+
 def test_unconfirmed_process_tree_keeps_cleanup_event_unset(monkeypatch):
     process = owned_model._ModelProcess.__new__(owned_model._ModelProcess)
     process._close_lock = threading.Lock()

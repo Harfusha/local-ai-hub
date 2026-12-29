@@ -7,6 +7,26 @@ from pathlib import Path
 from local_ai_hub.rag import RAGStore
 
 
+def test_unavailable_fts_keeps_source_evidence_with_degraded_status(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "bridge.py").write_text("def calibrate_telescope(): return 'saffron'\n", encoding="utf-8")
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")},
+                      "features": {"rag": True, "local_models": False}})
+    workspace = store.workspace_id(str(root))
+    indexed = store.index_paths_step(str(root), workspace=workspace, paths=["bridge.py"])
+    assert indexed["success"], indexed
+    with closing(store._connect()) as con, con:
+        con.execute("DROP TABLE chunk_fts")
+
+    result = store.search("saffron", workspace=workspace, lexical_only=True, use_reranker=False)
+    assert result["success"] and result["results"][0]["path"] == "bridge.py"
+    assert result["component_status"]["fts"] == "FTS_UNAVAILABLE"
+    assert result["lexical_backend"] == "token_overlap"
+    assert result["fallback_used"] and result["degraded"]
+    assert result["fully_indexed"] is False
+
+
 def _store(db_path: Path, *, with_fts: bool) -> RAGStore:
     connection = sqlite3.connect(db_path)
     connection.execute(

@@ -43,6 +43,26 @@ def test_candidate_binds_index_only_changes_without_worktree_or_head_changes(che
     assert after["sha256"] != before["sha256"]
 
 
+def test_candidate_identity_ignores_ambient_git_index_file(checkout, tmp_path, monkeypatch):
+    import shutil
+
+    alternate_index = tmp_path / "alternate.index"
+    shutil.copyfile(checkout / ".git" / "index", alternate_index)
+    before = release_check.candidate_identity(checkout)
+    monkeypatch.setenv("GIT_INDEX_FILE", str(alternate_index))
+    assert release_check.candidate_identity(checkout) == before
+
+    oid = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+        input=b"alternate staged content", check=True, capture_output=True,
+    ).stdout.decode("ascii").strip()
+    with monkeypatch.context() as patch:
+        patch.delenv("GIT_INDEX_FILE", raising=False)
+        git(checkout, "update-index", "--cacheinfo", f"100644,{oid},source.txt")
+
+    assert release_check.candidate_identity(checkout)["sha256"] != before["sha256"]
+
+
 def test_candidate_binds_staged_unstaged_and_untracked_content(checkout):
     original = release_check.candidate_identity(checkout)
     (checkout / "ignored.txt").write_text("local", encoding="utf-8")

@@ -465,21 +465,33 @@ def test_hub_first_policy_uses_each_matching_authorized_route(profile):
     docs = [generate_global_policy(cfg), generate_skill_markdown(cfg),
             generate_skill_references(cfg)["workflows.md"], generate_skill_references(cfg)["tools.md"],
             generate_antigravity_instructions(cfg), generate_codex_plugin_policy(),
-            generate_antigravity_skill_policy(), generate_token_economy_policy(cfg),
-            generate_autosetup_policy(Path("/fixture/skills"))]
+            generate_antigravity_skill_policy(), generate_autosetup_policy(Path("/fixture/skills"))]
     for document in docs:
         assert "use the matching advertised, enabled, available and authorized Hub action first" in document
         assert "reuse sufficient fresh results" in document
         assert "gaming, preprocessing and eco/power-saving modes" in document
         assert "known disabled or unavailable before dispatch" in document
-        assert "terminal=true" in document and "retryable=false" in document
         assert "never bypass authorization or repeat an unresolved mutation" in document
+        assert "mandatory model/check rituals" in document
+        assert "bounded native read after read-only transport failure" in document
+    assert "routine solo" in docs[1].lower()
+
+    # The compact block delegates the full reference to the installed skill.
+    compact = generate_token_economy_policy(cfg)
+    assert "load `local-ai-orchestrator` (full reference)" in compact
+    assert "Hub first for matching advertised, enabled, available, authorized actions" in compact
+    assert "Reuse fresh indexed evidence" in compact
+    assert "Skip duplicates, rituals and unrelated calls" in compact
+    assert "allowed cheap actions in gaming, preprocessing and eco modes" in compact
+    assert "authorized native tools for native-only, absent or known disabled/unavailable routes" in compact
+    assert "bounded native reads after read-only transport failure" in compact
+    assert "explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`" in compact
+    assert "Never repeat uncertain writes" in compact
+    assert "Preserve authorization" in compact
+
+    for document in [*docs, compact]:
+        assert "terminal=true" in document and "retryable=false" in document
         assert "OPTIONAL LOCAL AI HUB ROUTES" not in document
         assert "when they save effort or provide needed project context" not in document
         assert "when they help with the current task" not in document
         assert "Optional Hub routes when useful" not in document
-    # Hub-first does not create mandatory extra work or authorize a mutating fallback.
-    for document in docs:
-        assert "mandatory model/check rituals" in document
-        assert "bounded native read after read-only transport failure" in document
-    assert "routine solo" in docs[1].lower()

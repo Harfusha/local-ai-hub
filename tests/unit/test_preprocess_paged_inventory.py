@@ -1,0 +1,130 @@
+from types import SimpleNamespace
+from contextlib import closing
+
+import pytest
+
+from local_ai_hub import preprocess_inventory
+from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.repo_tools import RepositoryTools
+
+
+@pytest.fixture
+def inventory_project(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "search": {"prefer_git_files": False},
+        "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                          "require_project_markers": False, "reject_temp_projects": False},
+        "security": {"allowed_roots": [str(tmp_path)]},
+    }
+    tools = RepositoryTools(config)
+    pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                              SimpleNamespace(background_allowed=lambda: False), None, tools)
+    pre.enabled = True
+    monkeypatch.setattr(pre, "_yield", lambda: False)
+    assert pre.register(str(root))["success"]
+    try:
+        yield root, pre, tools
+    finally:
+        pre.close()
+
+
+def refs(pre, root):
+    with pre._db_lock, closing(pre._connect()) as con:
+        return {r[0] for r in con.execute("SELECT path FROM file_refs WHERE root=?", (str(root),))}
+
+
+def step(pre, root):
+    return pre._step_inventory(dict(pre._project_row(str(root))))
+
+
+def test_paged_inventory_keeps_refs_until_verified_and_restarts_after_crash(inventory_project, monkeypatch):
+    root, pre, tools = inventory_project
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    assert step(pre, root)
+    assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
+    tools.max_files = 2
+    pre._set_project(str(root), phase="inventory", status="running")
+    (root / "d.py").unlink()
+    assert step(pre, root)  # collection page
+    assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
+    assert step(pre, root)  # collection finished
+    assert step(pre, root)  # verification page
+    monkeypatch.setattr(preprocess_inventory, "_INVENTORY_PROCESS", "new-process")
+    (root / "a.py").write_text("x = 123456\n", encoding="utf-8")
+    assert step(pre, root)  # restart verification and detect change
+    assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
+    for _ in range(10):
+        assert step(pre, root)
+        if pre._project_row(str(root))["phase"] == "hash":
+            break
+    assert refs(pre, root) == {"a.py", "b.py", "c.py"}
+    assert pre._project_row(str(root))["phase"] == "hash"
+
+
+def test_changed_page_never_deletes_existing_refs(inventory_project):
+    root, pre, tools = inventory_project
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    assert step(pre, root)
+    tools.max_files = 2
+    pre._set_project(str(root), phase="inventory", status="running")
+    (root / "d.py").unlink()
+    assert step(pre, root)
+    assert step(pre, root)
+    (root / "a.py").write_text("different = True\n", encoding="utf-8")
+    assert step(pre, root)  # mismatch discards staging only
+    assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
+    for _ in range(10):
+        assert step(pre, root)
+        if pre._project_row(str(root))["phase"] == "hash":
+            break
+    assert refs(pre, root) == {"a.py", "b.py", "c.py"}
+    with pre._db_lock, closing(pre._connect()) as con:
+        assert all(r[0] == 1 for r in con.execute(
+            "SELECT needs_hash FROM file_refs WHERE root=?", (str(root),)))
+
+
+def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_project):
+    root, pre, tools = inventory_project
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    assert step(pre, root)
+    tools.max_files = 2
+    tools.max_file_bytes = 8
+    (root / "a.py").write_text("x = 1234567890\n", encoding="utf-8")
+    (root / "d.py").unlink()
+    (root / "e.py").write_text("x = 1\n", encoding="utf-8")
+    pre._set_project(str(root), phase="inventory", status="running")
+    partial = tools.file_inventory(str(root), include_hashes=False)
+    assert {"oversized_file", "file_limit"} <= set(partial["inventory_status"]["reasons"])
+    for _ in range(12):
+        progressed = step(pre, root)
+        assert refs(pre, root) == {"a.py", "b.py", "c.py", "d.py"}
+        if not progressed:
+            break
+    row = pre._project_row(str(root))
+    assert row["phase"] == "inventory"
+    assert row["last_error"] == "inventory_incomplete:oversized_file"
+    assert row["status"] != "complete"
+
+
+def test_new_oversized_file_keeps_project_incomplete(inventory_project):
+    root, pre, tools = inventory_project
+    for name in ("a.py", "b.py", "c.py"):
+        (root / name).write_text("x = 1\n", encoding="utf-8")
+    (root / "large.py").write_text("x = 1234567890\n", encoding="utf-8")
+    tools.max_files = 2
+    tools.max_file_bytes = 8
+    for _ in range(12):
+        assert step(pre, root)
+        if pre._project_row(str(root))["phase"] == "hash":
+            break
+    assert refs(pre, root) == {"a.py", "b.py", "c.py"}
+    pre._set_project(str(root), phase="complete", status="complete")
+    row = pre._project_row(str(root))
+    assert row["phase"] == "inventory" and row["status"] == "waiting"
+    assert row["last_error"] == "inventory_incomplete:oversized_file"

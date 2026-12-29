@@ -600,12 +600,16 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 
     handler = Handler()
     task = tasks.get(task.task_id, repo_root=root)
+    handle_agent_state_tasks(handler, {"action": "get", "root": root, "task_id": task.task_id})
+    assert handler.response[0] == 200, handler.response
+    checkpoint_revision = handler.response[1]["task"]["checkpoint_revision"]
+    assert isinstance(checkpoint_revision, str) and len(checkpoint_revision) == 64
     checkpoint_payload = {
         "action": "checkpoint", "root": root, "task_id": task.task_id,
         "session_id": session_id, "attempt_fence": attempt_fence,
         "checkpoint": checkpoint.to_dict(), "expected_root": root,
         "expected_binding": {"goal": goal, "session_id": session_id},
-        "expected_criteria": list(criteria), "expected_revision": task.updated_at,
+        "expected_criteria": list(criteria), "expected_revision": checkpoint_revision,
         "idempotency_key": "bound-checkpoint-write",
     }
     handle_agent_state_tasks(handler, checkpoint_payload)

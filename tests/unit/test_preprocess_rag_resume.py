@@ -19,11 +19,12 @@ def test_rag_timeout_shrinks_next_batch_without_confirming_unpublished_paths(tmp
     with closing(connect()) as db:
         db.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, "
                    "rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL)")
-        db.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
+        db.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, "
+                   "text_origin TEXT NOT NULL DEFAULT 'unknown')")
         for path in ("a.py", "b.py"):
             (tmp_path / path).write_text("abc", encoding="utf-8")
             db.execute("INSERT INTO file_refs VALUES(?,?, 'abc',0,NULL,0,3,0,0)", (root, path))
-            db.execute("INSERT INTO source_index VALUES(?,?, 'abc','abc')", (root, path))
+            db.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?, 'abc','abc')", (root, path))
         db.commit()
 
     batches = []

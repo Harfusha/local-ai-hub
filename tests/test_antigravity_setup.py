@@ -551,8 +551,8 @@ def test_sync_antigravity_hooks_json_preserves_custom_and_is_idempotent(tmp_path
     if os.name == "nt":
         assert "echo {}" in runner_text
     else:
-        assert 'case "${1-}" in' in runner_text
-        assert "printf" in runner_text
+        assert "printf '{}\\n'" in runner_text
+    assert "decision" not in runner_text
     hub_hook = data["local-ai-hub"]
     assert hub_hook["enabled"] is True
     assert "PreInvocation" not in hub_hook
@@ -586,16 +586,24 @@ def test_antigravity_global_hook_runner_executes_from_path_with_spaces(tmp_path)
     hub_hook = json.loads(hooks_file.read_text(encoding="utf-8"))["local-ai-hub"]
     command = hub_hook["SessionStart"][0]["command"]
 
-    result = subprocess.run(
-        command, shell=True, input="{}\n", text=True, capture_output=True, timeout=20,
-    )
+    # Empty input and a failing interpreter both produce {}. Also exercise a
+    # real workspace event so fallback alone cannot pass this runner test.
+    def run(payload):
+        result = subprocess.run(
+            command, shell=True, input=json.dumps(payload) + "\n", text=True,
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            capture_output=True, timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "{}"
+    assert run({}) == {}
+    guidance = run({"workspacePaths": [str(tmp_path)]})
+    assert guidance["injectSteps"][0]["systemMessage"]["metadata"]["source"] == "local-ai-hub"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="exercises the Windows cmd fallback")
-def test_antigravity_windows_runner_uses_event_specific_fallback_output(tmp_path):
+def test_antigravity_windows_runner_falls_back_without_tool_decisions(tmp_path):
     import json
     import shutil
     import subprocess

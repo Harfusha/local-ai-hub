@@ -230,6 +230,32 @@ def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path)
     assert memory_ids == {records["global"].record_id}
 
 
+@pytest.mark.parametrize("marker", [".git", "HEAD"])
+def test_memory_lookup_skips_only_provably_absent_git_metadata(tmp_path, monkeypatch, marker):
+    from local_ai_hub import project_config
+
+    root = tmp_path / "nested"
+    root.mkdir()
+    probes = []
+
+    def probe(command, **kwargs):
+        probes.append(kwargs["cwd"])
+        return subprocess.CompletedProcess(command, 128, stdout="", stderr="")
+
+    monkeypatch.setattr(project_config, "run_hidden", probe)
+    with project_config.memory_project_lookup(str(root)):
+        assert project_config._git_common_dir(root) is None
+        assert probes == []
+        # Another root and newly visible parent metadata both require Git.
+        assert project_config._git_common_dir(tmp_path) is None
+        (tmp_path / marker).touch()
+        assert project_config._git_common_dir(root) is None
+        assert probes == [str(tmp_path), str(root)]
+    (tmp_path / marker).unlink()
+    assert project_config._git_common_dir(root) is None
+    assert probes[-2:] == [str(root), str(root)]
+
+
 def test_task_create_bootstraps_identity_and_keeps_owner_global_memory(tmp_path: Path):
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)

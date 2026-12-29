@@ -8,6 +8,90 @@ import pytest
 from local_ai_hub.resilience import RecoveryJournal
 
 
+def _race_claim(state, barrier, contender):
+    journal = RecoveryJournal(state)
+    try:
+        barrier.wait(timeout=15)
+        claim = journal.begin("race", action="/api/search", payload={})
+        if not claim["claimed"]:
+            assert claim["state"] == "running"
+            with pytest.raises(ValueError, match="unowned"):
+                journal.finish("race", False, status_code=409)
+        barrier.wait(timeout=15)
+        if claim["claimed"]:
+            journal.finish("race", True, response={"owner": contender, "saved": True})
+        return claim["claimed"]
+    finally:
+        journal.close()
+
+
+def _child_claim(state, barrier, sender):
+    with sender:
+        sender.send(_race_claim(state, barrier, "child"))
+
+
+def test_cross_process_claim_and_durable_conflict_replay(tmp_path):
+    import multiprocessing
+
+    state = tmp_path / "state"
+    RecoveryJournal(state).close()
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    receiver, sender = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_child_claim, args=(state, barrier, sender))
+    child.start()
+    sender.close()
+    try:
+        parent_claimed = _race_claim(state, barrier, "parent")
+        child.join(timeout=20)
+        assert child.exitcode == 0
+        assert receiver.recv() is not parent_claimed
+    finally:
+        receiver.close()
+        if child.is_alive():
+            child.terminate()
+            child.join(timeout=5)
+
+    journal = RecoveryJournal(state)
+    try:
+        winner = "parent" if parent_claimed else "child"
+        response = {"saved": True, "owner": winner}
+        journal.finish("race", True, response=response)
+        with pytest.raises(ValueError, match="conflicting"):
+            journal.finish("race", False, status_code=409)
+        replay = journal.begin("race", action="/api/search", payload={})
+        assert not replay["claimed"] and replay["state"] == "done"
+        assert replay["response"] == response and replay["status_code"] == 200
+        assert journal.begin("next", action="/api/search", payload={})["claimed"]
+    finally:
+        journal.close()
+
+
+def test_zero_row_completion_does_not_repeat_update(tmp_path, monkeypatch):
+    journal = RecoveryJournal(tmp_path / "state")
+    original = journal._connect
+    attempts = []
+
+    def connect(**kwargs):
+        con = original(**kwargs)
+        con.create_function("attempt", 0, lambda: attempts.append(1))
+        con.execute("""
+            CREATE TEMP TRIGGER ignore_completion BEFORE UPDATE ON requests
+            BEGIN SELECT attempt(); SELECT RAISE(IGNORE); END
+        """)
+        return con
+
+    try:
+        assert journal.begin("held", action="/api/search", payload={})["claimed"]
+        monkeypatch.setattr(journal, "_connect", connect)
+        with pytest.raises(ValueError, match="conflicting"):
+            journal._write_completion_batch([("held", "done", 1.0, "", 200, "{}", 1)])
+        assert attempts == [1]
+        assert journal.begin("held", action="/api/search", payload={})["state"] == "running"
+    finally:
+        journal.close()
+
+
 def test_journal_readiness_fails_closed_when_stat_fails(tmp_path, monkeypatch):
     journal = RecoveryJournal(tmp_path / "state")
     original = Path.is_file

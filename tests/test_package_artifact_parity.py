@@ -1,9 +1,19 @@
+from pathlib import Path
+
 from tools.check_package_artifacts import (
+    required_contents,
     _check_console_scripts,
     _check_import_closure,
     _check_script_modules,
     _compare_contents,
 )
+
+
+def test_config_recovery_cli_is_required_in_source_release():
+    root = Path(__file__).resolve().parents[1]
+    wheel, source = required_contents(root)
+    assert source["tools/recover_config.py"] == (root / "tools/recover_config.py").read_bytes()
+    assert "tools/recover_config.py" not in wheel
 
 
 def test_archive_rejects_stale_runtime_modules_and_assets():
@@ -31,6 +41,18 @@ def test_console_script_modules_must_exist_in_wheel():
     read = {"hub/main.py": b"def main(): pass\n"}.__getitem__
     assert _check_script_modules(["hub/main.py"], {"hub": "hub.main:main"}, "wheel", read) == []
     assert _check_script_modules(["hub/main.py"], {"hub": "hub.missing:main"}, "wheel", read)
+
+
+def test_pure_python_wheel_can_load_simhash_without_native_extension():
+    package = Path(__file__).resolve().parents[1] / "src/local_ai_hub"
+    members = {
+        "local_ai_hub/__init__.py": b"",
+        "local_ai_hub/native_kernels.py": (package / "native_kernels.py").read_bytes(),
+    }
+    assert _check_import_closure(
+        members, {"fixture": "local_ai_hub.native_kernels:is_native_available"},
+        "wheel", members.__getitem__,
+    ) == []
 
 
 def test_import_closure_follows_nested_and_constant_dynamic_imports():

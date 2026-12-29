@@ -41,6 +41,16 @@ def test_token_router_parse_ranges_hardening():
     assert ranges[0][1] == 4
 
 
+def test_model_ranges_respect_total_output_line_budget():
+    parsed = LosslessTokenRouter._parse_ranges(
+        '{"ranges":[{"start":1,"end":100000,"score":1},{"start":10,"end":80,"score":0.9}]}',
+        max_line=10000, max_ranges=8, context_lines=2,
+    )
+    ranges = LosslessTokenRouter._normalize_ranges(parsed, 140, 10000)
+    _, evidence = LosslessTokenRouter._render([str(i) for i in range(10000)], ranges)
+    assert sum(item["end_line"] - item["start_line"] + 1 for item in evidence) == 140
+
+
 def test_token_router_render_bounds_hardening():
     lines = ["a", "b", "c"]
     # Out of bounds ranges should not raise IndexError

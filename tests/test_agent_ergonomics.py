@@ -376,19 +376,63 @@ def test_call_graph_structure():
     from local_ai_hub.services import LocalAIServices
 
     services = LocalAIServices.__new__(LocalAIServices)
-    services.code_find_declaration = MagicMock(return_value={"success": True, "path": "services.py", "line": 100, "kind": "function"})
+    services.code_find_declaration = MagicMock(return_value={
+        "success": True,
+        "declaration": {"path": "services.py", "line": 100, "kind": "function", "body": "private body"},
+    })
     services.callers = MagicMock(return_value={"success": True, "callers": [{"symbol": "caller_a", "path": "app.py"}]})
     services.callees = MagicMock(return_value={"success": True, "callees": [{"symbol": "callee_b", "path": "utils.py"}]})
 
     res = services.call_graph(".", "my_func", depth=1)
     assert res["success"] is True
     assert res["symbol"] == "my_func"
-    assert res["found_in"]["path"] == "services.py"
+    assert res["found_in"] == {"path": "services.py", "line": 100, "kind": "function"}
     assert len(res["callers"]) == 1
     assert len(res["callees"]) == 1
     assert res["caller_count"] == 1
     assert res["callee_count"] == 1
     assert res["depth"] == 1
+
+
+def test_call_graph_counts_unique_expansions_and_reports_nested_limits():
+    from unittest.mock import MagicMock
+    from local_ai_hub.services import LocalAIServices
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.code_find_declaration = MagicMock(return_value={"success": False})
+    complete = {"success": True, "coverage": {"complete": True}, "freshness": {"status": "verified"}}
+    service.callers = MagicMock(return_value={**complete, "callers": []})
+    service.callees = MagicMock(side_effect=[
+        {**complete, "callees": [{"callee": name} for name in ("root", "a", "a", "b", "c", "d")]},
+        *({**complete, "callees": []} for _ in range(3)),
+    ])
+    graph = service.call_graph(".", "root", depth=2)
+    assert graph["callee_count"] == 6
+    assert [row["symbol"] for row in graph["hierarchy"]["expanded_callees"]] == ["a", "b", "c"]
+    assert service.callees.call_count == 4
+    assert graph["truncated"] and graph["partial"] and not graph["coverage"]["complete"]
+
+
+def test_call_graph_reports_failed_and_truncated_second_hops():
+    from unittest.mock import MagicMock
+    from local_ai_hub.services import LocalAIServices
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.code_find_declaration = MagicMock(return_value={"success": False})
+    complete = {"success": True, "coverage": {"complete": True}, "freshness": {"status": "verified"}}
+    service.callers = MagicMock(side_effect=[
+        {**complete, "callers": [{"caller": "parent"}]},
+        {"success": False, "error": "index unavailable"},
+    ])
+    service.callees = MagicMock(side_effect=[
+        {**complete, "callees": [{"callee": "child"}]},
+        {**complete, "callees": [{"callee": "leaf"}], "truncated": True, "stale": True},
+    ])
+    graph = service.call_graph(".", "root", depth=2)
+    assert graph["subquery_errors"]["callers:parent"] == "index unavailable"
+    assert graph["hierarchy"]["expanded_callees"][0]["calls"] == [{"callee": "leaf"}]
+    assert not graph["success"] and graph["partial"] and not graph["coverage"]["complete"]
+    assert graph["truncated"] and graph["stale"]
 
 
 def test_call_graph_preserves_incomplete_index_metadata():

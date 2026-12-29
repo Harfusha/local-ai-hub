@@ -1112,7 +1112,15 @@ def test_shipped_mcp_entrypoint_defaults_context_to_adaptive_and_telemetry_to_pr
 
     assert '"mode": mode,' in source
     assert 'scope: str = "process"' in client
-    assert 'scope={scope}' in client
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlsplit
+    from local_ai_hub.mcp_client_adapter import _MCPHubClientAdapter
+
+    adapter = _MCPHubClientAdapter(SimpleNamespace(get=lambda path: path))
+    default_url = urlsplit(adapter.status())
+    assert default_url.path == "/api/live/status"
+    assert parse_qs(default_url.query) == {"light": ["1"], "scope": ["process"], "detail": ["brief"]}
+    assert parse_qs(urlsplit(adapter.status(scope="all")).query)["scope"] == ["all"]
 
     assert not (ROOT / "mcp").exists()
 
@@ -1394,7 +1402,7 @@ def test_context_pack_forwards_focus_and_changed_paths_to_candidate_ranking():
     assert captured[0]["changed_paths"] == ("src/auth/session.py",)
 
 
-def test_realtime_status_includes_preprocessor_projects_on_light():
+def test_realtime_status_includes_preprocessor_projects_on_light(tmp_path, monkeypatch):
     import threading
     from local_ai_hub.app import LocalAIApp, _STATUS_MAX_INFLIGHT_DEPENDENCIES, _new_status_dependency_executor
 
@@ -1411,10 +1419,32 @@ def test_realtime_status_includes_preprocessor_projects_on_light():
         "managed_profile_status": lambda self: {},
     })()
     app.scheduler = type("Sched", (), {"status": lambda self: {}})()
+    import sqlite3
+    from contextlib import closing
+    from local_ai_hub import preprocess_status
+
+    project = tmp_path / "myproject"
+    project.mkdir()
+    registry = tmp_path / "registry.sqlite"
+    with closing(sqlite3.connect(registry)) as con:
+        con.execute("CREATE TABLE projects(root TEXT, registered_at REAL)")
+        con.execute("INSERT INTO projects VALUES (?, ?)", (str(project), 1.0))
+        con.commit()
+
     app.preprocessor = type("Prep", (), {
         "stats": lambda self: {},
-        "status": lambda self: {"success": True, "projects": [{"root": "C:/myproject", "status": "complete"}]},
+        "_read_connection": lambda self, **kwargs: sqlite3.connect(registry),
     })()
+
+    def derive_status(preprocessor, *, selected_roots, **kwargs):
+        return {
+            "success": True,
+            "projects": [{"root": root, "project": "myproject", "status": "complete"} for root in selected_roots],
+            "queue_summary": {},
+            "status_counts": {"complete": len(selected_roots)},
+        }
+
+    monkeypatch.setattr(preprocess_status, "_derive_preprocess_status", derive_status)
     app.telemetry = type("Telem", (), {"realtime_summary": lambda self, **kw: {}})()
     app.background_gpu = type("Gpu", (), {"status": lambda self: {}})()
     app.debug_traces = type("Traces", (), {"stats": lambda self: {}})()

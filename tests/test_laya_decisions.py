@@ -99,6 +99,45 @@ def test_decision_input_separates_typed_state_and_redacted_training_content():
     assert decision_input.redacted_fields == ("task_input",)
 
 
+def test_direct_decision_input_construction_uses_validation_and_redaction():
+    decision_input = DecisionInput(
+        state={"gap_code": "missing_verification"},
+        training_content={"task_input": "Check token=fixture-secret before continuing."},
+    )
+
+    assert decision_input.training_content == {
+        "task_input": "Check token=[REDACTED] before continuing.",
+    }
+    assert decision_input.redacted_fields == ("task_input",)
+    assert decision_input.model_state()["raw_task_input"] == "Check token=[REDACTED] before continuing."
+
+
+def test_direct_decision_input_construction_accepts_mapping_and_copies_values():
+    from types import MappingProxyType
+
+    state = {"gap_code": "missing_verification"}
+    training_content = {"task_input": "Check token=fixture-secret before continuing."}
+    decision_input = DecisionInput(
+        state=MappingProxyType(state),
+        training_content=MappingProxyType(training_content),
+    )
+
+    state["gap_code"] = "changed_after_construction"
+    training_content["task_input"] = "changed after construction"
+    assert decision_input.state == {"gap_code": "missing_verification"}
+    assert decision_input.training_content == {
+        "task_input": "Check token=[REDACTED] before continuing.",
+    }
+
+
+def test_direct_decision_input_construction_rejects_untyped_state():
+    with pytest.raises(ValueError, match="typed string codes"):
+        DecisionInput(
+            state={"gap_code": "free text with spaces"},
+            training_content={},
+        )
+
+
 def test_decision_input_redacts_email_and_private_key_material():
     private_key_begin = "-----BEGIN " + "PRIVATE KEY-----"
     private_key_end = "-----END " + "PRIVATE KEY-----"

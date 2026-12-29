@@ -75,6 +75,65 @@ def test_plan_board_view_keeps_all_cards_below_response_budget(monkeypatch, tmp_
     }) <= 8192
 
 
+def test_board_cursor_does_not_skip_completed_cards(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        mcp_server, "load_operational_mode",
+        lambda *_args, **_kwargs: SimpleNamespace(mode="active", revision=1, degraded=False),
+    )
+    cards = [{"task_id": f"done_{i}", "work_status": "completed"} for i in range(10)]
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({
+        "success": True, "project_root": str(tmp_path),
+        "columns": {"done": cards}, "counts": {"done": 18},
+        "offset": 5, "limit": 10, "total_items": 18, "returned_count": 10,
+        "has_more": True, "next_offset": 15, "partial": True, "complete": False,
+    }))
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_board_view", "root": str(tmp_path), "offset": 5, "limit": 10,
+        "max_response_tokens": 8192, "response_profile": "compact",
+    }))
+    assert result["success"] is True, result
+    rows = result["columns"]["done"]
+    assert [row["task_id"] for row in rows] == [card["task_id"] for card in cards]
+    assert len(rows) == result["returned_count"] == result["next_offset"] - result["offset"]
+
+
+def test_board_walk_preserves_rich_cards_and_cursor(monkeypatch, tmp_path):
+    class Board:
+        def coord(self, *, offset, limit, **kwargs):
+            end = min(offset + limit, 32)
+            cards = [
+                {"task_id": f"task_{i}", "work_status": "completed", "title": "Task " * 20,
+                 "plan_file_revision": "a" * 64, "next_action": "next " * 48, "blocker": "x" * 240}
+                for i in range(offset, end)
+            ]
+            return {
+                "success": True, "project_root": str(tmp_path), "columns": {"done": cards},
+                "counts": {"done": 32}, "offset": offset, "limit": limit, "total_items": 32,
+                "returned_count": len(cards), "has_more": end < 32,
+                "next_offset": end if end < 32 else None, "partial": end < 32, "complete": end == 32,
+            }
+
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", Board())
+    monkeypatch.setattr(
+        mcp_server, "load_operational_mode",
+        lambda *_args, **_kwargs: SimpleNamespace(mode="active", revision=1, degraded=False),
+    )
+    seen = []
+    while len(seen) < 32:
+        _, page = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "plan_board_view", "root": str(tmp_path), "limit": 50,
+            "offset": len(seen), "max_response_tokens": 8192,
+        }))
+        assert page["success"] and page["returned_count"] > 0, page
+        rows = page["columns"]["done"]
+        assert len(rows) == page["returned_count"]
+        seen.extend(row["task_id"] for row in rows)
+        assert page["next_offset"] == (len(seen) if page["has_more"] else None)
+    assert seen == [f"task_{i}" for i in range(32)]
+
+
 def test_plan_board_view_marks_omitted_completed_cards(monkeypatch, tmp_path):
     cards = [{"task_id": f"done_{index}", "title": f"Completed {index}"} for index in range(10)]
     columns = {

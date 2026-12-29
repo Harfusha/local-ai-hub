@@ -98,7 +98,7 @@ def test_antigravity_session_start_does_not_contact_hub(monkeypatch):
     assert 'ToolName="local_ai_repo"' not in msg
 
 
-@pytest.mark.parametrize("body", ["x" * 70000, "ž" * 40000])
+@pytest.mark.parametrize("body", ["x" * 70000, "ž" * 40000], ids=["oversized-ascii", "oversized-utf8"])
 def test_antigravity_session_start_skips_oversized_input(body, monkeypatch, capsys):
     import io
     import json

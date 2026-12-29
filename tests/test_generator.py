@@ -81,7 +81,7 @@ class TestSkillGeneration:
         )))
         assert 'action="callers", query=' in guidance
         assert 'action="callees", query=' in guidance
-        assert 'action="declaration"|"implementations", query=' in guidance
+        assert 'choose action `declaration` or `implementations`, with `query="<name>"`' in guidance
         assert 'action="affected_tests", path=' in guidance
         assert 'action="refactor_impact", query=' in guidance
         assert "symbol=" not in guidance
@@ -90,7 +90,7 @@ class TestSkillGeneration:
     def test_full_single_owner_contract_lives_in_skill_and_policy_points_to_it(self):
         config = {
             "ollama": {"enabled": True}, "hardware": {"profile": "high"},
-            "models": {"fast_code": "qwen2.5-coder:3b"},
+            "models": {"fast_code": "fixture-text"},
         }
         skill = generate_skill_markdown(config)
         policy = generate_global_policy(config)
@@ -100,7 +100,7 @@ class TestSkillGeneration:
         assert "Whisper transcription runs locally on CPU" in skill
 
     def test_enabled_backend_skill_contains_all_core_components(self):
-        skill = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "high"}, "features": {"local_semantic_analysis": True}})
+        skill = generate_skill_markdown({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "high"}, "features": {"local_semantic_analysis": True}})
         assert "local_ai_repo" in skill
         assert "local_ai_command" not in skill
         assert "native command tool" in skill
@@ -230,16 +230,16 @@ class TestSkillReferences:
         assert "preprocessing.md" not in refs
 
     def test_references_gate_status_wording(self):
-        cfg = {"features": {"status": False}, "ollama": {"enabled": True}}
+        cfg = {"features": {"status": False}, "models": {"fast_code": "fixture-text"}}
         refs = generate_skill_references(cfg)
         skill = generate_skill_markdown(cfg)
         policy = generate_global_policy(cfg)
 
         for generated in (skill, refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
+            assert "call a matching exposed `local_ai_task` action" in normalized
             assert "semantic output is advisory" in normalized
-            assert "state the concrete runtime reason" in normalized
+            assert "if inference fails, report the reason" in normalized
             assert "local_ai_status" not in generated
         assert "local_ai_status" not in policy
 
@@ -256,7 +256,7 @@ class TestSkillReferences:
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "native or indexed evidence" in normalized or "use matching hub indexed" in normalized
-            assert "local text actions are advisory and hub-first for matching semantic operations" not in normalized
+            assert "call a matching exposed `local_ai_task` action" not in normalized
             if not cfg.get("features", {}).get("tasks", True):
                 assert "local_ai_task" not in generated
             else:
@@ -264,33 +264,33 @@ class TestSkillReferences:
                 assert 'local_ai_task(action="review"' not in generated
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
-        refs = generate_skill_references({"ollama": {"enabled": True}})
+        refs = generate_skill_references({"models": {"fast_code": "fixture-text"}})
 
-        assert "local text actions are advisory and hub-first for matching semantic operations" in refs["tools.md"].lower()
-        assert "state the concrete runtime reason" in refs["tools.md"].lower()
+        assert "call a matching exposed `local_ai_task` action" in refs["tools.md"].lower()
+        assert "if inference fails, report the reason" in refs["tools.md"].lower()
 
     def test_references_required_semantic_second_pass(self):
-        cfg = {"ollama": {"enabled": True}}
+        cfg = {"models": {"fast_code": "fixture-text"}}
         refs = generate_skill_references(cfg)
         skill = generate_skill_markdown(cfg)
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
-            assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
+            assert "call a matching exposed `local_ai_task` action" in normalized
+            assert "after collecting minimal evidence" in normalized
             assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
 
     def test_references_require_semantic_second_pass_when_actions_are_exposed(self):
-        cfg = {"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
+        cfg = {"models": {"fast_code": "fixture-text"}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}}
         refs = generate_skill_references(cfg)
         skill = generate_skill_markdown(cfg)
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
-            assert "first obtain the smallest sufficient deterministic/indexed evidence" in normalized
-            assert "skip when exact evidence already satisfies the requested output" in normalized
+            assert "call a matching exposed `local_ai_task` action" in normalized
+            assert "after collecting minimal evidence" in normalized
+            assert "skip for exact lookups" in normalized
         assert "local_ai_status" in skill
 
 
@@ -330,9 +330,9 @@ class TestGlobalPolicyGeneration:
         )
 
         low = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
-        low_with_model = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
+        low_with_model = generate_skill_markdown({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "low"}})
         balanced = generate_skill_markdown({
-            "ollama": {"enabled": True},
+            "models": {"fast_code": "fixture-text"},
             "features": {"search_summaries": True, "local_semantic_analysis": True},
             "hardware": {"profile": "balanced"},
             "_assist_manifest": {"tasks": {"summarize": {"state": "green", "routes": [{
@@ -341,11 +341,12 @@ class TestGlobalPolicyGeneration:
                 "prompt_contract_id": ASSIST_PROMPT_CONTRACT_ID,
             }]}}},
         })
-        high = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
+        high = generate_skill_markdown({"models": {"fast_code": "fixture-text"}, "features": {"local_semantic_analysis": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
-        assert 'local_ai_task(action="reason", problem="...")' in low
+        assert 'local_ai_task(action="reason", problem="...")' not in low
         assert 'local_ai_task(action="reason", problem="...")' in low_with_model
-        assert 'summarize_results=true' in low
+        assert 'summarize_results=true' not in low
+        assert 'summarize_results=true' in low_with_model
         assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' in balanced
@@ -355,7 +356,7 @@ class TestGlobalPolicyGeneration:
         assert "explicit feature opt-in" not in high
         assert "quality gates apply" not in high
         assert "Model evaluation describes response quality" in high
-        gated_high = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "high"}})
+        gated_high = generate_skill_markdown({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "high"}})
         assert 'local_ai_task(action="reason", problem="...")' in gated_high
         assert 'local_ai_work(action="submit"' in gated_high
         disabled = generate_skill_markdown({"features": {"bounded_local_work": False}})
@@ -408,11 +409,11 @@ class TestGlobalPolicyGeneration:
         assert "Set `dry_run=false` only after review" not in policy
 
     def test_policy_requires_semantic_second_pass_with_explicit_gates(self):
-        policy = generate_skill_markdown({"ollama": {"enabled": True}})
+        policy = generate_skill_markdown({"models": {"fast_code": "fixture-text"}})
         normalized = policy.lower()
 
-        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
-        assert "state the concrete runtime reason" in normalized
+        assert "call a matching exposed `local_ai_task` action" in normalized
+        assert "if inference fails, report the reason" in normalized
         assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
@@ -423,19 +424,19 @@ class TestGlobalPolicyGeneration:
         assert "mandatory local execution" not in policy
 
     def test_policy_requires_semantic_second_pass(self):
-        policy = generate_skill_markdown({"ollama": {"enabled": True}})
+        policy = generate_skill_markdown({"models": {"fast_code": "fixture-text"}})
         normalized = policy.lower()
 
-        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
+        assert "call a matching exposed `local_ai_task` action" in normalized
         assert "semantic output is advisory" in normalized
         assert "local_ai_task" in policy
 
     def test_policy_requires_semantic_second_pass_when_actions_are_exposed(self):
-        policy = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
+        policy = generate_skill_markdown({"models": {"fast_code": "fixture-text"}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "high"}})
         normalized = policy.lower()
 
-        assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
-        assert "skip when exact evidence already satisfies the requested output" in normalized
+        assert "call a matching exposed `local_ai_task` action" in normalized
+        assert "skip for exact lookups" in normalized
         assert "local_ai_task" in policy
 
 
@@ -491,7 +492,7 @@ class TestMcpSchemasGeneration:
             "prompt_eval", "compress", "route",
         }
         work = set(schemas["local_ai_work"]["parameters"]["properties"]["action"]["enum"])
-        assert work == {"submit", "continue", "status", "wait", "get", "cancel"}
+        assert work == {"status", "wait", "get", "cancel"}
         assert "local_ai_repo" in schemas
 
     def test_schemas_omit_disabled_tools(self):
@@ -516,7 +517,7 @@ class TestMcpSchemasGeneration:
         assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
     def test_work_schema_exposes_submit_without_model_qualification(self):
-        schemas = generate_mcp_tool_schemas({"features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
+        schemas = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "features": {"bounded_local_work": True}, "hardware": {"profile": "high"}})
         work_schema = schemas["local_ai_work"]["parameters"]
         actions = work_schema["properties"]["action"]["enum"]
 
@@ -524,12 +525,12 @@ class TestMcpSchemasGeneration:
         assert {"status", "wait", "get", "cancel"}.issubset(actions)
 
     def test_search_summary_option_is_exposed_without_profile_gate(self):
-        schemas = generate_mcp_tool_schemas({"hardware": {"profile": "low"}})
+        schemas = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "low"}})
 
         assert "summarize_results" in schemas["local_ai_repo"]["parameters"]["properties"]
 
     def test_search_summary_option_is_exposed_without_eval_receipt(self):
-        schemas = generate_mcp_tool_schemas({"hardware": {"profile": "cpu"}})
+        schemas = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "cpu"}})
 
         assert schemas["local_ai_repo"]["parameters"]["properties"]["summarize_results"]["type"] == "boolean"
 
@@ -549,9 +550,9 @@ class TestMcpSchemasGeneration:
         assert properties["forbidden_phrases"]["items"]["maxLength"] == 512
 
     def test_task_schema_tiers_semantic_and_generation_actions(self):
-        low = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        balanced = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
-        high = generate_mcp_tool_schemas({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_code_generation": True},
+        low = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "hardware": {"profile": "low"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        balanced = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "features": {"local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
+        high = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}, "features": {"local_semantic_analysis": True, "local_code_generation": True},
             "automation": {"enabled": True}, "hardware": {"profile": "high"}})["local_ai_task"]["parameters"]["properties"]["action"]["enum"]
 
         assert {"compress", "reason", "review", "second_opinion"}.issubset(low)
@@ -559,7 +560,7 @@ class TestMcpSchemasGeneration:
         assert {"vision", "scaffold", "complete_code", "automation"}.issubset(high)
 
         schemas_trimmed = generate_mcp_tool_schemas({
-            "ollama": {"enabled": True},
+            "models": {"fast_code": "fixture-text"},
             "hardware": {"profile": "high"},
             "code_intelligence": {"enabled": False},
             "features": {"preprocessing": False, "agent_os": False, "local_semantic_analysis": True},
@@ -573,7 +574,13 @@ class TestMcpSchemasGeneration:
 
     def test_repo_schema_exposes_batch_replace_edits_and_dry_run(self):
         properties = generate_mcp_tool_schemas({"features": {"batch_replacement": True}})["local_ai_repo"]["parameters"]["properties"]
-        assert properties["edits"] == {"type": "array", "items": {"type": "object"}}
+        edits = properties["edits"]
+        assert edits["type"] == "array" and edits["minItems"] == 1
+        item = edits["items"]
+        assert item["type"] == "object" and item["additionalProperties"] is False
+        assert set(item["required"]) == {"path", "old", "new"}
+        assert set(item["properties"]) == {"path", "old", "new", "expected_sha256"}
+        assert item["properties"]["expected_sha256"]["pattern"] == "^[0-9a-fA-F]{64}$"
         assert properties["dry_run"] == {"type": "boolean", "default": False}
 
     def test_disabled_batch_replacement_is_omitted_from_policy_and_schema(self):
@@ -588,20 +595,24 @@ class TestMcpSchemasGeneration:
         assert "dry_run" not in properties
 
     def test_schema_descriptions_include_enabled_semantic_handoff_contract(self):
-        schemas = generate_mcp_tool_schemas({"ollama": {"enabled": True}})
+        schemas = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "local text actions are advisory and hub-first for matching semantic operations" in normalized
+            if name == "local_ai_repo":
+                assert "local text actions are advisory and hub-first" in normalized
+                assert "state the concrete runtime reason" in normalized
+            else:
+                assert "call a matching exposed `local_ai_task` action" in normalized
+                assert "if inference fails, report the reason" in normalized
             assert "semantic output is advisory" in normalized
-            assert "state the concrete runtime reason" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
-        schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})
+        schemas = generate_mcp_tool_schemas({"features": {"status": False}, "models": {"fast_code": "fixture-text"}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "local text actions are advisory and hub-first for matching semantic operations" in description.lower()
+            assert "semantic output is advisory" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -615,7 +626,8 @@ class TestMcpSchemasGeneration:
         schemas = generate_mcp_tool_schemas(cfg)
 
         normalized = schemas["local_ai_repo"]["description"].lower()
-        assert "native or indexed evidence" in normalized or "use matching hub indexed" in normalized
+        assert "use deterministic/indexed evidence first" in normalized
+        assert "model-backed repository reasoning is not advertised" in normalized
         assert "local text actions are advisory and hub-first for matching semantic operations" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
@@ -727,7 +739,7 @@ def test_global_policy_uses_matching_hub_route_first():
 
 
 def test_repo_schema_does_not_repeat_task_action_examples():
-    schemas = generate_mcp_tool_schemas({"ollama": {"enabled": True}})
+    schemas = generate_mcp_tool_schemas({"models": {"fast_code": "fixture-text"}})
     repo = schemas["local_ai_repo"]["description"]
     task = schemas["local_ai_task"]["description"]
     assert 'local_ai_task(action="second_opinion"' not in repo
@@ -764,8 +776,10 @@ def test_auxiliary_only_profiles_do_not_claim_all_model_inference_disabled(profi
     assert not fs.tasks and "assist" not in fs.supported_task_actions()
     assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
     refs = generate_skill_references(cfg)
-    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"],
-                     generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]):
+    repo = generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]
+    assert "Model-backed repository reasoning is not advertised" in repo
+    assert "Local model inference is disabled" not in repo
+    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"]):
         assert "Foreground text-model inference is disabled" in rendered
         assert "Local model inference is disabled" not in rendered
         assert "local inference disabled)" not in rendered
@@ -778,8 +792,10 @@ def test_configuration_without_any_inference_keeps_explicit_disabled_guidance():
     assert not fs.tasks and not fs.preprocessing
     assert not any(fs.model_task_available(kind) for kind in ("embedding", "reranking", "laya_advice", "transcription"))
     refs = generate_skill_references(cfg)
-    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"],
-                     generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]):
+    repo = generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]
+    assert "Model-backed repository reasoning is not advertised" in repo
+    assert "Local model inference is disabled" not in repo
+    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"]):
         assert "Local model inference is disabled" in rendered or "local inference disabled)" in rendered
         assert "Foreground text-model inference is disabled" not in rendered
 

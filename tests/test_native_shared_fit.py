@@ -21,8 +21,10 @@ def cfg():
 def setup(tmp_path,*,has_resident=True):
     store=ExternalGpuReservationStore(tmp_path/'gpu')
     if has_resident:
-        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB)
-        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time());assert aux is not None
+        aux=store.acquire_capacity_lease(owner='preprocess-runtime:test',requested_bytes=5*GIB,total_bytes=16*GIB,available_bytes=14*GIB,
+            capacity_gpu_identity=gpu_capacity_identity('GPU-12345678-1234'))
+        aux=store.reconcile_preprocessing_capacity_lease(aux,3*GIB,time.time(),
+            capacity_gpu_identity=gpu_capacity_identity('GPU-12345678-1234'));assert aux is not None
     else:aux=None
     s=AffinityScheduler.__new__(AffinityScheduler);s._external_gpu_store=store;s._internal_gpu_digest=None
     s._cpu_model_leases={};s._native_cold_shared_config=lambda job:cfg();s._cond=threading.Condition()

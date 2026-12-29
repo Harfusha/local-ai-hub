@@ -15,7 +15,10 @@ class _Artifacts:
         return {"success": True, "text": "{}"}
 
 
-def test_concurrent_submissions_respect_durable_capacity_and_worker_cap(tmp_path):
+def test_concurrent_submissions_respect_durable_capacity_and_worker_cap(tmp_path, monkeypatch):
+    from local_ai_hub.features import FeatureSet
+
+    monkeypatch.setattr(FeatureSet, "async_job_action_enabled", lambda self, action: action == "reason")
     submitter_count = 8
     capacity = 3
     worker_cap = 2

@@ -35,3 +35,12 @@ def test_invalid_magnitude_config_rejected_at_load(magnitude):
     config["magnitude"] = magnitude
     with pytest.raises(ConfigError, match="Magnitude|magnitude"):
         validate_config(config)
+
+
+@pytest.mark.parametrize("routing", ["invalid", False, 1, []])
+def test_invalid_routing_table_rejected_at_load(routing):
+    defaults = Path(__file__).resolve().parents[1] / "defaults.toml"
+    config = tomllib.loads(defaults.read_text(encoding="utf-8"))
+    config["routing"] = routing
+    with pytest.raises(ConfigError, match=r"\[routing\] must be a TOML table"):
+        validate_config(config)

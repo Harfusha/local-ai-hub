@@ -17,6 +17,11 @@ def _seed_source_fts(con, rows):
     preprocess_lexical.insert_fts_rows(con, rows)
 
 
+def _create_business_logic_tables(con):
+    con.execute("CREATE TABLE project_business_logic_pages(root TEXT NOT NULL, path TEXT NOT NULL, input_digest TEXT NOT NULL, draft_json TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(root,path,input_digest))")
+    con.execute("CREATE TABLE project_business_logic_terms(root TEXT NOT NULL, term TEXT NOT NULL, path TEXT NOT NULL, input_digest TEXT NOT NULL, PRIMARY KEY(root,term,path,input_digest))")
+
+
 def test_retryable_vram_budget_rejection_allows_bounded_model_fallback():
     result = {
         "success": False,
@@ -81,6 +86,72 @@ def test_rag_pending_batch_does_not_enumerate_entire_inventory(tmp_path):
         pre._step_rag({"root": str(tmp_path), "workspace": "fixture"})
 
     assert not any("SELECT path FROM file_refs WHERE root=" in sql for sql in statements)
+
+
+def test_real_rag_refresh_before_receipt_keeps_new_version_pending(tmp_path, monkeypatch):
+    from local_ai_hub.rag import RAGStore
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "file.py"
+    old = b"def value(): return 1\n"
+    new = b"def value(): return 2\n"
+    old_hash = hashlib.sha256(old).hexdigest()
+    new_hash = hashlib.sha256(new).hexdigest()
+    source.write_bytes(old)
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}})
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *args, **kwargs: None)
+    workspace = store.workspace_id(str(root))
+    row = {"root": str(root), "workspace": workspace}
+
+    def connect():
+        con = sqlite3.connect(tmp_path / "pending.sqlite")
+        con.row_factory = sqlite3.Row
+        return con
+
+    with closing(connect()) as con:
+        con.execute("""CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER,
+                       rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL)""")
+        con.execute("""CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT,
+                       text TEXT, text_origin TEXT)""")
+        con.execute("INSERT INTO file_refs VALUES(?, 'file.py', ?, 0, NULL, 0, ?, 0, 0)",
+                    (str(root), old_hash, len(old)))
+        con.execute("INSERT INTO source_index VALUES(?, 'file.py', ?, ?, 'source')",
+                    (str(root), old_hash, old.decode()))
+        con.commit()
+
+    pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    pre._db_lock, pre._stats_lock = threading.RLock(), threading.RLock()
+    pre._stats = {"rag_steps": 0}
+    pre._connect, pre._yield = connect, lambda: False
+    progress = []
+    pre._record_progress = lambda root, count: progress.append(count)
+    pre.cfg, pre.deterministic, pre.rag = {"rag_files_per_step": 1}, None, store
+    publish = store.index_paths_step
+
+    def refresh_before_receipt(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        assert result["processed_source_sha256"] == {source.name: old_hash}
+        source.write_bytes(new)
+        with closing(connect()) as con:
+            con.execute("UPDATE file_refs SET content_hash=?", (new_hash,))
+            con.execute("UPDATE source_index SET content_hash=?, text=?", (new_hash, new.decode()))
+            con.commit()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "index_paths_step", refresh_before_receipt)
+        assert pre._step_rag(row)
+    with closing(connect()) as con:
+        assert tuple(con.execute("SELECT content_hash, rag_hash FROM file_refs").fetchone()) == (new_hash, None)
+    assert progress == []
+    assert pre._step_rag(row)
+    assert progress == [1]
+    with closing(connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] == new_hash
+    with closing(store._connect()) as con:
+        chunk = con.execute("SELECT text FROM chunks WHERE workspace=? AND path=?", (workspace, source.name))
+        assert chunk.fetchone()[0].strip() == new.decode().strip()
 
 
 @pytest.mark.parametrize("change", ["content_hash='new'", "needs_hash=1"])
@@ -161,6 +232,7 @@ def test_recreated_file_is_not_removed_by_old_rag_batch(tmp_path, recreate):
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
+        _create_business_logic_tables(con)
         con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
         con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'file.py', 'old', 'old')", (str(root),))
         _seed_source_fts(con, [(str(root), "file.py", "old")])
@@ -359,6 +431,7 @@ def test_rag_cleanup_escaped_path_removes_ref_safely(tmp_path):
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT NOT NULL DEFAULT 'unknown')")
+        _create_business_logic_tables(con)
         con.execute("INSERT INTO file_refs VALUES(?, 'escaped.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
         con.execute("INSERT INTO source_index(root, path, content_hash, text) VALUES(?, 'escaped.py', 'old', 'old')", (str(root),))
         _seed_source_fts(con, [(str(root), "escaped.py", "old")])

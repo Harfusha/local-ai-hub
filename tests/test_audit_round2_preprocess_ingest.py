@@ -14,6 +14,19 @@ from local_ai_hub.preprocess_ingest import SinglePassIngestCache
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_ingest_refreshes_changed_source_without_watcher(tmp_path):
+    source = tmp_path / "module.py"
+    source.write_text("def old(): return 1\n", encoding="utf-8")
+    cache = SinglePassIngestCache()
+    tools = RepositoryTools({})
+    before = cache.get_or_ingest(tmp_path, "module.py", tools)
+    source.write_text("def newer(): return 222\n", encoding="utf-8")
+    after = cache.get_or_ingest(tmp_path, "module.py", tools)
+    assert before.content_hash != after.content_hash
+    assert "newer" in after.text
+    assert cache.get_or_ingest(tmp_path, "module.py", tools) is after
+
+
 def test_cross_project_ingest_cache_isolation(tmp_path):
     project_a = tmp_path / "project_a"
     project_b = tmp_path / "project_b"
@@ -37,6 +50,19 @@ def test_cross_project_ingest_cache_isolation(tmp_path):
     # Targeted get with root
     assert cache.get("config.py", root=str(project_a)).text.strip() == "PROJECT = 'A'"
     assert cache.get("config.py", root=str(project_b)).text.strip() == "PROJECT = 'B'"
+
+
+def test_oversized_ingest_is_returned_without_evicting_cached_files(tmp_path):
+    tools = RepositoryTools({})
+    cache = SinglePassIngestCache(max_entries=3, max_bytes=32)
+    (tmp_path / "small.txt").write_text("small", encoding="utf-8")
+    (tmp_path / "large.txt").write_text("ž" * 17, encoding="utf-8")
+    small = cache.get_or_ingest(tmp_path, "small.txt", tools)
+    large = cache.get_or_ingest(tmp_path, "large.txt", tools)
+    assert large.text == "ž" * 17 and large.size_bytes > cache.max_bytes
+    assert cache.get("large.txt", root=str(tmp_path)) is None
+    assert cache.get("small.txt", root=str(tmp_path)) is small
+    assert len(cache) == 1 and cache._total_bytes == small.size_bytes
 
 
 def test_evict_if_needed_does_not_keep_single_oversized_item(tmp_path):

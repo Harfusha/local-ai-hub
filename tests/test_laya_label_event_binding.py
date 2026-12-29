@@ -24,7 +24,9 @@ def test_changed_label_requires_explicit_operator_reconfirmation(candidate_env):
         candidate["label_provenance"]["target_sha256"] = hashlib.sha256(
             _canonical(candidate["targets"]).encode(),
         ).hexdigest()
-        con.execute("UPDATE laya_candidates SET candidate_json=? WHERE candidate_id=?", (_canonical(candidate), cid))
+        # Only the label changes. Sorting positional choices would also invalidate the captured evidence.
+        con.execute("UPDATE laya_candidates SET candidate_json=? WHERE candidate_id=?",
+                    (laya_candidates._canonical_json(candidate), cid))
         con.commit()
 
     with pytest.raises(ValueError, match="explicit operator re-review"):

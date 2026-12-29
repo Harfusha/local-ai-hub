@@ -315,7 +315,11 @@ def test_light_status_reads_cached_vram_probe_with_bounded_response():
     assert result["dependency_status"]["vram_balancer"]["degraded"] is False
 
 
-def test_light_live_status_preserves_bounded_preprocessing_progress():
+def test_light_live_status_preserves_bounded_preprocessing_progress(monkeypatch):
+    from local_ai_hub import preprocess_project_page
+
+    monkeypatch.setattr(preprocess_project_page, "bounded_live_preprocessing_status",
+                        lambda preprocessor, config, **kwargs: (200, preprocessor.status()))
     app = make_realtime_app()
     project = {
         "root": "C:/repo", "project": "repo", "status": "running", "phase": "lexical",
@@ -348,7 +352,11 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
     assert "stats" not in row
 
 
-def test_light_live_status_does_not_invent_completed_project():
+def test_light_live_status_does_not_invent_completed_project(monkeypatch):
+    from local_ai_hub import preprocess_project_page
+
+    monkeypatch.setattr(preprocess_project_page, "bounded_live_preprocessing_status",
+                        lambda preprocessor, config, **kwargs: (200, preprocessor.status()))
     app = make_realtime_app()
     app.preprocessor = Probe(status={"success": True, "projects": [{"root": "C:/repo"}]}, stats={})
     row = app.realtime_status(light=True)["preprocessing"]["projects"][0]
@@ -484,11 +492,13 @@ def test_cold_realtime_status_contention_returns_warming_without_waiting():
     assert warming["error"] == "status snapshot is warming"
 
 
-def test_expired_status_cache_returns_degraded_snapshot_while_refresh_runs():
+@pytest.mark.parametrize("previously_degraded", [False, True])
+def test_expired_status_cache_returns_stale_snapshot_while_refresh_runs(previously_degraded):
     entered = threading.Event()
     release = threading.Event()
     app = make_app()
     app.status()
+    app._status_full_cache["process"]["data"]["degraded"] = previously_degraded
     app._status_full_cache["process"]["time"] = time.monotonic() - 3.0
 
     def slow_status():
@@ -512,7 +522,7 @@ def test_expired_status_cache_returns_degraded_snapshot_while_refresh_runs():
     assert stale["snapshot_cached"] is True
     assert stale["snapshot_stale"] is True
     assert stale["status_age_ms"] >= 3000
-    assert stale["degraded"] is True
+    assert stale["degraded"] is previously_degraded
     assert stale["hub_online"] is True
     assert stale["success"] is True
     assert stale["status_code"] == 200
@@ -1071,6 +1081,28 @@ def make_live_app(monkeypatch, runtime=None):
     return app
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_live_preprocessing_uses_bounded_reader(monkeypatch, available):
+    from local_ai_hub import preprocess_project_page
+
+    app = make_live_app(monkeypatch)
+    calls = []
+
+    def bounded(preprocessor, config, *, deadline):
+        calls.append(deadline)
+        assert deadline > time.monotonic()
+        if available:
+            return 200, {"success": True, "projects": [{"root": "C:/repo", "status": "running"}]}
+        return 503, {"success": False, "error_code": "inventory_deadline", "projects": []}
+
+    monkeypatch.setattr(preprocess_project_page, "bounded_live_preprocessing_status", bounded)
+    app.preprocessor = Probe(status=lambda: pytest.fail("unbounded status called"), stats={})
+    result = app.realtime_status(light=True)
+    assert len(calls) == 1
+    assert result["dependency_status"]["preprocessing.status"]["degraded"] is not available
+    assert bool(result["preprocessing"]["projects"]) is available
+
+
 def test_live_status_exposes_gpu_admission_as_operational_status(monkeypatch):
     app = make_live_app(monkeypatch)
     monkeypatch.setattr(app.scheduler, "status", lambda: {"gpu_admission_state": "available"})
@@ -1435,7 +1467,9 @@ def test_loopback_status_keeps_200_after_synthetic_completion_failure(
             assert payload["degraded"] is True
             assert payload["recovery"]["journal_available"] is False
             assert payload["recovery"]["writer_error_type"] == "OperationalError"
-            assert "synthetic commit failure" in payload["recovery"]["journal_unavailable_reason"]
+            assert payload["recovery"]["journal_unavailable_reason"] == "request journal completion write failed"
+            assert payload["dependency_status"]["recovery"]["reason"] == "request journal completion write failed"
+            assert "synthetic commit failure" not in json.dumps(payload)
             assert payload["recovery"]["counts"] == {}
             assert payload["recovery"]["recent"] == []
 
@@ -1483,13 +1517,16 @@ def test_live_status_refresh_locks_are_isolated_by_scope(monkeypatch):
     assert not window_refresh.is_alive()
 
 
-def test_expired_live_status_cache_returns_degraded_snapshot_while_refresh_runs(monkeypatch):
+@pytest.mark.parametrize("previously_degraded", [False, True])
+def test_expired_live_status_cache_preserves_last_health_while_refresh_runs(monkeypatch, previously_degraded):
     entered = threading.Event()
     release = threading.Event()
     app = make_live_app(monkeypatch)
     app.realtime_status(light=True)
     cache_key = live_status_cache_key(app, light=True)
     cached_at, cached_data = app._live_status_cache[cache_key]
+    cached_data = dict(cached_data)
+    cached_data["degraded"] = previously_degraded
     app._live_status_cache[cache_key] = (cached_at - 6.0, cached_data)
 
     def slow_status():
@@ -1512,7 +1549,7 @@ def test_expired_live_status_cache_returns_degraded_snapshot_while_refresh_runs(
     assert all(result["snapshot_cached"] is True for result in stale_results)
     assert all(result["snapshot_stale"] is True for result in stale_results)
     assert all(result["status_age_ms"] >= 6000 for result in stale_results)
-    assert all(result["degraded"] is True for result in stale_results)
+    assert all(result["degraded"] is previously_degraded for result in stale_results)
     assert all(result["hub_online"] is True for result in stale_results)
     assert all(result["success"] is True for result in stale_results)
     assert all(result["status_code"] == 200 for result in stale_results)

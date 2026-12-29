@@ -123,7 +123,10 @@ def test_real_sdk_lists_use_one_passive_static_receipt_and_never_mode_regenerate
     assert ("assist" in selectors["local_ai_task"]) is enabled
     assert ("reason" in selectors["local_ai_task"]) is enabled
     assert ("submit" in selectors["local_ai_work"]) is enabled
-    assert ("vision" in selectors["local_ai_task"]) is enabled
+    # The fixture also supports explicitly named Ollama vision models,
+    # independent of discovery of a configured default text model.
+    assert FeatureSet(local).vision and FeatureSet(server).vision
+    assert "vision" in selectors["local_ai_task"]
     assert module._validated_static_surface_active() is enabled
 
 
@@ -157,7 +160,7 @@ def test_verified_profile_surface_reaches_backend_and_keeps_scope_validation(iso
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("reply", ["valid", "unavailable", "invalid_json", "oversize"])
+@pytest.mark.parametrize("reply", ["valid", "unavailable", "invalid_json", "oversize", "wrong_request"])
 def test_passive_client_never_starts_or_retries_and_reads_exact_static_path(tmp_path, monkeypatch, reply):
     path, _, _, _ = _pair(tmp_path, monkeypatch)
     client = HubClient(config_path=str(path), auto_start=True)
@@ -166,6 +169,8 @@ def test_passive_client_never_starts_or_retries_and_reads_exact_static_path(tmp_
         calls.append((method, path, body, timeout, kwargs))
         if reply == "unavailable":
             raise OSError("fixture absent")
+        if reply == "wrong_request":
+            return b'{"success":true,"surface":"static","request_id":"req_wrong"}'
         if reply == "invalid_json":
             return b"not-json"
         if reply == "oversize":
@@ -294,7 +299,7 @@ from unittest.mock import patch
 from local_ai_hub import client, config
 from local_ai_hub.mcp_transport_identity import shared_http_bootstrap
 path=sys.argv[1]
-owner=json.loads(sys.argv[2]) if sys.argv[2] else None
+owner=json.load(sys.stdin.buffer)
 calls=[]
 original=config.load_config
 def load(path,*args,**kwargs):
@@ -322,8 +327,9 @@ with patch.object(client,"load_config",load), patch.object(config,"load_config",
     env["LOCAL_AI_AGENT_PROFILE"] = "opencode"
     # The test runner already supplies isolated dependencies/config guards.
     env["PYTHONPATH"] = str(source_root / "src") + os.pathsep + env.get("PYTHONPATH", "")
-    result = subprocess.run([sys.executable, "-B", "-c", code, str(path),
-                             json.dumps(server) if owned else ""], env=env,
+    # The complete supervisor snapshot can exceed the Windows command line limit.
+    result = subprocess.run([sys.executable, "-B", "-c", code, str(path)], env=env,
+                            input=json.dumps(server if owned else None),
                             capture_output=True, text=True, timeout=15, check=False)
     assert result.returncode == 0, result.stderr[-3000:]
     assert result.stdout.strip().endswith("owned 0" if owned else "deferred 1")

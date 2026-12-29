@@ -34,6 +34,7 @@ def test_setup_copy_rejects_corrupted_published_binary(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.shutil, "copyfileobj", corrupt_copy)
     with pytest.raises(ValueError, match="checksum"):
         setup.copy_setup_release(source, destination, "revision-a")
+    assert list(destination.iterdir()) == []
 
 
 def test_setup_copy_preserves_existing_destination(tmp_path, monkeypatch):

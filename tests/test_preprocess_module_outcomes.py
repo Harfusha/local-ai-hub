@@ -1,4 +1,4 @@
-from threading import Lock
+from threading import Condition, Lock
 from types import SimpleNamespace
 
 import pytest
@@ -133,11 +133,13 @@ def test_scheduler_expired_budget_is_confirmed_before_enqueue(monkeypatch):
     import local_ai_hub.request_budget as request_budget
 
     scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = Condition()
     scheduler.default_caller_wait_timeout = 30
     scheduler.max_caller_wait_timeout = 60
     monkeypatch.setattr(request_budget, "remaining_request_seconds", lambda: 0)
     with pytest.raises(SchedulerAdmissionTimeoutError):
         scheduler.submit("local", source="preprocess:module", execute=lambda: pytest.fail("must not dispatch"))
+    assert scheduler._submit_admissions == 0
 
 
 @pytest.mark.parametrize("terminal", [False, True])

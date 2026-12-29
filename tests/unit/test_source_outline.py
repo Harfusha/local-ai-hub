@@ -174,6 +174,33 @@ def test_ast_outline_bounded_large_file(tmp_path):
     assert result["suggested_slice"]["end_line"] > 1
 
 
+def test_outline_read_is_capped_even_when_caller_requests_more(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    source = tmp_path / "small.py"
+    source.write_bytes(b"pass\n")
+    reads = []
+
+    class RecordingSource(BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    original_open = Path.open
+
+    def observed_open(path, *args, **kwargs):
+        if path == source and args == ("rb",):
+            return RecordingSource(b"pass\n")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observed_open)
+    for budget in (2**60, True, 0, -1, 5):
+        result = ast_outline(str(tmp_path), source.name, max_source_bytes=budget)
+        assert result["success"] and result["partial"] is False
+    # The single extra byte detects growth beyond the requested prefix.
+    assert reads == [10 * 1024 * 1024 + 1, *([512 * 1024 + 1] * 3), 6]
+
+
 def test_ast_outline_zero_byte_file(tmp_path):
     source = tmp_path / "empty.py"
     source.write_text("", encoding="utf-8")

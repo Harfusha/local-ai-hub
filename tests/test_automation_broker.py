@@ -62,6 +62,39 @@ def call(setup, request, owner="task-one"):
     return setup[0].execute(root=setup[3], task_id=owner, request=request)
 
 
+def test_locked_browser_profile_preserves_uncertain_action_and_retries_cleanup(setup, monkeypatch):
+    from local_ai_hub import automation_adapters
+
+    session = opened(setup)
+    auth = {key: session[key] for key in ("session_id", "session_key")}
+    backend = setup[1][0]
+    backend.error = TimeoutError()
+    backend.call = backend.execute
+    adapter = automation_adapters.BrowserMCPAdapter(
+        "isolated", {}, {"url": "http://localhost:8765/"}, setup[0].policy,
+        setup[3], transport=backend,
+    )
+    setup[0].sessions[auth["session_id"]].backend = adapter
+
+    def locked(path):
+        assert path == adapter.output
+        raise PermissionError("private profile path")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(automation_adapters.shutil, "rmtree", locked)
+        patch.setattr(automation_adapters.time, "sleep", lambda _: None)
+        result = call(setup, {**auth, "op": "act", "command": "snapshot", "request_id": "expired"})
+        assert result["error_code"] == "automation_outcome_unknown"
+        assert len(backend.calls) == 1
+        assert result["outcome_unknown"] is True
+        assert "private profile" not in result["error"]
+        assert call(setup, {**auth, "op": "close"})["error_code"] == "automation_cleanup_failed"
+        assert adapter.output.exists() and backend.closed
+    assert call(setup, {**auth, "op": "close"})["success"]
+    assert not adapter.output.exists()
+    assert auth["session_id"] not in setup[0].sessions
+
+
 def opened(setup, mode="isolated"):
     result = call(setup, {"op": "open", "mode": mode, "url": "http://localhost:8765/"})
     assert result["success"], result

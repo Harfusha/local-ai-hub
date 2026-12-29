@@ -200,6 +200,8 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
             "server": {
                 "bind": "127.0.0.1",
                 "api_key": "secret-value",
+                "PRIVATEKEY": "synthetic-private",
+                "oauth": "https://hub.invalid/?sessionkey=synthetic&accesskey=synthetic&safe=retained",
                 "provider_url": (
                     "https://synthetic-user:synthetic%40password@hub.invalid/status"
                     "?refresh_token=secret-value&safe=retained"
@@ -245,6 +247,10 @@ def test_support_archive_streams_global_state_source_and_redacted_config(tmp_pat
             config = json.loads(archive.read("config/effective_config.redacted.json"))
             assert config["server"]["bind"] == "127.0.0.1"
             assert config["server"]["api_key"] == "[REDACTED]"
+            assert config["server"]["PRIVATEKEY"] == "[REDACTED]"
+            assert config["server"]["oauth"] == (
+                "https://hub.invalid/?sessionkey=[REDACTED]&accesskey=[REDACTED]&safe=retained"
+            )
             assert config["server"]["provider_url"] == (
                 "https://[REDACTED]@hub.invalid/status?refresh_token=[REDACTED]&safe=retained"
             )

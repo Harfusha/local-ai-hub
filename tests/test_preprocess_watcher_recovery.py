@@ -130,3 +130,226 @@ def test_watcher_backlog_overflow_requires_content_reconciliation(tmp_path, monk
         assert row["inventory_content_recheck_generation"] == row["inventory_request_generation"] > 0
     finally:
         prep.close()
+
+
+def test_dirty_watcher_path_redirects_next_phase_to_inventory(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "new.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    monkeypatch.setattr(prep, "_yield", lambda: False)
+    root_key = str(root.resolve())
+    try:
+        prep.register(root_key)
+        prep._set_project(root_key, status="queued", phase="hash")
+        assert prep.notify_path_changed(str(source), root_hint=root_key, watcher_event="created")
+        row = dict(prep._project_row(root_key))
+        assert row["phase"] == "hash"
+
+        next_phase_calls = []
+        monkeypatch.setattr(prep, "_step_hash", lambda _row: next_phase_calls.append("hash") or True)
+        assert prep._step(row)
+
+        assert next_phase_calls == []
+        assert prep._project_row(root_key)["phase"] == "inventory"
+        assert prep._dirty_paths_pending(root_key)
+    finally:
+        prep.close()
+
+
+def test_dirty_watcher_path_between_check_and_claim_redirects_before_phase(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "new.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    monkeypatch.setattr(prep, "_yield", lambda: False)
+    root_key = str(root.resolve())
+    try:
+        prep.register(root_key)
+        prep._set_project(root_key, status="queued", phase="hash")
+        row = dict(prep._project_row(root_key))
+
+        original_claim = prep._claim_project_step
+
+        def claim_then_notify(path, phase):
+            claimed = original_claim(path, phase)
+            assert prep.notify_path_changed(str(source), root_hint=root_key, watcher_event="created")
+            return claimed
+
+        monkeypatch.setattr(prep, "_claim_project_step", claim_then_notify)
+        next_phase_calls = []
+        monkeypatch.setattr(prep, "_step_hash", lambda _row: next_phase_calls.append("hash") or True)
+        assert prep._step(row)
+
+        assert next_phase_calls == []
+        assert prep._project_row(root_key)["phase"] == "inventory"
+        assert prep._dirty_paths_pending(root_key)
+    finally:
+        prep.close()
+
+
+def test_incomplete_inventory_waits_for_explicit_request(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    root_key = str(root.resolve())
+    policy = SimpleNamespace(
+        root=root_key,
+        settings=SimpleNamespace(),
+        config_digest="a" * 64,
+        resolution=SimpleNamespace(error_codes=()),
+        config_is_current=lambda: True,
+    )
+    monkeypatch.setattr(prep, "_project_config_context", lambda _root: (None, policy))
+    monkeypatch.setattr("local_ai_hub.preprocess_status._metadata_only_worktree_alias", lambda _root: False)
+    monkeypatch.setattr(prep, "_wait_for_parent_preprocessing", lambda _root: False)
+    monkeypatch.setattr(prep, "_defer_missing_project_root", lambda _root: False)
+    inventory_calls = []
+    monkeypatch.setattr(prep.repo_tools, "file_inventory", lambda *_args, **_kwargs: inventory_calls.append(True) or {
+        "success": True,
+        "complete": False,
+        "inventory_status": {"reasons": ["oversized_file"]},
+    })
+    try:
+        prep.register(root_key)
+        row = dict(prep._project_row(root_key))
+        assert prep._step_inventory(row) is False
+        parked = prep._project_row(root_key)
+        assert inventory_calls, parked["last_error"]
+        assert parked["status"] == "waiting"
+        assert parked["last_error"] == "inventory_incomplete:oversized_file"
+        assert prep._next_cpu_project() is None
+        assert prep._next_cpu_project(rebalance=False) is None
+
+        assert prep.request_project_inventory(root_key)
+        queued = prep._project_row(root_key)
+        assert queued["status"] == "queued"
+        assert queued["retry_after"] == 0
+        assert prep._next_cpu_project(rebalance=False)["root"] == root_key
+
+        def request_during_scan(*args, **kwargs):
+            assert prep.request_project_inventory(root_key, content_recheck=True)
+            return {"success": True, "complete": False, "inventory_status": {"reasons": ["oversized_file"]}}
+
+        monkeypatch.setattr(prep.repo_tools, "file_inventory", request_during_scan)
+        assert not prep._step_inventory(dict(queued))
+        latest = prep._next_cpu_project()
+        assert latest is not None
+        assert latest["inventory_request_generation"] > queued["inventory_request_generation"]
+        assert latest["inventory_content_recheck_generation"] == latest["inventory_request_generation"]
+    finally:
+        prep.close()
+
+
+@pytest.mark.parametrize("outcome", ["recovered", "persistent", "restart"])
+def test_inventory_stat_error_has_one_delayed_retry(tmp_path, monkeypatch, outcome):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "file.py").write_text("value = 1", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    tools = RepositoryTools(config)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, tools)
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    root_key = str(root.resolve())
+    original = tools.file_inventory
+    failure = {"success": True, "complete": False, "inventory_status": {"reasons": ["inventory_error"]}}
+    monkeypatch.setattr(tools, "file_inventory", lambda *a, **k: failure)
+    monkeypatch.setattr(prep, "_wait_for_parent_preprocessing", lambda root: False)
+    try:
+        prep.register(root_key)
+        assert prep.request_project_inventory(root_key)
+        if outcome == "restart":
+            prep._set_project(root_key, status="waiting", phase="inventory", retry_after=0,
+                              next_check_at=0, last_error="inventory_incomplete:inventory_error")
+            prep._inventory_recovery_checked = False
+        else:
+            assert not prep._step_inventory(dict(prep._project_row(root_key)))
+        assert prep._next_cpu_project() is None
+        pending = prep._project_row(root_key)
+        assert pending["retry_after"] == pending["next_check_at"] > 0
+        assert pending["inventory_request_generation"] > pending["inventory_completed_generation"]
+        # Expire the deadline without sleeping or changing the process clock.
+        prep._set_project(root_key, retry_after=1, next_check_at=1)
+        retry = dict(prep._next_cpu_project())
+        assert retry["root"] == root_key
+        if outcome == "persistent":
+            assert not prep._step_inventory(retry)
+            assert prep._next_cpu_project() is None
+            prep._inventory_recovery_checked = False
+            assert prep._next_cpu_project() is None
+            assert prep.request_project_inventory(root_key)
+            retry = dict(prep._next_cpu_project())
+        monkeypatch.setattr(tools, "file_inventory", original)
+        assert prep._step_inventory(retry)
+        recovered = prep._project_row(root_key)
+        assert recovered["inventory_request_generation"] == recovered["inventory_completed_generation"]
+        assert recovered["phase"] != "inventory"
+    finally:
+        prep.close()
+
+
+def test_watcher_change_requeues_parked_incomplete_inventory(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "source.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    prep._background_work_allowed = lambda: True
+    root_key = str(root.resolve())
+    try:
+        prep.register(root_key)
+        prep._set_project(
+            root_key,
+            status="waiting",
+            phase="inventory",
+            retry_after=0,
+            next_check_at=0,
+            last_error="inventory_incomplete:oversized_file",
+        )
+        before_generation = prep._project_row(root_key)["inventory_request_generation"]
+
+        assert prep.notify_path_changed(str(source), root_hint=root_key, watcher_event="modified")
+
+        queued = prep._project_row(root_key)
+        assert queued["status"] == "queued"
+        assert queued["phase"] == "inventory"
+        assert queued["last_error"] == "inventory_incomplete:oversized_file"
+        assert queued["inventory_request_generation"] == before_generation
+        assert prep._dirty_paths_pending(root_key)
+        assert prep._next_cpu_project(rebalance=False)["root"] == root_key
+    finally:
+        prep.close()

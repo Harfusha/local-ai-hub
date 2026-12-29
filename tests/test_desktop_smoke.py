@@ -1,6 +1,7 @@
 """Regression tests for native desktop display acceptance."""
 
 import ctypes
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -339,7 +340,68 @@ def test_smoke_uses_fixture_owned_desktop_storage_path(tmp_path, monkeypatch, ca
     assert desktop_smoke.main() == 0
     assert observed["env"]["LOCAL_AI_DESKTOP_STORAGE_PATH"] == str((tmp_path / "app.ron").resolve())
     assert Path(observed["env"]["LOCAL_AI_DESKTOP_STORAGE_PATH"]).is_absolute()
-    capsys.readouterr()
+    report = json.loads(capsys.readouterr().out)
+    assert report["desktop_binary_layout"] == "other"
+    assert report["desktop_binary_sha256"] == hashlib.sha256(b"").hexdigest()
+    assert report["expected_binary_sha256_verified"] is False
+
+
+@pytest.mark.parametrize(("directory", "layout"), [
+    ("bin/desktop/8.2.1", "versioned_install_path"),
+    ("desktop/target/release", "release_build_path"),
+    ("bin/desktop/unversioned", "other"),
+])
+def test_smoke_binds_report_to_binary_bytes_independent_of_location(
+    tmp_path, monkeypatch, capsys, directory, layout,
+):
+    binary = tmp_path / directory / "local-ai-hub-desktop.exe"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    monkeypatch.setattr(desktop_smoke.sys, "argv", [
+        "desktop_smoke", str(binary), "--expected-binary-sha256", digest.upper(),
+    ])
+    measure = Mock(return_value={"foreground_focus_verified": True})
+    monkeypatch.setattr(desktop_smoke, "measure", measure)
+
+    assert desktop_smoke.main() == 0
+    assert measure.call_args.args[0] == binary.resolve()
+    report = json.loads(capsys.readouterr().out)
+    assert report["desktop_binary_layout"] == layout
+    assert report["desktop_binary_sha256"] == digest
+    assert report["expected_binary_sha256_verified"] is True
+    assert report["foreground_focus_verified"] is True
+
+
+@pytest.mark.parametrize("expected", ["", "z" * 64, "0" * 64])
+def test_smoke_rejects_bad_binary_digest_before_launch(tmp_path, monkeypatch, expected):
+    binary = tmp_path / "desktop"
+    binary.write_bytes(b"fixture")
+    monkeypatch.setattr(desktop_smoke.sys, "argv", [
+        "desktop_smoke", str(binary), "--expected-binary-sha256", expected,
+    ])
+    measure = Mock()
+    monkeypatch.setattr(desktop_smoke, "measure", measure)
+    with pytest.raises(SystemExit) as exc:
+        desktop_smoke.main()
+    assert exc.value.code == 2
+    measure.assert_not_called()
+
+
+def test_smoke_withholds_report_if_executable_changes(tmp_path, monkeypatch, capsys):
+    binary = tmp_path / "desktop"
+    binary.write_bytes(b"before")
+    monkeypatch.setattr(desktop_smoke.sys, "argv", ["desktop_smoke", str(binary)])
+
+    def replace_binary(path, *_args):
+        path.write_bytes(b"after!")
+        return {}
+
+    monkeypatch.setattr(desktop_smoke, "measure", replace_binary)
+    with pytest.raises(RuntimeError, match="binary changed"):
+        desktop_smoke.main()
+    assert capsys.readouterr().out == ""
+
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
     clock = [0.0]

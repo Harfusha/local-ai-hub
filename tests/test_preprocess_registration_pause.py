@@ -5,6 +5,29 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_registration_aliases_share_canonical_project_identity(tmp_path):
+    root = tmp_path / "project"
+    nested = tmp_path / "nested"
+    root.mkdir()
+    nested.mkdir()
+    alias = nested / ".." / root.name
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "fs_watcher_enabled": False,
+                                "require_project_markers": False}}
+    rag = SimpleNamespace(workspace_id=lambda path: str(path))
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    pre = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    pre.enabled = True
+    try:
+        assert pre.register(str(root))["success"]
+        assert pre.register(str(alias))["success"]
+        with closing(pre._connect()) as con:
+            rows = con.execute("SELECT root FROM projects").fetchall()
+        assert [row[0] for row in rows] == [str(root.resolve())]
+    finally:
+        pre.close()
+
+
 def test_automatic_registration_does_not_resume_paused_project(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()

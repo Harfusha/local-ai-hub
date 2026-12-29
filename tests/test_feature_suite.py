@@ -104,7 +104,6 @@ def test_swarm_orchestrator_lifecycle(tmp_path: Path):
 def test_hardware_benchmark_runner_suite(tmp_path: Path):
     from unittest.mock import MagicMock
     history_file = tmp_path / "benchmarks.json"
-    mock_runtime = MagicMock()
 
     def fake_stream(model, prompt, options=None):
         import time
@@ -112,7 +111,7 @@ def test_hardware_benchmark_runner_suite(tmp_path: Path):
         yield "token1 "
         yield "token2 "
 
-    mock_runtime.generate_stream.side_effect = fake_stream
+    mock_runtime = SimpleNamespace(generate_stream=fake_stream)
 
     mock_balancer = MagicMock()
     mock_balancer.sample_vram.return_value = {
@@ -125,6 +124,7 @@ def test_hardware_benchmark_runner_suite(tmp_path: Path):
         benchmarks_path=history_file,
         runtime=mock_runtime,
         vram_balancer=mock_balancer,
+        scheduler=SimpleNamespace(submit=lambda model, *, execute, **kwargs: execute()),
     )
 
     res = runner.run(model="fast-test-model", prompt="def test():", num_tokens=2)

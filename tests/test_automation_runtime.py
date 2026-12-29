@@ -14,13 +14,10 @@ from local_ai_hub.automation_service import create_automation_broker
 
 @pytest.fixture(autouse=True)
 def chrome_runtime_windows_profile(monkeypatch):
-    # Chrome needs the real Windows profile location for process startup.
-    # Its browser data still uses the broker's dedicated temporary directory.
+    # Chrome hangs on pytest's synthetic USERPROFILE, also inherited by xdist.
+    # Let Windows resolve its own account. Browser data stays in --user-data-dir.
     if os.name == "nt" and os.environ.get("LOCAL_AI_AUTOMATION_MCP_CLI"):
-        import conftest
-        original = conftest._ORIGINAL_HOME_ENV.get("USERPROFILE")
-        if original:
-            monkeypatch.setenv("USERPROFILE", original)
+        monkeypatch.delenv("USERPROFILE", raising=False)
 
 @pytest.mark.skipif(not os.environ.get("LOCAL_AI_AUTOMATION_MCP_CLI"), reason="explicit installed Playwright MCP CLI required")
 @pytest.mark.parametrize("matched", [False, True])

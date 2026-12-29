@@ -7,6 +7,28 @@ from local_ai_hub.rag import RAGStore
 from test_preprocess_rag_projection_loop import _build, _row
 
 
+def test_preempted_rag_deletion_remains_pending(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        workspace = _finish_rag(prep, root)
+        assert rag.indexed_paths(workspace=workspace, paths=["package.json"]) == {"package.json"}
+        (root / "package.json").unlink()
+        publish = rag.index_paths_step
+
+        def preempt_publication(*args, **kwargs):
+            kwargs["should_yield"] = lambda: True
+            return publish(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(rag, "index_paths_step", preempt_publication)
+            result = rag.index_step(str(root), workspace=workspace, max_files=100)
+        assert result["preempted"] is True
+        assert rag.indexed_paths(workspace=workspace, paths=["package.json"]) == {"package.json"}
+        result = rag.index_step(str(root), workspace=workspace, max_files=100)
+        assert result["success"] is True
+        assert result["deleted_files"] == 1
+        assert rag.indexed_paths(workspace=workspace, paths=["package.json"]) == set()
+
+
 def _finish_rag(prep, root):
     row = _row(prep, root)
     for _ in range(8):

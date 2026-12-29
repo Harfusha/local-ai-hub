@@ -54,6 +54,76 @@ def test_cpu_reservations_and_memory_still_limit_admission():
     assert result["reason"] == "system_memory_pressure"
 
 
+def test_cpu_admission_does_not_double_count_prepared_resident_leases():
+    import time
+
+    gib = 1024**3
+    resident = {"lease_id": "resident", "owner": "resident-owner",
+                "required_memory_bytes": 4 * gib, "cpu_threads": 1}
+    pending = {"lease_id": "pending", "owner": "pending-owner",
+               "required_memory_bytes": gib, "cpu_threads": 1}
+    scheduler = _scheduler({"resident": resident, "pending": pending})
+    scheduler._cpu_model_leases = {
+        "resident-model": {"lease_id": "resident", "prepared": True,
+                           "prepared_at_monotonic": time.monotonic() - 1.0, "outcome_unknown": False},
+    }
+    resource = _resource(0, 8)
+    resource["memory_available_bytes"] = 2 * gib
+
+    result = AffinityScheduler._background_cpu_admission_locked(
+        scheduler, resource, required_memory_bytes=gib // 2, cpu_threads=1,
+        allow_during_foreground=True,
+    )
+
+    assert result["state"] == "accepted"
+    assert result["reserved_memory_bytes"] == gib
+    assert result["reserved_cpu_threads"] == 2
+
+
+@pytest.mark.parametrize(
+    ("outcome_unknown", "prepared_at_offset", "expected_state"),
+    [(False, -10.0, "accepted"), (False, -0.1, "rejected"), (True, -10.0, "rejected")],
+)
+def test_acquire_background_cpu_accounts_for_prepared_lease_memory_once(
+    monkeypatch, outcome_unknown, prepared_at_offset, expected_state,
+):
+    import threading
+    import time
+    from local_ai_hub import hardware
+
+    gib = 1024**3
+    resident = {"lease_id": "resident", "owner": "resident-owner",
+                "required_memory_bytes": 4 * gib, "cpu_threads": 1}
+    pending = {"lease_id": "pending", "owner": "pending-owner",
+               "required_memory_bytes": gib, "cpu_threads": 1}
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler.__dict__.update(vars(_scheduler({"resident": resident, "pending": pending})))
+    scheduler._cpu_model_leases = {
+        "resident-model": {
+            "lease_id": "resident", "prepared": True,
+            "prepared_at_monotonic": time.monotonic() + prepared_at_offset,
+            "outcome_unknown": outcome_unknown,
+        },
+    }
+    scheduler._cond = threading.RLock()
+    resource = _resource(0, 8)
+    resource["sample_age_seconds"] = 1.0
+    resource["memory_available_bytes"] = 2 * gib
+    scheduler.runtime = SimpleNamespace(cpu_resource_status=lambda: resource)
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 2 * gib)
+
+    result = AffinityScheduler.acquire_background_cpu(
+        scheduler, "candidate-owner", gib // 2, cpu_threads=1, allow_during_foreground=True,
+    )
+
+    assert result["state"] == expected_state
+    resident_is_in_sample = not outcome_unknown and prepared_at_offset < -1.0
+    expected_reserved_memory = gib if resident_is_in_sample else 5 * gib
+    assert result["reserved_memory_bytes"] == expected_reserved_memory
+    assert result["reserved_cpu_threads"] == 2
+    assert len(scheduler._background_cpu_leases) == (3 if resident_is_in_sample else 2)
+
+
 def test_cpu_memory_admission_uses_model_estimate_without_total_ram_percentage_reserve():
     resource = _resource(10, 8)
     resource["memory_available_bytes"] = 16 * 1024**3 // 10
@@ -147,6 +217,39 @@ def test_cpu_memory_admission_checks_residency_route(monkeypatch, strategy, back
         "Model", {"required_memory_bytes": gib}, task_strategy=strategy, background=background,
     )
     assert result["cpu_memory_required_bytes"] == expected
+
+
+def test_cpu_memory_admission_does_not_double_count_prepared_resident_leases(monkeypatch):
+    import time
+    from local_ai_hub import hardware, scheduler as scheduler_module
+
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 2 * gib))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 2 * gib)
+
+    class NoCgroup:
+        @staticmethod
+        def read_text(**_kwargs):
+            raise OSError("no cgroup file")
+
+    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    resident = {"lease_id": "resident", "required_memory_bytes": 4 * gib, "cpu_threads": 1}
+    pending = {"lease_id": "pending", "required_memory_bytes": gib, "cpu_threads": 1}
+    scheduler = _scheduler({"resident": resident, "pending": pending})
+    scheduler._cpu_model_leases = {
+        "resident-model": {
+            "lease_id": "resident", "prepared": True,
+            "prepared_at_monotonic": time.monotonic() - 1.0, "outcome_unknown": False,
+        },
+    }
+
+    result = AffinityScheduler._cpu_route_memory_admission(
+        scheduler, "candidate-model", {"required_memory_bytes": gib // 2},
+    )
+
+    assert result["state"] == "accepted"
+    assert result["cpu_memory_reserved_bytes"] == gib
+    assert result["cpu_memory_required_bytes"] == gib // 2
 
 
 def test_managed_cpu_route_without_estimator_is_not_admitted_as_unchecked():

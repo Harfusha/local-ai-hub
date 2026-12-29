@@ -1978,3 +1978,25 @@ def test_local_ai_coord_negative_knowledge_preview_forwards_verified_fix(monkeyp
     assert calls[0][1]["action"] == "preview_batch"
     canonical = calls[0][1]["records"][0]["record"]
     assert canonical["kind"] == "incident" and canonical["payload"]["verified_fix"] == "validate before retry"
+
+
+def test_local_ai_coord_session_briefing_forwards_scope_and_selection(monkeypatch, tmp_path):
+    root = str(tmp_path.resolve())
+    backend = CoordBackend({
+        "success": True,
+        "root": root,
+        "active_tasks": [],
+        "active_tasks_preview": {"complete": True, "count": 0},
+    })
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", backend)
+
+    result = mcp_server.local_ai_coord(
+        action="session_briefing", root=root, include=["active_tasks"]
+    )
+
+    assert result["success"] is True
+    assert backend.calls[0]["action"] == "session_briefing"
+    assert backend.calls[0]["root"] == root
+    assert backend.calls[0]["include"] == ["active_tasks"]
+    assert result["active_tasks"] == []

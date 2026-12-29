@@ -1,7 +1,9 @@
 import hashlib
+import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -50,10 +52,58 @@ def test_owned_service_launch_and_close_only_private_child(service, monkeypatch)
     assert args[1] == "serve" and "--exit-on-stdin-eof" in args
     assert "--auth-token" not in args and kwargs["env"]["MAGNITUDE_ICN_AUTH_TOKEN"]
     assert kwargs["stdin"] == subprocess.PIPE
+    config_path = Path(args[args.index("--local-models-config") + 1])
+    assert config_path.parent == service.cache_root
+    assert json.loads(config_path.read_text(encoding="utf-8")) == {
+        "roots": [], "added": [], "hidden": [], "drafters": [],
+    }
     assert service.process is child
     service.close()
+    assert not config_path.exists()
     assert service.process is None and calls[-1][0] == "reap"
     assert calls[-1][1] == child.pid and calls[-1][2]["process_handle"] is child
+
+
+def test_launch_failure_removes_only_owned_config(service, monkeypatch):
+    unrelated = service.cache_root / "local-models-existing.json"
+    unrelated.write_text("untouched", encoding="utf-8")
+
+    def fail_spawn(args, **kwargs):
+        config_path = Path(args[args.index("--local-models-config") + 1])
+        assert config_path.is_file()
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(magnitude_service, "popen_managed", fail_spawn)
+    with pytest.raises(OSError, match="spawn failed"):
+        service.start()
+    assert list(service.cache_root.glob("local-models-*.json")) == [unrelated]
+    assert service._local_config_path is None
+
+
+def test_start_retries_pending_config_cleanup_before_spawn(service, monkeypatch):
+    config = service.cache_root / "owned-config.json"
+    config.write_text("{}", encoding="utf-8")
+    service._local_config_path = config
+    unlink = Path.unlink
+
+    def fail_unlink(path, **kwargs):
+        if path == config:
+            raise PermissionError("config busy")
+        return unlink(path, **kwargs)
+
+    def fail_spawn(args, **kwargs):
+        assert not config.exists()
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    monkeypatch.setattr(magnitude_service, "popen_managed", fail_spawn)
+    with pytest.raises(PermissionError, match="config busy"):
+        service.start()
+    assert service._local_config_path == config and service.process is None
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(OSError, match="spawn failed"):
+        service.start()
+    assert service._local_config_path is None and not config.exists()
 
 
 def test_launch_refuses_changed_binary_or_lost_admission(service, monkeypatch):
@@ -148,6 +198,45 @@ def test_reap_timeout_retries_wait_without_releasing_tree_twice(service, monkeyp
     assert service.process is child
     service.close()
     assert calls == ["tree", "wait", "wait"] and service.process is None
+
+
+def test_stdin_close_error_still_reaps_owned_tree(service, monkeypatch):
+    def fail_close():
+        raise BrokenPipeError("child closed stdin")
+
+    calls = []
+    child = SimpleNamespace(pid=123, stdin=SimpleNamespace(close=fail_close),
+                            wait=lambda **_: calls.append("wait"))
+    service.process = child
+    service.guard = object()
+    monkeypatch.setattr(magnitude_service, "terminate_tree",
+                        lambda *args, **kwargs: calls.append("tree") or True)
+    service.close()
+    assert calls == ["tree", "wait"]
+    assert service.process is None and service.guard is None
+
+
+def test_config_cleanup_failure_can_be_retried_after_reap(service, monkeypatch):
+    config = service.cache_root / "owned-config.json"
+    config.write_text("{}", encoding="utf-8")
+    service._local_config_path = config
+    service.process = SimpleNamespace(pid=123, stdin=None, wait=lambda **_: None)
+    monkeypatch.setattr(magnitude_service, "terminate_tree", lambda *args, **kwargs: True)
+    unlink = Path.unlink
+    attempts = []
+
+    def fail_once(path, **kwargs):
+        if path == config and not attempts:
+            attempts.append(path)
+            raise PermissionError("config busy")
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_once)
+    with pytest.raises(PermissionError, match="config busy"):
+        service.close()
+    assert service.process is None and service._local_config_path == config
+    service.close()
+    assert not config.exists() and service._local_config_path is None
 
 
 def test_owned_process_tree_is_reaped_on_close(service):

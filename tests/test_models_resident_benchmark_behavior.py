@@ -18,9 +18,8 @@ def test_http_resident_inventory_preserves_partial_observation(running_http_hub,
     inventory = {
         "backend_available": True, "complete": False,
         "models": [{
-            "name": "fixture:1", "backend": "ollama", "placement_observed": True,
-            "placement_source": "ollama_loaded_inventory", "size_bytes": 2048,
-            "vram_bytes": 1024, "cpu_bytes": 1024, "context_length": 4096,
+            "name": "fixture:1", "backend": "ollama", "size": 2048,
+            "size_vram": 1024, "context_length": 4096,
         }],
     }
     runtime = SimpleNamespace(loaded_model_inventory=lambda **kwargs: inventory)

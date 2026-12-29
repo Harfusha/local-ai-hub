@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,28 @@ from local_ai_hub.search_modes import (
 )
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+@pytest.fixture(autouse=True)
+def isolated_search_scheduler(monkeypatch):
+    from contextlib import nullcontext
+
+    scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
+    monkeypatch.setattr(LocalAIServices, "scheduler", scheduler, raising=False)
+
+    def manifest(_rag, _workspace, root, paths):
+        import hashlib
+
+        result = {}
+        for rel in paths:
+            path = root / rel
+            if Path(rel).is_absolute() or ".." in Path(rel).parts or not path.is_file():
+                continue
+            data = path.read_bytes()
+            result[rel] = (len(data), path.stat().st_mtime_ns, hashlib.sha1(data).hexdigest())
+        return result
+
+    monkeypatch.setattr("local_ai_hub.service_repo_search._rag_source_manifest", manifest)
 
 
 def _service(monkeypatch, rag_rows=None, rag_meta=None):
@@ -1047,7 +1070,7 @@ def test_rag_candidate_window_is_stable_across_offsets(monkeypatch):
     service.repo_search(".", "installation guide", search_mode="hybrid", limit=10, offset=0)
     service.repo_search(".", "installation guide", search_mode="hybrid", limit=10, offset=20)
 
-    assert calls == [32, 32]
+    assert calls == [200, 200]
 
 
 def test_preprocessed_lexical_candidates_bound_source_search(tmp_path):
@@ -1087,7 +1110,7 @@ def test_hybrid_rag_failure_preserves_page_but_marks_count_unknown(monkeypatch):
     def lexical(*args, **kwargs):
         calls.append(kwargs)
         return {"success": True, "results": [{"path": "src/2.py"}],
-                "total_matches": 31, "count_exact": True, "offset": kwargs["offset"], "limit": kwargs["limit"]}
+                "total_matches": 31, "count_exact": True, "offset": kwargs["offset"], "limit": kwargs["limit"], "next_offset": 3}
 
     monkeypatch.setattr(service, "_repo_search_lexical", lexical)
     result = service.repo_search(".", "identifier", search_mode="hybrid", limit=1, offset=2)
@@ -1098,6 +1121,7 @@ def test_hybrid_rag_failure_preserves_page_but_marks_count_unknown(monkeypatch):
     assert result["lexical_total_matches"] is None
     assert result["lexical_count_exact"] is False
     assert result["has_more"] is None
+    assert result.get("next_offset") is None
     assert result["degraded"] is True
     assert calls[0]["exact_count"] is False
     assert calls[0]["offset"] == 2

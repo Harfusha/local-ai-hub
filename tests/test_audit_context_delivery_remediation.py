@@ -3,6 +3,20 @@ from __future__ import annotations
 import pytest
 
 
+def test_inline_context_uses_remaining_budget_for_text():
+    from local_ai_hub.context_delivery import prepare_context_delivery
+    from local_ai_hub.response_budget import json_tokens
+
+    text = "Selected source evidence.\n" * 800
+    assert 8192 // 6 < json_tokens(text) < 7000
+    payload = {"success": True, "complete": True, "task_context": {
+        "success": True, "complete": True, "text": text,
+    }}
+    delivered = prepare_context_delivery(payload, 8192)
+    assert delivered["task_context"]["text"] == text
+    assert delivered["task_context"]["complete"] is True
+
+
 def test_nested_decisions_and_repository_identity_survive_payload_deduplication():
     from local_ai_hub.context_delivery import prepare_context_delivery
     identity = {"root": "/project", "task_id": "task"}

@@ -6,6 +6,29 @@ from types import SimpleNamespace
 from local_ai_hub import http_server
 
 
+def test_mcp_call_graph_checks_depth_before_dispatch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from local_ai_hub import mcp_server
+    from local_ai_hub.operation_contracts import operation_input_schema, validate_operation_arguments
+
+    assert operation_input_schema("local_ai_repo", "call_graph")["properties"]["depth"]["maximum"] == 2
+
+    post = Mock(return_value={"success": True})
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+    args = {"root": str(tmp_path), "query": "example"}
+    for depth in (3, 5, 6):
+        result = mcp_server.local_ai_repo(action="call_graph", depth=depth, **args)
+        assert result["success"] is False and result["status_code"] == 400
+        assert "depth" in result["error"] and "2" in result["error"]
+    post.assert_not_called()
+    for depth in (1, 2):
+        assert mcp_server.local_ai_repo(action="call_graph", depth=depth, **args)["success"]
+        assert post.call_args.args[1]["depth"] == depth
+    assert validate_operation_arguments("local_ai_repo", "dependency_slice", {**args, "depth": 5}) is None
+
+
 def test_post_repo_call_graph_rejects_invalid_depth_before_service_call(monkeypatch) -> None:
     calls: list[tuple[object, ...]] = []
     responses: list[tuple[int, object]] = []

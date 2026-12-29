@@ -295,10 +295,49 @@ def test_startup_requeues_complete_project_with_available_external_backend(tmp_p
     reopened = ProjectPreprocessor(cfg, _Noop(), _Rag(), _IdleScheduler(), _Noop(), tools, external_tools=external)
     try:
         with closing(reopened._connect()) as con:
-            state = con.execute("SELECT status,phase FROM projects WHERE root=?", (str(repo),)).fetchone()
-        assert tuple(state) == ("waiting", "serena")
+            state = con.execute(
+                "SELECT status,phase,inventory_request_generation,inventory_completed_generation,force_refresh "
+                "FROM projects WHERE root=?", (str(repo),),
+            ).fetchone()
+        # Startup must revalidate project policy before any optional backend.
+        assert tuple(state) == ("queued", "inventory", 1, 0, 0)
+        assert external.calls == 0
     finally:
         reopened.close()
+
+
+def test_available_external_backend_queues_only_completed_projects_in_runnable_phase(tmp_path):
+    cfg = _cfg(tmp_path)
+    external = _SuccessfulExternalTools()
+    prep = ProjectPreprocessor(cfg, _Noop(), _Rag(), _IdleScheduler(), _Noop(), RepositoryTools(cfg),
+                               external_tools=external)
+    try:
+        cases = [
+            ("ready", "complete", 0, "serena"),
+            ("paused", "complete", 1, "serena"),
+            ("missing", "waiting", 0, "serena"),
+            ("unsupported", "complete", 0, "unknown"),
+        ]
+        with closing(prep._connect()) as con:
+            for name, status, paused, backend in cases:
+                con.execute(
+                    "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused) "
+                    "VALUES(?,?,?,'complete',1,1,?)", (name, name, status, paused),
+                )
+                con.execute(
+                    "INSERT INTO external_index_state(root,backend,revision_hash,status,updated_at) "
+                    "VALUES(?,?,'same','unavailable',1)", (name, backend),
+                )
+            con.commit()
+        prep._requeue_available_external_indexes()
+        with closing(prep._connect()) as con:
+            rows = {r[0]: tuple(r[1:]) for r in con.execute("SELECT root,status,phase FROM projects")}
+        assert rows["ready"] == ("waiting", "serena_optional")
+        assert rows["ready"][1] in prep.PHASES
+        for name, status, _, _ in cases[1:]:
+            assert rows[name] == (status, "complete")
+    finally:
+        prep.close()
 
 
 def test_worktree_discovery_does_not_recurse_from_linked_worktree(tmp_path: Path, monkeypatch):

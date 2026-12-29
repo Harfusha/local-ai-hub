@@ -17,13 +17,19 @@ class Registry(PreprocessRegistryMixin):
         self._control_lock = threading.RLock()
         self.writes = self.reads = self.wakes = self.rebalances = 0
 
+        self.retry_scopes = []
+        self.invalidations = 0
+
     def _write_retry(self, fn, **kwargs):
         self.writes += 1
         with closing(sqlite3.connect(self.path)) as con, con:
             return fn(con)
 
-    def _retry_exhausted_card_failures(self, con, now, root=None):
-        pass
+    def _retry_exhausted_card_failures(self, con, now, root=None, *, roots=None):
+        self.retry_scopes.append(tuple(roots) if roots is not None else (root,))
+
+    def _invalidate_status_cache(self):
+        self.invalidations += 1
 
     def _rebalance_processing_slots(self, con, **kwargs):
         self.rebalances += 1
@@ -50,6 +56,8 @@ def test_exclusive_resume_requeues_completed_in_one_transaction(tmp_path):
                         [("done", "complete", "complete"), ("active", "paused", "rag")])
     assert registry.start_exclusive()["success"]
     assert (registry.writes, registry.reads, registry.wakes, registry.rebalances) == (1, 1, 1, 1)
+    assert len(registry.retry_scopes) == 1
+    assert sorted(registry.retry_scopes[0]) == ["active", "done"]
     assert not registry._paused.is_set()
     assert not registry.pause_marker.exists()
     with closing(sqlite3.connect(registry.path)) as con:
@@ -118,6 +126,8 @@ def test_scoped_resume_leaves_unpaused_complete_project_unchanged(tmp_path):
         con.execute("INSERT INTO projects VALUES ('done',0,'complete','complete',7,123,1,2,4,0,NULL)")
         con.execute("ALTER TABLE projects ADD COLUMN stats_json TEXT DEFAULT '{}'")
     assert registry.resume("done")["success"]
+    assert registry.retry_scopes == [("done",)]
+    assert registry.invalidations == 1
     assert registry.rebalances == 0
     with closing(sqlite3.connect(registry.path)) as con:
         assert con.execute("SELECT root,paused,status,phase,retry_after,next_check_at,updated_at,last_requested_at,"

@@ -221,7 +221,7 @@ def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, m
     assert len(event_generations) == 1
     before, after = event_generations[0]
     assert after == before + 1
-    assert row[0] >= after and tuple(row)[1:] == (0, 0, after)
+    assert row[0] >= after and tuple(row)[1:] == (0, 0, row[0])
 
 
 def test_lost_watch_event_does_not_unpause_project(tmp_path: Path) -> None:

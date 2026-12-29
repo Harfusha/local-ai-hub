@@ -5,6 +5,7 @@ import json
 import threading
 from pathlib import Path
 import socket
+import sys
 import pytest
 
 from local_ai_hub import mcp_server as local_ai_mcp
@@ -14,9 +15,10 @@ import mcp.types as t
 from local_ai_hub.token_accounting import json_tokens
 
 
-def test_async_semantic_acknowledgement_retains_job_handle():
+@pytest.mark.parametrize(("tool", "action"), [("local_ai_task", "reason"), ("local_ai_rag", "index")])
+def test_async_semantic_acknowledgement_retains_job_handle(tool, action):
     token = local_ai_mcp._CURRENT_RESPONSE_OPTIONS.set({
-        "tool": "local_ai_task", "action": "reason", "response_profile": "minimal",
+        "tool": tool, "action": action, "response_profile": "minimal",
     })
     try:
         result = local_ai_mcp._compact({
@@ -29,6 +31,17 @@ def test_async_semantic_acknowledgement_retains_job_handle():
     assert result["job_id"] == "job-123"
     assert result["state"] == "queued"
     assert result["trace_id"] == "trace-123"
+
+
+@pytest.mark.parametrize(("tool", "action"), [("local_ai_task", "reason"), ("local_ai_rag", "index")])
+def test_async_acknowledgement_wire_retains_trace(tool, action):
+    raw = {"success": True, "job_id": "job-123", "trace_id": "trace-123",
+           "state": "queued", "coalesced": False, "durability": "sqlite_committed"}
+    _, result = local_ai_mcp._build_mcp_budget_payload(
+        tool, {"action": action, "response_profile": "minimal"}, raw,
+    )
+    for key in ("job_id", "trace_id", "state", "coalesced", "durability"):
+        assert result[key] == raw[key]
 
 
 def test_job_status_wire_retains_terminal_state():
@@ -118,7 +131,7 @@ def test_plan_binding_recovery_state_survives_mcp_wire(monkeypatch):
 
 
 def test_plan_binding_recovery_state_remains_visible_in_delta(monkeypatch):
-    monkeypatch.setattr(local_ai_mcp, "_reuse_state", lambda *_args: (False, {"success": True, "checkpoint_sync": "reconciled"}))
+    monkeypatch.setattr(local_ai_mcp, "_reuse_state", lambda *_args, **_kwargs: (False, {"success": True, "checkpoint_sync": "reconciled"}))
     token = local_ai_mcp._CURRENT_RESPONSE_OPTIONS.set({
         "max_response_tokens": 128, "response_profile": "delta", "reuse_key": "binding", "action": "plan_bind_task",
     })
@@ -244,7 +257,10 @@ def test_mcp_status_remains_usable_when_hub_daemon_is_offline(tmp_path, monkeypa
         assert not Path(client.config["server"]["state_dir"]).exists()
 
 
-@pytest.mark.parametrize("simulate_posix", [False, True])
+@pytest.mark.parametrize("simulate_posix", [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX startup locking requires fcntl")),
+])
 def test_mcp_delegate_autostarts_owned_daemon_and_preserves_http_payload(tmp_path, monkeypatch, request, simulate_posix) -> None:
     from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp

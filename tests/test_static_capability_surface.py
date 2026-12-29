@@ -81,6 +81,40 @@ def test_static_route_uses_existing_authorization_and_never_full_diagnostics(tmp
     assert calls == ["full-diagnostics"] and trace == ["/api/capabilities"]
 
 
+@pytest.mark.parametrize("vram,models,submit", [(4096, True, False), (16384, False, False), (16384, True, True)])
+def test_static_surface_round_trip_over_http(tmp_path, monkeypatch, vram, models, submit):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+
+    from local_ai_hub import http_server
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.static_capability_surface import (
+        apply_static_capability_surface, build_static_capability_surface,
+    )
+
+    declared = '[models]\nprimary="explicit-text"\n' if models else '[features]\nlocal_models=false\n'
+    _, _, local, server = _configs(tmp_path, monkeypatch, actual_vram=vram, declared=declared)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config=server))
+    with ThreadingHTTPServer(("127.0.0.1", 0), http_server.Handler) as hub:
+        worker = Thread(target=hub.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        worker.start()
+        client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+        client._http_port = hub.server_port
+        client.base_url = f"http://127.0.0.1:{hub.server_port}"
+        try:
+            payload = client.read_static_capability_surface()
+        finally:
+            client.close()
+            hub.shutdown()
+            worker.join(3)
+    assert payload == build_static_capability_surface(server)[1]
+    assert "explicit-text" not in repr(payload)
+    restored = apply_static_capability_surface(local, FeatureSet(local), payload)
+    assert restored is not None and restored.tasks is models
+    assert ("submit" in restored.supported_work_actions()) is submit
+    assert restored.diagnostic_artifacts is FeatureSet(server).diagnostic_artifacts
+
+
 def test_actual_configured_surface_restores_deferred_catalog_without_raw_data(tmp_path, monkeypatch):
     from local_ai_hub.static_capability_surface import (
         STATIC_SURFACE_MAX_BYTES, apply_static_capability_surface, build_static_capability_surface,
@@ -145,6 +179,18 @@ def test_same_raw_revision_full_and_deferred_mode_independent(tmp_path, monkeypa
     assert apply_static_capability_surface(new_config, FeatureSet(new_config), before[1]) is None
 
 
+def test_static_surface_keeps_recovery_without_local_models(tmp_path, monkeypatch):
+    from local_ai_hub.static_capability_surface import apply_static_capability_surface, build_static_capability_surface
+
+    _, _, local, server = _configs(tmp_path, monkeypatch, declared='[features]\nlocal_models=false\n')
+    status, projection = build_static_capability_surface(server)
+    assert status == 200
+    restored = apply_static_capability_surface(local, FeatureSet(local), projection)
+    assert restored is not None and restored.bounded_work_profile_available
+    assert not restored.tasks and not restored.bounded_work_enabled
+    assert set(restored.supported_work_actions()) == {"status", "wait", "get", "cancel"}
+
+
 def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path, monkeypatch):
     from local_ai_hub.static_capability_surface import apply_static_capability_surface, build_static_capability_surface
     _, _, local, server = _configs(tmp_path, monkeypatch, actual_vram=4096,
@@ -159,8 +205,15 @@ def test_observed_dispatch_profile_keeps_configured_cpu_minimum_routes(tmp_path,
     assert "reason" in restored.supported_task_actions()
     assert "complete_code" in restored.supported_task_actions()
     assert "review_diff" in restored.supported_repo_actions()
-    assert "submit" in restored.supported_work_actions()
+    assert not restored.bounded_work_profile_available
+    assert not restored.bounded_work_enabled
+    assert set(restored.supported_work_actions()) == {"status", "wait", "get", "cancel"}
     assert restored.async_job_action_enabled("review_diff")
+
+    forged = deepcopy(projection)
+    forged["feature_flags"]["bounded_work_enabled"] = True
+    forged["tool_actions"]["local_ai_work"].insert(0, "submit")
+    assert apply_static_capability_surface(local, FeatureSet(local), forged) is None
 
 
 @pytest.mark.parametrize("change", [

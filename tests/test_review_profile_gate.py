@@ -10,7 +10,6 @@ from local_ai_hub.http_server import RequestBodyError
 from local_ai_hub.service_review import ServiceReviewMixin
 from local_ai_hub.delivery import default_http_delivery
 REPO="local_ai_repo"
-ROOT="/synthetic"
 POST="/api/review/diff"
 
 def config(profile):
@@ -48,9 +47,11 @@ def test_high_profile_review_scope_and_modes(tmp_path):
     assert validate_operation_call(REPO,{"action":"review_diff","diff":"-x\n+y","mode":"ast"},f) is None
     assert validate_operation_call(REPO,{"action":"review_diff","mode":"ast"},f)[0]==400
     assert validate_operation_call(REPO,{"action":"review_diff","root":root,"mode":"fast"},f)[0]==400
-    err=validate_operation_call(REPO,{"action":"review_diff","root":ROOT,"task":" AST "},f)
+    err=validate_operation_call(REPO,{"action":"review_diff","root":root,"task":" AST "},f)
     assert err and err[0]==400 and "retired" in err[1]
-    assert validate_operation_call(REPO,{"action":"generate_tests","root":ROOT,"query":"symbol"},f) is None
+    assert validate_operation_call(REPO,{"action":"generate_tests","root":root,"query":"symbol"},f) is None
+    err=validate_operation_call(REPO,{"action":"generate_tests","root":"relative","query":"symbol"},f)
+    assert err and err[0]==400 and "absolute" in err[1]
 
 def test_direct_http_hardware_gate_matches_mcp_and_explicit_alias_rejection():
     low=config("low");high=config("high")
@@ -82,10 +83,10 @@ def test_direct_mcp_dispatches_low_profile_advisory_route(monkeypatch, tmp_path)
     assert mcp_server.local_ai_repo(action="generate_tests",root=root,query="symbol",template_only=True)["success"] is True
     assert len(calls)==4
 
-def test_service_old_ast_alias_rejected_before_diff_reads(monkeypatch):
+def test_service_old_ast_alias_rejected_before_diff_reads(monkeypatch, tmp_path):
     service=ServiceReviewMixin(); service.config={}
     monkeypatch.setattr(service,"repo_diff",lambda *_a,**_k:pytest.fail("legacy request must not read Git"),raising=False)
-    result=service.review_diff({"root":ROOT,"instructions":"ast"})
+    result=service.review_diff({"root":str(tmp_path.resolve()),"instructions":"ast"})
     assert result["success"] is False and result["status_code"]==400 and result["operation_not_started"] is True
 
 

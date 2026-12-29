@@ -103,6 +103,7 @@ def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, 
         return Path(config_path).with_name("config.runtime.toml")
 
     monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "load_config", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(http_server, "save_runtime_overrides", capture_write)
     handler = object.__new__(http_server.Handler)
     handler.headers = {}

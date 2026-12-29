@@ -1,7 +1,53 @@
 from __future__ import annotations
 
+import json
 import runpy
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+
+@pytest.mark.parametrize("case", ["ready", "degraded", "timeout", "wrong_install", "wrong_version", "invalid", "refused"])
+def test_session_start_requires_confirmed_absence(monkeypatch, tmp_path, case):
+    module = runpy.run_path(str(Path(__file__).parents[1] / "tools" / "hubctl.py"))
+    scope = module["start"].__globals__
+    (tmp_path / scope["INSTALL_MANIFEST_NAME"]).touch()
+    monkeypatch.setitem(scope, "ROOT", tmp_path)
+    monkeypatch.setitem(scope, "read_install_identity", lambda root: SimpleNamespace(install_id="local"))
+    probe = MagicMock(base_url="http://127.0.0.1:12345")
+    factory = MagicMock(return_value=probe)
+    monkeypatch.setitem(scope, "HubClient", factory)
+    service = MagicMock(return_value=True)
+    monkeypatch.setitem(scope, "_service", service)
+    monkeypatch.setitem(scope, "_startup_wait_seconds", lambda: 5)
+    http = MagicMock()
+    connection = http.return_value
+    response = connection.getresponse.return_value.__enter__.return_value
+    response.status = 503 if case == "degraded" else 200
+    response.read.return_value = b"bad" if case == "invalid" else json.dumps({
+        "ready": True, "success": True,
+        "version": "other" if case == "wrong_version" else scope["__version__"],
+        "install_id": "foreign" if case == "wrong_install" else "local",
+    }).encode()
+    if case == "timeout":
+        connection.request.side_effect = TimeoutError()
+    elif case == "refused":
+        connection.request.side_effect = ConnectionRefusedError()
+    monkeypatch.setitem(scope, "HTTPConnection", http)
+
+    assert module["start"]() is (case in {"ready", "refused"})
+    assert factory.call_args_list[0].kwargs["auto_start"] is False
+    probe.close.assert_called_once()
+    probe.ensure_server.assert_not_called()
+    http.assert_called_once_with("127.0.0.1:12345", timeout=2.0)
+    connection.request.assert_called_once_with("GET", "/ready")
+    connection.close.assert_called_once()
+    if case == "refused":
+        service.assert_called_once_with("start")
+    else:
+        service.assert_not_called()
 
 
 def test_hubctl_startup_wait_includes_supervisor_grace_and_cold_start_margin(monkeypatch):
@@ -31,6 +77,7 @@ def test_managed_start_waits_for_cold_start_without_direct_spawn(monkeypatch):
             return False
 
     monkeypatch.setitem(globals_, "_service", lambda _action: True)
+    monkeypatch.setitem(globals_, "_running_hub_ready", lambda: None)
     monkeypatch.setitem(globals_, "client", Client)
     monkeypatch.setitem(globals_, "_startup_wait_seconds", lambda: 60.0)
     monkeypatch.setitem(globals_["time"].__dict__, "time", lambda: clock["now"])

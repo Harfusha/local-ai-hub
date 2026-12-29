@@ -711,8 +711,9 @@ def test_search_ai_summary_does_not_return_truncated_text_as_usable(monkeypatch)
     assert result["ai_summary_citation_validation"] == {"status": "not_checked", "reason": "summary_truncated"}
 
 
-def test_low_profile_rejects_complex_reasoning_before_dispatch(monkeypatch) -> None:
-    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(_configured_transport_features("low")))
+@pytest.mark.parametrize("profile", ["low", "high"])
+def test_configured_profile_dispatches_reasoning(monkeypatch, profile) -> None:
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", FeatureSet(_configured_transport_features(profile)))
     calls = []
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: (
         calls.append((path, payload))
@@ -721,17 +722,20 @@ def test_low_profile_rejects_complex_reasoning_before_dispatch(monkeypatch) -> N
 
     result = local_ai_mcp.local_ai_task(action="reason", problem="Analyze this")
 
-    assert result["success"] is False
-    assert "reason" not in local_ai_mcp.FEATURES.supported_task_actions()
+    assert result["success"] is True
+    assert "reason" in local_ai_mcp.FEATURES.supported_task_actions()
     assert "assist" in local_ai_mcp.FEATURES.supported_task_actions()
-    assert calls == []
+    assert [path for path, _ in calls] == ["/api/reason"]
+    assist = local_ai_mcp.local_ai_task(action="assist", task_kind="classify", purpose="log_level",
+                                      text="ERROR example", labels=["ERROR", "INFO"], max_tokens=128)
+    assert assist["success"] is True
+    assert [path for path, _ in calls] == ["/api/reason", "/api/assist"]
 
 
-@pytest.mark.parametrize("profile,configured", [("low", True), ("high", False)])
-def test_static_profile_gates_complex_and_preserves_actual_cheap_routes(monkeypatch, profile, configured):
+@pytest.mark.parametrize("profile", ["low", "high"])
+def test_unconfigured_profile_gates_complex_and_preserves_cheap_routes(monkeypatch, profile):
     cfg = _configured_transport_features(profile)
-    if not configured:
-        cfg["models"] = {"fast_code": "", "general": "", "vision": ""}
+    cfg["models"] = {"fast_code": "", "general": "", "vision": ""}
     features = FeatureSet(cfg)
     monkeypatch.setattr(local_ai_mcp, "FEATURES", features)
     assert features.complex_text_enabled is False
@@ -757,8 +761,8 @@ def test_static_profile_gates_complex_and_preserves_actual_cheap_routes(monkeypa
                                     query="function", template_only=True)["success"] is True
     assist = local_ai_mcp.local_ai_task(action="assist", task_kind="classify", purpose="log_level",
                                       text="ERROR example", labels=["ERROR", "INFO"], max_tokens=128)
-    assert assist["success"] is configured
-    assert [path for path, _ in calls] == ["/api/review/diff", "/api/generate_tests"] + (["/api/assist"] if configured else [])
+    assert assist["success"] is False
+    assert [path for path, _ in calls] == ["/api/review/diff", "/api/generate_tests"]
     assert calls[0][1]["mode"] == "ast" and calls[1][1]["template_only"] is True
 
 
@@ -869,7 +873,7 @@ properties = repo.parameters["properties"]
 review_capability = mcp_server.FEATURES.capability_status()["repository_review"]
 review_available = "review_diff" in properties["action"].get("enum", [])
 assert review_available is True  # Explicit deterministic mode=ast remains offered.
-assert review_capability["available"] is (mcp_server.FEATURES.hardware_profile != "low")
+assert review_capability["available"] is True
 print(json.dumps({
     "state_dir": mcp_server.CFG["server"]["state_dir"],
     "profile": mcp_server.FEATURES.hardware_profile,
@@ -893,10 +897,10 @@ print(json.dumps({
     assert ("batch_replace" in catalog["actions"]) is enabled
     review = catalog["repository_review"]
     assert "review_diff" in schema["action"].get("enum", [])
-    assert review["available"] is enabled
-    assert review["operational_state"] == ("available" if enabled else "feature_disabled")
+    assert review["available"] is True
+    assert review["operational_state"] == "available"
     assert "qualified" not in review
-    assert review["reason"] == (None if enabled else "hardware_profile_below_minimum")
+    assert review["reason"] is None
     assert review["feature_gate"] is None
     assert "quality_gate" not in review
     assert review["provider_readiness"] == "not_checked"
@@ -1398,6 +1402,7 @@ def test_non_dict_routing_is_discarded_with_semantic_handoff(
     assert result["routing"]["semantic_handoff"] == semantic_handoff_hint(
         "local_ai_repo", "search", True
     )
+    assert local_ai_mcp._ADOPTION_REPORTER.wait_idle(4)
     assert store.report(days=1)["totals"]["recommended"] == 1
 
 
@@ -1410,6 +1415,7 @@ def test_repo_evidence_recommendation_preserves_used_adoption(monkeypatch, tmp_p
 
     local_ai_mcp.local_ai_repo(action="search", root=str(Path(__file__).resolve().parents[1]), query="routing", extra_fields=["routing"])
 
+    assert local_ai_mcp._ADOPTION_REPORTER.wait_idle(4)
     totals = store.report(days=1)["totals"]
     assert totals["used"] == 1
     assert totals["recommended"] == 1
@@ -1434,6 +1440,7 @@ def test_prepopulated_handoff_is_not_counted_as_new_recommendation(monkeypatch, 
     result = local_ai_mcp.local_ai_repo(action="search", root=str(Path(__file__).resolve().parents[1]), query="routing", extra_fields=["routing"])
 
     assert result["routing"]["semantic_handoff"] == existing_hint
+    assert local_ai_mcp._ADOPTION_REPORTER.wait_idle(4)
     assert store.report(days=1)["totals"]["recommended"] == 0
 
 

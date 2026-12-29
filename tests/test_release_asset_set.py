@@ -33,3 +33,18 @@ def test_release_assets_reject_empty_and_invalid_version(tmp_path):
 def test_release_assets_require_canonical_stable_version(version):
     with pytest.raises(ValueError, match="Invalid release version"):
         expected_assets(version)
+
+
+def test_release_assets_reject_linked_inventory_directory(tmp_path):
+    target = tmp_path / "assets"
+    target.mkdir()
+    for name in expected_assets("8.2.1"):
+        (target / name).write_bytes(b"fixture")
+    linked = tmp_path / "linked-assets"
+    try:
+        linked.symlink_to(target, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("directory symlinks are unavailable")
+
+    with pytest.raises(ValueError, match="directory contains a link"):
+        verify_assets(linked, "8.2.1")

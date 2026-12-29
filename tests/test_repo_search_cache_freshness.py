@@ -1,4 +1,25 @@
+import os
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolated_source_manifest(monkeypatch):
+    def manifest(_rag, _workspace, root, paths):
+        import hashlib
+
+        result = {}
+        for rel in paths:
+            path = root / rel
+            if Path(rel).is_absolute() or ".." in Path(rel).parts or not path.is_file():
+                continue
+            data = path.read_bytes()
+            result[rel] = (len(data), path.stat().st_mtime_ns, hashlib.sha1(data).hexdigest())
+        return result
+
+    monkeypatch.setattr("local_ai_hub.service_repo_search._rag_source_manifest", manifest)
 
 from local_ai_hub.repo_state import RepoStateTracker
 from local_ai_hub.repo_tools import RepositoryTools
@@ -67,7 +88,10 @@ def _service_with_rag_candidates(tmp_path, candidates):
             assert phase == "search"
             return True, "text"
 
+    from contextlib import nullcontext
+
     services.rag = Rag()
+    services.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
     return services
 
 
@@ -144,11 +168,21 @@ def test_search_cache_must_notice_edit_before_fingerprint_ttl(tmp_path):
     services.repo_state = RepoStateTracker({'workspace_cache': {'fingerprint_ttl_seconds': 60}})
     services.repo_flight = Cache()
     first = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
+    assert first['success'] and first['results'], first
+    _assert_search_refreshes(services, tmp_path, source)
+
+
+def _assert_search_refreshes(services, tmp_path, source):
     warm = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
-    assert warm['cache_hit'] is False, warm
+    assert warm['results'] and warm['cache_hit'] is False, warm
+    original = source.stat()
     source.write_text('needle_new\n', encoding='utf-8')
+    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert source.stat().st_mtime_ns == original.st_mtime_ns
     changed = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
-    assert not changed['results'], changed
+    assert changed['success'] and not changed['results'], changed
+    current = services.repo_search(str(tmp_path), 'needle_new', search_mode='lexical')
+    assert current['success'] and current['results'], current
 
 
 def test_search_cache_must_notice_edit_to_ignored_file_if_filesystem_search_reads_it(tmp_path):
@@ -170,9 +204,5 @@ def test_search_cache_must_notice_edit_to_ignored_file_if_filesystem_search_read
     services.repo_state = RepoStateTracker({'workspace_cache': {'fingerprint_ttl_seconds': 60}})
     services.repo_flight = Cache()
     first = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
-    assert first['results'], first
-    warm = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
-    assert warm['cache_hit'] is False, warm
-    source.write_text('needle_new\n', encoding='utf-8')
-    changed = services.repo_search(str(tmp_path), 'needle_old', search_mode='lexical')
-    assert not changed['results'], changed
+    assert first['success'] and first['results'], first
+    _assert_search_refreshes(services, tmp_path, source)

@@ -74,7 +74,7 @@ def test_setup_applies_custom_native_mcp_targets_only(paths, monkeypatch):
         "tool_policy": {"install_global_instructions": False},
     }
     monkeypatch.setattr(setup, "write_all_generated", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
     selected = {"agent_codex_skills": False, "agent_cursor_skills": False, "agent_cursor_hooks": False}
     setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False, agent_components=selected)
     assert "local-ai" in tomllib.loads((codex / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
@@ -100,7 +100,7 @@ def test_gemini_and_antigravity_can_use_distinct_custom_profiles(paths, monkeypa
         configured[directory.name] = agent_components
 
     monkeypatch.setattr(setup, "write_all_generated", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args: None)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "configure_gemini_instance", capture)
     setup._configure_agents_impl(scratch, scratch / "python.exe", None, cfg, include_companion=False)
     assert set(configured) == set(selected)
@@ -295,15 +295,15 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     assert not unselected["choices"]["pull_ollama_models"]
     assert not unselected["choices"]["download_hf_models"]
     request = {
-        "backend": "ollama", "profile": "high", "choices": {
-            "pull_ollama_models": True, "download_hf_models": True,
-        },
+        "backend": "ollama", "profile": "high",
+        "settings": {"model_preprocessing": "fixture-preprocessing:latest"},
+        "choices": {"pull_ollama_models": True, "download_hf_models": True},
     }
     plan = windows_setup.review_installation(request, scratch)
     names = {item["model"] for item in plan["models"]}
     assert plan["hardware"]["profile"] == "high"
     ollama_models = [item for item in plan["models"] if item["source"] == "Ollama"]
-    assert ollama_models
+    assert any(item["model"] == "fixture-preprocessing:latest" for item in ollama_models)
     assert names.issuperset(item["model"] for item in ollama_models)
     assert all(item["selected"] and item["runtime_admitted"] is None for item in ollama_models)
     assert any(item["source"] == "Hugging Face" for item in plan["models"])
@@ -719,7 +719,7 @@ def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, m
     request={"backend":"preserve","choices":{"pull_ollama_models":True},"profile":"high"}
     plan=windows_setup.review_installation(request,scratch)
     rows=[row for row in plan["models"] if row["source"]=="Native CUDA"]
-    assert {row["model"] for row in rows}=={"minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s"}
+    assert [row["model"] for row in rows] == ["minicpm5:15b-a2.5b-q4-k-m"]
     assert all(row["selected"] and row["bytes"]>0 and row["runtime_admitted"] is None for row in rows)
     basalt=[row for row in plan["models"] if row["source"]=="Basalt candidate"]
     assert len(basalt)==1 and basalt[0]["model"]=="basalt:qwen4-35b-a3b-stq3" and not basalt[0]["selected"]
@@ -730,7 +730,8 @@ def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, m
     reviewed=(scratch/"config.toml").read_bytes()
     raw=tomllib.loads(reviewed.decode("utf-8"))
     assert raw["llama_cpp"]["lazy_load_models"] and raw["llama_cpp"]["allow_cpu_fallback"] is False
-    assert raw["models"]["reasoning"]=="qwen3.8:27b-iq3-s"
+    assert raw["models"]["reasoning"] == raw["models"]["fast_code"]
+    assert raw["llama_cpp"]["managed_model_logicals"] == [rows[0]["model"]]
     assert raw.get("basalt",{}).get("enabled") is not True
     assert raw["models"]["fast_code"]=="minicpm5:15b-a2.5b-q4-k-m"
     assert windows_setup.verify_review({**request,"review_id":plan["review_id"]},scratch)["review_id"]==plan["review_id"]
@@ -922,7 +923,8 @@ def test_fresh_cli_basalt_request_is_ephemeral_and_preserves_native_roles(paths,
         request = effective["_setup_basalt_provision"]
         assert request["models_root"] == basalt_cli_paths["basalt_models_root"] and request["runtime_root"] == root / "state" / "runtime"
         assert request["requested"] is True and request["allow_download"] is True
-        assert effective["models"]["fast_code"] == "minicpm5:15b-a2.5b-q4-k-m" and effective["models"]["reasoning"] == "qwen3.8:27b-iq3-s"
+        assert effective["models"]["fast_code"] == "minicpm5:15b-a2.5b-q4-k-m"
+        assert effective["models"]["reasoning"] == effective["models"]["fast_code"]
         raw = tomllib.loads(prepared.read_text(encoding="utf-8"))
         assert "_setup_basalt_provision" not in raw and raw.get("basalt", {}).get("enabled") is not True
         assert raw["llama_cpp"]["lazy_load_models"] is True

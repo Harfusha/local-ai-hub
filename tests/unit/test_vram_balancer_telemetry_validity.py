@@ -139,6 +139,45 @@ def test_invalid_or_incomplete_sample_uses_conservative_unknown(
     _assert_conservative_unknown(result, reason)
 
 
+@pytest.mark.parametrize("flag", ["integrated", "shared_memory"])
+def test_adapter_pool_requires_valid_host_capacity(flag):
+    from local_ai_hub.scheduler import _gpu_capacity_bytes
+
+    now = time.time()
+    gib = 1024**3
+    sample = _balanced_sample(
+        vendor="intel", timestamp=now, vram_available_mb=7168,
+        host_ram_sample_timestamp=now, host_commit_sample_timestamp=now,
+        host_commit_available_bytes=4 * gib, host_commit_sample_state="available",
+        **{flag: True},
+    )
+    balancer = VRAMBalancer()
+    assert _gpu_capacity_bytes(balancer._status_from_telemetry(sample)) is None
+    for invalid in (False, -1, float("nan")):
+        status = balancer._status_from_telemetry({**sample, "host_ram_available_bytes": invalid})
+        assert _gpu_capacity_bytes(status) is None
+    sample["host_ram_available_bytes"] = gib
+    assert _gpu_capacity_bytes(balancer._status_from_telemetry(sample)) == (8 * gib, gib)
+    for invalid in (None, True, float("inf"), 9000):
+        status = balancer._status_from_telemetry({**sample, "vram_available_mb": invalid})
+        assert _gpu_capacity_bytes(status) is None
+
+
+def test_failed_gpu_sample_does_not_inherit_missing_host_capacity():
+    balancer = VRAMBalancer()
+    now = time.time()
+    balancer._status_from_telemetry(_balanced_sample(
+        host_ram_available_bytes=2048, host_ram_sample_timestamp=now,
+        host_commit_available_bytes=1024, host_commit_sample_state="available",
+        host_commit_sample_timestamp=now,
+    ))
+    status = balancer._status_from_telemetry({"available": False, "host_ram_sample_timestamp": now + 1})
+    assert status["host_ram_sample_timestamp"] == now + 1
+    assert status.get("host_ram_available_bytes") is None
+    assert status.get("host_commit_available_bytes") is None
+    assert status.get("host_commit_sample_state") != "available"
+
+
 def test_explicit_zero_percent_cannot_hide_measured_used_to_total_pressure() -> None:
     balancer = VRAMBalancer()
     result = balancer._status_from_telemetry(

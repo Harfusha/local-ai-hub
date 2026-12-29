@@ -342,7 +342,7 @@ def test_submodule_staging_requires_standard_git_workflow(tmp_path):
     assert _git(root, "ls-tree", "HEAD", "vendor").startswith(f"160000 commit {submodule_head}")
 
 
-def test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease(tmp_path):
+def test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease(tmp_path, monkeypatch):
     import sys
     from pathlib import Path
     from types import SimpleNamespace
@@ -405,11 +405,28 @@ def test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease
     ]]}
     verified = verify_sequence(root_str, sequence_preview, manifest, journal)
     assert verified["success"], verified
+    # Lose the final journal write after Git accepts the candidate.
+    def interrupted(operation_id):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(journal, "published", interrupted)
     result = execute_staged_commit(config, engine, lease, **common, approved=True,
                                    preview_digest=sequence_preview["preview_digest"],
                                    verification_manifest=manifest)
     assert result["success"], result
     assert _git(root, "show", "HEAD:a.txt").replace("\r\n", "\n") == "ONE\ntwo\nthree\nfour\nfive"
+    assert result["journal_update_unconfirmed"] and not result["pushed"]
+    assert result["verification_status"] == "configured_commands_passed"
+    assert _git(root, "rev-parse", "HEAD^{tree}") == preview["prospective_tree_oid"]
+    reopened = CommitJournal(tmp_path / "state" / "commit-journal")
+    operation = result["operation_id"]
+    recovered = reopened.reconcile_published(root_str, operation)
+    assert recovered["journal_reconciled"] and not recovered["retry_authorized"]
+    assert recovered["candidate"] == result["commit_oid"]
+    again = reopened.reconcile_published(root_str, operation)
+    assert not again["journal_reconciled"] and again["state"] == "published"
+    assert recovered["updated"] == again["updated"]
+    assert _git(root, "rev-parse", "HEAD") == result["commit_oid"]
     assert "FIVE" in (root / "a.txt").read_text(encoding="utf-8")
     assert _git(root, "show", "HEAD:b.txt") == "old"
     assert _git(root, "diff", "--name-only") == "a.txt\nb.txt"

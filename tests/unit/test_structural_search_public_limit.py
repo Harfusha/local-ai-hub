@@ -30,11 +30,16 @@ def test_structural_search_exposes_max_results_without_overloading_max_tokens(tm
         assert request.args[1]["max_results"] == 75
 
 
-def test_structural_search_contract_separates_result_count_from_model_tokens():
+def test_structural_search_contract_separates_result_count_from_model_tokens(tmp_path):
+    request = {"root": str(tmp_path), "query": "fn:target"}
     assert validate_operation_arguments(
-        "local_ai_repo", "structural_search", {"query": "fn:target", "max_results": 75},
+        "local_ai_repo", "structural_search", {**request, "max_results": 75},
     ) is None
     error = validate_operation_arguments(
-        "local_ai_repo", "structural_search", {"query": "fn:target", "max_tokens": 1800},
+        "local_ai_repo", "structural_search", {**request, "max_tokens": 1800},
     )
-    assert error == "max_tokens is not valid for action='structural_search'"
+    assert error is not None
+    reason, _, allowed = error.partition(" (omit max_tokens; allowed for action='structural_search': ")
+    assert reason == "max_tokens is not valid for action='structural_search'"
+    arguments = allowed.removesuffix(")").split(", ")
+    assert "max_results" in arguments and "max_tokens" not in arguments

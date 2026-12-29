@@ -48,6 +48,7 @@ class _Cache:
 
 def _lease_runtime(model, request):
     model.config = {}
+    model.model_name = model._ollama_model_name
     model.backend = getattr(model, "backend", "ollama")
     model._model = None
     model._admit_embedding_batch = lambda *_args, **_kwargs: {}
@@ -105,6 +106,27 @@ def _embedding_model(cache, *, provider="ollama", model_name="test-model", dimen
     model._encode_ollama = encode_ollama
     model._encode_st_batch = encode_st
     return model
+
+
+def test_failed_embedding_load_releases_exclusive_lease_after_confirmed_cleanup(tmp_path, monkeypatch):
+    from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
+
+    monkeypatch.setattr("local_ai_hub.external_gpu_reservation.conservative_gpu_capacity_budget_bytes",
+                        lambda: 2 * 1024**3)
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
+    model = _embedding_model(_Cache(), provider="sentence-transformers")
+    model.device = "cuda"
+    model._encoder_lock = threading.RLock()
+    model._model = SimpleNamespace(cleanup_event=threading.Event())
+    store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation", ttl_seconds=30)
+    model._gpu_reservation_store = store
+    reservation = model._claim_embedding_gpu()
+    assert isinstance(reservation, tuple)
+    assert store.read()["state"] == "active"
+    model._model.cleanup_event.set()
+    drained = model._defer_failed_owned_load(reservation, model._model)
+    assert drained.wait(timeout=3)
+    assert store.read() is None
 
 
 def test_ollama_embedding_gpu_call_uses_expiring_owner_lease(tmp_path, monkeypatch):
@@ -253,17 +275,41 @@ def test_sentence_transformers_gpu_lease_release_requires_terminal_outcome(
     model._execution_local = threading.local()
     model._execution_local.gpu_fence_digest = None
     monkeypatch.setattr("local_ai_hub.embeddings.uses_torch_cuda", lambda _backend, _device: True)
-    monkeypatch.setattr(
-        model.flight_group,
-        "do",
-        lambda _key, _operation: (backend_result, False),
-    )
+    calls = []
+    drained = threading.Event()
+    released = threading.Event()
+    model._model = SimpleNamespace(cleanup_event=drained)
+    release = model._release_embedding_gpu
 
+    def release_and_signal(reservation):
+        success = release(reservation)
+        if success:
+            released.set()
+        return success
+
+    monkeypatch.setattr(model, "_release_embedding_gpu", release_and_signal)
+
+    def encode_uncached(texts, *, cache_only=False, **_kwargs):
+        if cache_only:
+            return None
+        # Exercise the owning flight. A waiter never runs the physical
+        # callback and must release its unused lease even on a timeout.
+        calls.append((texts, store.read()))
+        return backend_result
+
+    monkeypatch.setattr(model, "_encode_uncached", encode_uncached)
     result = model.encode(["hello"], query=True)
 
-    assert result["success"] is backend_result["success"]
-    assert (store.read() is not None) is reservation_remains
-    assert model._gpu_reservation_path.exists() is reservation_remains
+    try:
+        assert len(calls) == 1 and calls[0][0] == ["hello"]
+        assert calls[0][1]["state"] == "active"
+        assert result["success"] is backend_result["success"]
+        assert (store.read() is not None) is reservation_remains
+        assert model._gpu_reservation_path.exists() is reservation_remains
+    finally:
+        drained.set()
+    assert released.wait(timeout=3)
+    assert store.read() is None
 
 
 def test_embed_defers_sentence_transformer_caching_to_embedding_model():

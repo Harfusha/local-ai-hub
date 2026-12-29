@@ -11,6 +11,30 @@ from test_managed_structural_index import prepared, update, rows, service
 from test_rag_structural_store import snapshot
 
 
+def test_managed_repository_search_requires_current_owned_source(prepared):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from local_ai_hub.services import LocalAIServices
+    from local_ai_hub.service_repo_search import _rag_source_manifest
+
+    root, _other, store, _svc, _owner, _legacy, _hashes = prepared
+    source = root / "a.py"
+    source.write_bytes(b"def work():\n    return True\n")
+    assert update(store, root, "a.py")["success"]
+    workspace = store.workspace_id(str(root))
+    assert "a.py" in _rag_source_manifest(store, workspace, root.resolve(), ["a.py"])
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"features": {"rag": True, "reranker": False}}
+    service.rag = store
+    service.scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
+    current, _meta = service._repo_rag_search(str(root), "work", 8)
+    assert [row["path"] for row in current] == ["a.py"]
+    source.write_bytes(b"# new header\ndef work():\n    return True\n")
+    stale, meta = service._repo_rag_search(str(root), "work", 8)
+    assert stale == []
+    assert meta.get("success") is not True
+
+
 def test_managed_search_current_and_stale(prepared):
     a,b,store,svc,owner,legacy,legacy_hashes=prepared
     (a/'a.py').write_bytes('def work():\r\n    return "ž"\r\n'.encode())
@@ -258,7 +282,11 @@ def test_managed_default_repository_and_tool_callers_without_language(prepared,m
     (a/"a.py").write_text("# when both barcode readers fail allow six loans",encoding="utf-8")
     assert update(store,a,"a.py")["success"]
     ws=store.workspace_id(str(a))
+    from contextlib import nullcontext
+    from types import SimpleNamespace
     svc.rag=store
+    monkeypatch.setattr(svc,"scheduler",SimpleNamespace(
+        auxiliary_foreground=lambda _deadline: nullcontext(True)),raising=False)
     svc.config["features"]["reranker"]=False
     actual_calls=[]
     original=svc.embed

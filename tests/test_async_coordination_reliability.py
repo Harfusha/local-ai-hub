@@ -60,7 +60,8 @@ def test_async_jobs_do_not_replay_an_unknown_execution_failure(tmp_path: Path):
         return {"success": True, "action": action}
 
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 2}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {"reasoning": "test-model"},
+         "async_jobs": {"max_attempts": 2}},
         _Scheduler(),
         _Artifacts(),
         _fail_first,
@@ -86,7 +87,8 @@ def test_async_jobs_do_not_replay_an_unknown_execution_failure(tmp_path: Path):
 
 def test_async_retry_dispatch_clears_stale_completion_event(tmp_path: Path):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 2}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {"reasoning": "test-model"},
+         "async_jobs": {"max_attempts": 2}},
         _Scheduler(),
         _Artifacts(),
         lambda _action, _payload: {"success": False, "retryable": True, "error": "retry"},
@@ -106,7 +108,8 @@ def test_async_retry_dispatch_clears_stale_completion_event(tmp_path: Path):
 
 def test_async_jobs_tick_reclaims_stuck_running_job(tmp_path: Path):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 2, "lease_seconds": 10}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {"reasoning": "test-model"},
+         "async_jobs": {"max_attempts": 2, "lease_seconds": 10}},
         _Scheduler(),
         _Artifacts(),
         lambda a, p, t: {"success": True},

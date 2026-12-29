@@ -100,7 +100,8 @@ def test_json_response_records_live_http_completion(monkeypatch):
     assert events[0]["response_bytes"] > 0
 
 
-def test_rag_http_records_only_measured_retrieval_retries(monkeypatch):
+@pytest.fixture
+def rag_http_handler(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
     import time
@@ -128,6 +129,25 @@ def test_rag_http_records_only_measured_retrieval_retries(monkeypatch):
     handler.send_header = lambda _name, _value: None
     handler.end_headers = lambda: None
     handler._common_headers = lambda **_kwargs: None
+    return handler, telemetry
+
+
+@pytest.mark.parametrize("detail", [{}, {"error": ""}])
+def test_rag_http_500_without_message_records_safe_error(rag_http_handler, detail):
+    handler, telemetry = rag_http_handler
+    handler._send(500, {"success": False, "terminal": True, "retryable": False,
+                        "detail": "private text", **detail})
+    telemetry.record_http.assert_called_once()
+    telemetry.record_error.assert_called_once()
+    call = telemetry.record_error.call_args
+    assert call.args == ("http", "/api/rag/search", "HTTP 500")
+    assert call.kwargs["request_id"] == "request-rag"
+    assert call.kwargs["retryable"] is False
+    assert call.kwargs["error_type_override"] == "http_error"
+
+
+def test_rag_http_records_only_measured_retrieval_retries(rag_http_handler):
+    handler, telemetry = rag_http_handler
     handler._send(200, {"success": True, "retrieval_execution": {
         "scope": "uncached_retrieval", "computations": 2,
         "retry_count": 1, "retry_count_measured": True,

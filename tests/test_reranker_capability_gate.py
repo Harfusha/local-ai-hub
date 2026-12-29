@@ -113,6 +113,15 @@ def test_reranker_requires_latency_budget_and_rejects_over_budget_alternatives(t
 
 
 def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    admissions = []
+
+    @contextmanager
+    def auxiliary_foreground(deadline):
+        admissions.append(deadline)
+        yield True
+
     evidence_path = tmp_path / "model-capability-evidence.json"
     config = {
         "server": {"state_dir": str(tmp_path)},
@@ -141,7 +150,10 @@ def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_p
 
     app = SimpleNamespace(
         config=config, recovery=None, rag=Rag(), telemetry=None,
-        services=SimpleNamespace(_touch_project=lambda _root: None),
+        services=SimpleNamespace(
+            _touch_project=lambda _root: None,
+            scheduler=SimpleNamespace(auxiliary_foreground=auxiliary_foreground),
+        ),
     )
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/rag/search"
@@ -175,7 +187,7 @@ def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_p
     handler.do_POST()
     assert calls[-1][1]["use_reranker"] is True
     assert "reranker_qualification" not in calls[-1][1]
-    assert len(responses) == 3
+    assert len(admissions) == len(calls) == len(responses) == 3
     assert all(status == 200 and result["success"] for status, result in responses)
 
 

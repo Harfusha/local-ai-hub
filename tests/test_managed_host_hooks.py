@@ -196,7 +196,7 @@ def test_codex_subagent_start_receives_laya_guidance_without_transcript_access(t
     })
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "SubagentStart"
-    assert "Laya output as advisory" in output["additionalContext"]
+    assert "Laya: ready, typed advice only." in output["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
     assert not (tmp_path / ".local-ai-hub").exists()
 
@@ -215,7 +215,7 @@ def test_claude_subagent_start_receives_laya_guidance_without_transcript_access(
     })
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "SubagentStart"
-    assert "typed Laya advice" in output["additionalContext"]
+    assert "Laya: ready, typed advice only." in output["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
 
 
@@ -249,7 +249,7 @@ def test_claude_session_start_receives_static_laya_guidance_without_hub_call(tmp
     })
 
     assert "additionalContext" in result["hookSpecificOutput"]
-    assert "typed Laya advice" in result["hookSpecificOutput"]["additionalContext"]
+    assert "Laya: ready, typed advice only." in result["hookSpecificOutput"]["additionalContext"]
     assert "private.jsonl" not in json.dumps(result)
 
 
@@ -495,7 +495,7 @@ def test_gemini_session_start_injects_static_laya_context_without_prompt(tmp_pat
     context = result["hookSpecificOutput"]["additionalContext"]
     assert "Local AI Hub MCP" in context
     assert "Laya" in context
-    assert "host permissions" in context
+    assert "Host rules/permissions and live schema govern." in context
     assert "private-prompt-marker" not in json.dumps(result)
     assert "private-transcript-marker" not in json.dumps(result)
 

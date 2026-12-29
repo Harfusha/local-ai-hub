@@ -284,7 +284,10 @@ def test_isolated_whisper_worker_rejects_unbounded_request_before_provider_load(
             "output": str(tmp_path / "result.json")}
     request = tmp_path / "request.json"
     request.write_text(json.dumps(spec))
-    completed = process_utils.run_hidden([sys.executable, "-I", whisper_worker.__file__, str(request)],
+    # Run without the Hub package to prove rejection precedes runtime imports.
+    isolated_worker = tmp_path / "whisper_worker.py"
+    isolated_worker.write_bytes(Path(whisper_worker.__file__).read_bytes())
+    completed = process_utils.run_hidden([sys.executable, "-I", "-S", str(isolated_worker), str(request)],
         capture_output=True, text=True, timeout=5, check=False)
     assert completed.returncode == 0, completed.stderr
     result = json.loads((tmp_path / "result.json").read_text())

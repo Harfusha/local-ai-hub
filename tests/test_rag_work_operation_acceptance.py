@@ -54,7 +54,13 @@ def _assert_response_fields(result: Any, expected: dict[str, Any]) -> None:
 
 
 def test_mcp_rag_index_forwards_root_and_workspace(monkeypatch: Any, tmp_path: Any) -> None:
-    response = {"success": True, "indexed_files": 4, "revision": "rag-rev-4"}
+    response = {
+        "success": True,
+        "job_id": "rag-job-42",
+        "state": "queued",
+        "indexed_files": 4,
+        "revision": "rag-rev-4",
+    }
     backend = _Backend(response)
     _enable_rag(monkeypatch, backend)
 
@@ -116,8 +122,8 @@ def test_mcp_rag_search_clamps_top_k_and_uses_root_workspace_default(monkeypatch
 
 def test_mcp_rag_list_returns_available_workspace_records(monkeypatch: Any) -> None:
     response = {
-        "success": True, "workspaces": [{"workspace": "docs", "files": 3}],
-        "total": 17, "limit": 4, "offset": 8,
+        "success": True, "workspaces": [{"workspace_id": "docs", "registration_status": "unregistered", "chunks": 0, "files": 3}],
+        "total": 9, "limit": 4, "offset": 8,
     }
     backend = _Backend(response)
     _enable_rag(monkeypatch, backend)

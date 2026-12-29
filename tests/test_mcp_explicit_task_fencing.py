@@ -547,3 +547,64 @@ def test_budgeted_adoption_response_keeps_explicit_fence(active_mcp, monkeypatch
         assert "response_budget" not in structured
         assert structured["attempt_fence"] == fence
     assert json_tokens(wire) <= 512
+
+
+def test_mcp_session_checkpoint_forwards_checkpoint_revision_and_propagates_stale_conflict(
+    active_mcp, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    checkpoint_revision = "a" * 64
+    binding_revision = "b" * 64
+    fence = _fence()
+    calls = []
+
+    def coord(**arguments):
+        calls.append(arguments)
+        if arguments["action"] == "task_get":
+            return {
+                "success": True,
+                "task": {
+                    "task_id": "task-1",
+                    "status": "active",
+                    "checkpoint_revision": checkpoint_revision,
+                    "binding_revision": binding_revision,
+                    "checkpoint": {"state_data": {}},
+                },
+            }
+        return {
+            "success": False,
+            "status_code": 409,
+            "error_code": "task_checkpoint_revision_mismatch",
+            "error": "checkpoint revision conflict",
+            "terminal": True,
+            "retryable": False,
+            "mutation_applied": False,
+        }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(coord=coord))
+    root = str(tmp_path.resolve())
+    task = _call({"action": "task_get", "task_id": "task-1", "root": root})
+    returned_revision = task["task"]["checkpoint_revision"]
+    assert returned_revision == checkpoint_revision
+
+    response = _call({
+        "action": "task_checkpoint",
+        "task_id": "task-1",
+        "root": root,
+        "session_id": "session-1",
+        "attempt_fence": fence,
+        "checkpoint": _checkpoint(),
+        "expected_revision": returned_revision,
+        "expected_binding_revision": task["task"]["binding_revision"],
+        "idempotency_key": "checkpoint-1",
+    })
+
+    assert len(calls) == 2
+    assert calls[1]["expected_revision"] == returned_revision
+    assert calls[1]["expected_binding_revision"] == binding_revision
+    assert calls[1]["session_id"] == "session-1"
+    assert calls[1]["attempt_fence"] == fence
+    assert calls[1]["idempotency_key"] == "checkpoint-1"
+    assert response["status_code"] == 409
+    assert response["error_code"] == "task_checkpoint_revision_mismatch"
+    assert response["mutation_applied"] is False
+    assert response["terminal"] is True and response["retryable"] is False

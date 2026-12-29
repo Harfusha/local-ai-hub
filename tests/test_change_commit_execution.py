@@ -170,6 +170,22 @@ def _verified_publish_inputs(root, engine, leases, parent, tree, paths, *, seque
     return common | {"preview_digest": preview["preview_digest"], "verification_manifest": manifest}
 
 
+def test_commit_refuses_worktree_status_drift_during_preparation(tmp_path):
+    engine, leases, parent, tree = _fixture(tmp_path)
+    common = dict(root=str(tmp_path.resolve()), paths=["a"], expected_revision="a" * 64,
+                  expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}])
+    preview = execute_staged_commit({}, engine, leases, **common, approved=False, preview_only=True)
+    assert preview["success"], preview
+    original = engine.split_changes.return_value
+    engine.split_changes.side_effect = [original, {**original, "observed_change_set_id": "b" * 64}]
+    result = execute_staged_commit({}, engine, leases, **common, approved=True,
+                                   preview_digest=preview["preview_digest"])
+    assert not result["success"]
+    assert "observation changed" in result["error"]
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent
+    assert _git(tmp_path, "write-tree") == tree
+
+
 def test_commit_sequence_supports_sha256_git_repositories(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path, object_format="sha256")
     assert _git(tmp_path, "rev-parse", "--show-object-format") == "sha256"

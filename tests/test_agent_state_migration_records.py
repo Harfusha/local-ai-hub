@@ -814,6 +814,39 @@ def test_release_update_continues_schema_migration_with_preserved_blocked_task(t
     assert not (state_dir / "project_state_migration_v1.json").exists()
 
 
+def test_interrupted_bootstrap_preserves_incidents_on_process_restart(tmp_path: Path):
+    root, _, state = _setup_migration_env(tmp_path)
+    (root / ".local-ai-hub/project.json").unlink()
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", ".gitignore"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-qm", "bootstrap"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin",
+                    "https://example.invalid/team/project.git"], check=True, timeout=15)
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("UPDATE agent_incidents SET repository_key=? WHERE incident_id='inc-mig-1'",
+                    (_incident_scope_key("repository", str(root)),))
+        con.commit()
+
+    # Simulate process loss immediately after the manifest is durable.
+    script = (
+        "import os, sys; from tools import agent_state_migration as migration; "
+        "migration.persist_git_project_id = lambda *_: os._exit(73); "
+        "migration.migrate_project_state_on_update(*sys.argv[1:])"
+    )
+    interrupted = subprocess.run([sys.executable, "-B", "-c", script, str(state), str(root)], timeout=60)
+    assert interrupted.returncode == 73
+    assert (root / ".local-ai-hub/project.json").is_file()
+    assert not (state / "project_state_migration_v1.json").exists()
+
+    result = migrate_project_state_on_update(state, root)
+    assert result["records"] == {"task": 1, "memory": 1, "incident": 1}
+    incidents = list((root / ".local-ai-hub/agent-os/incidents").glob("*.json"))
+    assert [json.loads(path.read_text(encoding="utf-8"))["id"] for path in incidents] == ["inc-mig-1"]
+    assert migrate_project_state_on_update(state, root)["status"] == "already_migrated"
+
+
 def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     (root / ".local-ai-hub/project.json").unlink()

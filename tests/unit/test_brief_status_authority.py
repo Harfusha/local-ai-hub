@@ -81,6 +81,42 @@ def test_brief_status_preserves_authoritative_online_state_on_wire(
         assert not {"token_efficiency", "request_id", "reused", "response_budget"}.intersection(payload)
 
 
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"snapshot_stale": True}, "unknown"),
+        ({"scheduler": {"enabled": False}}, "unknown"),
+        ({"scheduler": {"degraded": True}}, "unknown"),
+        ({"dependency_status": {"scheduler": {"stale": True}}}, "unknown"),
+        ({"dependency_status": {"other": {"degraded": True}}}, "available"),
+    ],
+)
+def test_brief_gpu_admission_provenance(mcp_server_for_status, monkeypatch, flags, expected):
+    from local_ai_hub.mcp_tools_status import local_ai_status
+
+    status = {"success": True, "hub_online": True, "gpu_admission_state": "available", **flags}
+    monkeypatch.setattr(mcp_server_for_status.CLIENT, "get", lambda *args, **kwargs: dict(status))
+    assert local_ai_status(response_profile="compact")["gpu_admission_state"] == expected
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_stale_gpu_admission_preserves_shared_probe(enabled):
+    from local_ai_hub.agent_diagnostics import project_status_response
+    from local_ai_hub.app_status import _mark_stale_activity
+
+    probe = {"gpu_admission_state": "available"}
+    snapshot = {"scheduler": probe, "gpu_admission_state": "available", "snapshot_stale": True}
+    projected = project_status_response(snapshot, enabled=enabled)
+    assert projected["gpu_admission_state"] == "unknown"
+    if enabled:
+        assert projected["scheduler"]["gpu_admission_state"] == "unknown"
+    assert snapshot["gpu_admission_state"] == "available"
+    _mark_stale_activity(snapshot)
+    assert snapshot["gpu_admission_state"] == snapshot["scheduler"]["gpu_admission_state"] == "unknown"
+    assert snapshot["scheduler"]["stale"] is True
+    assert probe == {"gpu_admission_state": "available"}
+
+
 def test_brief_status_rejects_unrepresentable_budget_without_false_success(
     mcp_server_for_status, monkeypatch
 ):

@@ -90,6 +90,34 @@ def test_expired_uncertain_internal_fence_waits_for_bound_resident_lease(tmp_pat
     assert store.owns_internal_fence(digest) is False
     assert scheduler._internal_gpu_uncertain is False
 
+def test_recovery_requires_drained_scheduler_and_rechecks_expiry_under_lock(tmp_path):
+    now = [100.0]
+    store = ExternalGpuReservationStore(tmp_path / "reservation", ttl_seconds=5, clock=lambda: now[0])
+    digest = "d" * 64
+    assert store.claim_internal(digest)
+    generation = store.read()["generation"]
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = threading.Condition()
+    scheduler._external_gpu_store = store
+    scheduler._external_gpu_path = store.path
+    scheduler._internal_gpu_digest = digest
+    scheduler._internal_gpu_uncertain = True
+    scheduler._internal_gpu_uncertain_since = time.monotonic() - 15
+    scheduler._switching = scheduler._gpu_prepare_in_progress = scheduler._background_gpu_lease = False
+    scheduler._inflight = 1
+    now[0] += 15
+    assert scheduler._external_gpu_reserved()
+    assert store.owns_internal_fence(digest)
+    assert not store.release_expired_internal(digest, "wrong-generation")
+    assert store.renew_internal(digest)
+    scheduler._inflight = 0
+    assert scheduler._external_gpu_reserved()
+    assert not store.release_expired_internal(digest, generation)
+    now[0] += 6
+    assert not scheduler._external_gpu_reserved()
+    assert store.read() is None
+
+
 def test_digest_only_fence_never_authorizes_scheduler_or_release(tmp_path):
     path = tmp_path / "external-gpu-reservation"
     digest = "a" * 64

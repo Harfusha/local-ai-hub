@@ -332,7 +332,8 @@ def test_operator_admission_hold_does_not_change_paused_projects_or_exhausted_ca
         assert con.execute("SELECT * FROM file_card_enrichment ORDER BY content_hash").fetchall() == before_cards
 
 
-def test_pending_inventory_can_use_cpu_lane_from_rag(scheduler):
+@pytest.mark.parametrize("force_refresh", [0, 1])
+def test_pending_inventory_can_use_cpu_lane_from_rag(scheduler, force_refresh):
     instance, connect = scheduler
     add(connect, "pending", "queued", 9999, 9999, phase="rag")
     assert instance._next_cpu_project(rebalance=False, cpu_index_only=True) is None
@@ -342,9 +343,19 @@ def test_pending_inventory_can_use_cpu_lane_from_rag(scheduler):
     row = instance._next_cpu_project(rebalance=False, cpu_index_only=True)
     assert row["root"] == "pending"
     instance._background_work_allowed = lambda: True
-    updates = []
-    instance._set_project = lambda root, **values: updates.append((root, values))
-    assert instance._step(dict(row)) is True
-    assert updates == [("pending", {"phase": "inventory", "status": "queued", "force_refresh": 1, "next_check_at": 0})]
+    instance._root = lambda root: root
+    instance._invalidate_status_cache = lambda: None
+    # An explicit force may arrive after selection. The inventory redirect
+    # must neither invent one nor clear one from a newer request.
     with closing(connect()) as con:
-        assert con.execute("SELECT inventory_completed_generation FROM projects WHERE root='pending'").fetchone()[0] == 0
+        con.execute("UPDATE projects SET force_refresh=?, next_check_at=12000 WHERE root='pending'",
+                    (force_refresh,))
+        con.commit()
+    assert instance._step(dict(row)) is True
+    selected = instance._next_cpu_project(rebalance=False, cpu_index_only=True)
+    assert selected["root"] == "pending"
+    assert selected["phase"] == "inventory" and selected["status"] == "queued"
+    assert selected["next_check_at"] == 0
+    assert selected["force_refresh"] == force_refresh
+    assert selected["inventory_request_generation"] == 1
+    assert selected["inventory_completed_generation"] == 0

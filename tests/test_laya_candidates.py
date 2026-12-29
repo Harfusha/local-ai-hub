@@ -1176,6 +1176,43 @@ def _capture_batch(*, examples=None):
     }
 
 
+def test_language_annotation_is_bound_to_evidence_and_frozen(candidate_env):
+    repo, state, task_store, store = candidate_env
+    captured = store.handle(_capture(), root=str(repo), task_store=task_store,
+                            _runtime_capture_token=candidates_module._RUNTIME_CAPTURE_TOKEN)
+    cid = captured["candidate_id"]
+    scope = store._repo_scope(str(repo))
+
+    def language_from_store(current_store):
+        with closing(current_store._connect(task_store)) as con:
+            row = con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()
+            return candidates_module._bound_language(con, scope, "task-1", cid, json.loads(row[0]))
+
+    assert language_from_store(store) == "und"
+    op = {"action": "annotate_language", "candidate_id": cid, "language": "cs", "evidence_ids": ["ev-1"]}
+    for invalid in ({**op, "language": "und"}, {**op, "language": "und-us"}, {**op, "language": "mul"},
+                    {**op, "language": "zxx"}, {**op, "language": "CS"}, {**op, "evidence_ids": ["other"]}):
+        with pytest.raises(ValueError):
+            store.handle(invalid, root=str(repo), task_store=task_store, local_operator=True)
+    with pytest.raises(PermissionError, match="local operator"):
+        store.handle(op, root=str(repo), task_store=task_store)
+    assert store.handle(op, root=str(repo), task_store=task_store, local_operator=True)["language"] == "cs"
+    assert store.handle(op, root=str(repo), task_store=task_store, local_operator=True)["unchanged"]
+    reopened = candidates_module.LayaCandidateStore(state)
+    assert language_from_store(reopened) == "cs"
+    store.handle({"action": "label", "candidate_id": cid, "target": "fast"}, root=str(repo), task_store=task_store)
+    store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    with pytest.raises(ValueError, match="immutable"):
+        reopened.handle({**op, "language": "en"}, root=str(repo), task_store=task_store, local_operator=True)
+
+    with closing(store._connect(task_store)) as con:
+        row = con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()
+        candidate = json.loads(row[0])
+        candidate["state"] = "altered captured input"
+        with pytest.raises(ValueError, match="does not match"):
+            candidates_module._bound_language(con, scope, "task-1", cid, candidate)
+
+
 def _capture_and_verify(store, repo, task_store, task_id, session_id, state, suffix):
     operation = _capture(state=state)
     operation["task_id"] = task_id
@@ -1190,6 +1227,8 @@ def _capture_and_verify(store, repo, task_store, task_id, session_id, state, suf
     store.handle({
         "action": "label", "candidate_id": cid, "target": "fast",
     }, root=str(repo), task_store=task_store)
+    store.handle({"action": "annotate_language", "candidate_id": cid, "language": "en", "evidence_ids": ["ev-1"]},
+                 root=str(repo), task_store=task_store, local_operator=True)
     return cid
 
 
@@ -2689,17 +2728,28 @@ def test_paired_evaluation_counts_independent_groups(candidate_env, monkeypatch,
     identity = {
         "model_id": "fixture-model", "revision": "fixture-revision",
         "model_digest": "a" * 64, "tokenizer_digest": "b" * 64,
-        "provider": "fixture-provider", "runtime_version": "fixture-runtime",
-        "device": "cuda:0", "device_class": "gpu", "parameter_device": "cuda:0",
+        "provider": "openvino", "runtime_version": "fixture-runtime",
+        "device": "NPU", "device_class": "npu", "parameter_device": "NPU",
         "execution_verification": "VERIFIED",
     }
     with closing(store._connect(task_store)) as con:
         for cid, (task_id, _, _) in zip(candidates, specs):
+            decision_id = "fixture-" + task_id
+            candidate = json.loads(con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()[0])
+            identity.update({"model_id": "fixture-model", "revision": "fixture-revision"})
+            receipt = {"schema": "laya-npu-dispatch/1", "decision_id": decision_id,
+                       "task_id": task_id, "session_id": next(sid for tid, sid, _ in specs if tid == task_id),
+                       "evidence_ids": list(candidate["evidence_ids"]),
+                       "category": "model_route", "suggestion": "fast",
+                       "input_sha256": candidates_module._candidate_dispatch_digest(candidate),
+                       "result_sha256": candidates_module._dispatch_hash({"category": "model_route", "suggestion": "fast"}),
+                       "execution_devices": ["NPU"],
+                       **{key: identity[key] for key in ("model_id", "revision", "model_digest", "tokenizer_digest", "provider", "device", "runtime_version")}}
             store._event(con, cid, scope, task_id, "runtime_output", {
-                "success": True, "suggestion": "fast",
+                "decision_id": decision_id, "success": True, "suggestion": "fast",
                 "baseline": {"status": "recorded", "method": "model_router_classify",
                              "suggestion": "smart", "evidence_id": "ev-1"},
-                "runtime": identity,
+                "runtime": {**identity, "execution_receipt": receipt},
             }, 2.0)
         con.commit()
     monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "test")
@@ -2841,6 +2891,8 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
         root=str(repo), task_store=task_store,
     )
     assert labeled["status"] == "verified"
+    store.handle({"action": "annotate_language", "candidate_id": candidate_id, "language": "en", "evidence_ids": ["ev-1"]},
+                 root=str(repo), task_store=task_store, local_operator=True)
     scope = store._repo_scope(str(repo))
     policy = {"min_test_groups": 1, "min_pair_coverage": 1.0, "min_accuracy_delta": -1.0,
               "required_languages": ["en"], "required_categories": [category.value]}
@@ -2891,6 +2943,16 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
         language = report["language_coverage"][category.value]["en"]
         assert language["abstentions"] == 1
         assert language["laya_errors"] == language["deterministic_errors"] == 0
+        assert language["laya_accuracy"] is language["deterministic_accuracy"] is None
+        frozen = store.handle({"action": "prepare_splits", "evaluation_policy_id": declared},
+                              root=str(repo), task_store=task_store)
+        assessed = store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                                root=str(repo), task_store=task_store, evidence_store=evidence_store)
+        assert assessed["threshold_status"] == "THRESHOLDS_NOT_MET"
+        assessment = assessed["threshold_assessment"]
+        assert assessment["groups"][category.value]["en"]["accuracy_delta"] is None
+        assert assessment["promotion_review"]["status"] == "NOT_READY"
+        assert "no_paired_runtime_evidence" in assessment["promotion_review"]["reasons"]
         return
 
     if category is DecisionCategory.COMPLETION_GAP:
@@ -3064,6 +3126,35 @@ def test_evaluation_policy_rejects_insufficient_groups_and_mixed_runtime():
     }
 
 
+@pytest.mark.parametrize("missing", ["category", "language", "empty_category"])
+def test_promotion_review_rejects_missing_observations_despite_verified_pair(missing):
+    from local_ai_hub.laya_evaluation_policy import assess_evaluation_policy
+
+    policy = {"min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
+              "required_categories": ["model_route"], "required_languages": ["en"]}
+    coverage = {"model_route": {"en": {"paired_rows": 1, "test_rows": 1,
+                                       "laya_accuracy": 1, "deterministic_accuracy": 0}}}
+    rows = {"model_route": [{"language": "en", "group_id": "g1",
+                             "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}}]}
+    if missing == "language":
+        policy["required_languages"].append("cs")
+    else:
+        policy["required_categories"].append("context_source")
+        if missing == "empty_category":
+            coverage["context_source"] = {}
+
+    assessment = assess_evaluation_policy(policy, coverage, rows)
+    assert assessment["status"] == "THRESHOLDS_NOT_MET"
+    assert assessment["promotion_review"]["status"] == "NOT_READY"
+    assert assessment["groups"]["model_route"]["en"]["reasons"] == []
+    if missing == "language":
+        assert assessment["groups"]["model_route"]["cs"] == {
+            "reasons": ["missing_required_language"], "accuracy_delta": None,
+        }
+    else:
+        assert assessment["missing_required_categories"] == ["context_source"]
+
+
 def test_promotion_review_requires_one_runtime_across_languages():
     from local_ai_hub.laya_evaluation_policy import assess_evaluation_policy
 
@@ -3075,6 +3166,8 @@ def test_promotion_review_requires_one_runtime_across_languages():
         {"language": "cs", "group_id": "g1", "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}},
         {"language": "en", "group_id": "g2", "runtime_identity": {"model": "b", "execution_verification": "VERIFIED"}},
     ]}
+    for row in rows["route"]:
+        row["split_name"] = "test"
     mixed = assess_evaluation_policy(policy, coverage, rows)
     assert mixed["status"] == "THRESHOLDS_MET"
     assert mixed["promotion_review"] == {"status": "NOT_READY", "reasons": ["runtime_identity_mixed_across_scope"]}

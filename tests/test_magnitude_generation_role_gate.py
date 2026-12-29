@@ -61,7 +61,8 @@ def test_unsupported_native_candidate_is_not_dispatched_as_ordinary_raw_fallback
 @pytest.mark.parametrize('fmt,text',[(None,'ordinary answer'),('json','{"ok":true}'),({'type':'object','properties':{'ok':{'type':'boolean'}},'required':['ok']},'{"ok":true}')])
 def test_exact_supported_magnitude_agent_result_keeps_real_owned_wire(tmp_path,route,setup,monkeypatch,fmt,text):
     from contextlib import contextmanager
-    import json,time
+    import json
+    import time
     from local_ai_hub.request_budget import ExecutionBudget,execution_budget_scope
     runtime,config,calls,loaded,finish,closed,state=setup
     service,_,_=_service(tmp_path)

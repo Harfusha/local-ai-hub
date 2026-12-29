@@ -366,113 +366,26 @@ def test_t6_08_autotuner_observation_is_success_guarded():
     assert len(guarded) == 1
 
 
-def test_t6_08_autotuner_observation_runtime_tracks_only_success(monkeypatch):
+def test_t6_08_autotuner_observation_runtime_tracks_only_success(tmp_path, monkeypatch):
     """C08 runtime: failed backend output skips tuner; successful output is observed."""
-    from local_ai_hub import services as services_module
-    from local_ai_hub.services import LocalAIServices
+    from test_generation_execution_policy import MODEL, _generate, _service
 
-    class Profile:
-        prompt_budget_tokens = 4096
-        num_ctx = 8192
+    service, runtime, _ = _service(tmp_path)
+    observe = MagicMock(wraps=service.tuner.observe)
+    monkeypatch.setattr(service.tuner, "observe", observe)
 
-        @staticmethod
-        def to_dict():
-            return {"tier": "fast", "num_ctx": 8192}
-
-        @staticmethod
-        def cache_scope():
-            return {"profile": "test"}
-
-    class ModelPolicy:
-        @staticmethod
-        def profile(*_args, **_kwargs):
-            return Profile()
-
-        @staticmethod
-        def apply_payload(_model, payload, **_kwargs):
-            return payload, Profile()
-
-    class Runtime:
-        response: dict[str, Any]
-
-        def request(self, *_args):
-            return self.response
-
-    class Scheduler:
-        @staticmethod
-        def submit(_model, *, execute, **_kwargs):
-            return execute()
-
-    class Tuner:
-        def __init__(self):
-            self.observations = []
-
-        def observe(self, model, result, elapsed_ms):
-            self.observations.append((model, result, elapsed_ms))
-
-    monkeypatch.setattr(
-        services_module,
-        "_generation_cache_dispatch",
-        lambda _cache, _key, _compute, compute_inner, **_kwargs: (
-            compute_inner(), False, False
-        ),
-    )
-    runtime = Runtime()
-    tuner = Tuner()
-    service = object.__new__(LocalAIServices)
-    service.config = {
-        "server": {"request_timeout_seconds": 5},
-        "token_saving": {
-            "max_local_input_tokens": 4096,
-            "max_local_output_tokens": 128,
-            "compact_responses": False,
-        },
-        "models": {},
-        "ollama": {},
-        "resilience": {"serve_stale_on_error": False},
-    }
-    service.runtime = runtime
-    service.scheduler = Scheduler()
-    service.model_policy = ModelPolicy()
-    service._fallback_models = lambda _model: []
-    service.breakers = SimpleNamespace(
-        allow=lambda _key: SimpleNamespace(probe_generation=0),
-        success=lambda *_args, **_kwargs: None,
-        failure=lambda *_args, **_kwargs: None,
-    )
-    service.telemetry = _Noop()
-    service.artifacts = _Noop()
-    service.tuner = tuner
-    service.generation_cache = None
-    service.semantic_cache = SimpleNamespace(get=lambda *_args: (None, 0.0))
-    service.stale_generation_cache = SimpleNamespace(
-        get=lambda *_args: None,
-        set=lambda *_args: None,
-    )
-
-    def generate():
-        return service._generate(
-            "test-model",
-            "TASK: measure this request",
-            "",
-            64,
-            0.0,
-            source="delegate:reason",
-            priority=0,
-            use_cache=True,
-        )
-
-    runtime.response = {"error": "synthetic backend failure"}
-    failed = generate()
+    runtime.behavior = lambda **_: {"error": "synthetic backend failure", "_lah_provider": "ollama"}
+    failed = _generate(service, source="delegate:reason")
     assert failed["success"] is False
-    assert tuner.observations == []
+    observe.assert_not_called()
 
-    runtime.response = {"response": "synthetic answer", "done": True}
-    succeeded = generate()
+    runtime.behavior = lambda **_: runtime.completed()
+    succeeded = _generate(service, source="delegate:reason")
     assert succeeded["success"] is True
-    assert len(tuner.observations) == 1
-    model, observed_result, elapsed_ms = tuner.observations[0]
-    assert model == "test-model"
+    assert len(runtime.calls) == 2
+    observe.assert_called_once()
+    model, observed_result, elapsed_ms = observe.call_args.args
+    assert model == MODEL
     assert observed_result["success"] is True
     assert elapsed_ms >= 0
 

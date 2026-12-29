@@ -876,6 +876,30 @@ def test_slow_single_completion_is_not_rejected_by_batch_duration_budget(
         journal.close()
 
 
+def test_completion_retry_uses_remaining_lock_budget(tmp_path: Path, monkeypatch: Any) -> None:
+    from local_ai_hub import resilience
+
+    journal = RecoveryJournal(tmp_path / "state")
+    now = [10.0]
+    waits = []
+
+    def busy(*, timeout_seconds: float) -> None:
+        waits.append(timeout_seconds)
+        now[0] += 1.75
+        raise sqlite3.OperationalError("database is locked")
+
+    try:
+        monkeypatch.setattr(resilience, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        monkeypatch.setattr(journal, "_connect", busy)
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            journal._write_completion_batch([
+                ("request-budget", "done", 1.0, "locked", 200, "{}", 1),
+            ])
+        assert waits == pytest.approx([1.0, 0.25])
+    finally:
+        journal.close()
+
+
 def test_completion_lock_wait_is_bounded_before_request_deadline(tmp_path: Path) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     _claimed(journal, "request-locked")

@@ -37,22 +37,25 @@ def test_settings_response_revision_belongs_to_its_own_write(tmp_path, monkeypat
         config.save_runtime_overrides(config_path, {"hardware": {"profile": "high"}})
         finished.set()
 
-    def read_revision(path):
-        assert attempted.wait(5)
-        assert not finished.wait(0.1)
-        observed.append(actual_revision(path))
-        return observed[-1]
-
-    monkeypatch.setattr(http_server, "runtime_override_revision", read_revision)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        # Start the competing writer after the first write, during receipt creation.
+        # Start the competing writer at the commit boundary, including resets
+        # which should never reopen the file to compute a revision.
         future = []
 
-        def coordinated_revision(path):
+        def coordinated_save(path, patch, **kwargs):
+            saved = config.save_runtime_overrides(path, patch, **kwargs)
             future.append(pool.submit(competing_write))
-            return read_revision(path)
+            assert attempted.wait(5)
+            assert not finished.wait(0.1)
+            observed.append(actual_revision(path))
+            return saved
 
-        monkeypatch.setattr(http_server, "runtime_override_revision", coordinated_revision)
+        monkeypatch.setattr(http_server, "save_runtime_overrides", coordinated_save)
+        if reset:
+            monkeypatch.setattr(
+                http_server, "runtime_override_revision",
+                lambda _: pytest.fail("reset must not reread after unlink"),
+            )
         _, revision = _save_settings_with_revision(
             config_path, {"hardware": {"profile": "cpu"}}, reset=reset,
         )

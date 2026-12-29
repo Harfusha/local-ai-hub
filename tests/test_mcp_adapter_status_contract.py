@@ -40,3 +40,11 @@ def test_status_rejects_invalid_or_inapplicable_trace_filters():
     assert adapter.status("traces", trace_action="x" * 65)["status_code"] == 400
     result = adapter.status("brief", trace_action="search")
     assert result["status_code"] == 400 and result["terminal"] and not result["retryable"]
+
+
+def test_live_status_scope_is_encoded_as_one_query_value():
+    adapter = _MCPHubClientAdapter(_Client())
+    result = adapter.status("brief", scope="process&light=0")
+    assert parse_qs(urlsplit(result["path"]).query) == {
+        "light": ["1"], "scope": ["process&light=0"], "detail": ["brief"],
+    }

@@ -66,6 +66,30 @@ def test_http_tags_and_ps_preserve_verified_inventory_and_placement(running_http
     assert stale["complete"] is False
 
 
+def test_model_management_distinguishes_unknown_vram_and_partial_inventory(running_http_hub, monkeypatch):
+    base_url, _app = running_http_hub
+    tags = {"models": [{"name": "cold"}, {"name": "cpu"}, {"name": "missing"}, {"name": "invalid"}]}
+    ps = {"models": [{"model": "cpu", "size_vram": 0}, {"model": "missing"},
+                     {"model": "invalid", "size_vram": -1048576}]}
+
+    def upstream(req, **_kwargs):
+        path = urlsplit(req.full_url).path
+        return io.BytesIO(json.dumps({"/api/tags": tags, "/api/ps": ps}[path]).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", upstream)
+    status, listing = _request(base_url, "/api/models/manage")
+    assert status == 200 and listing["running_status_available"] is True
+    assert {row["name"]: (row["running"], row["vram_mb"]) for row in listing["models"]} == {
+        "cold": (False, 0), "cpu": (True, 0), "missing": (True, None), "invalid": (True, None),
+    }
+
+    ps.update(complete=False, models=[])
+    status, listing = _request(base_url, "/api/models/manage")
+    assert status == 200 and listing["success"] and listing["count"] == 4
+    assert listing["running_status_available"] is False
+    assert all(row["running"] is None and row["vram_mb"] is None for row in listing["models"])
+
+
 def test_http_model_management_enriches_exact_tags_and_rejects_missing_name(running_http_hub, monkeypatch):
     base_url, _app = running_http_hub
     requests = []

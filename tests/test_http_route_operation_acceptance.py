@@ -1540,7 +1540,9 @@ def test_http_task_page_bounds_git_processes_independently_of_page_size(running_
     rows = tuple(_task_page_row(root, index, scope) for index in range(26))
     monkeypatch.setattr(app.agent_tasks, "list_tasks", lambda **_kwargs:
                         TaskPage(rows, total_count=26, active_count=0))
-    run = subprocess.run
+    from local_ai_hub import process_utils
+
+    run = process_utils.popen_managed
     git_calls = []
 
     def counted(command, *args, **kwargs):
@@ -1548,7 +1550,7 @@ def test_http_task_page_bounds_git_processes_independently_of_page_size(running_
             git_calls.append(command)
         return run(command, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", counted)
+    monkeypatch.setattr(process_utils, "popen_managed", counted)
     url = f"{base_url}/api/agent-state/tasks?limit=25&root={quote(str(root))}&current_snapshot=true"
     with _urlopen_with_error_body(url) as response:
         result = json.load(response)
@@ -2009,7 +2011,8 @@ def test_http_post_agent_state_tasks_captures_laya_candidate_without_echoing_sta
 
 
 def test_http_diagnostics_export_download_restores_sqlite_snapshot(running_http_hub, tmp_path, monkeypatch):
-    base_url, _app = running_http_hub
+    base_url, app = running_http_hub
+    marker = "synthetic-session-" + tmp_path.name
     source = tmp_path / "hub"
     package = source / "src" / "local_ai_hub"
     package.mkdir(parents=True)
@@ -2035,6 +2038,11 @@ def test_http_diagnostics_export_download_restores_sqlite_snapshot(running_http_
         with urllib_request.urlopen(toggle, timeout=15) as response:
             assert json.load(response)["success"] is True
 
+        monkeypatch.setitem(app.config, "synthetic_provider", {
+            "sessionkey": marker,
+            "endpoint": f"https://example.invalid/?accesskey={marker}&region=local",
+        })
+        (package / "credentials.json").write_text(json.dumps({"session": marker}), encoding="utf-8")
         request = urllib_request.Request(
             f"{base_url}/api/diagnostics/export",
             data=b"{}",
@@ -2051,12 +2059,20 @@ def test_http_diagnostics_export_download_restores_sqlite_snapshot(running_http_
 
     member = "state/projects/synthetic/diagnostics.sqlite3"
     with pyzipper.AESZipFile(io.BytesIO(download)) as archive:
-        assert archive.getinfo(member).wz_aes_strength == 3
+        assert all(entry.wz_aes_strength == 3 for entry in archive.infolist())
         with pytest.raises(RuntimeError, match="password"):
             archive.read(member)
         archive.setpassword(password)
         assert json.loads(archive.read("manifest.json"))["scope"] == "installation_all_projects"
         assert archive.read("hub/src/local_ai_hub/example.py") == b"value = 1\n"
+        assert "hub/src/local_ai_hub/credentials.json" not in archive.namelist()
+        config = json.loads(archive.read("config/effective_config.redacted.json"))
+        assert config["synthetic_provider"] == {
+            "sessionkey": "[REDACTED]",
+            "endpoint": "https://example.invalid/?accesskey=[REDACTED]&region=local",
+        }
+        for entry in archive.infolist():
+            assert marker.encode() not in archive.read(entry), entry.filename
         restored_path = tmp_path / "restored.sqlite3"
         restored_path.write_bytes(archive.read(member))
 
@@ -3896,7 +3912,8 @@ def test_http_preprocessing_failure_code_reaches_live_projection(running_http_hu
     with closing(pre._connect()) as con, con:
         con.execute(
             "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at,paused,last_error,stats_json) "
-            "VALUES(?,?,'error','rag',0,0,1,?,?)",
+            # The live registry only includes registrations with a positive epoch.
+            "VALUES(?,?,'error','rag',1,1,1,?,?)",
             (str(root), workspace, "synthetic failure", json.dumps({"last_error_code": "rag_outcome_unknown"})),
         )
     pre._invalidate_status_cache()
@@ -3997,3 +4014,47 @@ def test_direct_rag_cold_policy_and_actual_client_timeout_header(running_http_hu
         assert 144.9 < kwargs["deadline"] - handled <= 145.0  # dormant legacy embedder excluded
     finally:
         client.close()
+
+
+def test_http_post_doctor_requires_detailed_diagnostics(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    calls = []
+    monkeypatch.setattr(
+        app.services,
+        "run_doctor",
+        lambda: calls.append(True) or {"success": True, "checks": []},
+    )
+    request = urllib_request.Request(
+        f"{base_url}/api/doctor",
+        data=json.dumps({}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+
+    with pytest.raises(HTTPError) as failure:
+        urllib_request.urlopen(request, timeout=5)
+    with failure.value:
+        assert failure.value.code == 409
+        assert json.load(failure.value)["error_code"] == "detailed_diagnostics_disabled"
+    assert calls == []
+
+
+def test_http_post_embed_rejects_retired_input_without_dispatch(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    calls = []
+    monkeypatch.setattr(
+        app.services,
+        "proxy_request",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True},
+    )
+    request = urllib_request.Request(
+        f"{base_url}/api/embed",
+        data=json.dumps({"model": "fixture-embedding", "input": ["local hub"]}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+
+    with pytest.raises(HTTPError) as failure:
+        urllib_request.urlopen(request, timeout=5)
+    with failure.value:
+        assert failure.value.code == 400
+        assert json.load(failure.value)["error"] == "retired HTTP request field"
+    assert calls == []

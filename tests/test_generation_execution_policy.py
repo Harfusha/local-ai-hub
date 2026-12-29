@@ -206,28 +206,54 @@ def test_review_keeps_invalid_citation_without_extra_inference(tmp_path):
         thread.join(timeout=3)
 
 
-def test_shared_generation_respects_shorter_request_timeout(tmp_path):
+def test_shared_generation_respects_shorter_request_timeout(tmp_path, monkeypatch):
+    from local_ai_hub import cache as cache_module
+
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    expire_subscription = threading.Event()
+    initial_time = time.monotonic()
+    scheduler_cancel = []
+
+    class SubscriptionClock:
+        def monotonic(self):
+            return initial_time + (1.0 if expire_subscription.is_set() else 0.0)
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    # Advance only the cache clock after dispatch, so a busy host cannot
+    # consume the subscriber's short deadline before the scheduler starts.
+    monkeypatch.setattr(cache_module, "time", SubscriptionClock())
 
     class HeldScheduler(InlineScheduler):
         def submit(self, model, **kwargs):
+            scheduler_cancel.append(kwargs["cancel_event"])
             entered.set()
             try:
-                assert release.wait(3)
+                assert release.wait(10)
                 return super().submit(model, **kwargs)
             finally:
                 finished.set()
 
     service, runtime, _ = _service(tmp_path, scheduler=HeldScheduler())
-    try:
-        result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.0, source="delegate:worker",
-                                   priority=5, route=ROUTE, request_timeout_seconds=0.1)
-        assert entered.is_set()
-        assert result["success"] is False
-        assert result["timed_out"] is True
-    finally:
-        release.set()
-        assert finished.wait(3)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            service._generate, MODEL, PROMPT, SYSTEM, 64, 0.0,
+            source="delegate:worker", priority=5, route=ROUTE,
+            request_timeout_seconds=0.1,
+        )
+        try:
+            assert entered.wait(5)
+            expire_subscription.set()
+            result = future.result(timeout=5)
+            assert result["success"] is False
+            assert result["timed_out"] is True
+            assert scheduler_cancel[0].is_set()
+        finally:
+            expire_subscription.set()
+            release.set()
+            if entered.is_set():
+                assert finished.wait(5)
     assert not runtime.calls
 
 

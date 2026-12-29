@@ -74,8 +74,8 @@ def test_cpu_index_slots_prefer_cpu_work_over_blocked_model_work():
     pre._step_locks = {}
     with closing(sqlite3.connect(":memory:")) as con:
         con.row_factory = sqlite3.Row
-        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at)")
-        con.executemany("INSERT INTO projects VALUES(?,?,?,0,0,0,0,?)", [
+        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,next_check_at DEFAULT 0,last_error DEFAULT NULL)")
+        con.executemany("INSERT INTO projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at) VALUES(?,?,?,0,0,0,0,?)", [
             ("model", "queued", "file_card_enrichment", 0), ("index", "waiting", "code_index", 1),
         ])
         pre._rebalance_processing_slots(con, cpu_index_only=True)
@@ -91,8 +91,8 @@ def test_blocked_gpu_phases_do_not_occupy_cpu_index_slots():
     pre._step_locks = {}
     with closing(sqlite3.connect(":memory:")) as con:
         con.row_factory = sqlite3.Row
-        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at)")
-        con.executemany("INSERT INTO projects VALUES(?,?,?,0,0,0,0,?)", [
+        con.execute("CREATE TABLE projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at,next_check_at DEFAULT 0,last_error DEFAULT NULL)")
+        con.executemany("INSERT INTO projects(root,status,phase,paused,retry_after,force_refresh,last_requested_at,updated_at) VALUES(?,?,?,0,0,0,0,?)", [
             ("model", "queued", "file_card_enrichment", 0), ("index", "waiting", "inventory", 1),
         ])
         pre._rebalance_processing_slots(con)

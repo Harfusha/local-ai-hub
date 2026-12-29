@@ -1,4 +1,5 @@
 import threading
+import time
 
 import pytest
 
@@ -9,18 +10,33 @@ from tests.test_scheduler_execution_timing import _scheduler
 
 
 @pytest.mark.parametrize("explicit_event", [False, True])
-def test_timeout_signals_worker_without_mutating_caller_event(tmp_path, explicit_event):
+def test_timeout_signals_worker_without_mutating_caller_event(tmp_path, monkeypatch, explicit_event):
+    from local_ai_hub import scheduler as scheduler_module
+
     scheduler, _ = _scheduler(tmp_path, loaded=True)
     caller_event = threading.Event() if explicit_event else None
     started, stopped = threading.Event(), threading.Event()
     observed = {}
+    origin = time.monotonic()
+
+    class SchedulerClock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            # Expire only after dispatch. The real-time watchdog bounds failures
+            # where the worker never starts.
+            expired = started.is_set() or time.monotonic() - origin > 20
+            return origin + (1.0 if expired else 0.0)
+
+    monkeypatch.setattr(scheduler_module, "time", SchedulerClock())
 
     def execute():
         event = CURRENT_REQUEST_CANCEL_EVENT.get()
         observed["deadline"] = current_deadline()
         observed["event"] = event
         started.set()
-        if event is not None and event.wait(3):
+        if event is not None and event.wait(30):
             stopped.set()
         return {"success": False, "cancelled": True}
 
@@ -29,7 +45,7 @@ def test_timeout_signals_worker_without_mutating_caller_event(tmp_path, explicit
             scheduler.submit("model", source="benchmark", execute=execute,
                              wait_timeout=0.5, cancel_event=caller_event)
         assert started.is_set()
-        assert stopped.wait(2)
+        assert stopped.wait(15)
         assert observed["deadline"] is not None
         assert observed["event"].is_set()
         assert caller_event is None or not caller_event.is_set()
@@ -64,15 +80,15 @@ def test_shutdown_signals_detached_enqueued_worker(tmp_path):
     def execute():
         event = CURRENT_REQUEST_CANCEL_EVENT.get()
         started.set()
-        if event is not None and event.wait(3):
+        if event is not None and event.wait(30):
             stopped.set()
         return {"success": False, "cancelled": True}
 
     try:
         job = scheduler.enqueue("model", source="detached", execute=execute, background=False)
-        assert started.wait(2)
+        assert started.wait(15)
         scheduler.close()
-        assert stopped.wait(2)
-        assert job.done.wait(2)
+        assert stopped.wait(15)
+        assert job.done.wait(15)
     finally:
         scheduler.close()

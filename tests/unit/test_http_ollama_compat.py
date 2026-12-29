@@ -486,7 +486,7 @@ def test_show_delegates_to_native_provider_and_reports_unsupported() -> None:
 
     assert status == 200
     assert result == {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True}
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": False})
 
     unsupported_status, unsupported = show_response(object(), "exact-model:latest")
     assert unsupported_status == 501
@@ -498,7 +498,8 @@ def test_ollama_metadata_routes_are_registered() -> None:
     assert select_http_routes("POST", "/api/show") == ("post_ollama_show_1",)
 
 
-def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch) -> None:
+@pytest.mark.parametrize("options, verbose", [({}, False), ({"verbose": False}, False), ({"verbose": True}, True)])
+def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch, options, verbose) -> None:
     runtime = _Runtime()
     monkeypatch.setattr(services_module, "APP", SimpleNamespace(runtime=runtime, recovery=None))
     monkeypatch.setattr(services_module, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
@@ -507,7 +508,7 @@ def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch) -
     handler.headers = {"Content-Type": "application/json"}
     handler._require_authorized = lambda: True
     handler._begin_trace = lambda *_args: None
-    handler._read_json = lambda: {"model": "exact-model:latest"}
+    handler._read_json = lambda: {"model": "exact-model:latest", **options}
     handler._validate_payload = lambda *_args: None
     handler._async_delivery = lambda *_args: None
     responses: list[tuple[int, object]] = []
@@ -516,7 +517,7 @@ def test_post_show_route_reaches_selected_runtime_native_metadata(monkeypatch) -
     handler.do_POST()
 
     assert responses == [(200, {"details": {"format": "gguf"}, "digest": "a" * 64, "identity_available": True})]
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": verbose})
 
 
 def test_show_accepts_ollama_name_and_rejects_conflicting_identity(monkeypatch) -> None:
@@ -527,7 +528,8 @@ def test_show_accepts_ollama_name_and_rejects_conflicting_identity(monkeypatch) 
     handler._send = lambda status, body: responses.append((status, body))
     handler._handle_post_ollama_show({"name": "exact-model:latest"})
     handler._handle_post_ollama_show({"name": "other", "model": "exact-model:latest"})
-    assert [status for status, _ in responses] == [200, 400]
+    handler._handle_post_ollama_show({"name": "exact-model:latest", "verbose": "false"})
+    assert [status for status, _ in responses] == [200, 400, 400]
     assert len(runtime.show_calls) == 1
 
 
@@ -738,7 +740,7 @@ def test_ollama_compat_routes_work_over_local_http(monkeypatch) -> None:
     assert ps["complete"] is True
     assert ps["models"][0]["identity_state"] == "verified"
     assert show["details"]["format"] == "gguf"
-    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": True})
+    assert runtime.show_calls[0][0:2] == ("/api/show", {"model": "exact-model:latest", "verbose": False})
     assert chat["done"] is True
     assert chat["message"] == {"role": "assistant", "content": assistant_text}
     assert (chat["prompt_eval_count"], chat["eval_count"]) == (5, 9)

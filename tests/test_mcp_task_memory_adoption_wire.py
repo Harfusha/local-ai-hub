@@ -606,6 +606,8 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
          "max_response_tokens": 3200},
         {"action": "task_get", "response_profile": profile,
          "reuse_key": f"canonical-memory:{profile}", "max_response_tokens": 3200},
+        {"action": "task_get", "response_profile": profile,
+         "reuse_key": f"canonical-memory:{profile}", "max_response_tokens": 3200},
     ], monkeypatch, detailed_diagnostics=detailed_diagnostics)
     for result in results:
         payload = result.structuredContent
@@ -617,7 +619,10 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
         else:
             assert "response_budget" not in payload
     if profile == "delta":
-        assert "delta" in results[1].structuredContent
+        # Reuse is scoped to the action and arguments. Only the repeated get
+        # has a matching baseline; create and get must remain isolated.
+        assert "delta" not in results[1].structuredContent
+        assert "delta" in results[2].structuredContent
 
 
 def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monkeypatch):

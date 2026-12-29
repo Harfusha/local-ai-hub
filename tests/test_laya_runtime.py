@@ -31,6 +31,16 @@ from local_ai_hub.laya_runtime import (
 
 
 @pytest.fixture(autouse=True)
+def _synthetic_host_memory_for_unit_laya(monkeypatch):
+    # Lifecycle tests use synthetic workers and must not depend on host pressure.
+    from local_ai_hub import hardware
+
+    monkeypatch.setattr(hardware, "_cached_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * 1024**3)
+    monkeypatch.setattr(hardware, "linux_cgroup_headroom_bytes", lambda: (True, None))
+
+
+@pytest.fixture(autouse=True)
 def _disable_external_opencode_priority_for_unit_laya(monkeypatch):
     # These tests exercise Laya device lifecycle using synthetic candidates.
     # Host-wide OpenCode priority belongs to integration tests and must not
@@ -423,6 +433,52 @@ def test_managed_laya_reuses_exact_checkpoint_receipt_across_worker_reloads(tmp_
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         adapter._load()
     assert len(full_verifications) == 2 and len(sessions) == 2
+
+
+@pytest.mark.parametrize(("managed", "devices", "verified"), [
+    (True, ["NPU"], True), (False, ["NPU"], False), (True, ["CPU"], False),
+])
+def test_managed_npu_dispatch_receipt_binds_actual_input_and_output(tmp_path, monkeypatch, managed, devices, verified):
+    from contextlib import contextmanager
+    from dataclasses import asdict
+    from local_ai_hub import laya_runtime as rt, laya_candidates as cs
+
+    request, evidence = request_and_evidence()
+    session = rt._LayaWorkerSession.__new__(rt._LayaWorkerSession)
+    session._openvino_npu = managed
+    result = {"answers": {request.category.value: {"choice": request.options[0]}}}
+    session._request = lambda *_a, **_kw: {"success": True, "result": result, "execution_devices": devices}
+    selected = DeviceCandidate(provider="openvino", device="NPU", device_class="npu", device_name="fixture",
+                               runtime_version="fixture", available=True, supports_laya=True)
+    adapter = LayaRuntimeAdapter(checkpoint_path=tmp_path / REVISION, revision=REVISION,
+                                 expected_sha256=HASHES, device_candidates=[selected])
+    adapter._selected_device = selected
+    adapter._model_digest, adapter._tokenizer_digest = "a" * 64, "b" * 64
+
+    class Lifecycle:
+        status = {"provider_close_configured": True}
+
+        @contextmanager
+        def inference_session(self, _loader):
+            yield session
+
+    outcome = adapter.evaluate_decision(request, evidence, session_lifecycle=Lifecycle())
+    if not verified:
+        assert outcome.runtime is None or outcome.runtime.execution_verification == "NOT_VERIFIED"
+        return
+    assert outcome.runtime.execution_verification == "VERIFIED"
+    runtime = asdict(outcome.runtime)
+    state, questions = adapter._decision_input(request, evidence)
+    digest = rt._dispatch_digest([state, questions])
+    assert cs._valid_execution_receipt(runtime, request.decision_id, request.category.value, request.options[0], digest)
+    assert not cs._valid_execution_receipt(runtime, request.decision_id, request.category.value, request.options[0], "c" * 64)
+    assert not cs._valid_execution_receipt(runtime, request.decision_id, request.category.value, "wrong", digest)
+    candidate = {"category": request.category.value,
+                 "state": {key: value for key, value in evidence.model_input().items() if key != "evidence_ids"},
+                 "evidence_ids": list(evidence.evidence_ids), "questions": questions}
+    assert cs._candidate_dispatch_digest(candidate) == digest
+    candidate["state"]["gap_code"] = "changed"
+    assert cs._candidate_dispatch_digest(candidate) != digest
 
 
 def test_laya_missing_native_identity_retains_standalone_worker_hashes(tmp_path, monkeypatch):

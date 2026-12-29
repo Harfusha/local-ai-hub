@@ -37,6 +37,7 @@ def test_new_business_scan_version_restarts_at_first_path(tmp_path, monkeypatch,
     worker._connect = connect
     worker.config = object()
     worker.cfg = {}
+    worker._configured_preprocessing_model = lambda: ""
     seen = []
     worker._step_business_source_scan = lambda root, current, card: seen.append(card["business_source_scan"]) or True
     monkeypatch.setattr("local_ai_hub.repo_knowledge_discovery.source_business_scan_enabled", lambda *_: True)

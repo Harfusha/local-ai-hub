@@ -74,7 +74,7 @@ def test_unexpected_provider_cleanup_failure_fences_and_finishes(monkeypatch):
         scheduler.close()
 
 
-def test_unknown_native_shared_job_blocks_gpu_until_lease_resolved(tmp_path):
+def test_unknown_native_shared_job_requires_authorized_recovery(tmp_path):
     store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1)
     lease = store.acquire_capacity_lease(owner="scheduler-job:7", requested_bytes=4,
                                          total_bytes=16, available_bytes=12, require_unreserved=True)
@@ -93,5 +93,10 @@ def test_unknown_native_shared_job_blocks_gpu_until_lease_resolved(tmp_path):
     assert scheduler._external_gpu_blocks_scheduler() is True
     assert scheduler._internal_gpu_uncertain is True
     assert store.release_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"])
+    # Releasing capacity does not establish that the unknown operation stopped.
+    assert scheduler._external_gpu_blocks_scheduler() is True
+    assert scheduler._internal_gpu_uncertain is True
+    assert not store.release_current_with_consent(consent=False, audit_reason="fixture recovery")
+    assert store.release_current_with_consent(consent=True, audit_reason="fixture recovery")
     assert scheduler._external_gpu_blocks_scheduler() is False
     assert scheduler._internal_gpu_uncertain is False

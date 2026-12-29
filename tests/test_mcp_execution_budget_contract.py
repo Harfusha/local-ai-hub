@@ -57,14 +57,14 @@ def request():
 
 
 @pytest.mark.parametrize("tool,action", [("local_ai_task", "reason"), ("local_ai_repo", "solve")])
-def test_budget_schema_matches_ledger_fields_and_does_not_expose_restore_state(tool, action):
+def test_budget_schema_matches_ledger_fields_and_does_not_expose_restore_state(tool, action, tmp_path):
     schema = operation_input_schema(tool, action)["properties"]["execution_budget"]
     assert set(schema["properties"]) == LIMIT_FIELDS
     assert schema["additionalProperties"] is False
     value = {field: 2.5 if field == "timeout_seconds" else 0 for field in LIMIT_FIELDS}
     assert Draft202012Validator(schema).is_valid(value)
     assert not Draft202012Validator(schema).is_valid({"budget_id": "caller-owned"})
-    args = {"action": action, "execution_budget": value, "task": "bounded"} if tool == "local_ai_repo" else {
+    args = {"action": action, "root": str(tmp_path), "execution_budget": value, "task": "bounded"} if tool == "local_ai_repo" else {
         "action": action, "execution_budget": value, "problem": "bounded",
     }
     assert validate_operation_arguments(tool, action, args) is None

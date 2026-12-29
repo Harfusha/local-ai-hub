@@ -9,7 +9,7 @@ from local_ai_hub.adoption_metrics import AdoptionMetricsStore
 
 
 @pytest.fixture
-def metrics(tmp_path, monkeypatch):
+def metrics(tmp_path, monkeypatch, mcp_diagnostics_enabled):
     adoption = AdoptionMetricsStore(tmp_path)
     endpoint = Mock()
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "full"}})
@@ -30,6 +30,7 @@ def test_operation_outcome_wins_over_transport_and_retryability(metrics, days):
         {"success": False, "in_progress": True, "operation_not_started": True},
     ]:
         mcp_server._record_adoption("local_ai_repo", {"action": "search"}, payload, 1)
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
     report = store.report(days=days)
     assert {k: v for k, v in report["totals"].items() if v} == {
         "used": 1, "failed": 1, "blocked": 2, "outcome_unknown": 1, "in_progress": 1,
@@ -55,6 +56,7 @@ def test_actual_attempts_are_aggregated_separately_from_logical_calls(metrics, d
     assert CURRENT_REQUEST_ATTEMPTS.get() is None
     mcp_server._record_adoption("local_ai_repo", {"action": "search"}, {"success": False, "retryable": True}, 1)
     assert "mcp_activity" not in store.report(days=days)
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
     report = store.report(days=days, include_activity=True)
     rows = report["mcp_activity"]
     assert [(r["outcome"], r["calls"], r["attempts"], r["retries"]) for r in rows] == [
@@ -84,6 +86,7 @@ def test_early_rejection_is_counted_once_without_untrusted_labels(metrics):
     store, endpoint = metrics
     result = mcp_server.local_ai_repo(action="private_input", max_response_tokens=12)
     assert result["success"] is False
+    assert mcp_server._ADOPTION_REPORTER.wait_idle(3)
     report = store.report(days=7)
     assert report["totals"]["blocked"] == sum(report["totals"].values()) == 1
     assert "private_input" not in json.dumps(report)
@@ -123,20 +126,19 @@ def test_pending_mcp_accounting_preserves_unknown_success(metrics, monkeypatch, 
     assert recorded[0]["event_id"]
 
 
-def test_pending_outcome_survives_mcp_wire_accounting(metrics, monkeypatch):
+def test_pending_outcome_survives_mcp_wire_accounting(metrics, monkeypatch, configured_mcp_text_route):
     import asyncio
     from mcp.shared.memory import create_connected_server_and_client_session
 
     recorded = []
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", recorded.append)
-    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.CLIENT, "post",
                         lambda *args, **kwargs: {"success": False, "in_progress": True})
 
     async def exercise():
         async with create_connected_server_and_client_session(mcp_server.mcp) as session:
-            result = await session.call_tool("local_ai_task", {"action": "reason", "problem": "Test"})
-            assert result.structuredContent["in_progress"] is True
+            result = await session.call_tool("local_ai_task", {"action": "status", "job_id": "job_fixture"})
+            assert result.structuredContent.get("in_progress") is True, result.structuredContent.get("error")
 
     asyncio.run(exercise())
     assert len(recorded) == 1

@@ -333,7 +333,12 @@ def test_context_benchmark_reports_measured_local_pipeline_costs(tmp_path):
 
     report = measure(tmp_path, files=2, lines=10)
 
-    assert report["tool_requests"] == {"raw": 2, "compact": 3}
+    assert report["tool_requests"] == {"raw": 2, "compact": 4}
+    costs = report["estimated_tokens"]
+    assert costs["summary_refresh"] > 0
+    assert costs["compact_scenario_total"] == sum(costs[key] for key in (
+        "compact_initial", "summary_refresh", "delta_repeat", "targeted_raw_followup",
+    ))
     assert report["cache"]["backend"] == "sqlite_l2"
     assert report["cache"]["get_calls"] > 0
     assert report["cache"]["set_calls"] > 0
@@ -383,6 +388,8 @@ def test_context_benchmark_uses_server_sessions_above_one_hundred_paths(tmp_path
     assert report["observed_files"] == 101
     assert report["performance"]["snapshot_continuations"] > 0
     assert report["performance"]["staged_observation_ms"] is None
+    assert report["performance"]["commit_plan_ms"] is None
+    assert report["tool_requests"]["compact"] >= 16 + report["performance"]["snapshot_continuations"]
 
 
 def test_context_benchmark_cli_reports_invalid_scale_as_argument_error(monkeypatch, capsys):

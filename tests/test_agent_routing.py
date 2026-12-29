@@ -48,6 +48,17 @@ def test_router_escalation_hierarchy(engine: RoutingEngine):
     assert engine.select(req_model).kind == "local_model"
 
 
+def test_colocated_javascript_tests_keep_their_paths(engine):
+    change = ChangeIntent.create(
+        task_id="task-1",
+        affected_paths=["web/foo.test.ts", "web/bar.spec.tsx", "ui/foo.spec.js", "ui/bar.test.jsx"],
+        expected_impact="verify existing tests",
+    )
+    assert engine.select_tests(change).selected_tests == (
+        "web/foo.test.ts", "web/bar.spec.tsx", "ui/foo.spec.js", "ui/bar.test.jsx",
+    )
+
+
 def test_known_flake_is_reported_but_not_converted_to_pass(engine: RoutingEngine):
     engine.mark_flake("tests/test_network.py::test_retry")
     selection = engine.select_tests(change_with_flaky_test())

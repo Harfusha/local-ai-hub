@@ -123,7 +123,7 @@ def test_status_projection_distinguishes_unavailable_route_from_measured_empty_a
     })
     monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_file_and_external_counts",
                         lambda **kw: ({}, {}, {}, {}, {}, {}))
-    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_derived_index_counts", lambda *a: ({}, {}, {}))
+    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_derived_index_counts", lambda *a, **kwargs: ({}, {}, {}))
     monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_index_file_counts", lambda *a: {})
     monkeypatch.setattr("local_ai_hub.preprocess_status.calculate_speed_and_eta", lambda **kw: ("idle", "-", 0))
     monkeypatch.setattr("local_ai_hub.preprocess_status.format_status_details", lambda **kw: (False, "", "", None, False))

@@ -160,6 +160,7 @@ def scheduler(tmp_path, monkeypatch):
     instance._shared_preprocessing_gpu_lease = None
     instance._foreground_generation, instance._active_model, instance._active_since = 0, "main", 1.0
     instance._internal_gpu_digest = instance._external_gpu_generation = None
+    instance._internal_gpu_uncertain = False
     monkeypatch.setattr(scheduler_module, 'opencode_has_priority', lambda: False)
     return instance
 

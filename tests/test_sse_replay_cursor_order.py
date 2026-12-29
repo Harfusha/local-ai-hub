@@ -92,3 +92,15 @@ def test_filtered_page_advances_cursor_only_after_processing_the_page(tmp_path, 
     assert "event: task.progress" not in output
     assert "id: 5\nevent: replay_page" in output
     assert handler.stream_result is True
+
+
+def test_filtered_replay_preserves_prefixed_cursor_on_reconnect(tmp_path, monkeypatch):
+    store = AgentStateStore(tmp_path / "events.sqlite3")
+    for seq in range(1, 4):
+        store.append(AgentEvent.create("task:one", "task.progress", {"step": seq}, f"k{seq}"))
+    handler = _handler(store, monkeypatch)
+    handler.headers = {"Last-Event-ID": "task%3Aone:1"}
+    handler._stream_agent_events(stream_id="task:one", kind="task.done", timeout=0.001)
+    output = handler.wfile.getvalue().decode()
+    assert "id: task%3Aone:3\nevent: replay_page" in output
+    assert handler.stream_result is True

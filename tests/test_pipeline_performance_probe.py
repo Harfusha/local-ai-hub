@@ -206,10 +206,64 @@ def test_probe_rejects_insufficient_or_unknown_windows_commit(monkeypatch, commi
     assert report["partial"]["resources"]["system_commit"] == commit
 
 
+def test_probe_enforces_timeout_after_warm_coverage(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from tools import pipeline_performance_probe as probe
+
+    clock_offset = 0
+    calls = 0
+    original = probe._indexed_workload
+
+    def coverage(*args, **kwargs):
+        nonlocal clock_offset, calls
+        result = original(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            clock_offset = 31
+        return result
+
+    monkeypatch.setattr(probe, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + clock_offset))
+    monkeypatch.setattr(probe, "_indexed_workload", coverage)
+    result = probe.run_probe(1, timeout=30)
+    assert result["success"] is False
+    assert result["error"]["type"] == "TimeoutError"
+    assert result["partial"]["phase"] == "warm"
+
+
+def test_indexed_workload_rejects_changed_source_hash(tmp_path):
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+    from tools import pipeline_performance_probe as probe
+
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT)")
+        digest = hashlib.sha256(probe._fixture_content(0)).hexdigest()
+        con.execute("INSERT INTO file_refs VALUES(?,?,?)", (str(tmp_path), "module_0.py", digest))
+        assert len(probe._indexed_workload(con, tmp_path, 1, lambda: None)) == 64
+        con.execute("UPDATE file_refs SET content_hash=?", ("0" * 64,))
+        with pytest.raises(RuntimeError, match="content changed"):
+            probe._indexed_workload(con, tmp_path, 1, lambda: None)
+
+
+def test_probe_io_deltas_do_not_invent_unavailable_or_reset_counters():
+    from tools.pipeline_performance_probe import _phase_deltas
+
+    assert _phase_deltas({"read_bytes": 10, "write_bytes": None},
+                         {"read_bytes": 15, "write_bytes": 20}) == {"read_bytes": 5, "write_bytes": None}
+    assert _phase_deltas({"read_bytes": 10, "write_bytes": 9},
+                         {"read_bytes": 1, "write_bytes": 10}) == {"read_bytes": None, "write_bytes": 1}
+
+
 def test_probe_runs_isolated_cold_and_warm_indexing():
     result = run_probe(2, timeout=30)
     assert result["scope"] == "synthetic_cpu_indexing"
     assert result["files"] == 2
+    assert result["success"] is True
+    assert result["workload"]["fixture"] == "python-symbol-files-v1"
+    assert result["workload"]["indexed_manifest_sha256"] == result["phases"]["cold"]["indexed_manifest_sha256"]
+    assert result["phases"]["cold"]["indexed_manifest_sha256"] == result["phases"]["warm"]["indexed_manifest_sha256"]
     for phase in ("cold", "warm"):
         measurement = result["phases"][phase]
         assert measurement["steps"] > 0

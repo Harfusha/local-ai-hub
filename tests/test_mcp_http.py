@@ -962,8 +962,10 @@ def test_hub_http_half_close_does_not_cancel_unmarked_request(monkeypatch):
             cancelled.set()
         return {"success": True}
 
-    app = SimpleNamespace(config={"server": {}, "security": {}, "hardware": {"profile": "balanced"},
-                                  "features": {"local_semantic_analysis": True}, "telemetry": {"mode": "minimal"}},
+    app = SimpleNamespace(config={"server": {}, "security": {}, "hardware": {"profile": "high"},
+                                  "features": {"tasks": True, "local_semantic_analysis": True},
+                                  "models": {"primary": "qwen3.5:9b"},
+                                  "ollama": {"enabled": True}, "telemetry": {"mode": "minimal"}},
                           services=SimpleNamespace(delegate=delegate), recovery=None)
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
@@ -976,7 +978,13 @@ def test_hub_http_half_close_does_not_cancel_unmarked_request(monkeypatch):
         request = (f"POST /api/delegate HTTP/1.1\r\nHost: 127.0.0.1:{hub.server_address[1]}\r\n"
                    f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body
         conn.sendall(request)
-        assert started.wait(2)
+        if not started.wait(2):
+            conn.settimeout(0.2)
+            try:
+                early_response = conn.recv(4096)
+            except OSError as exc:
+                early_response = f"{type(exc).__name__}: {exc}".encode()
+            assert False, f"delegate did not start; response={early_response!r}"
         conn.shutdown(socket.SHUT_WR)
         time.sleep(0.2)
         release.set()

@@ -403,6 +403,10 @@ def test_shipped_assets_and_build_manifest_publish_or_rollback_together(payload,
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
+    # The transaction requires every declared payload file in the source.
+    for name in update_transaction.PAYLOAD_FILES:
+        if not (source / name).exists():
+            (source / name).write_text("new", encoding="utf-8")
     # Runtime/operator state is outside the payload even when all shipped
     # documentation and browser assets are refreshed.
     state = install / "state" / "operator.json"

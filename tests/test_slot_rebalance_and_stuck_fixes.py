@@ -135,9 +135,10 @@ def test_repair_registry_fences_unconfirmed_running_checkpoint(tmp_path: Path) -
 
 
 def test_register_preserves_waiting_project_during_global_pause(tmp_path: Path) -> None:
+    # Construct without worker threads so only register() can change this row.
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
-        "preprocessing": {"enabled": True, "max_preprocessing_projects": 3},
+        "preprocessing": {"enabled": False, "reject_temp_projects": False, "max_preprocessing_projects": 3},
     }
     mock_rag = MagicMock()
     mock_rag.workspace_id.side_effect = lambda r: f"ws-{Path(r).name}"
@@ -150,6 +151,7 @@ def test_register_preserves_waiting_project_during_global_pause(tmp_path: Path) 
         repo_tools=MagicMock(),
     )
     try:
+        prep.enabled = True
         prep._paused.set()
         now = time.time()
         p = tmp_path / "proj_waiting"
@@ -162,11 +164,14 @@ def test_register_preserves_waiting_project_during_global_pause(tmp_path: Path) 
             con.commit()
 
         res = prep.register(str(p))
-        assert res["success"] is True
-
+        assert res["success"] is True and not res.get("ignored")
+        assert prep.is_paused()
         with closing(prep._connect()) as con:
-            status = con.execute("SELECT status FROM projects WHERE root=?", (str(p),)).fetchone()[0]
-            assert status == "waiting"
+            status, phase, requested = con.execute(
+                "SELECT status,phase,last_requested_at FROM projects WHERE root=?", (str(p),)
+            ).fetchone()
+            assert requested > 0
+            assert (status, phase) == ("waiting", "hash")
     finally:
         prep.close()
 

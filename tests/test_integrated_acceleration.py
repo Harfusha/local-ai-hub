@@ -173,8 +173,11 @@ def test_high_nvidia_profile_keeps_embedding_and_reranker_on_auto_routes() -> No
 
 def test_balanced_profile_uses_one_bounded_4b_model() -> None:
     cfg = profile_overrides("balanced")
-    assert cfg["models"]["background_code"] == cfg["models"]["fast_code"] == cfg["models"]["heavy_code"] == "qwen3.5:4b-q4_K_M"
-    assert cfg["models"]["reasoning"] == cfg["models"]["vision"] == cfg["models"]["opencode"] == ""
+    for role in ("background_code", "fast_code", "general", "heavy_code", "reasoning", "draft_code", "opencode"):
+        assert cfg["models"][role] == "qwen3.5:4b-q4_K_M", role
+    assert cfg["models"]["vision"] == ""
+    assert cfg["features"]["vision"] is False
+    assert cfg["scheduler"]["max_loaded_models"] == 1
 
 
 def test_openvino_auto_candidates_prioritize_npu_then_gpu_then_cpu(monkeypatch: pytest.MonkeyPatch) -> None:

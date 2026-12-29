@@ -47,6 +47,14 @@ def test_removed_declaration_surfaces_unchanged_name_match_without_proving_edge(
     assert found["freshness"] == "not_checked"
 
 
+def test_removed_lookup_uses_reference_overflow_signal():
+    for count, more in ((100, False), (10, True)):
+        response = {"success": True, "references": [{}] * count, "has_more": more}
+        index = SimpleNamespace(find_referencing_symbols=lambda root, name: response)
+        found = _removed_symbol_references(index, plan_for(["oldApi"]), "/repo", ["src/api.ts"])
+        assert found["scan_truncated"] is more
+
+
 def test_removed_lookup_is_bounded_and_failure_is_visible():
     class FailingIndex(Index):
         def find_referencing_symbols(self, root, name):

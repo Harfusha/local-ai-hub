@@ -1835,10 +1835,10 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         kwargs["mcp_status_handler"] = fake_hub_status
         listener = real_listener(**kwargs)
         serve_once = listener.serve_once
-        def track_pipe_instance():
+        def track_pipe_instance(**options):
             observed["pipe_instance_attempts"] = int(observed.get("pipe_instance_attempts", 0)) + 1
             try:
-                return serve_once()
+                return serve_once(**options)
             except BaseException as exc:
                 observed.setdefault("pipe_errors", []).append(f"{type(exc).__name__}: {exc}")
                 raise

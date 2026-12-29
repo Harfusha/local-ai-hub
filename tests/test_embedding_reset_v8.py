@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -17,6 +21,128 @@ def _db(path: Path, ddl: str, rows: str) -> None:
         con.executescript(ddl)
         con.executescript(rows)
         con.commit()
+
+
+def _make_store(path, value):
+    with closing(sqlite3.connect(path)) as con:
+        con.execute("CREATE TABLE example (value TEXT)")
+        con.execute("INSERT INTO example VALUES (?)", (value,))
+        con.commit()
+
+
+def _value(path):
+    with closing(sqlite3.connect(path)) as con:
+        return con.execute("SELECT value FROM example").fetchone()[0]
+
+
+def _restore_pair(tmp_path):
+    state = tmp_path / "state"
+    backup = tmp_path / "state.embedding-reset-v8.0-123"
+    state.mkdir()
+    backup.mkdir()
+    names = ["rag.sqlite3", "cache.sqlite3"]
+    (backup / "manifest.json").write_text(
+        json.dumps({"format": 1, "migration": "8.0", "databases": names}),
+        encoding="utf-8",
+    )
+    for name in names:
+        _make_store(state / name, "live")
+        _make_store(backup / name, "old")
+    return state, backup, names
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_restore_rolls_back_late_publish_error(tmp_path, monkeypatch, missing):
+    state, backup, names = _restore_pair(tmp_path)
+    first, second = [state / name for name in names]
+    if missing:
+        first.unlink()
+    else:
+        first.with_name(first.name + "-shm").write_bytes(b"original")
+    replace = os.replace
+
+    def fail_second(source, target):
+        if target == second and "staged" in source.parts:
+            assert _value(first) == "old"
+            raise OSError("second publish failed")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_second)
+        with pytest.raises(OSError, match="second publish failed"):
+            restore_embedding_reset_backup(state, backup)
+    if missing:
+        assert not first.exists()
+    else:
+        assert first.with_name(first.name + "-shm").read_bytes() == b"original"
+        assert _value(first) == "live"
+    assert _value(second) == "live"
+    assert [_value(backup / name) for name in names] == ["old", "old"]
+    restore_embedding_reset_backup(state, backup)
+    assert [_value(state / name) for name in names] == ["old", "old"]
+    assert set(tmp_path.iterdir()) == {state, backup}
+
+
+def test_retry_interrupted_restore(tmp_path, monkeypatch):
+    state, backup, names = _restore_pair(tmp_path)
+    child = """
+import os, sys
+from pathlib import Path
+from tools.embedding_reset import restore_embedding_reset_backup
+state = Path(sys.argv[1])
+replace = os.replace
+def interrupt(source, target):
+    replace(source, target)
+    if target == state / 'rag.sqlite3' and 'staged' in source.parts:
+        os._exit(73)
+os.replace = interrupt
+restore_embedding_reset_backup(state, sys.argv[2])
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(state), str(backup)],
+        cwd=Path(__file__).resolve().parents[1], timeout=30,
+    )
+    assert result.returncode == 73
+    assert [_value(state / name) for name in names] == ["old", "live"]
+    recovery, = set(tmp_path.iterdir()) - {state, backup}
+    assert _value(recovery / "original" / names[0]) == "live"
+    unrelated = recovery / "keep.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+
+    def fail_restage(*args):
+        raise OSError("retry failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("tools.embedding_reset._restore_database", fail_restage)
+        with pytest.raises(OSError, match="retry failed"):
+            restore_embedding_reset_backup(state, backup)
+    assert [_value(state / name) for name in names] == ["live", "live"]
+    restore_embedding_reset_backup(state, backup)
+    assert [_value(state / name) for name in names] == ["old", "old"]
+    assert [_value(backup / name) for name in names] == ["old", "old"]
+    assert unrelated.read_text(encoding="utf-8") == "keep"
+
+
+def test_restore_retains_originals_on_rollback_failure(tmp_path, monkeypatch):
+    state, backup, names = _restore_pair(tmp_path)
+    replace = os.replace
+
+    def fail_publish_and_rollback(source, target):
+        if target == state / names[1] and "staged" in source.parts:
+            raise OSError("publish failed")
+        if target == state / names[0] and "original" in source.parts:
+            raise OSError("rollback failed")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", fail_publish_and_rollback)
+    with pytest.raises(RuntimeError, match="rollback failed") as error:
+        restore_embedding_reset_backup(state, backup)
+    recovery, = set(tmp_path.iterdir()) - {state, backup}
+    assert str(recovery) in str(error.value)
+    assert "publish failed" in str(error.value)
+    assert _value(recovery / "original" / names[0]) == "live"
+    assert _value(state / names[1]) == "live"
+    assert [_value(backup / name) for name in names] == ["old", "old"]
 
 
 def _state(root: Path) -> None:

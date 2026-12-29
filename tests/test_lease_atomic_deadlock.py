@@ -29,6 +29,24 @@ def test_indexed_lease_conflicts_preserve_component_overlap(case_insensitive: bo
     assert indexed == expected
 
 
+def test_expired_blocker_with_other_lease_does_not_create_false_cycle(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import leases
+
+    clock = [100.0]
+    monkeypatch.setattr(leases, "time", SimpleNamespace(time=lambda: clock[0]))
+    store = ScopeLeaseStore(tmp_path)
+    root = str(tmp_path)
+    assert store.claim(owner="a", root=root, paths=["a"], ttl_seconds=100)["success"]
+    assert store.claim(owner="b", root=root, paths=["b"], ttl_seconds=1)["success"]
+    waiting = store.claim(owner="a", root=root, paths=["b/file.py"])
+    assert not waiting["success"] and not waiting["deadlock"]
+    clock[0] = 131.0
+    assert store.claim(owner="b", root=root, paths=["c"])["success"]
+    waiting = store.claim(owner="b", root=root, paths=["a"])
+    assert not waiting["success"] and not waiting["deadlock"]
+
+
 def test_lease_claim_batch_atomic_rollback(tmp_path: Path):
     store = ScopeLeaseStore(tmp_path)
     root = str(tmp_path)

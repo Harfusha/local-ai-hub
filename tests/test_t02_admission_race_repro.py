@@ -9,7 +9,10 @@ from local_ai_hub.async_jobs import AsyncJobManager
 from tools.benchmark_surfaces import _queue_admission_error_reason
 
 
-def test_nine_admission_probes_cancel_while_one_worker_is_in_flight(tmp_path: Path) -> None:
+def test_nine_admission_probes_cancel_while_one_worker_is_in_flight(tmp_path: Path, monkeypatch) -> None:
+    from local_ai_hub.features import FeatureSet
+
+    monkeypatch.setattr(FeatureSet, "async_job_action_enabled", lambda self, action: action == "reason")
     worker_started = threading.Event()
     release_worker = threading.Event()
 

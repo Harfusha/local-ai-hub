@@ -1084,7 +1084,10 @@ def test_file_inventory_refreshes_stale_stat_before_snapshot_cache_hit(
 
     monkeypatch.setattr(tools, "_root", lambda _root: tmp_path)
     monkeypatch.setattr(tools, "_read_snapshot", read_with_posix_identity)
-    monkeypatch.setattr(tools, "_iter_files_with_stat", lambda _root: iter([(source, stale_stat)]))
+    monkeypatch.setattr(
+        tools, "_iter_files_with_stat",
+        lambda _root, *, max_files, inventory_status: iter([(source, stale_stat)]),
+    )
 
     inventory = tools.file_inventory(str(tmp_path), include_hashes=True)
 
@@ -1116,7 +1119,10 @@ def test_file_inventory_windows_change_time_rejects_stale_enumeration_stat(
 
     monkeypatch.setattr(tools, "_root", lambda _root: tmp_path)
     monkeypatch.setattr(tools, "_read_snapshot", read_with_windows_identity)
-    monkeypatch.setattr(tools, "_iter_files_with_stat", lambda _root: iter([(source, stale_stat)]))
+    monkeypatch.setattr(
+        tools, "_iter_files_with_stat",
+        lambda _root, *, max_files, inventory_status: iter([(source, stale_stat)]),
+    )
 
     inventory = tools.file_inventory(str(tmp_path), include_hashes=True)
 

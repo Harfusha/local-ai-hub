@@ -42,6 +42,7 @@ def candidate_identity(monkeypatch):
     {"passed_assertions": True, "assertion_count": 1},
     {"passed_assertions": "1", "assertion_count": 1},
     {"passed_assertions": 2, "assertion_count": 1},
+    {"passed_assertions": 1, "assertion_count": 2},
 ])
 def test_assertion_evidence_requires_explicit_consistent_integer_counts(counts):
     assert audit._has_assertion_evidence(counts) is False
@@ -134,19 +135,22 @@ def test_receipts_reject_stale_sha_and_failed_or_wrong_commands(tmp_path, monkey
     assert next(x for x in report["items"] if x["id"] == item["id"])["verification_status"] == "UNVERIFIED"
 
 
-def test_current_local_receipt_does_not_imply_ci_or_live_acceptance(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("passed", "expected"), [(1, "UNVERIFIED"), (2, "LOCAL_TESTED")])
+def test_current_local_receipt_does_not_imply_ci_or_live_acceptance(tmp_path, monkeypatch, passed, expected):
     monkeypatch.setattr(audit, "get_git_head", lambda: "a" * 40)
     receipts = tmp_path / "receipts"
     receipts.mkdir()
     item = next(x for x in audit.AUDIT_ITEMS if x["status"] == "SOURCE_VERIFIED")
     (receipts / (item["id"] + ".json")).write_text(json.dumps({
         "item_id": item["id"], "source_sha": "a" * 40, "candidate_sha256": "b" * 64,
-        "passed_assertions": 1, "assertion_count": 1,
+        "passed_assertions": passed, "assertion_count": 2,
         "command": item["verification_command"], "exit_code": 0,
         "timestamp_utc": "2026-11-15T12:00:00Z",
     }), encoding="utf-8")
     result = audit.generate_acceptance(tmp_path / "report.json", receipts_dir=receipts)
-    assert next(x for x in result["items"] if x["id"] == item["id"])["verification_status"] == "LOCAL_TESTED"
+    entry = next(x for x in result["items"] if x["id"] == item["id"])
+    assert entry["verification_status"] == expected
+    assert (entry["verification_receipt"] is not None) == (expected == "LOCAL_TESTED")
     assert result["release_gate"]["approved"] is False
     assert result["summary"]["verified_count"] == 0
     assert result["summary"]["regressions_count"] is None

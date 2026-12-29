@@ -15,7 +15,7 @@ def _isolate_host_commit(monkeypatch):
     import local_ai_hub.hardware as hardware
 
     # Each test supplies synthetic resource observations; never mix in host pressure.
-    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: None)
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * 1024**3)
 
 
 def _resource(**changes):
@@ -65,7 +65,10 @@ def test_cpu_sessions_defer_on_unknown_or_insufficient_actual_resources(changes,
     assert scheduler._background_cpu_leases == {}
 
 
-def test_concurrent_cpu_sessions_reserve_shared_ram_and_release_only_owned_lease():
+def test_concurrent_cpu_sessions_reserve_shared_ram_and_release_only_owned_lease(monkeypatch):
+    import local_ai_hub.hardware as hardware
+
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * 1024**3)
     scheduler = _scheduler()
     barrier = threading.Barrier(2)
 

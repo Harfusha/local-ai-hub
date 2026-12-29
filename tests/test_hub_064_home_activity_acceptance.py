@@ -3,6 +3,7 @@
 import asyncio
 import json
 import threading
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import pytest
@@ -68,6 +69,103 @@ def test_http_activity_timeline_and_reports_include_recorded_operation(activity_
     report = _get(base, "/api/telemetry/report?scope=process")
     assert report["success"] is True
     assert report["report"]["summary"]["events"] >= 1
+
+
+def test_desktop_activity_rejects_partial_http_then_recovers(activity_hub, monkeypatch):
+    from urllib.parse import urlsplit
+
+    from tools.desktop import HubControl
+
+    base, app, config = activity_hub
+    control = HubControl(str(config))
+
+    def client_factory():
+        client = HubClient(config_path=str(config), auto_start=False)
+        client.base_url = base
+        client._http_port = urlsplit(base).port
+        return client
+
+    monkeypatch.setattr(control, "_client", client_factory)
+    with monkeypatch.context() as partial:
+        partial.setattr(app.telemetry, "live", lambda *_args, **_kwargs: {"success": True, "cursor": 7})
+        with pytest.raises(RuntimeError, match="Activity history is incomplete"):
+            control.read("Activity")
+    app.telemetry.record_live(kind="system", action="recovered_activity")
+    page = control.read("Activity")
+    assert any(event.get("action") == "recovered_activity" for event in page["events"])
+
+
+def test_desktop_home_and_activity_reconnect_to_isolated_http(activity_hub, monkeypatch):
+    import socket
+    from urllib.parse import urlsplit
+
+    from local_ai_hub.agent_diagnostics import project_status_response
+    from tools.desktop import HubControl
+
+    base, app, config = activity_hub
+    control = HubControl(str(config))
+    with socket.socket() as absent:
+        absent.bind(("127.0.0.1", 0))
+        endpoint = [f"http://127.0.0.1:{absent.getsockname()[1]}"]
+
+        def client_factory():
+            client = HubClient(config_path=str(config), auto_start=False)
+            client.base_url = endpoint[0]
+            client._http_port = urlsplit(endpoint[0]).port
+            return client
+
+        monkeypatch.setattr(control, "_client", client_factory)
+        with pytest.raises(RuntimeError, match="not reachable"):
+            control.read("Overview")
+        endpoint[0] = base
+        status = control.read("Overview")
+        assert status["hub_online"] is True
+        assert project_status_response(status, enabled=False)["hub_online"] is True
+
+        # A concurrent refresh may temporarily expose a last-known snapshot.
+        # Exercise the actual HTTP and desktop paths while that refresh is busy.
+        import time
+
+        with app._live_status_lock:
+            key = next(key for key in app._live_status_cache if key.startswith("light:process:"))
+            _, cached = app._live_status_cache[key]
+            app._live_status_cache[key] = (time.monotonic() - 60, cached)
+            refresh_lock = app._live_status_refresh_locks[key]
+        with refresh_lock:
+            stale = control.read("Overview")
+            assert stale["snapshot_stale"] is True
+            assert project_status_response(stale, enabled=False)["gpu_admission_state"] == "unknown"
+        refreshed = control.read("Overview")
+        assert not refreshed.get("snapshot_stale", False)
+
+        for index in range(4):
+            app.telemetry.record_live(kind="system", action=f"desktop_cursor_{index}")
+        events = app.telemetry.live(compact=False)["events"]
+        boundary = next(event["seq"] for event in events if event.get("action") == "desktop_cursor_3")
+        older = control.read("Activity", before=boundary, limit=2)
+        assert [event["action"] for event in older["events"]] == ["desktop_cursor_1", "desktop_cursor_2"]
+        assert all(event["seq"] < boundary for event in older["events"])
+
+
+def test_http_live_before_cursor_survives_new_arrivals(activity_hub):
+    base, app, _ = activity_hub
+    for index in range(5):
+        app.telemetry.record_live(kind="system", action=f"cursor_fixture_{index}")
+    live = app.telemetry.live(compact=False)
+    boundary = next(event["seq"] for event in live["events"] if event.get("action") == "cursor_fixture_3")
+    app.telemetry.record_live(kind="system", action="cursor_fixture_new")
+    older = _get(base, f"/api/live?before={boundary}&limit=3")
+    assert [event["action"] for event in older["events"]] == [
+        "cursor_fixture_0", "cursor_fixture_1", "cursor_fixture_2",
+    ]
+    assert all(event["seq"] < boundary for event in older["events"])
+    assert older["cursor"] >= boundary
+    with pytest.raises(HTTPError) as invalid:
+        _get(base, f"/api/live?before={boundary}&after={boundary}")
+    try:
+        assert invalid.value.code == 400
+    finally:
+        invalid.value.close()
 
 
 def test_mcp_status_projects_http_degraded_health_without_false_offline(activity_hub, monkeypatch):

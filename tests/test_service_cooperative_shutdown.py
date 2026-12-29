@@ -6,6 +6,7 @@ import threading
 from types import SimpleNamespace
 
 from local_ai_hub import http_server
+from tools import service
 from local_ai_hub.process_utils import process_owner_record
 from local_ai_hub.http_server import _watch_service_disabled
 
@@ -87,3 +88,47 @@ def test_stop_event_cancels_watcher_without_shutting_down(tmp_path):
             raise AssertionError("cancelled watcher must not shut down the server")
 
     _watch_service_disabled(Server(), tmp_path, stopped)
+
+
+def test_stop_can_leave_external_ollama_process_running(monkeypatch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        monkeypatch.setitem(service.CFG, "headless", {"respect_disabled_marker": False})
+        monkeypatch.setattr(service, "mark_disabled", lambda disabled: None)
+        monkeypatch.setattr(service, "_windows_service_manager", lambda: ("detached", 0))
+        monkeypatch.setattr(service, "kill_supervisor", lambda: True)
+        monkeypatch.setattr(service, "kill_hub", lambda: True)
+        monkeypatch.setattr(service, "_role_stopped", lambda role: True)
+        monkeypatch.setattr(service, "find_listening_pid", lambda port: None)
+
+        def unexpected_ollama_stop(**kwargs):
+            raise AssertionError("Ollama stop must be skipped")
+
+        monkeypatch.setattr(service, "stop_managed_ollama", unexpected_ollama_stop)
+        result = service.native_stop(leave_managed_ollama_running=True)
+
+        assert result["success"] is True
+        assert result["managed_ollama_stopped"] is False
+        assert result["ollama_left_running"] is True
+        assert result["ollama_left_running_verified"] is False
+        assert child.poll() is None
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+def test_leave_ollama_running_still_refuses_unresolved_hub(monkeypatch):
+    monkeypatch.setitem(service.CFG, "headless", {"respect_disabled_marker": False})
+    monkeypatch.setattr(service, "mark_disabled", lambda disabled: None)
+    monkeypatch.setattr(service, "_windows_service_manager", lambda: ("detached", 0))
+    monkeypatch.setattr(service, "kill_supervisor", lambda: True)
+    monkeypatch.setattr(service, "kill_hub", lambda: False)
+    monkeypatch.setattr(service, "_role_stopped", lambda role: role == "supervisor")
+    monkeypatch.setattr(service, "find_listening_pid", lambda port: None)
+    monkeypatch.setattr(service, "stop_managed_ollama", lambda **kwargs: (_ for _ in ()).throw(AssertionError("Ollama stop must be skipped")))
+
+    result = service.native_stop(leave_managed_ollama_running=True)
+
+    assert result["success"] is False
+    assert result["hub_stopped"] is False
+    assert "hub_stop_unverified" in result["errors"]

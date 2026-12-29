@@ -248,7 +248,7 @@ def test_sdk_budget_action_preserves_canonical_payload(monkeypatch):
     from local_ai_hub.client import HubClient
     client = HubClient.__new__(HubClient)
     calls = []
-    monkeypatch.setattr(client, "post", lambda path, payload: calls.append((path, payload)) or {"success": True})
+    monkeypatch.setattr(client, "post", lambda path, payload, **_kwargs: calls.append((path, payload)) or {"success": True})
     result = client.coord("task_budget_increase", root="C:/existing", task_id="existing",
                           reason="finish", budget={"max_compute_seconds": 20})
     assert result["success"] is True
