@@ -1062,8 +1062,15 @@ def test_update_rejects_state_inside_optional_payload_before_stopping(tmp_path, 
 
 def _serve_update_probe(install, port, listening):
     """Stand in for the service executable on an isolated loopback port."""
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import TCPServer
+
     from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+    class LoopbackServer(TCPServer):
+        # The probe uses a numeric address. HTTPServer would resolve its FQDN
+        # before signalling readiness, making startup depend on host DNS.
+        allow_reuse_address = True
 
     payload = json.dumps({
         "ready": True,
@@ -1084,8 +1091,9 @@ def _serve_update_probe(install, port, listening):
             self.end_headers()
             self.wfile.write(payload)
 
-    with HTTPServer(("127.0.0.1", port), Handler) as server:
-        listening.set()
+    with LoopbackServer(("127.0.0.1", port), Handler) as server:
+        with listening:
+            listening.send(server.server_address)
         server.serve_forever()
 
 
@@ -1126,11 +1134,18 @@ def test_update_restarts_selected_payload_over_loopback(tmp_path, monkeypatch, f
     def launch(args, *, env, timeout):
         assert args[1:] == [str(install / "tools/service.py"), "start"]
         assert env["LOCAL_AI_CONFIG"] == str(config)
-        listening = ctx.Event()
-        process = ctx.Process(target=_serve_update_probe, args=(install, port, listening), daemon=True)
-        process.start()
-        processes.append(process)
-        assert listening.wait(min(timeout, 15))
+        receiver, sender = ctx.Pipe(duplex=False)
+        with receiver:
+            with sender:
+                process = ctx.Process(target=_serve_update_probe, args=(install, port, sender), daemon=True)
+                process.start()
+                processes.append(process)
+            assert receiver.poll(min(timeout, 15)), f"probe {process.pid} did not bind port {port}"
+            try:
+                assert receiver.recv() == ("127.0.0.1", port)
+            except EOFError:
+                process.join(1)
+                pytest.fail(f"probe {process.pid} exited before readiness (exit code {process.exitcode})")
 
     def stop(*_args):
         process = processes[-1]
