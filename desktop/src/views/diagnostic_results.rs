@@ -36,6 +36,18 @@ impl Verdict {
         }
     }
 
+    // Cached view filters outlive the selected UI language. A status chip's
+    // exact label remains a status selection in either supported locale.
+    fn from_filter(filter: &str) -> Option<Self> {
+        [Self::Failed, Self::Warning, Self::Passed, Self::Disabled, Self::Unreported]
+            .into_iter()
+            .find(|verdict| {
+                [crate::settings::Locale::English, crate::settings::Locale::Czech]
+                    .into_iter()
+                    .any(|locale| verdict.label(locale) == filter)
+            })
+    }
+
     fn color(self, ui: &egui::Ui) -> egui::Color32 {
         match self {
             Self::Failed => ui.visuals().error_fg_color,
@@ -228,9 +240,10 @@ impl Desktop {
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(checks) = checks.filter(|checks| !checks.is_empty()) {
+                    let selected_status = Verdict::from_filter(&self.filter);
                     for (label, count, color) in parts {
                         if count > 0 {
-                            let active = self.filter == label;
+                            let active = selected_status.is_some_and(|status| status.label(self.locale) == label);
                             let text = egui::RichText::new(format!("{label}: {count}")).color(color).strong();
                             let response = ui.add(egui::Button::selectable(active, text)).on_hover_text(
                                 match (czech, active) {
@@ -278,14 +291,16 @@ impl Desktop {
                 }
             });
         });
+        if let Some(filter) = filter_choice {
+            self.filter = filter;
+        }
         ui.add_space(12.0);
         match checks {
             None => theme::empty_state(ui, translations::text(self.locale, "Check results unavailable"), translations::text(self.locale, "The response did not contain a check list. Run the checks again to obtain an observed result.")),
             Some(checks) if checks.is_empty() => theme::empty_state(ui, translations::text(self.locale, "No checks reported"), translations::text(self.locale, "An empty report does not establish that the Hub is healthy.")),
             Some(checks) => {
                 let needle = self.filter.trim().to_lowercase();
-                let selected_status = [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported]
-                    .into_iter().find(|status| status.label(self.locale) == self.filter);
+                let selected_status = Verdict::from_filter(&self.filter);
                 let mut matching: Vec<_> = checks.iter().enumerate().filter(|(_, check)| {
                     if let Some(status) = selected_status {
                         return Verdict::observed(check) == status;
@@ -377,9 +392,6 @@ impl Desktop {
                     ui.add_space(6.0);
                 }
             }
-        }
-        if let Some(filter) = filter_choice {
-            self.filter = filter;
         }
         if rerun {
             self.refresh(ctx);

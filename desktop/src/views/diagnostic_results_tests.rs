@@ -255,3 +255,123 @@ fn technical_view_and_other_workspace_results_keep_their_own_renderer() {
         assert!(!app.render_diagnostic_result(ui, &ctx))
     });
 }
+
+#[test]
+fn status_chip_filter_survives_cached_navigation_and_language_change() {
+    use crate::settings::Locale;
+    let rows = [
+        (Verdict::Failed, "FAIL", "fixture detail A"),
+        (Verdict::Warning, "WARN", "fixture detail B"),
+        (Verdict::Passed, "OK", "fixture detail C"),
+        (Verdict::Disabled, "OFF", "fixture detail D"),
+        (Verdict::Unreported, "UNKNOWN", "fixture detail E"),
+    ];
+    let (settings_page, settings_view) = view_destination("Settings").unwrap();
+    let (diagnostics_page, diagnostics_view) = view_destination("Diagnostics").unwrap();
+    for (from, to) in [(Locale::English, Locale::Czech), (Locale::Czech, Locale::English)] {
+        for (verdict, _, selected_detail) in rows {
+            let checks: Vec<_> = rows.iter().map(|(_, raw, detail)| {
+                json!({"component":"Fixture check","status":raw,"detail":detail})
+            }).collect();
+            let mut app = app(json!({"success":true,"checks":checks}));
+            app.installation_open = false;
+            app.locale = from;
+            app.filter = verdict.label(from).to_owned();
+            assert!(app.navigate(settings_page, settings_view));
+            app.locale = to;
+            assert!(app.navigate(diagnostics_page, diagnostics_view));
+            assert_eq!(app.filter, verdict.label(from));
+            assert!(Verdict::from_filter(&app.filter) == Some(verdict));
+            let (text, _) = render(&mut app, 600.0);
+            for (_, _, detail) in rows {
+                assert_eq!(text.contains(detail), detail == selected_detail, "{detail}");
+            }
+            assert!(app.operations.is_empty());
+            assert!(app.pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn exact_bilingual_status_labels_do_not_capture_ordinary_text_search() {
+    use crate::settings::Locale;
+    for verdict in [Verdict::Failed, Verdict::Warning, Verdict::Passed, Verdict::Disabled, Verdict::Unreported] {
+        for locale in [Locale::English, Locale::Czech] {
+            let label = verdict.label(locale);
+            assert!(Verdict::from_filter(label) == Some(verdict));
+            assert!(Verdict::from_filter(&format!("{label} ")).is_none());
+            assert!(Verdict::from_filter(&label.to_lowercase()).is_none());
+        }
+    }
+    let mut app = app(report());
+    app.locale = Locale::Czech;
+    app.filter = "2 projects tracked".into();
+    assert!(Verdict::from_filter(&app.filter).is_none());
+    assert!(render(&mut app, 600.0).0.contains("Sledované projekty"));
+    app.filter = "SERVER IS OFFLINE".into();
+    assert!(render(&mut app, 600.0).0.contains("Configured server is offline"));
+}
+
+#[test]
+fn status_chip_click_and_clear_update_rows_on_the_release_frame() {
+    use crate::settings::Locale;
+    let mut app = app(report());
+    app.locale = Locale::English;
+    // A cached Czech selection is active on the English badge.
+    app.filter = Verdict::Failed.label(Locale::Czech).to_owned();
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(800.0, 2400.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| assert!(app.render_diagnostic_result(ui, &ctx)),
+        )
+    };
+    let click = |app: &mut Desktop| {
+        let _ = frame(app, vec![]);
+        let output = frame(app, vec![]);
+        let bounds = output.platform_output.accesskit_update.unwrap().nodes
+            .into_iter().find_map(|(_, node)| {
+                (node.label() == Some("Failed: 1")).then(|| node.bounds()).flatten()
+            }).expect("diagnostic Failed badge");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let mut output = None;
+        for pressed in [true, false] {
+            output = Some(frame(app, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]));
+        }
+        output.unwrap()
+    };
+    let text = |output: &egui::FullOutput| {
+        output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect::<Vec<_>>().join("\n")
+    };
+    let cleared = click(&mut app);
+    assert!(app.filter.is_empty());
+    assert!(text(&cleared).contains("4 active databases in state"));
+    assert!(text(&cleared).contains("Configured server is offline"));
+    let selected = click(&mut app);
+    assert_eq!(app.filter, "Failed");
+    assert!(!text(&selected).contains("4 active databases in state"));
+    assert!(text(&selected).contains("Configured server is offline"));
+    assert!(app.operations.is_empty());
+    assert!(app.pending.is_none());
+}
