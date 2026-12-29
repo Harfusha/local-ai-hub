@@ -628,9 +628,13 @@ class NomicOwnerTests(unittest.TestCase):
                     parent={prefix+name:value,"Unrelated":"kept","CUDA_VISIBLE_DEVICES":"9",
                             "CUDA_DEVICE_ORDER":"PCI_BUS_ID","gGmL_TEST":"inherited"}
                     with patch.dict(os.environ,parent,clear=True):
+                        before = dict(os.environ)
+                        unrelated = {key: val for key, val in before.items()
+                                     if key.casefold() == "unrelated"}
+                        self.assertEqual(list(unrelated.values()), ["kept"])
                         self.assertEqual(m.NomicManagedOwner._launch_environment(),
-                                         {"Unrelated":"kept","CUDA_VISIBLE_DEVICES":"0","KMP_BLOCKTIME":"0"})
-                        self.assertEqual(dict(os.environ),parent)
+                                         {**unrelated, "CUDA_VISIBLE_DEVICES":"0", "KMP_BLOCKTIME":"0"})
+                        self.assertEqual(dict(os.environ), before)
 
     def test_failed_managed_launch_keeps_original_reaper_witness(self):
         from local_ai_hub import file_locks
