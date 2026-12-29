@@ -30,6 +30,35 @@ def _scheduler(tmp_path, *, loaded=False, prepare=None, parallel=1):
     return scheduler, prepared
 
 
+def test_fresh_dispatch_after_verified_idle_unload_resets_current_state(tmp_path):
+    scheduler, prepared = _scheduler(tmp_path)
+    scheduler.idle_timeout_seconds = 300
+    scheduler.runtime.unload_model = lambda *_args, **_kwargs: True
+    scheduler.runtime.loaded_model_inventory = lambda **_kwargs: {
+        "complete": True, "backend_available": True, "errors": {}, "models": [],
+    }
+    try:
+        def dispatch():
+            scheduler.submit("model", source="foreground", execute=lambda: {"success": True}, wait_timeout=5)
+
+        dispatch()
+        with scheduler._cond:
+            target = scheduler._claim_idle_unload(scheduler._last_model_activity + 301)
+        assert target == "model"
+        scheduler._perform_idle_unload(target)
+        assert scheduler.status()["idle_unload_state"] == "verified_unloaded"
+        dispatch()
+        status = scheduler.status()
+        assert prepared == ["model", "model"]
+        assert status["active_model"] == "model"
+        assert status["idle_unload_state"] == "not_requested"
+        assert status["stats"]["idle_unloads"] == 1
+        assert status["active_batch_dispatched"] == 1
+        assert status["inflight"] == status["queued"] == 0
+    finally:
+        scheduler.close()
+
+
 def test_embedding_admission_expired_before_enqueue():
     from local_ai_hub.scheduler import SchedulerAdmissionTimeoutError
     from local_ai_hub.service_repository import ServiceRepositoryMixin

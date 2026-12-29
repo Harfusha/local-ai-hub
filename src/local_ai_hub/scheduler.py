@@ -1884,6 +1884,7 @@ class AffinityScheduler:
                 previous_state = (
                     self._active_model, self._verified_resident_model, self._active_task_strategy,
                     self._active_since, self._idle_owned_model, self._last_model_activity,
+                    self._idle_unload_state,
                 )
             # Reserve the scheduler before the runtime probe. No other request
             # may enqueue or start model preparation while exact residency is checked.
@@ -1957,6 +1958,7 @@ class AffinityScheduler:
                     self._active_task_strategy = None
                     self._active_since = now
                     self._idle_owned_model = model
+                    self._idle_unload_state = "not_requested"
                     self._last_model_activity = now
                     state_adopted = True
                 self._cond.notify_all()
@@ -1985,7 +1987,8 @@ class AffinityScheduler:
                         and self._active_model == model and self._verified_resident_model == model
                         and self._inflight == 0 and not self._pending):
                     (self._active_model, self._verified_resident_model, self._active_task_strategy,
-                     self._active_since, self._idle_owned_model, self._last_model_activity) = previous_state
+                     self._active_since, self._idle_owned_model, self._last_model_activity,
+                     self._idle_unload_state) = previous_state
                 self._cond.notify_all()
 
     def _resident_basalt_idle_reason_locked(self, model: str, *, dispatched: bool = False) -> str:
@@ -5791,6 +5794,8 @@ class AffinityScheduler:
                     self._cpu_model_leases[resource_key]["prepared_at_monotonic"] = time.monotonic()
                 self._active_since = time.monotonic()
                 self._idle_owned_model = target
+                # A verified release describes the previous residency only.
+                self._idle_unload_state = "not_requested"
                 self._last_model_activity = self._active_since
             self._switching = False
             self._cond.notify_all()
