@@ -122,18 +122,18 @@ work_orchestrator = true  # whole-task plan/edit/verify/handoff (local_ai_work)
 #   or
 #   python tools/setup.py --generate-only
 
-# Optional Magnitude text provider. Disabled until operator capacity settings
-# and a model-role mapping are supplied. See docs/LOCAL_MODEL_CAPABILITY_INVENTORY.md.
-[magnitude]
-enabled = false
-model = "NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS"
-model_path = "C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf"
-revision = "b99721efdfe499cb2bd82ef70085ea26277194a2"
-sha256 = "94871ab5ac1f5dee757dd244dbf304eb9788f3568918d660b581b0c8ea8a5988"
-executable = "C:/AI/runtimes/magnitude-20261224/bin/magnitude-inference.exe"
-installation = "C:/AI/runtimes/magnitude-20261224/installation.json"
-model_store = "C:/AI/models"
-gpu_index = 0
+# Optional Magnitude text provider. Uncomment the table and set installation-specific
+# paths, capacity and model-role mapping before enabling it. See docs/LOCAL_MODEL_CAPABILITY_INVENTORY.md.
+# [magnitude]
+# enabled = false
+# model = "NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS"
+# model_path = "C:/AI/models/drd-os-text/NemoChonk-Nano-95B-A7B-Preview-IQ2_XXS.gguf"
+# revision = "b99721efdfe499cb2bd82ef70085ea26277194a2"
+# sha256 = "94871ab5ac1f5dee757dd244dbf304eb9788f3568918d660b581b0c8ea8a5988"
+# executable = "C:/AI/runtimes/magnitude-20261224/bin/magnitude-inference.exe"
+# installation = "C:/AI/runtimes/magnitude-20261224/installation.json"
+# model_store = "C:/AI/models"
+# gpu_index = 0
 # Required before enabling. Set values for this installation:
 # cache_root = "<absolute runtime cache directory>"
 # port = <available loopback port>

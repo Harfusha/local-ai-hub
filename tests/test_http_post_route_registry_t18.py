@@ -21,11 +21,15 @@ from local_ai_hub.http_route_registry import (
     ({"success": False, "retryable": True}, 503),
     ({"success": False, "in_progress": True}, 202),
 ])
-def test_cancellable_task_route_preserves_operation_status(monkeypatch, result, expected_status):
+@pytest.mark.parametrize("route_id,service_name", [
+    ("post_review_diff_1", "review_diff"),
+    ("post_models_resident_prepare_1", "prepare_resident_vision"),
+])
+def test_cancellable_task_route_preserves_operation_status(monkeypatch, result, expected_status, route_id, service_name):
     from local_ai_hub import http_server
     from local_ai_hub.http_api_post import HttpPostHelpersMixin
 
-    app = SimpleNamespace(services=SimpleNamespace(review_diff=lambda payload: result))
+    app = SimpleNamespace(services=SimpleNamespace(**{service_name: lambda payload: result}))
     monkeypatch.setattr(http_server, "APP", app)
 
     class Handler(HttpPostHelpersMixin):
@@ -35,7 +39,8 @@ def test_cancellable_task_route_preserves_operation_status(monkeypatch, result, 
             self.response = status, response
 
     handler = Handler()
-    handler._handle_post_cancellable_task_service({}, route_ids=("post_review_diff_1",))
+    assert select_post_handler((route_id,)) == "_handle_post_cancellable_task_service"
+    handler._handle_post_cancellable_task_service({}, route_ids=(route_id,))
     assert handler.response[0] == expected_status
     assert handler.response[1]["success"] is result["success"]
 
@@ -223,6 +228,7 @@ _CURRENT_ROUTE_PATHS = {
  'post_ingest_diagram_1': ['/api/rag/ingest_diagram'],
 }
 _CURRENT_ADDED_ROUTES = {
+    'post_models_resident_prepare_1': {'paths': ['/api/models/resident/prepare'], 'before': 'post_reachability_dead_code_1'},
     'post_assist_1': {'paths': ['/api/assist'], 'before': 'post_second_opinion_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_ollama_show_1': {'paths': ['/api/show'], 'before': 'post_chat_1'},

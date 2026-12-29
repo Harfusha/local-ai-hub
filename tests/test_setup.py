@@ -377,10 +377,7 @@ def test_provider_plugin_generation_tracks_current_hub_release_version(tmp_path,
 
 
 def test_all_provider_skills_ship_the_canonical_git_change_workflow():
-    from local_ai_hub.generator import generate_skill_markdown
-
-    config = tomllib.loads((setup.SOURCE_ROOT / "defaults.toml").read_text(encoding="utf-8"))
-    content = (generate_skill_markdown(config).rstrip() + "\n").encode("utf-8")
+    content = setup.portable_provider_skills(setup.SOURCE_ROOT)["local-ai-orchestrator/SKILL.md"]
     assert b"## Git Change Intelligence" in content
     assert b"one-time update migration is the only compatibility path" in content
     assert b"candidate-bound receipts" in content

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import runpy
+import socket
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -9,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 
-@pytest.mark.parametrize("case", ["ready", "degraded", "timeout", "wrong_install", "wrong_version", "invalid", "refused"])
+@pytest.mark.parametrize("case", ["ready", "degraded", "timeout", "late_refusal", "wrong_install", "wrong_version", "invalid", "refused"])
 def test_session_start_requires_confirmed_absence(monkeypatch, tmp_path, case):
     module = runpy.run_path(str(Path(__file__).parents[1] / "tools" / "hubctl.py"))
     scope = module["start"].__globals__
@@ -34,6 +36,8 @@ def test_session_start_requires_confirmed_absence(monkeypatch, tmp_path, case):
     if case == "timeout":
         connection.request.side_effect = TimeoutError()
     elif case == "refused":
+        connection.connect.side_effect = ConnectionRefusedError()
+    elif case == "late_refusal":
         connection.request.side_effect = ConnectionRefusedError()
     monkeypatch.setitem(scope, "HTTPConnection", http)
 
@@ -41,13 +45,27 @@ def test_session_start_requires_confirmed_absence(monkeypatch, tmp_path, case):
     assert factory.call_args_list[0].kwargs["auto_start"] is False
     probe.close.assert_called_once()
     probe.ensure_server.assert_not_called()
-    http.assert_called_once_with("127.0.0.1:12345", timeout=2.0)
-    connection.request.assert_called_once_with("GET", "/ready")
+    http.assert_called_once_with("127.0.0.1:12345", timeout=4.0 if sys.platform == "win32" else 2.0)
+    connection.connect.assert_called_once_with()
+    if case == "refused":
+        connection.request.assert_not_called()
+    else:
+        connection.sock.settimeout.assert_called_once_with(2.0)
+        connection.request.assert_called_once_with("GET", "/ready")
     connection.close.assert_called_once()
     if case == "refused":
         service.assert_called_once_with("start")
     else:
         service.assert_not_called()
+
+
+def test_readiness_recognizes_closed_loopback_port(monkeypatch):
+    module = runpy.run_path(str(Path(__file__).parents[1] / "tools" / "hubctl.py"))
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        probe = MagicMock(base_url=f"http://127.0.0.1:{reserved.getsockname()[1]}")
+        monkeypatch.setitem(module["_running_hub_ready"].__globals__, "HubClient", lambda **kwargs: probe)
+        assert module["_running_hub_ready"]() is None
 
 
 def test_hubctl_startup_wait_includes_supervisor_grace_and_cold_start_margin(monkeypatch):

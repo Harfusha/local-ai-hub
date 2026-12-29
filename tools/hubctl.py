@@ -254,7 +254,18 @@ def _running_hub_ready() -> bool | None:
         endpoint = urlsplit(probe.base_url)
     # No proxies or redirects. A refusal must come from the configured listener.
     try:
-        with contextlib.closing(HTTPConnection(endpoint.netloc, timeout=2.0)) as connection:
+        # Windows loopback may report WSAECONNREFUSED just after two seconds.
+        connect_timeout = 4.0 if sys.platform == "win32" else 2.0
+        with contextlib.closing(HTTPConnection(endpoint.netloc, timeout=connect_timeout)) as connection:
+            try:
+                connection.connect()
+            except OSError as exc:
+                if _is_connection_refused(exc):
+                    return None
+                raise
+            if connection.sock is None:
+                raise OSError("Missing Hub connection")
+            connection.sock.settimeout(2.0)
             connection.request("GET", "/ready")
             with connection.getresponse() as response:
                 if response.status != 200:
@@ -262,8 +273,6 @@ def _running_hub_ready() -> bool | None:
                     return False
                 ready = json.loads(response.read(8192))
     except (HTTPException, OSError, ValueError) as exc:
-        if _is_connection_refused(exc):
-            return None
         print(f"Hub readiness unknown ({type(exc).__name__}). No service changes made.", file=sys.stderr)
         return False
     try:
