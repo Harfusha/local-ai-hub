@@ -316,24 +316,63 @@ test("resume does not clear an unverified binding for a different task", async (
   assert.equal(resumed.bindingUnverified, true)
 })
 
+const boundTask = async (state, sessionId) => ({
+  success: true,
+  task: {
+    task_id: state.taskId,
+    status: "active",
+    owner: "opencode-local",
+    repo_root: state.root,
+    context: { session_id: sessionId },
+    contract: { goal: state.goal, acceptance_criteria: state.criteria },
+    checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
+  },
+})
+
+test("a lost prompt response and replayed idle recover exactly one completed turn after reconnect", async () => {
+  const sessionID = "session-recovered-turn"
+  const prompts = []
+  const idle = { id: "idle-recovered", type: "idle", outcome: "succeeded" }
+  const connect = () => fixture(
+    undefined, undefined, undefined, undefined, boundTask,
+    async () => [{ id: prompts[0].id, type: "user", text: prompts[0].text }, idle],
+    async () => ({ id: sessionID, location: { directory: "C:\\workspace" },
+      outcome: "succeeded", time: { busy: 1, idle: 2 } }),
+    async ({ id, text }) => {
+      prompts.push({ id, text })
+      if (prompts.length === 1) throw new Error("prompt response lost")
+      return { id, sessionID, type: "user", payload: { text } }
+    },
+  )
+  const first = connect()
+  await assert.rejects(first.controller.start(sessionID, {
+    goal: "recover confirmed turn", taskId: "task-recovered-turn", criteria: ["verified"],
+  }), /prompt response lost/)
+  const pending = await first.controller.status(sessionID)
+  assert.equal(pending.pendingPromptId, prompts[0].id)
+  const { controller, values } = connect()
+  values.set(`goal:${sessionID}`, structuredClone(pending))
+  const replay = { type: "session.idle", id: idle.id, data: { sessionID } }
+  await controller.settle(replay)
+  assert.deepEqual(await controller.status(sessionID), pending)
+  const paused = await controller.resume(sessionID)
+  assert.equal(paused.status, "PAUSED")
+  assert.equal(paused.turns, 1)
+  assert.deepEqual(paused.eventIds, [idle.id])
+  assert.equal(prompts.length, 1)
+  await controller.resume(sessionID)
+  await controller.settle(replay)
+  assert.equal(prompts.length, 2)
+  assert.notEqual(prompts[1].id, prompts[0].id)
+  assert.equal((await controller.status(sessionID)).turns, 1)
+})
+
 test("separate goal module instances use the same prompt ID for the same goal turn", async () => {
   const [{ makeGoalController: firstFactory }, { makeGoalController: secondFactory }] = await Promise.all([
     import("./index.js?instance=first"),
     import("./index.js?instance=second"),
   ])
   const promptIds = []
-  const boundTask = async (state, sessionId) => ({
-    success: true,
-    task: {
-      task_id: state.taskId,
-      status: "active",
-      owner: "opencode-local",
-      repo_root: state.root,
-      context: { session_id: sessionId },
-      contract: { goal: state.goal, acceptance_criteria: state.criteria },
-      checkpoint: { state_data: { _agent_task_scope: taskScope(state.root) } },
-    },
-  })
   const capturePrompt = async ({ sessionID, id, text }) => {
     promptIds.push(id)
     return { id, sessionID, type: "user", payload: { text } }

@@ -393,7 +393,12 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
               current.outcomeUnknown !== true || flight.controller.signal.aborted) return current
           const { outcomeUnknown: _outcomeUnknown, pendingOperation: _pendingOperation,
             pendingPromptId: _pendingPromptId, pendingDelivery: _pendingDelivery, ...confirmed } = current
-          const updated = { ...confirmed, status: "PAUSED", reason: "prompt execution confirmed; resume to continue" }
+          // The confirmed prompt consumed a turn even though its admission response was lost.
+          // Persist that turn before a later resume derives its next prompt ID.
+          const running = { ...confirmed, status: "CONTINUE" }
+          const settled = settleGoal(running, { id: tail.id, type: "succeeded" })
+          if (settled === running) return current
+          const updated = pauseGoal(settled, "prompt execution confirmed; resume to continue")
           await write(id, updated)
           return updated
         })
