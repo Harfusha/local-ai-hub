@@ -116,7 +116,13 @@ impl Recovery {
                 MIN_SIZE,
             )
         });
-        if !below(size, MIN_SIZE) && !small_monitor {
+        // Even a normally sized restored window can exceed a smaller monitor.
+        // Use the full monitor minus measured chrome as the definite overflow
+        // threshold; the repair below uses the real work area when available.
+        let oversized = monitor.is_some_and(|monitor| {
+            below(available_content(monitor, chrome), size)
+        });
+        if !below(size, MIN_SIZE) && !small_monitor && !oversized {
             self.last_checked = None;
             if self.reduced_minimum.take().is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(MIN_SIZE));
@@ -219,6 +225,43 @@ mod tests {
             corrected_position(rect(-70.0, 700.0), DEFAULT_SIZE, chrome, work),
             Some(egui::pos2(-1214.0, 18.0))
         );
+    }
+
+    #[test]
+    fn normal_restore_that_exceeds_smaller_monitor_reaches_size_repair() {
+        let ctx = egui::Context::default();
+        let mut recovery = Recovery::default();
+        let mut frame = |size| {
+            let mut input = egui::RawInput::default();
+            input.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    monitor_size: Some(egui::vec2(1024.0, 768.0)),
+                    minimized: Some(false),
+                    maximized: Some(false),
+                    fullscreen: Some(false),
+                    ..Default::default()
+                },
+            );
+            let output = crate::run_ui_frame(&ctx, input, |ui| recovery.repair_if_needed(ui.ctx()));
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .clone()
+        };
+
+        let oversized = egui::vec2(1200.0, 760.0);
+        let repair = egui::ViewportCommand::InnerSize(egui::vec2(960.0, 664.0));
+        assert!(frame(oversized).contains(&repair));
+        assert!(!frame(oversized).contains(&repair));
+
+        // A normal window that fits the full monitor must not be resized merely
+        // because the work-area fallback is conservative.
+        for size in [egui::vec2(900.0, 640.0), egui::vec2(1000.0, 700.0)] {
+            assert!(!frame(size)
+                .iter()
+                .any(|cmd| matches!(cmd, egui::ViewportCommand::InnerSize(_))));
+        }
     }
 
     #[test]
