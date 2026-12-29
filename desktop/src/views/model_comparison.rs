@@ -77,12 +77,14 @@ fn generation_speed(result: &Value) -> Option<f64> {
     if result["cache_hit"] != false {
         return None;
     }
-    let tokens = nonnegative(&result["eval_count"])?;
-    let nanos = nonnegative(&result["eval_duration_ns"])?;
-    if nanos <= 0.0 {
+    // The producer reports token counts and nanosecond durations as exact
+    // nonnegative integers. Match the displayed output-token count contract.
+    let tokens = result["eval_count"].as_u64()?;
+    let nanos = result["eval_duration_ns"].as_u64()?;
+    if nanos == 0 {
         return None;
     }
-    let rate = tokens / (nanos / 1_000_000_000.0);
+    let rate = tokens as f64 / (nanos as f64 / 1_000_000_000.0);
     rate.is_finite().then_some(rate)
 }
 
@@ -432,10 +434,34 @@ mod tests {
         result["cache_hit"] = Value::Null;
         assert_eq!(generation_speed(&result), None);
         result["cache_hit"] = json!(false);
-        for invalid in [json!(-1), json!(0), Value::Null, json!("1000")] {
+        for invalid in [
+            json!(-1),
+            json!(0),
+            Value::Null,
+            json!("1000"),
+            json!(1000.0),
+            json!(1.5),
+            json!(true),
+        ] {
             result["eval_duration_ns"] = invalid;
             assert_eq!(generation_speed(&result), None);
         }
+        result["eval_duration_ns"] = json!(2_000_000_000_u64);
+        for invalid in [
+            json!(-1),
+            Value::Null,
+            json!("40"),
+            json!(40.0),
+            json!(1.5),
+            json!(true),
+        ] {
+            result["eval_count"] = invalid;
+            assert_eq!(generation_speed(&result), None);
+        }
+        result["eval_count"] = json!(0);
+        assert_eq!(generation_speed(&result), Some(0.0));
+        result["eval_count"] = json!(40);
+        assert_eq!(generation_speed(&result), Some(20.0));
     }
 
     #[test]
