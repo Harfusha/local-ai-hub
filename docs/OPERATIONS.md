@@ -210,6 +210,10 @@ python tools/rollback_snapshot.py restore --snapshot "D:\HubBackups\pre-upgrade-
 
 Restore verifies the snapshot before changing targets, stages each root before replacing it, and preserves the pre-rollback files beside their original paths with a `.pre-rollback-<id>` suffix. Keep those copies until recovery checks pass.
 
+Run the restore command from outside all target directories. Keep a trusted copy of the matching standalone `tools/rollback_snapshot.py` and a Python interpreter outside those directories so the command remains available even if the code directory is missing.
+
+A process crash between renames can leave a root missing or a mix of versions on disk. Keep all writers stopped. Preserve the snapshot, `.pre-rollback-<id>` copies and any `.<name>.restore-<id>` staging directories. After resolving the interruption, repeat the restore command against the same snapshot with exactly the same labels, paths and coverage. If verification fails, keep the service stopped and investigate before retrying. Check all restored roots together before restarting.
+
 The snapshot tool rejects Windows junctions in source roots and restore payload trees before hashing or copying their targets. A junction inside a payload must not redirect restore outside the snapshot directory.
 
 The installer does not create a Hub code/configuration/state rollback snapshot. Confirm the dated backup exists before upgrade. If no matching state backup exists, preserve the current database files and logs; do not delete them or start an older release against them.
