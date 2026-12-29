@@ -53,9 +53,18 @@ _PRIVATE_SOURCE_NAMES = re.compile(
 )
 
 
+_LAYA_CANDIDATE_MEMBER = "laya/candidates.train.jsonl"
+
+
+def _staged_laya_member(path: Path) -> bool:
+    # A previous opt-in must not authorize inclusion in a later support archive.
+    return "/".join(path.parts[-2:]).casefold() == _LAYA_CANDIDATE_MEMBER
+
+
 def _private_training_path(path: Path) -> bool:
     parts = tuple(part.casefold() for part in path.parts)
-    return (any(parts[i:i+2] == ("model-training", "data") for i in range(len(parts)-1))
+    return (_staged_laya_member(path)
+            or any(parts[i:i+2] == ("model-training", "data") for i in range(len(parts)-1))
             or parts[-1] in {"retrieval_triplets.jsonl", "laya_training_inbox.jsonl", "dpo_training_inbox.jsonl"}
             or parts[-1].startswith("retrieval-reviewed-"))
 
@@ -304,7 +313,8 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
         dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not _is_reparse_point(base / name)]
         for name in names:
             path = base / name
-            if _is_reparse_point(path) or not path.is_file() or path.suffix.lower() not in _SOURCE_SUFFIXES:
+            if (_is_reparse_point(path) or not path.is_file()
+                    or path.suffix.lower() not in _SOURCE_SUFFIXES or _staged_laya_member(path)):
                 continue
             candidates.append((path, "hub/package/" + path.relative_to(package_root).as_posix()))
     return root if root is not None else package_root, sorted(candidates, key=lambda entry: entry[1])
@@ -852,7 +862,7 @@ def create_diagnostics_archive(
                     raise ValueError("explicit Laya training export is empty or exceeds byte limit")
                 source_total += len(candidate_bytes)
                 _check_limits(source_total, max_source_bytes=max_source_bytes, category="source data")
-                candidate_name = "laya/candidates.train.jsonl"
+                candidate_name = _LAYA_CANDIDATE_MEMBER
                 _write_member(archive, archive_path, candidate_name, None, candidate_bytes,
                               max_archive_bytes=max_archive_bytes, cancelled=cancelled)
                 entries.append({"name": candidate_name, "category": "explicit_laya_training_candidates", "status": "included", "bytes": len(candidate_bytes)})
