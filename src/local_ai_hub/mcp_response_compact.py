@@ -15,10 +15,20 @@ def _shorter_business_pages(draft: dict[str, Any]) -> Iterator[dict[str, Any]]:
             or not all(isinstance(draft.get(key), list) for key in (*groups, "evidence"))):
         return
 
+    graph_kinds = [kind for kind in ("sql", "python", "javascript", "csharp", "rust", "go", "php")
+                   if isinstance(draft.get(f"{kind}_graph"), dict)]
+    graph_kind = (graph_kinds[0] if len(graph_kinds) == 1
+                  and draft.get("status") == "source_candidates"
+                  and draft.get("generation_method") == "source_candidates"
+                  and draft.get("epistemic_class") == "source_observation" else None)
+
     def next_query(offset: int) -> str:
         if type(page.get("source_page")) is int and isinstance(page.get("catalog_revision"), str):
             return (f"business logic source claims {page['source_page']} {offset} "
                     f"{page['catalog_revision']} {page['revision']}")
+        if graph_kind is not None:
+            action = "graph" if graph_kind == "sql" else "calls"
+            return f"business logic {graph_kind} {action} page {offset} {page['revision']}"
         return f"business logic draft page {offset} {page['revision']}"
 
     if page.get("kind") == "observations" and not any(draft[key] for key in groups):
