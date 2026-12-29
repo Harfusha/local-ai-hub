@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 import time
 from typing import Any
 
+from .business_graph_sources import graph_source_error, verified_graph_bytes
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -21,10 +20,6 @@ _MAX_FILES = 4096
 _MAX_FILE_BYTES = 256 * 1024
 _MAX_TOTAL_BYTES = 64 * 1024 * 1024
 _MAX_RELATIONSHIPS = 8192
-
-
-def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
@@ -63,20 +58,8 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
             total_bytes += observed.st_size
             if observed.st_size > _MAX_FILE_BYTES or total_bytes > _MAX_TOTAL_BYTES:
                 return unavailable("scan_limit")
-            if not stat.S_ISREG(observed.st_mode):
-                return unavailable("source_unavailable")
-            with source.open("rb") as stream:
-                before = os.fstat(stream.fileno())
-                # Path and handle change timestamps differ on Windows. The
-                # descriptor must be the same regular file before reading.
-                if (not stat.S_ISREG(before.st_mode) or _identity(before)[:4] != _identity(observed)[:4]):
-                    return unavailable("source_unavailable")
-                raw = stream.read(before.st_size + 1)
-                after = os.fstat(stream.fileno())
-            if (len(raw) != before.st_size or _identity(before) != _identity(after)
-                    or _evidence_path_under_root(root, path, strict=True) != source
-                    or _identity(source.stat()) != _identity(observed)
-                    or hashlib.sha256(raw).hexdigest() != digest):
+            raw = verified_graph_bytes(root, path, source, observed, digest)
+            if raw is None:
                 return unavailable("source_unavailable")
             text = raw.decode("utf-8")
             # Tree-sitter rows are LF-based; bare CR cannot be cited using the
@@ -86,7 +69,7 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
         except (OSError, UnicodeError, RuntimeError, ValueError):
             return unavailable("source_unavailable")
         pending.append((path, text, digest))
-        stamps.append((path, source, _identity(observed)))
+        stamps.append((path, source, observed, digest))
         revisions.append((path, digest))
 
     remaining = deadline - time.monotonic()
@@ -98,7 +81,8 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
     if len(batch.get("results", [])) != len(pending):
         return unavailable("parser_unavailable")
 
-    files, types = {}, {}
+    files = {}
+    types: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     unparsed = parser_failed = 0
     for (path, text, digest), parsed in zip(pending, batch["results"]):
         if parsed.get("status") == "syntax_error":
@@ -124,7 +108,10 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
         return unavailable("parser_unavailable" if parser_failed else "source_incomplete",
                            unparsed=unparsed, parser_failed=parser_failed)
 
-    evidence, relationships, refs, seen = [], [], {}, set()
+    evidence: list[dict[str, Any]] = []
+    relationships: list[dict[str, Any]] = []
+    refs: dict[tuple[str, int, int], str] = {}
+    seen = set()
 
     def reference(path: str, location: list[int] | None) -> str | None:
         if location is None:
@@ -145,7 +132,7 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
                          "content_digest": digest, "quote": quote}})
         return ident
 
-    def unique_type(type_name: str):
+    def unique_type(type_name: str) -> tuple[str, dict[str, Any]] | None:
         declarations = types.get(type_name.lower(), [])
         if len(declarations) == 1 and declarations[0][1]["eligible"]:
             return declarations[0]
@@ -199,14 +186,9 @@ def project_php_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
                 if len(relationships) > _MAX_RELATIONSHIPS:
                     return unavailable("scan_limit")
 
-    for path, source, identity in stamps:
-        if time.monotonic() >= deadline:
-            return unavailable("scan_limit")
-        try:
-            if _evidence_path_under_root(root, path, strict=True) != source or _identity(source.stat()) != identity:
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     # Keep only citations used by an admitted relationship.
     used = {ident for relation in relationships for ident in relation["evidence_ids"]}
     revision = hashlib.sha256(json.dumps(["php-static-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()

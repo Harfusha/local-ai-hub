@@ -8,6 +8,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -35,7 +36,7 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     ).fetchall()
     if len(rows) > 4096:
         return unavailable("scan_limit")
-    files: dict[str, tuple[list[str], str, dict]] = {}
+    files: dict[str, tuple[list[str], str, dict[str, Any]]] = {}
     paths: set[str] = set()
     stamps, revision_rows, pending = [], [], []
     total_bytes = unparsed = parser_failed = 0
@@ -66,7 +67,7 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
         ext = posixpath.splitext(path.lower())[1]
         pending.append((path, text, digest, _LANGUAGES[ext]))
         paths.add(path)
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
+        stamps.append((path, source, stat, digest))
         revision_rows.append((path, digest))
 
     remaining = deadline - time.monotonic()
@@ -109,7 +110,8 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
     exports_by_path = {}
     reexports_by_path = {}
     for path, (_, _, module) in files.items():
-        exports, reexports = {}, {}
+        exports: dict[str, list[dict[str, Any]]] = {}
+        reexports: dict[str, list[dict[str, Any]]] = {}
         for item in module["exports"]:
             exports.setdefault(item["name"], []).append(item)
         for item in module.get("reexports", []):
@@ -117,8 +119,11 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
         exports_by_path[path], reexports_by_path[path] = exports, reexports
 
     @lru_cache(maxsize=16384)
-    def resolve_export(path: str, symbol: str):
-        links, visited = [], set()
+    def resolve_export(
+        path: str, symbol: str,
+    ) -> tuple[str, dict[str, Any], tuple[tuple[str, int, int], ...]] | None:
+        links: list[tuple[str, int, int]] = []
+        visited: set[tuple[str, str]] = set()
         for _ in range(4):
             if path not in files or (path, symbol) in visited:
                 return None
@@ -168,7 +173,7 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
                 if imported is None:
                     continue
                 target = resolve(path, imported["module"])
-                if target not in files:
+                if target is None or target not in files:
                     continue
                 symbol = (f"{imported['name']}.{call['member']}" if imported["name"] and call["member"]
                           else imported["name"] or call["member"])
@@ -191,13 +196,10 @@ def project_js_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
                     "evidence_ids": list(dict.fromkeys(ids)), "source_candidate": True})
                 if len(relationships) > 8192:
                     return unavailable("scan_limit")
-    for source, size, mtime in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    # Parsing can span an in-place edit with unchanged size and restored mtime.
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["js-graph-v2", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(paths), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,

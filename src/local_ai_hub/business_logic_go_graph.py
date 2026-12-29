@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -60,11 +61,11 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             if match:
                 module_paths[path.rsplit("/", 1)[0] if "/" in path else ""] = (match.group(1), path, text)
                 manifest_digests[path] = digest
-                stamps.append((source, stat.st_size, stat.st_mtime_ns))
+                stamps.append((path, source, stat, digest))
                 revisions.append((path, digest))
             continue
         pending.append((path, text, digest))
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
+        stamps.append((path, source, stat, digest))
         revisions.append((path, digest))
     parsed = parse_module_links_batch([(text, "go") for _, text, _ in pending],
                                       timeout=deadline - time.monotonic())
@@ -113,7 +114,8 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
             if isinstance(name, str) and name[:1].isupper():
                 key = (base, relative_dir, package_name, name)
                 exported_functions.setdefault(key, []).append((target, function))
-    evidence, relationships, refs = [], [], {}
+    evidence, relationships = [], []
+    refs: dict[tuple[str, int, int], str] = {}
 
     def reference(path: str, start: int, end: int) -> str | None:
         if path in manifests:
@@ -175,13 +177,10 @@ def project_go_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]:
                     "target_entity": f"{target}:{function['name']}",
                     "statement": f"{caller['name']} directly calls {function['name']} from Go package {package_dir}.",
                     "evidence_ids": list(dict.fromkeys(ids)), "source_candidate": True})
-    for source, size, mtime in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    # Parsing can span an in-place edit with unchanged size and restored mtime.
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["go-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,

@@ -1,6 +1,8 @@
+import ast
 from contextlib import closing
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -73,6 +75,36 @@ def graph_store(tmp_path, sources):
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (str(root), path, digest, key))
         con.execute("INSERT INTO content_cards VALUES(?,?,?)", (key, "deterministic", "{}"))
     return root, con
+
+
+def test_python_graph_rejects_same_stamp_rewrite_after_parse(tmp_path, monkeypatch):
+    root, con = graph_store(tmp_path, {
+        "rules.py": "def eligible(value):\n    return value > 0\n",
+        "orders.py": "from rules import eligible\ndef create(value):\n    return eligible(value)\n",
+    })
+    source = root / "orders.py"
+    original = source.read_bytes()
+    replacement = original.replace(b"return eligible(value)", b"return disabled(value)")
+    assert replacement != original and len(replacement) == len(original)
+    parse = ast.parse
+
+    def parse_then_replace(data, filename="<unknown>", *args, **kwargs):
+        tree = parse(data, filename, *args, **kwargs)
+        if filename == "orders.py":
+            stamp = source.stat()
+            source.write_bytes(replacement)
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            assert source.stat().st_mtime_ns == stamp.st_mtime_ns
+        return tree
+
+    with closing(con):
+        current = project_python_graph(con, str(root), deadline=time.monotonic() + 5)
+        assert current["relationships"][0]["target_entity"] == "rules.py:eligible"
+        with monkeypatch.context() as patch:
+            patch.setattr(ast, "parse", parse_then_replace)
+            changed = project_python_graph(con, str(root), deadline=time.monotonic() + 5)
+        assert source.read_bytes() == replacement
+        assert changed == {"status": "source_unavailable", "relationships": [], "evidence": []}
 
 
 def test_python_calls_are_cited_paged_and_invalidated(tmp_path):

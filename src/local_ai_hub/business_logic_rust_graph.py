@@ -8,6 +8,7 @@ import time
 import tomllib
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -56,7 +57,7 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
         except (OSError, UnicodeError):
             return unavailable("source_unavailable")
         pending.append((path, text, digest))
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
+        stamps.append((path, source, stat, digest))
         revisions.append((path, digest))
     remaining = deadline - time.monotonic()
     if remaining < 0.1:
@@ -81,8 +82,11 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
 
     # Follow explicit external modules from conventional Cargo roots.
     # A file reachable from multiple crates must resolve identically in all of them.
-    modules, module_visible, contexts = {}, {}, {}
-    roots, manifests = [], {}
+    modules: dict[tuple[str, tuple[str, ...]], str] = {}
+    module_visible: dict[tuple[str, tuple[str, ...]], bool] = {}
+    contexts: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    roots: list[str] = []
+    manifests: dict[str, dict[str, Any] | None] = {}
     candidates = [path for path in files if PurePosixPath(path).name in {"lib.rs", "main.rs"}
                   and PurePosixPath(path).parent.name == "src"]
     for crate in candidates:
@@ -111,15 +115,15 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
                     if len(raw) != stat.st_size or hashlib.sha256(raw).hexdigest() != digest:
                         return unavailable("source_unavailable")
                     text = raw.decode("utf-8-sig")
-                    config = tomllib.loads(text)
+                    parsed_config = tomllib.loads(text)
                 except (OSError, UnicodeError, tomllib.TOMLDecodeError):
                     continue
-                if not isinstance(config.get("package"), dict):
+                if not isinstance(parsed_config.get("package"), dict):
                     continue
                 files[manifest] = (text.splitlines(), digest, {})
-                stamps.append((source, stat.st_size, stat.st_mtime_ns))
+                stamps.append((manifest, source, stat, digest))
                 revisions.append((manifest, digest))
-                manifests[manifest] = config
+                manifests[manifest] = parsed_config
         config = manifests[manifest]
         if not config:
             continue
@@ -135,7 +139,7 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
             continue
         roots.append(crate)
     for crate in roots:
-        queue = [((), crate, PurePosixPath(crate).parent)]
+        queue: list[tuple[tuple[str, ...], str, PurePosixPath]] = [((), crate, PurePosixPath(crate).parent)]
         seen = set()
         while queue:
             if time.monotonic() >= deadline:
@@ -155,7 +159,8 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
                     module_visible[(crate, (*parts, name))] = declaration["crate_visible"]
                     queue.append(((*parts, name), child, directory / name))
 
-    evidence, relationships, refs = [], [], {}
+    evidence, relationships = [], []
+    refs: dict[tuple[str, int, int], str] = {}
 
     def reference(path: str, start: int, end: int) -> str | None:
         key = (path, start, end)
@@ -173,7 +178,10 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
                          "content_digest": digest, "quote": quote}})
         return ident
 
-    def resolve(crate: str, current: tuple[str, ...], expression: str):
+    def resolve(
+        crate: str, current: tuple[str, ...], expression: str
+    ) -> tuple[str, dict[str, Any]] | None:
+        base: tuple[str, ...]
         parts = expression.split("::")
         if parts[0] == "crate":
             base, parts = (), parts[1:]
@@ -203,7 +211,7 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
     for path, (_, _, module) in files.items():
         if path not in contexts:
             continue
-        imports = {}
+        imports: dict[str, list[dict[str, Any]]] = {}
         for imp in module["imports"]:
             imports.setdefault(imp["alias"], []).append(imp)
         for caller in module["functions"]:
@@ -221,10 +229,10 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
                         continue
                     expression = imported["path"] + (separator + rest if separator else "")
                 results = [resolve(crate, current, expression) for crate, current in contexts[path]]
-                if not results or any(result is None for result in results):
+                if not results or results[0] is None:
                     continue
                 target, function = results[0]
-                if target == path or any(result[0] != target for result in results):
+                if target == path or any(result is None or result[0] != target for result in results):
                     continue
                 ids = [reference(path, *caller["line"]), reference(path, *call["line"]),
                        reference(target, *function["line"])]
@@ -263,13 +271,9 @@ def project_rust_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any
                     "evidence_ids": list(dict.fromkeys(ids)), "source_candidate": True})
                 if len(relationships) > 8192:
                     return unavailable("scan_limit")
-    for source, size, mtime in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["rust-graph-v1", revisions], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,

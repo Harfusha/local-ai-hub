@@ -12,6 +12,7 @@ import tokenize
 from pathlib import PurePosixPath
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -35,7 +36,7 @@ class _Bindings(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         self.names.extend(alias.asname or alias.name for alias in node.names)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.names.append(node.name)
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -69,7 +70,7 @@ class _Calls(ast.NodeVisitor):
         self.calls.append(node)
         self.generic_visit(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda) -> None:
         pass
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -142,25 +143,23 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         except (OSError, ValueError):
             return unavailable("source_unavailable")
         parts = list(PurePosixPath(path.replace("\\", "/")).with_suffix("").parts)
-        if parts and parts[-1] == "__init__":
+        is_package = bool(parts) and parts[-1] == "__init__"
+        if is_package:
             parts.pop()
-            package = True
-        else:
-            package = False
         names = [".".join(parts)]
         if parts and parts[0] == "src" and len(parts) > 1:
             names.insert(0, ".".join(parts[1:]))
         name = names[0]
         if not name or not all(part.isidentifier() for part in name.split(".")):
             continue
-        for alias in set(names):
-            modules.setdefault(alias, []).append(path)
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
+        for module_name in set(names):
+            modules.setdefault(module_name, []).append(path)
+        stamps.append((path, source, stat, digest))
         revision_rows.append((path, digest))
         if tree is None:
             unparsed_files += 1
             continue
-        files[path] = (name if package else name.rpartition(".")[0], lines, tree, digest)
+        files[path] = (name if is_package else name.rpartition(".")[0], lines, tree, digest)
 
     definitions: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = {}
     imports: dict[str, dict[str, tuple[str, str, int, int]]] = {}
@@ -223,11 +222,11 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
                 continue
             if (path, function.name) not in definitions:
                 continue
-            local = _Bindings()
+            local_bindings = _Bindings()
             for statement in function.body:
-                local.visit(statement)
+                local_bindings.visit(statement)
             args = function.args
-            shadowed = set(local.names) | {arg.arg for arg in
+            shadowed = set(local_bindings.names) | {arg.arg for arg in
                 [*args.posonlyargs, *args.args, *args.kwonlyargs, *([args.vararg] if args.vararg else []),
                  *([args.kwarg] if args.kwarg else [])]}
             calls = _Calls()
@@ -265,13 +264,11 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
                     "evidence_ids": list(dict.fromkeys(ids)), "source_candidate": True})
                 if len(relationships) > 8192:
                     return unavailable("scan_limit")
-    for source, size, mtime in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    # A same-size edit can preserve mtime. Recheck the indexed bytes before
+    # publishing relationships, including files used to resolve ambiguities.
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["python-graph-v1", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(files) + unparsed_files,
             "unparsed_files": unparsed_files,

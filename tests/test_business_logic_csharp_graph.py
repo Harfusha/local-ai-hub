@@ -1,5 +1,6 @@
 from contextlib import closing
 import hashlib
+import os
 import sqlite3
 import time
 
@@ -33,6 +34,35 @@ def store(tmp_path, sources):
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (str(root), path, digest, key))
         con.execute("INSERT INTO content_cards VALUES(?,?,?)", (key, "deterministic", "{}"))
     return root, con
+
+
+def test_rejects_source_rewritten_after_parse_with_same_size_and_mtime(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter_language_pack")
+    from local_ai_hub import business_logic_csharp_graph as graph
+
+    root, con = store(tmp_path, {
+        "Rules.cs": "namespace Shop;\npublic static class Rules {\n public static bool Valid(int n) => n > 0;\n}",
+        "Orders.cs": "namespace Shop;\npublic class Orders {\n public bool Create(int n) => Rules.Valid(n);\n}",
+    })
+    parse = graph.parse_module_links_batch
+    source = root / "Rules.cs"
+
+    def rewrite_after_parse(*args, **kwargs):
+        result = parse(*args, **kwargs)
+        stat = source.stat()
+        original = source.read_bytes()
+        changed = original.replace(b"> 0", b"> 1")
+        assert original != changed
+        source.write_bytes(changed)
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert source.stat().st_mtime_ns == stat.st_mtime_ns
+        return result
+
+    with closing(con):
+        assert project_csharp_graph(con, str(root), deadline=time.monotonic() + 10)["relationships"]
+        monkeypatch.setattr(graph, "parse_module_links_batch", rewrite_after_parse)
+        result = project_csharp_graph(con, str(root), deadline=time.monotonic() + 10)
+        assert result == {"status": "source_unavailable", "relationships": [], "evidence": []}
 
 
 def test_static_calls_resolve_using_alias_and_namespace_with_citations(tmp_path):

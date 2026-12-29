@@ -5,11 +5,12 @@ from bisect import bisect_right
 import hashlib
 from pathlib import Path
 import re
+from typing import Any
 
 from .source_business_sql import _IDENTIFIER, _MAX_BYTES, _tokens
 
 
-def sql_view_evidence(source: Path, expected_digest: str) -> list[dict] | None:
+def sql_view_evidence(source: Path, expected_digest: str) -> list[dict[str, Any]] | None:
     """Return declarations and explicit FROM/JOIN references in view queries."""
     try:
         with source.open("rb") as stream:
@@ -26,7 +27,7 @@ def sql_view_evidence(source: Path, expected_digest: str) -> list[dict] | None:
         return None
     words = [token.group().upper() for token in tokens]
     lines = [0, *(match.end() for match in re.finditer("\n", text))]
-    result: list[dict] = []
+    result: list[dict[str, Any]] = []
 
     def name_at(index: int, stop: int) -> tuple[str, int] | None:
         if index >= stop or not _IDENTIFIER.fullmatch(tokens[index].group()):

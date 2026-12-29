@@ -1,5 +1,6 @@
 from contextlib import closing
 import hashlib
+import os
 import sqlite3
 import time
 
@@ -31,6 +32,37 @@ def store(tmp_path, sources):
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (str(root), path, digest, key))
         con.execute("INSERT INTO content_cards VALUES(?,?,?)", (key, "deterministic", "{}"))
     return root, con
+
+
+def test_rejects_source_rewritten_after_parse_with_same_size_and_mtime(tmp_path, monkeypatch):
+    pytest.importorskip("tree_sitter_language_pack")
+    from local_ai_hub import business_logic_rust_graph as graph
+
+    root, con = store(tmp_path, {
+        "Cargo.toml": '[package]\nname = "shop"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/lib.rs": "pub mod rules;\npub mod orders;\n",
+        "src/rules.rs": "pub fn valid(n: i32) -> bool { n > 0 }\n",
+        "src/orders.rs": "pub fn create(n: i32) -> bool { crate::rules::valid(n) }\n",
+    })
+    parse = graph.parse_module_links_batch
+    source = root / "src/rules.rs"
+
+    def rewrite_after_parse(*args, **kwargs):
+        result = parse(*args, **kwargs)
+        stat = source.stat()
+        original = source.read_bytes()
+        changed = original.replace(b"> 0", b"> 1")
+        assert original != changed
+        source.write_bytes(changed)
+        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert source.stat().st_mtime_ns == stat.st_mtime_ns
+        return result
+
+    with closing(con):
+        assert project_rust_graph(con, str(root), deadline=time.monotonic() + 10)["relationships"]
+        monkeypatch.setattr(graph, "parse_module_links_batch", rewrite_after_parse)
+        result = project_rust_graph(con, str(root), deadline=time.monotonic() + 10)
+        assert result == {"status": "source_unavailable", "relationships": [], "evidence": []}
 
 
 def test_rust_explicit_modules_import_aliases_and_citations(tmp_path):

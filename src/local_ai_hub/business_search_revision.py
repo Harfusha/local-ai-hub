@@ -64,8 +64,11 @@ def delete_superseded_business_pages(
                 if (not isinstance(evidence, list) or not 1 <= len(evidence) <= 64
                         or draft.get("epistemic_class") != "llm_draft"):
                     continue
-                sources = [item.get("source") if isinstance(item, dict) else None for item in evidence]
-                if not all(isinstance(source, dict) and source.get("path") == path
+                sources = [item["source"] for item in evidence
+                           if isinstance(item, dict) and isinstance(item.get("source"), dict)]
+                if len(sources) != len(evidence):
+                    continue
+                if not all(source.get("path") == path
                            and isinstance(source.get("content_digest"), str)
                            and re.fullmatch(r"[a-f0-9]{64}", source["content_digest"])
                            for source in sources):

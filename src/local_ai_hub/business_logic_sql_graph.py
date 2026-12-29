@@ -6,6 +6,7 @@ import json
 import time
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_privacy import contains_private_project_data
@@ -44,18 +45,17 @@ def project_sql_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
         if not path_file_card_identity_matches(str(row["card_key"] or ""), digest,
                                                str(row["model"] or ""), root, path):
             return unavailable("source_unavailable")
-        source = _evidence_path_under_root(root, path, strict=True)
-        if source is None:
+        source_path = _evidence_path_under_root(root, path, strict=True)
+        if source_path is None:
             return unavailable("source_unavailable")
         try:
-            stat = source.stat()
-            stamp = (stat.st_size, stat.st_mtime_ns)
+            stat = source_path.stat()
             total_bytes += stat.st_size
             if stat.st_size > 256 * 1024 or total_bytes > 8 * 1024 * 1024:
                 return unavailable("scan_limit")
-            tables_in_file = sql_constraint_evidence(source, digest, 513, tables_only=True)
-            keys_in_file = sql_constraint_evidence(source, digest, 513, relationships_only=True)
-            views_in_file = sql_view_evidence(source, digest)
+            tables_in_file = sql_constraint_evidence(source_path, digest, 513, tables_only=True)
+            keys_in_file = sql_constraint_evidence(source_path, digest, 513, relationships_only=True)
+            views_in_file = sql_view_evidence(source_path, digest)
             if tables_in_file is None or keys_in_file is None or views_in_file is None:
                 return unavailable("source_unavailable")
             items = [*tables_in_file, *keys_in_file, *views_in_file]
@@ -83,16 +83,9 @@ def project_sql_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
                         views.setdefault(item["title"], set()).add(loc)
                     elif item.get("source_kind") == "sql_view_reference":
                         view_refs.append((item["source_entity"], item["target_entity"], loc))
-            stamps.append((source, stamp))
+            stamps.append((path, source_path, stat, digest))
             revision_rows.append((path, digest))
         except (OSError, KeyError, TypeError, ValueError):
-            return unavailable("source_unavailable")
-    for source, stamp in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != stamp:
-                return unavailable("source_unavailable")
-        except OSError:
             return unavailable("source_unavailable")
     relationships = []
     evidence = []
@@ -127,6 +120,10 @@ def project_sql_graph(con: Any, root: str, *, deadline: float) -> dict[str, Any]
                               "statement": f"SQL view {source} references {target} in FROM or JOIN.",
                               "evidence_ids": list(dict.fromkeys(map(reference, (loc, left_loc, right_loc)))),
                               "source_candidate": True})
+    # Recheck every input, including uncited files that could affect uniqueness.
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["sql-graph-v3", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(rows),
             "relationships": relationships, "evidence": evidence}

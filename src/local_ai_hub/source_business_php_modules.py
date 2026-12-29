@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, TypedDict
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z")
 _QUALIFIED = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\\[A-Za-z_][A-Za-z_0-9]*)*\Z")
@@ -11,7 +11,13 @@ _TYPES = {"class_declaration", "interface_declaration", "trait_declaration", "en
 _NESTED_CALL_SCOPES = _TYPES | {"anonymous_class", "anonymous_function", "arrow_function", "function_definition"}
 
 
-def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[dict]]:
+class _Import(TypedDict):
+    target: str
+    span: list[int]
+    end_byte: int
+
+
+def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[dict[str, Any]]]:
     """Only direct named class methods; no runtime binding or dynamic receiver inference."""
     if root.descendant_count > 100000:
         raise ValueError("PHP traversal limit")
@@ -25,8 +31,8 @@ def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[di
     def name(node: Any) -> str:
         return text(node) if node is not None else ""
 
-    def imports(nodes: list[Any]) -> tuple[dict[str, list[dict]], bool]:
-        aliases: dict[str, list[dict]] = {}
+    def imports(nodes: list[Any]) -> tuple[dict[str, list[_Import]], bool]:
+        aliases: dict[str, list[_Import]] = {}
         complete = True
         for node in nodes:
             if node.type != "namespace_use_declaration":
@@ -64,8 +70,8 @@ def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[di
                 )
         return aliases, complete
 
-    types: list[dict] = []
-    callers: list[dict] = []
+    types: list[dict[str, Any]] = []
+    callers: list[dict[str, Any]] = []
 
     def section(nodes: list[Any], namespace: str, ns_span: list[int] | None) -> None:
         aliases, aliases_complete = imports(nodes)
@@ -83,8 +89,9 @@ def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[di
                 continue
             full = "\\".join(part for part in (namespace, short) if part)
             direct = node.type == "class_declaration" and node.start_byte in direct_classes and class_body is not None
+            methods: list[dict[str, object]] = []
             declaration = {"name": full, "span": span(node, class_name), "namespace_span": ns_span,
-                           "eligible": direct, "methods": []}
+                           "eligible": direct, "methods": methods}
             # Nested, conditional and non-class declarations still block an
             # apparently unique class name; never use them as a target.
             types.append(declaration)
@@ -100,7 +107,7 @@ def extract_php_static_references(root: Any, source: bytes) -> dict[str, list[di
                     continue
                 modifiers = {text(part).lower() for part in method.named_children
                              if part.type in {"visibility_modifier", "static_modifier", "abstract_modifier"}}
-                declaration["methods"].append(
+                methods.append(
                     {"name": member, "span": span(method, method_name),
                      "exported": method_body is not None and {"public", "static"} <= modifiers
                      and "abstract" not in modifiers}

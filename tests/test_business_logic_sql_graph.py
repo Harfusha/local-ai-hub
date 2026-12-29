@@ -32,6 +32,36 @@ def graph_store(tmp_path, sources):
     return root, con
 
 
+def test_sql_graph_rejects_rewrite_after_parsing_with_restored_mtime(tmp_path, monkeypatch):
+    import os
+    from local_ai_hub import business_logic_sql_graph as graph
+
+    root, con = graph_store(tmp_path, {
+        "customers.sql": "CREATE TABLE customers (id INTEGER PRIMARY KEY);",
+        "orders.sql": "CREATE TABLE orders (customer_id INTEGER REFERENCES customers(id));",
+    })
+    original = graph.sql_view_evidence
+    changed = []
+
+    def rewrite_after_read(path, digest):
+        views = original(path, digest)
+        if path.name == "orders.sql":
+            source = root / "customers.sql"
+            before = source.stat()
+            source.write_bytes(source.read_bytes().replace(b"customers", b"suppliers"))
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+            changed.append(source.name)
+        return views
+
+    with closing(con):
+        assert len(project_sql_graph(con, str(root), deadline=time.monotonic() + 5)["relationships"]) == 1
+        monkeypatch.setattr(graph, "sql_view_evidence", rewrite_after_read)
+        result = project_sql_graph(con, str(root), deadline=time.monotonic() + 5)
+        assert changed == ["customers.sql"]
+        assert result["status"] == "source_unavailable"
+        assert not result["relationships"] and not result["evidence"]
+
+
 def test_sql_graph_resolves_cited_links_and_pages(tmp_path):
     root, con = graph_store(tmp_path, {
         "customers.sql": "CREATE TABLE customers (id INTEGER PRIMARY KEY);",

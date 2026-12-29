@@ -249,9 +249,15 @@ def test_index_path_identity_and_current_source_digest_are_required(tmp_path):
         assert result["status"] == "source_unavailable" and not result["relationships"]
 
 
-def test_post_parse_same_length_source_replacement_is_not_published(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stable_ctime", [False, True])
+def test_post_parse_same_length_source_replacement_is_not_published(tmp_path, monkeypatch, stable_ctime):
     from local_ai_hub import business_logic_php_graph as module
     root, con = store(tmp_path, {"Rules.php": RULE, "Calls.php": CALLER})
+    if stable_ctime:
+        # Simulate platforms where ctime records creation, even when running on Unix.
+        from local_ai_hub import business_graph_sources
+        identity = business_graph_sources._identity
+        monkeypatch.setattr(business_graph_sources, "_identity", lambda info: (*identity(info)[:4], 0))
     original = module.parse_module_links_batch
     def changed(*args, **kwargs):
         result = original(*args, **kwargs)

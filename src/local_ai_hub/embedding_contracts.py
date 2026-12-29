@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -111,7 +112,7 @@ def e5_cuda_precision_contract(config: dict[str, Any]) -> str | None:
             or config.get("cpu_retrieval", {}).get("embedding_max_seq_length") != 512
             or config.get("cpu_retrieval", {}).get("embedding_trust_remote_code") is not False):
         raise ValueError("invalid managed E5 CUDA precision contract")
-    return marker
+    return _E5_CUDA_PRECISION
 
 
 def _local_e5_snapshot_path() -> tuple[Path, Path]:
@@ -139,14 +140,14 @@ def local_e5_weight_bytes() -> int | None:
         return None
 
 
-def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
+def verified_local_e5_snapshot(*, check: Callable[[], None] | None = None) -> VerifiedE5Snapshot:
     """Verify exact installed E5 once per identity in the long-lived Hub."""
     from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
     root, repository = _local_e5_snapshot_path()
     key = ("e5-source", str(root), _E5_MODEL, _E5_REVISION, tuple(sorted(_E5_SOURCE_FILES.items())))
 
-    def observe():
+    def observe() -> tuple[tuple[str, tuple[Path, tuple[int, int, int, int]], tuple[int, ...]], ...]:
         _check_e5_source_layout(root, repository)
         observations = []
         for name, (size, _) in sorted(_E5_SOURCE_FILES.items()):
@@ -158,11 +159,17 @@ def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
             observations.append((name, (resolved, before), model_file_stat_identity(resolved)))
         return tuple(observations)
 
-    return MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
-        verify=lambda: _verify_local_e5_snapshot(root, repository, check=check))
+    snapshot = MODEL_VERIFICATION_CACHE.verify(
+        key, observe=observe, verify=lambda: _verify_local_e5_snapshot(root, repository, check=check),
+    )
+    if not isinstance(snapshot, VerifiedE5Snapshot):
+        raise ValueError("invalid E5 snapshot verification result")
+    return snapshot
 
 
-def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> VerifiedE5Snapshot:
+def _verify_local_e5_snapshot(
+    root: Path, repository: Path, *, check: Callable[[], None] | None = None,
+) -> VerifiedE5Snapshot:
     from .model_file_identity import ModelFileChangeTimeUnavailable, model_file_stat_identity
 
     _check_e5_source_layout(root, repository)

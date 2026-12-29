@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections.abc import Iterator
 from typing import Any
 
+from .business_graph_sources import graph_source_error
 from .evidence import _evidence_path_under_root
 from .preprocess_card_store import path_file_card_identity_matches
 from .repo_knowledge_discovery import _is_test_code_path
@@ -54,7 +56,7 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         except (OSError, UnicodeError):
             return unavailable("source_unavailable")
         pending.append((path, text, digest))
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
+        stamps.append((path, source, stat, digest))
         revision_rows.append((path, digest))
 
     remaining = deadline - time.monotonic()
@@ -65,7 +67,8 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         return unavailable(batch["status"])
     if len(batch["results"]) != len(pending):
         return unavailable("parser_unavailable")
-    files, types = {}, {}
+    files = {}
+    types: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for (path, text, digest), parsed in zip(pending, batch["results"]):
         if parsed.get("status") == "unavailable":
             unparsed += 1
@@ -81,7 +84,8 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
         for declaration in module["types"]:
             types.setdefault(declaration["name"], []).append((path, declaration))
 
-    evidence, relationships, refs = [], [], {}
+    evidence, relationships = [], []
+    refs: dict[tuple[str, int, int], str] = {}
 
     def reference(path: str, start: int, end: int | None = None) -> str | None:
         end = end or start
@@ -108,7 +112,9 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
                 result.add(".".join([*parts[:index], name]))
         return result
 
-    def candidates(caller: dict, expression: str, absolute: bool):
+    def candidates(
+        caller: dict[str, Any], expression: str, absolute: bool
+    ) -> Iterator[tuple[str, str, dict[str, Any] | None]]:
         namespace, usings = caller["namespace"], caller["usings"]
         qualifier, dot, method = expression.rpartition(".")
         if not dot:
@@ -146,16 +152,16 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
                 return unavailable("scan_limit")
             for call in caller["calls"]:
                 type_matches = {}
-                for name, method, directive in candidates(caller, call["expression"], call["absolute"]):
+                for name, candidate_method, directive in candidates(caller, call["expression"], call["absolute"]):
                     declarations = types.get(name, [])
                     if not declarations:
                         continue
                     if "." not in call["expression"] and not any(
-                        m["name"] == method for _, decl in declarations for m in decl["methods"]
+                        m["name"] == candidate_method for _, decl in declarations for m in decl["methods"]
                     ):
                         continue  # Unqualified using-static calls bind by member name.
                     if name not in type_matches or directive is None:
-                        type_matches[name] = (declarations, method, directive)
+                        type_matches[name] = (declarations, candidate_method, directive)
                 if len(type_matches) != 1:
                     continue
                 type_name, (declarations, method_name, directive) = next(iter(type_matches.items()))
@@ -188,13 +194,9 @@ def project_csharp_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
                     "evidence_ids": list(dict.fromkeys(ids)), "source_candidate": True})
                 if len(relationships) > 8192:
                     return unavailable("scan_limit")
-    for source, size, mtime in stamps:
-        try:
-            stat = source.stat()
-            if (stat.st_size, stat.st_mtime_ns) != (size, mtime):
-                return unavailable("source_unavailable")
-        except OSError:
-            return unavailable("source_unavailable")
+    source_error = graph_source_error(root, stamps, deadline)
+    if source_error:
+        return unavailable(source_error)
     revision = hashlib.sha256(json.dumps(["csharp-graph-v1", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(pending), "unparsed_files": unparsed,
             "parser_failed_files": parser_failed,
