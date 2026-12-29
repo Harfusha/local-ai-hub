@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::knowledge_workflow::{choice_labels, editor, Section, RESUMED_TASK_LABEL, TASKS_LABEL};
+use crate::knowledge_workflow::{choice_labels, editor, graph_restart_query, Section, RESUMED_TASK_LABEL, TASKS_LABEL};
 
 #[path = "i18n/knowledge.rs"]
 mod translations;
@@ -509,14 +509,30 @@ fn project_business_logic_draft(
                             .saturating_add(page["count"].as_u64().unwrap_or(0)).to_string())
                         .replace("{total}", &page["total"].as_u64().unwrap_or(0).to_string()));
                 }
+                let graph_restart = graph_restart_query(&app.knowledge_query)
+                    .or_else(|| draft["previous_query"].as_str().and_then(graph_restart_query))
+                    .or_else(|| draft["next_query"].as_str().and_then(graph_restart_query));
                 ui.horizontal_wrapped(|ui| {
                     if let Some(query) = draft["previous_query"].as_str() {
                         let label = if observations { "Previous source observations" } else { "Previous business logic claims" };
-                        app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                        if let Some(restart) = graph_restart {
+                            if let Some((previous, limit)) = app.knowledge_workflow.graph_previous(app.scope_id, app.view_id, &app.repo, &app.knowledge_query, draft) {
+                                app.business_logic_graph_page_button(ui, ctx, label, &previous, limit, true);
+                            } else {
+                                ui.small(translations::text(locale, "Previous graph page was not verified in this view. Restart from the first graph page."));
+                                app.business_logic_graph_page_button(ui, ctx, "Restart business logic claims", restart, app.knowledge_limit, true);
+                            }
+                        } else {
+                            app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                        }
                     }
                     if let Some(query) = draft["next_query"].as_str() {
                         let label = if observations { "Next source observations" } else { "Next business logic claims" };
-                        app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                        if graph_restart.is_some() {
+                            app.business_logic_graph_page_button(ui, ctx, label, query, app.knowledge_limit, true);
+                        } else {
+                            app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                        }
                     }
                 });
                 if draft["projection_status"] == "claim_too_large" {
@@ -3663,6 +3679,9 @@ impl Desktop {
     fn business_logic_draft_page_button(
         &mut self, ui: &mut egui::Ui, ctx: &egui::Context, label: &'static str, query: &str, ready: bool,
     ) -> bool {
+        if graph_restart_query(query).is_some() {
+            return self.business_logic_graph_page_button(ui, ctx, label, query, self.knowledge_limit, ready);
+        }
         let clicked = self.knowledge_button(ui, ctx, label, "Knowledge query",
             json!({"query":query,"limit":self.knowledge_limit.to_string()}), ready);
         if clicked {
@@ -3673,6 +3692,27 @@ impl Desktop {
             });
         }
         clicked
+    }
+
+    // Unlike an ordinary click, a graph navigation receipt is recorded only
+    // when submit allocates an actual request ID. A declined submit does not
+    // replace the visible query or its original page limit.
+    fn business_logic_graph_page_button(
+        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, label: &'static str, query: &str, limit: i64, ready: bool,
+    ) -> bool {
+        let request_id = self.next_request_id;
+        let clicked = self.knowledge_button(ui, ctx, label, "Knowledge query",
+            json!({"query":query,"limit":limit.to_string()}), ready);
+        if !clicked || self.next_request_id == request_id {
+            return false;
+        }
+        self.knowledge_query = query.to_owned();
+        self.knowledge_limit = limit;
+        self.knowledge_workflow.editor.clear_search_return();
+        ctx.data_mut(|data| {
+            data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone());
+        });
+        true
     }
 
     fn knowledge_button(
@@ -6755,6 +6795,38 @@ mod tests {
                 assert!(rendered.contains(translations::text(locale, label)), "missing {label}: {rendered}");
             }
             assert!(rendered.contains("src/order.py:4"));
+        }
+    }
+
+    #[test]
+    fn unknown_graph_predecessor_offers_localized_restart_without_request() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let rev = "d".repeat(64);
+            app.knowledge_query = format!("business logic python calls page 6 {rev}");
+            app.knowledge_workflow.search_result = Some(json!({
+                "success":true,"complete":false,"records":[],"query_mode":"business_logic_overview",
+                "business_logic_draft":{
+                    "status":"source_candidates","generation_method":"source_candidates","epistemic_class":"source_observation",
+                    "freshness":"matching_sources","python_graph":{"scanned_files":1},
+                    "relationships":[],"evidence":[],
+                    "claim_page":{"offset":6,"count":0,"total":8,"revision":rev},
+                    "previous_query":format!("business logic python calls page 5 {rev}")
+                }
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale,
+                "Previous graph page was not verified in this view. Restart from the first graph page.")));
+            assert!(rendered.contains(translations::text(locale, "Restart business logic claims")));
+            assert!(!rendered.contains(translations::text(locale, "Previous business logic claims")));
+            assert!(app.operations.is_empty() && app.pending.is_none());
         }
     }
 

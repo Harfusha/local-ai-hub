@@ -1,4 +1,5 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Previous graph page was not verified in this view. Restart from the first graph page.", "Předchozí stránka grafu nebyla v tomto zobrazení ověřena. Začněte od první stránky grafu."),
     ("Cross-file PHP static references", "Statické odkazy PHP mezi soubory"),
     ("PHP files checked: {count}", "Zkontrolované soubory PHP: {count}"),
     ("PHP file coverage is unavailable.", "Pokrytí souborů PHP není dostupné."),

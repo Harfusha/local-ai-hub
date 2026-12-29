@@ -92,10 +92,213 @@ pub struct Outcome {
     pub detail: Value,
 }
 
+// Graph pages may be shorter than the requested width. A predecessor comes
+// only from an accepted, actually visited page in this view, never offset math.
+const GRAPH_COMMANDS: [(&str, &str, &str, &str); 7] = [
+    ("business logic sql graph", "sql graf obchodní logiky", "sql graf obchodni logiky", "sql_graph"),
+    ("business logic python calls", "python volání obchodní logiky", "python volani obchodni logiky", "python_graph"),
+    ("business logic javascript calls", "javascript volání obchodní logiky", "javascript volani obchodni logiky", "javascript_graph"),
+    ("business logic csharp calls", "c# volání obchodní logiky", "c# volani obchodni logiky", "csharp_graph"),
+    ("business logic rust calls", "rust volání obchodní logiky", "rust volani obchodni logiky", "rust_graph"),
+    ("business logic go calls", "go volání obchodní logiky", "go volani obchodni logiky", "go_graph"),
+    ("business logic php calls", "php volání obchodní logiky", "php volani obchodni logiky", "php_graph"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GraphTarget {
+    kind: usize,
+    offset: u64,
+    revision: Option<String>,
+    limit: i64,
+}
+
+impl GraphTarget {
+    // This parser identifies already authorized Desktop graph navigation only;
+    // the server remains the sole authority for public command admission.
+    fn parse(query: &str, limit: i64) -> Option<Self> {
+        if !(1..=8).contains(&limit) {
+            return None;
+        }
+        let query = query.trim().to_lowercase();
+        let (prefix, page) = query.split_once(" page ")
+            .map_or((query.as_str(), None), |(prefix, page)| (prefix, Some(page)));
+        let kind = GRAPH_COMMANDS.iter().position(|&(en, cs, ascii, _)| {
+            prefix == en || prefix == cs || prefix == ascii
+        })?;
+        let (offset, revision) = if let Some(page) = page {
+            let (offset, revision) = page.split_once(' ')?;
+            if offset.is_empty() || offset.len() > 8 || !offset.bytes().all(|c| c.is_ascii_digit())
+                || revision.len() != 64 || !revision.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            (offset.parse().ok()?, Some(revision.to_owned()))
+        } else {
+            (0, None)
+        };
+        Some(Self { kind, offset, revision, limit })
+    }
+
+    fn query(&self) -> String {
+        let prefix = GRAPH_COMMANDS[self.kind].0;
+        self.revision.as_ref().map_or_else(
+            || prefix.to_owned(),
+            |revision| format!("{prefix} page {} {revision}", self.offset),
+        )
+    }
+
+    fn at(&self, offset: u64) -> Self {
+        Self { offset, ..self.clone() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GraphVisit {
+    target: GraphTarget,
+    count: u64,
+    total: u64,
+}
+
+impl GraphVisit {
+    fn from_draft(draft: &Value, request: &GraphTarget) -> Option<Self> {
+        if draft["status"] != "source_candidates"
+            || draft.get("generation_method").is_some_and(|value| value.as_str() != Some("source_candidates"))
+            || draft["epistemic_class"] != "source_observation"
+            || draft["freshness"] != "matching_sources" {
+            return None;
+        }
+        // The raw producer can drop optional graph diagnostics when one large
+        // claim needs room; if retained, they must match the requested kind.
+        for (index, &(_, _, _, marker)) in GRAPH_COMMANDS.iter().enumerate() {
+            if let Some(value) = draft.get(marker) {
+                if index != request.kind || !value.is_object() {
+                    return None;
+                }
+            }
+        }
+        let page = draft.get("claim_page")?;
+        let revision = digest(&page["revision"], false)?;
+        let offset = page["offset"].as_u64()?;
+        let count = page["count"].as_u64()?;
+        let total = page["total"].as_u64()?;
+        let end = offset.checked_add(count)?;
+        if offset != request.offset
+            || request.revision.as_deref().is_some_and(|expected| expected != revision)
+            || end > total || count > request.limit as u64
+            || (draft.get("generation_method").is_none() && !(count == 0 && draft["response_truncated"] == true))
+            || draft["relationships"].as_array()?.len() as u64 != count {
+            return None;
+        }
+        let target = GraphTarget { revision: Some(revision.to_owned()), ..request.clone() };
+        // The server's previous_query is deliberately NOT a predecessor
+        // receipt. Only require its canonical graph namespace and revision.
+        if offset > 0 {
+            let previous = GraphTarget::parse(draft["previous_query"].as_str()?, request.limit)?;
+            if previous.kind != target.kind || previous.revision != target.revision
+                || previous.offset >= offset {
+                return None;
+            }
+        } else if draft.get("previous_query").is_some() {
+            return None;
+        }
+        let next = if count > 0 && end < total {
+            if end > 99_999_999 {
+                return None;
+            }
+            Some(target.at(end).query())
+        } else {
+            None
+        };
+        if draft.get("next_query").and_then(Value::as_str) != next.as_deref()
+            || (next.is_none() && draft.get("next_query").is_some()) {
+            return None;
+        }
+        Some(Self { target, count, total })
+    }
+
+    fn continues_to(&self, other: &Self) -> bool {
+        self.target.kind == other.target.kind
+            && self.target.revision == other.target.revision
+            && self.total == other.total
+            && self.count > 0
+            && self.target.offset.checked_add(self.count) == Some(other.target.offset)
+            && other.target.offset < self.total
+    }
+}
+
+#[derive(Default)]
+struct GraphHistory {
+    view_id: Option<u64>,
+    pending: Option<(u64, GraphTarget)>,
+    current: Option<GraphVisit>,
+    back: Vec<GraphVisit>,
+}
+
+impl GraphHistory {
+    fn record(&mut self, view_id: u64, request_id: u64, target: Option<GraphTarget>) {
+        if self.view_id != Some(view_id) || target.is_none() {
+            *self = Self { view_id: Some(view_id), ..Self::default() };
+        }
+        self.pending = target.map(|target| (request_id, target));
+    }
+
+    fn observe(&mut self, view_id: u64, request_id: u64, body: &Value, successful: bool) {
+        if self.view_id != Some(view_id)
+            || self.pending.as_ref().map(|(id, _)| *id) != Some(request_id) {
+            return;
+        }
+        let (_, target) = self.pending.take().expect("matching graph request");
+        let visit = (successful && body["success"] == true
+            && body["query_mode"] == "business_logic_overview"
+            && body["records"].is_array())
+            .then(|| GraphVisit::from_draft(&body["business_logic_draft"], &target))
+            .flatten();
+        let Some(visit) = visit else {
+            self.current = None;
+            self.back.clear();
+            return;
+        };
+        if self.back.last() == Some(&visit) {
+            self.back.pop();
+        } else if let Some(previous) = self.current.as_ref().filter(|previous| previous.continues_to(&visit)) {
+            // Keep at most 128 real page visits; beyond that, explicitly
+            // restart instead of inventing an older predecessor.
+            if self.back.len() >= 128 {
+                self.back.remove(0);
+            }
+            self.back.push(previous.clone());
+        } else if self.current.as_ref() != Some(&visit) {
+            self.back.clear();
+        }
+        self.current = Some(visit);
+    }
+
+    fn previous(&self, view_id: u64, query: &str, draft: &Value) -> Option<(String, i64)> {
+        if self.view_id != Some(view_id) || self.pending.is_some() {
+            return None;
+        }
+        let current = self.current.as_ref()?;
+        let request = GraphTarget::parse(query, current.target.limit)?;
+        let observed = GraphVisit::from_draft(draft, &request)?;
+        if &observed != current {
+            return None;
+        }
+        let previous = self.back.last()?.clone();
+        previous.continues_to(current).then(|| (previous.target.query(), previous.target.limit))
+    }
+}
+
+/// A canonical first-page recovery for a graph cursor. This is a query
+/// construction helper only; a fresh server request still authorizes it.
+pub fn graph_restart_query(query: &str) -> Option<&'static str> {
+    let target = GraphTarget::parse(query, 4)?;
+    Some(GRAPH_COMMANDS[target.kind].0)
+}
+
 #[derive(Default)]
 pub struct Workflow {
     pub locale: crate::settings::Locale,
     scope: Option<(u64, String)>,
+    graph_history: GraphHistory,
     pub section: Section,
     pub editor: editor::Editor,
     pub search_result: Option<Value>,
@@ -199,6 +402,47 @@ impl Workflow {
                 ..Self::default()
             };
         }
+    }
+
+    /// Record only at Desktop's actual accepted request-ID assignment.
+    pub fn record_graph_request(&mut self, scope_id: u64, view_id: u64, root: &str,
+                                request_id: u64, payload: &Value) {
+        if payload["op"] != "operator_run" {
+            return;
+        }
+        let args = &payload["args"];
+        let name = args["name"].as_str();
+        if !matches!(name, Some("Knowledge query" | "Knowledge catalog")) {
+            return;
+        }
+        self.ensure_scope(scope_id, root);
+        let target = if name == Some("Knowledge query") && args["root"].as_str() == Some(root) {
+            let fields = &args["fields"];
+            let limit = fields["limit"].as_str().and_then(|value| value.parse::<i64>().ok());
+            let limit = if fields.get("limit").is_none() || fields["limit"] == "" { Some(4) } else { limit };
+            fields["query"].as_str().zip(limit).and_then(|(query, limit)| GraphTarget::parse(query, limit))
+        } else {
+            None
+        };
+        self.graph_history.record(view_id, request_id, target);
+    }
+
+    /// The caller has already checked response request, scope and view.
+    pub fn observe_graph_query(&mut self, scope_id: u64, view_id: u64, root: &str,
+                               request_id: u64, value: &Value) {
+        if self.scope.as_ref().is_none_or(|(scope, path)| *scope != scope_id || path != root) {
+            return;
+        }
+        let (body, successful) = report(value);
+        self.graph_history.observe(view_id, request_id, body, successful);
+    }
+
+    pub fn graph_previous(&self, scope_id: u64, view_id: u64, root: &str, query: &str,
+                          draft: &Value) -> Option<(String, i64)> {
+        if self.scope.as_ref().is_none_or(|(scope, path)| *scope != scope_id || path != root) {
+            return None;
+        }
+        self.graph_history.previous(view_id, query, draft)
     }
 
     pub fn select_task(&mut self, id: &str) {
@@ -518,6 +762,7 @@ impl Workflow {
     }
 
     fn fail_browse(&mut self, message: Option<&str>) {
+        self.graph_history = GraphHistory::default();
         self.search_result = None;
         self.editor.clear_search();
         self.browse_error = Some(message.unwrap_or_default().chars().take(1000).collect());
@@ -966,3 +1211,115 @@ mod tests {
 #[cfg(test)]
 #[path = "knowledge_workflow_accessibility_tests.rs"]
 mod accessibility_tests;
+
+#[cfg(test)]
+mod graph_history_tests {
+    use super::*;
+
+    const ROOT: &str = "/fixture-a";
+    const PREFIX: &str = "business logic python calls";
+
+    fn payload(query: &str, limit: i64, root: &str) -> Value {
+        json!({"op":"operator_run","args":{"name":"Knowledge query","root":root,
+            "fields":{"query":query,"limit":limit.to_string()},"confirmed":false}})
+    }
+
+    fn page(offset: u64, count: u64, total: u64, revision: &str) -> Value {
+        let mut draft = json!({"status":"source_candidates","generation_method":"source_candidates",
+            "epistemic_class":"source_observation","freshness":"matching_sources",
+            "python_graph":{"scanned_files":1},"relationships":vec![json!({});count as usize],
+            "claim_page":{"offset":offset,"count":count,"total":total,"revision":revision}});
+        if offset > 0 {
+            draft["previous_query"] = json!(format!("{PREFIX} page {} {revision}", offset.saturating_sub(count.max(1))));
+        }
+        if count > 0 && offset + count < total {
+            draft["next_query"] = json!(format!("{PREFIX} page {} {revision}", offset + count));
+        }
+        json!({"success":true,"records":[],"query_mode":"business_logic_overview","business_logic_draft":draft})
+    }
+
+    fn accept(w: &mut Workflow, scope: u64, view: u64, root: &str, id: u64,
+              query: &str, limit: i64, receipt: &Value) {
+        w.record_graph_request(scope, view, root, id, &payload(query, limit, root));
+        w.observe_graph_query(scope, view, root, id, receipt);
+    }
+
+    #[test]
+    fn exact_graph_predecessor_uses_visited_offset_and_original_limit() {
+        let mut w = Workflow::default();
+        let rev = "a".repeat(64);
+        let p0 = page(0, 3, 10, &rev);
+        let p3 = page(3, 3, 10, &rev);
+        let p6 = page(6, 2, 10, &rev);
+        let q3 = format!("{PREFIX} page 3 {rev}");
+        let q6 = format!("{PREFIX} page 6 {rev}");
+        accept(&mut w, 1, 2, ROOT, 1, PREFIX, 8, &p0);
+        accept(&mut w, 1, 2, ROOT, 2, &q3, 5, &p3);
+        accept(&mut w, 1, 2, ROOT, 3, &q6, 2, &p6);
+        // Current server count suggests offset 4; width V1 suggested 4 too.
+        // But the actual preceding request began at 3 with limit 5.
+        assert_eq!(p6["business_logic_draft"]["previous_query"], json!(format!("{PREFIX} page 4 {rev}")));
+        let previous = w.graph_previous(1, 2, ROOT, &q6, &p6["business_logic_draft"]).unwrap();
+        assert_eq!(previous, (q3.clone(), 5));
+        accept(&mut w, 1, 2, ROOT, 4, &previous.0, previous.1, &p3);
+        let previous = w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]).unwrap();
+        assert_eq!(previous, (format!("{PREFIX} page 0 {rev}"), 8));
+        accept(&mut w, 1, 2, ROOT, 5, &previous.0, previous.1, &p0);
+        assert!(w.graph_previous(1, 2, ROOT, &previous.0, &p0["business_logic_draft"]).is_none());
+    }
+
+    #[test]
+    fn manual_or_stale_graph_receipts_never_manufacture_history() {
+        let mut w = Workflow::default();
+        let rev = "b".repeat(64);
+        let q3 = format!("{PREFIX} page 3 {rev}");
+        let p0 = page(0, 3, 8, &rev);
+        let p3 = page(3, 3, 8, &rev);
+        accept(&mut w, 1, 2, ROOT, 1, &q3, 8, &p3);
+        assert!(w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]).is_none());
+        assert_eq!(graph_restart_query(&q3), Some(PREFIX));
+        // A restarted first page establishes a new local visit.
+        accept(&mut w, 1, 2, ROOT, 2, "Python volání obchodní logiky", 8, &p0);
+        w.record_graph_request(1, 2, ROOT, 3, &payload(&q3, 8, ROOT));
+        // Late IDs, other scopes and old views may not replace the pending visit.
+        w.observe_graph_query(1, 2, ROOT, 2, &p0);
+        w.observe_graph_query(2, 2, "/fixture-b", 3, &p3);
+        w.observe_graph_query(1, 9, ROOT, 3, &p3);
+        assert!(w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]).is_none());
+        w.observe_graph_query(1, 2, ROOT, 3, &p3);
+        assert_eq!(w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]),
+                   Some((format!("{PREFIX} page 0 {rev}"), 8)));
+        // A declined submission never calls record_graph_request: an unrelated
+        // response with no matching pending request cannot replace history.
+        w.observe_graph_query(1, 2, ROOT, 4, &p0);
+        assert!(w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]).is_some());
+        assert!(w.graph_previous(1, 9, ROOT, &q3, &p3["business_logic_draft"]).is_none());
+        w.ensure_scope(2, "/fixture-b");
+        w.ensure_scope(3, ROOT);
+        w.observe_graph_query(1, 2, ROOT, 3, &p3);
+        assert!(w.graph_previous(3, 2, ROOT, &q3, &p3["business_logic_draft"]).is_none());
+    }
+
+    #[test]
+    fn graph_revision_drift_and_typed_receipt_mismatch_clear_navigation() {
+        let mut w = Workflow::default();
+        let rev = "c".repeat(64);
+        let q3 = format!("{PREFIX} page 3 {rev}");
+        let p0 = page(0, 3, 8, &rev);
+        let p3 = page(3, 3, 8, &rev);
+        accept(&mut w, 1, 2, ROOT, 1, PREFIX, 8, &p0);
+        accept(&mut w, 1, 2, ROOT, 2, &q3, 8, &p3);
+        let q6 = format!("{PREFIX} page 6 {rev}");
+        for invalid in [
+            page(6, 2, 8, &"d".repeat(64)),
+            json!({"success":true,"records":[],"query_mode":"business_logic_overview",
+                "business_logic_draft":{"status":"catalog_changed","restart_query":PREFIX}}),
+            json!({"success":false,"records":[]}),
+        ] {
+            accept(&mut w, 1, 2, ROOT, 3, &q6, 8, &invalid);
+            assert!(w.graph_previous(1, 2, ROOT, &q3, &p3["business_logic_draft"]).is_none());
+            accept(&mut w, 1, 2, ROOT, 4, PREFIX, 8, &p0);
+            accept(&mut w, 1, 2, ROOT, 5, &q3, 8, &p3);
+        }
+    }
+}

@@ -1927,6 +1927,7 @@ impl Desktop {
         self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
+        self.knowledge_workflow.record_graph_request(scope_id, view_id, &self.repo, request_id, &payload);
         let trace_content_read = payload["op"] == "trace_content";
         if trace_content_read {
             self.trace_workspace
@@ -2553,6 +2554,9 @@ impl Desktop {
                     if let Some(read) = trace_read.as_ref() {
                         self.trace_workspace.observe(read, &value);
                     }
+                }
+                if done.label == "Knowledge query" {
+                    self.knowledge_workflow.observe_graph_query(self.scope_id, self.view_id, &self.repo, done.request_id, &value);
                 }
                 self.knowledge_workflow
                     .observe(self.scope_id, &self.repo, &done.label, &value);
@@ -4397,6 +4401,65 @@ mod async_status_tests {
                 assert!(!matches!(mode, "background" | "other_scope"));
             }
         }
+    }
+
+    #[test]
+    fn graph_history_observes_only_accepted_and_current_desktop_requests() {
+        let mut app = Desktop::ready_for_test();
+        app.repo = "/fixture-graph".into();
+        (app.page, app.view) = view_destination("Knowledge").unwrap();
+        let ctx = egui::Context::default();
+        let prefix = "business logic python calls";
+        let rev = "e".repeat(64);
+        let q3 = format!("{prefix} page 3 {rev}");
+        let q6 = format!("{prefix} page 6 {rev}");
+        let page = |offset: u64| {
+            let count = if offset == 6 { 2 } else { 3 };
+            let mut draft = json!({"status":"source_candidates","generation_method":"source_candidates",
+                "epistemic_class":"source_observation","freshness":"matching_sources",
+                "python_graph":{"scanned_files":1},"relationships":vec![json!({});count as usize],
+                "claim_page":{"offset":offset,"count":count,"total":8,"revision":rev}});
+            if offset > 0 {
+                draft["previous_query"] = json!(format!("{prefix} page {} {rev}", offset.saturating_sub(count)));
+            }
+            if offset + count < 8 {
+                draft["next_query"] = json!(format!("{prefix} page {} {rev}", offset + count));
+            }
+            json!({"success":true,"records":[],"query_mode":"business_logic_overview","business_logic_draft":draft})
+        };
+        let request_page = |query: &str, root: &str| operator_request("Knowledge query", root,
+            json!({"query":query,"limit":"8"}), false);
+        for (query, offset) in [(prefix, 0), (q3.as_str(), 3)] {
+            app.knowledge_query = query.to_owned();
+            let request = request_page(query, &app.repo);
+            let before = app.next_request_id;
+            app.submit(&ctx, "Knowledge query".into(), request);
+            let id = app.next_request_id;
+            assert_ne!(id, before);
+            let sender = app.test_transport.as_mut().unwrap().remove(&id).unwrap();
+            sender.send(Completed {request_id:id,scope_id:app.scope_id,view_id:app.view_id,
+                label:"Knowledge query".into(),result:Ok(page(offset)),probe:false,live:false}).unwrap();
+            app.receive();
+        }
+        let previous = |app: &Desktop| app.knowledge_workflow.graph_previous(
+            app.scope_id, app.view_id, &app.repo, &q3, &page(3)["business_logic_draft"]);
+        assert_eq!(previous(&app), Some((format!("{prefix} page 0 {rev}"), 8)));
+        let request = request_page(&q6, &app.repo);
+        app.pending = Some(Pending {label:"fixture confirmation".into(), payload:json!({})});
+        let before = app.next_request_id;
+        app.submit(&ctx, "Knowledge query".into(), request.clone());
+        assert_eq!(app.next_request_id, before);
+        assert!(previous(&app).is_some());
+        app.pending = None;
+        app.submit(&ctx, "Knowledge query".into(), request);
+        let id = app.next_request_id;
+        let old_view = app.view_id;
+        let sender = app.test_transport.as_mut().unwrap().remove(&id).unwrap();
+        app.view_id = app.view_id.wrapping_add(1);
+        sender.send(Completed {request_id:id,scope_id:app.scope_id,view_id:old_view,
+            label:"Knowledge query".into(),result:Ok(page(6)),probe:false,live:false}).unwrap();
+        app.receive();
+        assert!(previous(&app).is_none());
     }
 
     #[test]
