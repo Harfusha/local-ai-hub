@@ -777,22 +777,73 @@ pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
         ));
     }
 
+    // Display-only logical ID check, not a filesystem-identity guarantee:
+    // an ordinary relative namespace can also resemble a relative path.
+    // Reject obvious path/URI/query data and non-identifier characters.
+    fn push_primary_model(entries: &mut Vec<(String, String)>, value: &Value) {
+        let Some(model) = value.as_str() else { return; };
+        let obvious_uri_scheme = model.split_once(':').is_some_and(|(scheme, _)| {
+            matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "file" | "ftp" | "sftp" | "smb" | "ssh" | "data" | "mailto")
+        });
+        if !model.is_empty()
+            && (!model.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/' | '+'))
+                || obvious_uri_scheme
+                || model.split(['/', ':']).any(|part| !part.chars().any(|c| c.is_alphanumeric())))
+        {
+            return;
+        }
+        push_scalar(entries, "models.primary".into(), value);
+    }
+
+    // Mirror config.py's exact optional MiniCPM identity (basalt_profiles.MINICPM_MODEL)
+    // for display admission only. This does not imply the candidate is qualified.
+    const OPTIONAL_FAST_PLAIN_MODEL: &str = "basalt:minicpm5-15b-nvfp4-dspark-pr3129";
+
+    fn new_execution_value_allowed(field: &str, value: &Value) -> bool {
+        match field {
+            "thinking" => value.is_boolean(),
+            // model_policy.py accepts these configured tier effort values.
+            // xhigh is a request override, not a configured tier effort.
+            "reasoning_effort" => value.as_str().is_some_and(|effort| {
+                matches!(effort.to_ascii_lowercase().as_str(), "none" | "low" | "medium" | "high" | "max")
+            }),
+            _ => value.as_u64().is_some(),
+        }
+    }
+
     let Some(config) = response.get("config").and_then(Value::as_object) else {
         return Vec::new();
     };
     let mut entries = Vec::new();
+    if let Some(value) = config.get("models").and_then(|value| value.get("primary")) {
+        push_primary_model(&mut entries, value);
+    }
+    if let Some(routing) = config.get("routing").and_then(Value::as_object) {
+        if let Some(value) = routing.get("fast_plain_text_model") {
+            if value.as_str().is_some_and(|model| model.is_empty() || model == OPTIONAL_FAST_PLAIN_MODEL) {
+                push_scalar(&mut entries, "routing.fast_plain_text_model".into(), value);
+            }
+        } else if response["success"] == true {
+            // This opt-in key is absent in defaults; absence in a returned
+            // routing table is the ordinary not-configured state.
+            push_scalar(&mut entries, "routing.fast_plain_text_model".into(), &Value::String(String::new()));
+        }
+    }
     for (section, field) in MODEL_FIELDS {
         if let Some(value) = config.get(*section).and_then(|value| value.get(*field)) {
             push_scalar(&mut entries, format!("{section}.{field}"), value);
         }
     }
-    for profile in ["background", "fast", "smart", "opencode"] {
+    for profile in ["background", "fast", "smart", "generic", "opencode", "vision"] {
         for field in EXECUTION_FIELDS {
             if let Some(value) = config
                 .get("model_execution")
                 .and_then(|value| value.get(profile))
                 .and_then(|value| value.get(*field))
             {
+                if matches!(profile, "generic" | "vision") && !new_execution_value_allowed(field, value) {
+                    continue;
+                }
                 push_scalar(
                     &mut entries,
                     format!("model_execution.{profile}.{field}"),
@@ -2583,6 +2634,120 @@ mod model_configuration_tests {
         assert!(entries.iter().all(|(key, value)| !key.contains("sha256")
             && !key.contains("secret")
             && value != "must-not-display"));
+    }
+
+    #[test]
+    fn model_configuration_entries_include_declared_generic_vision_and_optional_routes() {
+        let response = json!({"success": true, "config": {
+            "models": {"primary": "Provider/Model:Tag", "general": "role-specific"},
+            "routing": {"fast_plain_text_model":"basalt:minicpm5-15b-nvfp4-dspark-pr3129", "secret":"never-display"},
+            "model_execution": {
+                "generic": {"context_tokens":65536, "large_context_tokens":131072, "max_context_tokens":262144,
+                    "thinking":true, "reasoning_effort":"high", "pack":"never-display"},
+                "vision": {"context_tokens":8192, "large_context_tokens":8192, "max_context_tokens":8192,
+                    "parallel":1, "reasoning_effort":"medium", "runner_path":"never-display"},
+                "unknown": {"context_tokens":999}
+            },
+            "basalt": {"executable":"never-display", "models":{"private-model":{"pack":"never-display"}}}
+        }});
+        let entries = model_configuration_entries(&response);
+        for (key, value) in [
+            ("models.primary", "Provider/Model:Tag"),
+            ("models.general", "role-specific"),
+            ("routing.fast_plain_text_model", "basalt:minicpm5-15b-nvfp4-dspark-pr3129"),
+            ("model_execution.generic.context_tokens", "65536"),
+            ("model_execution.generic.large_context_tokens", "131072"),
+            ("model_execution.generic.max_context_tokens", "262144"),
+            ("model_execution.generic.thinking", "true"),
+            ("model_execution.generic.reasoning_effort", "high"),
+            ("model_execution.vision.context_tokens", "8192"),
+            ("model_execution.vision.large_context_tokens", "8192"),
+            ("model_execution.vision.max_context_tokens", "8192"),
+            ("model_execution.vision.parallel", "1"),
+            ("model_execution.vision.reasoning_effort", "medium"),
+        ] {
+            assert!(entries.iter().any(|entry| entry.0 == key && entry.1 == value), "missing {key}");
+        }
+        assert_eq!(entries.len(), 13);
+        assert!(entries.iter().all(|(_, value)| value != "never-display"));
+    }
+
+    #[test]
+    fn model_configuration_optional_routes_distinguish_unset_and_unreported() {
+        for routing in [json!({}), json!({"fast_plain_text_model":""})] {
+            let entries = model_configuration_entries(&json!({"success":true,"config":{
+                "models":{"primary":""}, "routing":routing
+            }}));
+            assert_eq!(entries, vec![
+                ("models.primary".to_owned(), "not configured".to_owned()),
+                ("routing.fast_plain_text_model".to_owned(), "not configured".to_owned()),
+            ]);
+        }
+        for snapshot in [
+            json!({"success":true,"config":{"models":{} }}),
+            json!({"success":true,"config":{"models":{"primary":null},"routing":{"fast_plain_text_model":null}}}),
+            json!({"success":true,"config":{"models":{"primary":{"pack":"never-display"}},"routing":{"fast_plain_text_model":["never-display"]}}}),
+            json!({"success":true,"config":{"models":{"primary":"/private/model"},"routing":{"fast_plain_text_model":"C:\\private\\pack"}}}),
+            json!({"success":true,"config":{"models":{"primary":"https://private/model"},"routing":{"fast_plain_text_model":"../private"}}}),
+            json!({"success":true,"config":{"models":{"primary":"team/model?token=private"},"routing":{"fast_plain_text_model":"basalt:unrecognized"}}}),
+            json!({"success":true,"config":{"models":{"primary":"team/model#private"},"routing":{"fast_plain_text_model":"true"}}}),
+            json!({"success":true,"config":{"models":{"primary":"file:private/model"},"routing":{"fast_plain_text_model":"BASALT:MINICPM5-15B-NVFP4-DSPARK-PR3129"}}}),
+            json!({"success":true,"config":{"models":{"primary":"team::model"},"routing":{"fast_plain_text_model":"basalt:minicpm5-15b-nvfp4-dspark-pr3129 "}}}),
+            json!({"success":true,"config":{"models":{"primary":"team/model\nsecret"},"routing":{"fast_plain_text_model":"basalt:mini"}}}),
+            json!({"success":false,"config":{"routing":{}}}),
+        ] {
+            assert!(model_configuration_entries(&snapshot).is_empty(), "{snapshot}");
+        }
+        for primary in ["hf:Harfusha/Model-v1", "registry.ollama.ai/library/Qwen:Tag", "basalt:qwen:35b", "Provider/模型-v1"] {
+            let entries = model_configuration_entries(&json!({"success":true,"config":{
+                "models":{"primary":primary}, "routing":{"fast_plain_text_model":"basalt:unrecognized"}
+            }}));
+            assert_eq!(entries, vec![("models.primary".to_owned(), primary.to_owned())]);
+        }
+    }
+
+    #[test]
+    fn model_configuration_new_profiles_require_typed_policy_values() {
+        let invalid = json!({
+            "context_tokens":"/private/model.gguf", "large_context_tokens":-1, "max_context_tokens":1.5,
+            "background_context_tokens":true, "parallel":"1", "max_prompt_tokens":null,
+            "context_reserve_tokens":{"pack":"never-display"}, "thinking":["/private/path"],
+            "reasoning_effort":"/private/path"
+        });
+        let response = json!({"success":true,"config":{"model_execution":{
+            "generic":invalid.clone(), "vision":invalid
+        }}});
+        assert!(model_configuration_entries(&response).is_empty());
+
+        for profile in ["generic", "vision"] {
+            for effort in ["none", "low", "medium", "high", "max", "HIGH"] {
+                let mut response = json!({"success":true,"config":{"model_execution":{}}});
+                response["config"]["model_execution"][profile] = json!({
+                    "context_tokens":0, "large_context_tokens":131072, "max_context_tokens":262144,
+                    "background_context_tokens":32768, "parallel":1, "max_prompt_tokens":0,
+                    "context_reserve_tokens":0, "thinking":false, "reasoning_effort":effort
+                });
+                let entries = model_configuration_entries(&response);
+                assert_eq!(entries.len(), 9);
+                for (field, value) in [
+                    ("context_tokens","0"), ("large_context_tokens","131072"), ("max_context_tokens","262144"),
+                    ("background_context_tokens","32768"), ("parallel","1"), ("max_prompt_tokens","0"),
+                    ("context_reserve_tokens","0"), ("thinking","false"), ("reasoning_effort",effort)
+                ] {
+                    assert!(entries.iter().any(|entry| entry.0 == format!("model_execution.{profile}.{field}") && entry.1 == value));
+                }
+            }
+        }
+        let invalid_effort = json!({"config":{"model_execution":{
+            "generic":{"reasoning_effort":"xhigh"}, "vision":{"reasoning_effort":"invalid"}
+        }}});
+        assert!(model_configuration_entries(&invalid_effort).is_empty());
+        // The four historical profile projections keep their exact previous behavior.
+        let old = json!({"config":{"model_execution":{"smart":{"context_tokens":"legacy-value","thinking":true}}}});
+        assert_eq!(model_configuration_entries(&old), vec![
+            ("model_execution.smart.context_tokens".to_owned(), "legacy-value".to_owned()),
+            ("model_execution.smart.thinking".to_owned(), "true".to_owned()),
+        ]);
     }
 
     #[test]

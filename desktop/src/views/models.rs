@@ -832,6 +832,7 @@ fn loaded_models_preview(
 fn model_configuration_category(locale: crate::settings::Locale, category: &str) -> &'static str {
     let label = match category {
         "models" => "Model routes",
+        "routing" => "Optional routing",
         "ollama" => "Ollama",
         "smart_ollama" => "Smart Ollama",
         "llama_cpp" => "llama.cpp",
@@ -845,7 +846,7 @@ fn model_configuration_category(locale: crate::settings::Locale, category: &str)
 }
 
 fn is_model_assignment(key: &str) -> bool {
-    matches!(key, "models.background_code" | "models.draft_code" | "models.fast_code"
+    matches!(key, "models.primary" | "routing.fast_plain_text_model" | "models.background_code" | "models.draft_code" | "models.fast_code"
         | "models.heavy_code" | "models.reasoning" | "models.general" | "models.opencode"
         | "models.vision" | "models.context_relevance_model" | "models.compression_fallback"
         | "models.embedding" | "models.reranker")
@@ -897,7 +898,7 @@ fn render_model_settings(
             ui.label(theme::title(model_configuration_category(locale, category), 17.0));
             theme::badge(ui, &entries.len().to_string(), tint);
         });
-        if category == "models" {
+        if matches!(category, "models" | "routing") {
             for (target, roles) in assignment_groups(entries) {
                 ui.separator();
                 let title = configuration_display_value(locale, roles[0], target);
@@ -978,6 +979,8 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
     let parts = key.split('.').collect::<Vec<_>>();
     let field = parts.last().copied().unwrap_or(key);
     let label = match field {
+        "primary" => translations::text(locale, "Primary model (foreground default)").to_owned(),
+        "fast_plain_text_model" => translations::text(locale, "Optional Fast plain-text model").to_owned(),
         "allow_hf_downloads" => translations::text(locale, "Hugging Face downloads").to_owned(),
         "background_code" => translations::text(locale, "Background code").to_owned(),
         "draft_code" => translations::text(locale, "Draft code").to_owned(),
@@ -1035,11 +1038,14 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
             "background" => translations::text(locale, "Background"),
             "fast" => translations::text(locale, "Fast"),
             "smart" => translations::text(locale, "Smart"),
+            "generic" => translations::text(locale, "Generic"),
             "opencode" => translations::text(locale, "Max (OpenCode)"),
+            "vision" => translations::text(locale, "Vision"),
             _ => parts[1],
         };
         format!("{profile} · {label}")
-    } else if parts.first() == Some(&"token_saving") || (parts.first() == Some(&"models") && parts.len() == 2) {
+    } else if parts.first() == Some(&"token_saving")
+        || ((parts.first() == Some(&"models") || parts.first() == Some(&"routing")) && parts.len() == 2) {
         label
     } else if parts.first() == Some(&"llama_cpp") && parts.len() == 2 {
         label
@@ -1619,6 +1625,10 @@ impl Desktop {
                 self.locale,
                 "Read-only snapshot. Values are redacted; change supported settings in Settings.",
             ));
+            ui.small(translations::text(
+                self.locale,
+                "These are configured settings, not proof of an active route, loaded model, or effective context.",
+            ));
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -1690,9 +1700,10 @@ impl Desktop {
                     let mut ordered = groups.iter().collect::<Vec<_>>();
                     ordered.sort_by_key(|(key, _)| match key.as_str() {
                         "models" => 0,
-                        "llama_cpp" => 1,
-                        "model_execution" => 2,
-                        _ => 3,
+                        "routing" => 1,
+                        "llama_cpp" => 2,
+                        "model_execution" => 3,
+                        _ => 4,
                     });
                     if ordered.len() > 1 && ordered.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 18 {
                         let tab_id = search_id.with("category");
@@ -3025,13 +3036,14 @@ mod tests {
     #[test]
     fn model_route_groups_keep_exact_aliases_and_exclude_configuration_switches() {
         let entries = vec![
+            ("models.primary".into(), "Example:9B".into()),
             ("models.general".into(), "Example:9B".into()),
             ("models.fast_code".into(), "example:9B".into()),
             ("models.opencode".into(), "Example:9B".into()),
             ("models.allow_hf_downloads".into(), "true".into()),
         ];
         assert_eq!(super::assignment_groups(&entries), vec![
-            ("Example:9B", vec!["models.general", "models.opencode"]),
+            ("Example:9B", vec!["models.primary", "models.general", "models.opencode"]),
             ("example:9B", vec!["models.fast_code"]),
         ]);
         let cz = crate::settings::Locale::Czech;
@@ -3039,6 +3051,26 @@ mod tests {
         assert_eq!(super::configuration_display_value(cz, "models.general", "true"), "true");
         assert_eq!(super::configuration_display_value(cz, "models.general", "not configured"), "Nenastaveno");
         assert_eq!(super::model_configuration_field(cz, "models.reasoning"), "Uvažování");
+    }
+
+    #[test]
+    fn model_configuration_labels_all_new_declared_roles_in_both_locales() {
+        use crate::settings::Locale;
+        for (locale, category, primary, optional, generic, vision) in [
+            (Locale::English, "Optional routing", "Primary model (foreground default)", "Optional Fast plain-text model", "Generic", "Vision"),
+            (Locale::Czech, "Volitelné směrování", "Primární model (výchozí pro popředí)", "Volitelný model Fast pro prostý text", "Obecný", "Vize"),
+        ] {
+            assert_eq!(super::model_configuration_category(locale, "routing"), category);
+            assert_eq!(super::model_configuration_field(locale, "models.primary"), primary);
+            assert_eq!(super::model_configuration_field(locale, "routing.fast_plain_text_model"), optional);
+            let field = super::translations::text(locale, "Context tokens");
+            assert_eq!(super::model_configuration_field(locale, "model_execution.generic.context_tokens"), format!("{generic} · {field}"));
+            assert_eq!(super::model_configuration_field(locale, "model_execution.vision.context_tokens"), format!("{vision} · {field}"));
+            assert_eq!(super::configuration_display_value(locale, "routing.fast_plain_text_model", "basalt:minicpm5-15b-nvfp4-dspark-pr3129"), "basalt:minicpm5-15b-nvfp4-dspark-pr3129");
+        }
+        assert_eq!(super::configuration_display_value(Locale::Czech, "routing.fast_plain_text_model", "not configured"), "Nenastaveno");
+        let routes = vec![("routing.fast_plain_text_model".to_owned(), "not configured".to_owned())];
+        assert_eq!(super::assignment_groups(&routes), vec![("not configured", vec!["routing.fast_plain_text_model"])]);
     }
 
     #[test]
