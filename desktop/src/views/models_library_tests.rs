@@ -1098,6 +1098,89 @@ fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
 }
 
 #[test]
+fn model_library_search_and_page_label_update_on_the_input_frame() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        for group_variants in [false, true] {
+            let ctx = context();
+            let rows: Vec<_> = (0..121)
+                .map(|index| json!({"id":format!("model-{index:03}:latest")}))
+                .collect();
+            let mut query = "model-120".to_owned();
+            let render = |filter: &mut String, events| {
+                let mut names = Vec::new();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(1200.0, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        names = model_list_page(
+                            ui, locale, filter,
+                            ModelListPage {
+                                scope_id: 1, view: "Model inventory", rows: &rows,
+                                name_key: "id", group_variants,
+                            },
+                        ).into_iter().flat_map(|(_, rows)| rows.into_iter()
+                            .filter_map(|row| row["id"].as_str().map(str::to_owned)))
+                            .collect();
+                    },
+                );
+                (output, names)
+            };
+            let bounds_for = |output: &egui::FullOutput, role, label: Option<&str>| {
+                let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+                let bounds = tree.nodes.iter().find(|(_, node)| {
+                    node.role() == role && label.is_none_or(|label|
+                        node.label().or_else(|| node.value()) == Some(label))
+                }).and_then(|(_, node)| node.bounds()).expect("accessible model list control");
+                egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.0) as f32)
+            };
+            let pointer = |pos, pressed| vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = render(&mut query, vec![]);
+            let (initial, names) = render(&mut query, vec![]);
+            assert_eq!(names, vec!["model-120:latest"]);
+            let clear = bounds_for(&initial, egui::Role::Button,
+                Some(translations::text(locale, "Clear search")));
+            let _ = render(&mut query, pointer(clear, true));
+            let (cleared, names) = render(&mut query, pointer(clear, false));
+            assert!(query.is_empty());
+            assert_eq!(names.len(), 50);
+            assert_eq!(names[0], "model-000:latest");
+            assert!(labels(&cleared).iter().any(|label| *label ==
+                format!("{} 1 / 3", translations::text(locale, "Page"))));
+
+            let next = bounds_for(&cleared, egui::Role::Button,
+                Some(translations::text(locale, "Next models")));
+            let _ = render(&mut query, pointer(next, true));
+            let (advanced, names) = render(&mut query, pointer(next, false));
+            assert_eq!(names[0], "model-050:latest");
+            assert!(labels(&advanced).iter().any(|label| *label ==
+                format!("{} 2 / 3", translations::text(locale, "Page"))));
+
+            let input = bounds_for(&advanced, egui::Role::TextInput, None);
+            let _ = render(&mut query, pointer(input, true));
+            let _ = render(&mut query, pointer(input, false));
+            let (edited, names) = render(&mut query, vec![egui::Event::Text("model-120".into())]);
+            assert_eq!(query, "model-120");
+            assert_eq!(names, vec!["model-120:latest"]);
+            assert!(!labels(&edited).contains(&translations::text(locale, "Next models")));
+        }
+    }
+}
+
+#[test]
 fn model_view_never_consumes_an_unrelated_response_as_inventory() {
     let mut app = app(
         "Model inventory",

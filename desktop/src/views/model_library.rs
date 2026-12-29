@@ -265,59 +265,7 @@ fn model_list_page<'a>(
         .ctx()
         .data_mut(|data| data.get_temp::<usize>(page_id))
         .unwrap_or(0);
-    let needle = filter.trim().to_lowercase();
-    let mut filtered: Vec<_> = rows
-        .iter()
-        .filter(|item| {
-            item[name_key].as_str().is_some_and(|name| {
-                !name.trim().is_empty()
-                    && (needle.is_empty()
-                        || [
-                            name_key,
-                            "purpose",
-                            "device",
-                            "parameter_size",
-                            "quantization",
-                            "backend",
-                        ]
-                        .iter()
-                        .filter_map(|key| item[*key].as_str())
-                        .any(|value| value.to_lowercase().contains(&needle)))
-            })
-        })
-        .collect();
-    filtered.sort_by(|left, right| {
-        left[name_key]
-            .as_str()
-            .unwrap_or_default()
-            .cmp(right[name_key].as_str().unwrap_or_default())
-    });
-    let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
-    for item in filtered {
-        let name = item[name_key].as_str().unwrap_or_default();
-        let family = if group_variants {
-            model_variant_family(name)
-        } else {
-            name.to_owned()
-        };
-        if let Some((_, variants)) = groups.iter_mut().find(|(key, _)| key.as_str() == family) {
-            variants.push(item);
-        } else {
-            groups.push((family, vec![item]));
-        }
-    }
-    groups.sort_by(|left, right| left.0.cmp(&right.0));
-    for (_, variants) in &mut groups {
-        variants.sort_by(|left, right| {
-            left[name_key]
-                .as_str()
-                .unwrap_or_default()
-                .cmp(right[name_key].as_str().unwrap_or_default())
-        });
-    }
-    let count = groups.len();
-    page = page.min(count.saturating_sub(1) / MODEL_PAGE_SIZE);
-    ui.horizontal_wrapped(|ui| {
+    let groups = ui.horizontal_wrapped(|ui| {
         let label = ui.label(translations::text(locale, "Find model"));
         let response = ui
             .add(
@@ -343,6 +291,60 @@ fn model_list_page<'a>(
             filter.clear();
             page = 0;
         }
+        // Render the results of the filter that was just edited or cleared,
+        // so the visible page and any focus-return receipt use the same query.
+        let needle = filter.trim().to_lowercase();
+        let mut filtered: Vec<_> = rows
+            .iter()
+            .filter(|item| {
+                item[name_key].as_str().is_some_and(|name| {
+                    !name.trim().is_empty()
+                        && (needle.is_empty()
+                            || [
+                                name_key,
+                                "purpose",
+                                "device",
+                                "parameter_size",
+                                "quantization",
+                                "backend",
+                            ]
+                            .iter()
+                            .filter_map(|key| item[*key].as_str())
+                            .any(|value| value.to_lowercase().contains(&needle)))
+                })
+            })
+            .collect();
+        filtered.sort_by(|left, right| {
+            left[name_key]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(right[name_key].as_str().unwrap_or_default())
+        });
+        let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
+        for item in filtered {
+            let name = item[name_key].as_str().unwrap_or_default();
+            let family = if group_variants {
+                model_variant_family(name)
+            } else {
+                name.to_owned()
+            };
+            if let Some((_, variants)) = groups.iter_mut().find(|(key, _)| key.as_str() == family) {
+                variants.push(item);
+            } else {
+                groups.push((family, vec![item]));
+            }
+        }
+        groups.sort_by(|left, right| left.0.cmp(&right.0));
+        for (_, variants) in &mut groups {
+            variants.sort_by(|left, right| {
+                left[name_key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(right[name_key].as_str().unwrap_or_default())
+            });
+        }
+        let count = groups.len();
+        page = page.min(count.saturating_sub(1) / MODEL_PAGE_SIZE);
         let reported_label = if group_variants {
             "Model families · {count}"
         } else {
@@ -378,12 +380,6 @@ fn model_list_page<'a>(
             {
                 page = page.saturating_sub(1);
             }
-            ui.small(format!(
-                "{} {} / {}",
-                translations::text(locale, "Page"),
-                page + 1,
-                count.div_ceil(MODEL_PAGE_SIZE)
-            ));
             if ui
                 .add_enabled(
                     (page + 1) * MODEL_PAGE_SIZE < count,
@@ -393,9 +389,16 @@ fn model_list_page<'a>(
             {
                 page += 1;
             }
+            ui.small(format!(
+                "{} {} / {}",
+                translations::text(locale, "Page"),
+                page + 1,
+                count.div_ceil(MODEL_PAGE_SIZE)
+            ));
         }
-    });
-    if !rows.is_empty() && count == 0 {
+        groups
+    }).inner;
+    if !rows.is_empty() && groups.is_empty() {
         theme::empty_state(
             ui,
             translations::text(locale, "No matching models"),
