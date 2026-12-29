@@ -1172,8 +1172,11 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     str(item.get("content_hash", "")),
                 ),
             )
-            candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
-        elif candidates:
+            if not managed:
+                candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
+            else:
+                candidates = candidates[:max(top_k, candidate_limit)]
+        elif candidates and not managed:
             candidates = deduplicate_candidates(candidates, max(top_k, candidate_limit), near_dup_hamming=3)
 
         graphrag_enriched = False
