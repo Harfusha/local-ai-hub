@@ -381,7 +381,7 @@ device = "cpu"
 [ollama]
 enabled = false # explicit opt-in only; setup/service never install, start, or pull Ollama by default
 num_parallel = 2
-# Auto hardware profiles admit Vulkan only for non-Intel integrated graphics.
+# Vulkan is not supported for model runtimes.
 # Intel GPU inference uses the optional llama.cpp SYCL route instead.
 allow_integrated_gpu = false
 enable_vulkan = false

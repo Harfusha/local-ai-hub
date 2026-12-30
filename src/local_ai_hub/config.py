@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, valid_managed_alias
+from .managed_routes import managed_model_names, valid_managed_alias, require_non_vulkan_model_backend
 
 import base64
 import copy
@@ -465,6 +465,11 @@ def validate_config(data: dict[str, Any]) -> None:
     _number(resilience, "repository_search_timeout_seconds", minimum=0.1, maximum=900)
     _number(resilience, "scheduler_wait_timeout_seconds", minimum=0.1, maximum=86400)
 
+    try:
+        require_non_vulkan_model_backend(data)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
     ollama = data.get("ollama", {})
     if "enabled" in ollama and type(ollama["enabled"]) is not bool:
         raise ConfigError("ollama.enabled must be a boolean")
@@ -477,8 +482,8 @@ def validate_config(data: dict[str, Any]) -> None:
         if mode not in {"off", "auto", "on"}:
             raise ConfigError("llama_cpp.mode must be off, auto, or on")
         backend = llama_cpp.get("backend", "auto")
-        if not isinstance(backend, str) or backend not in {"auto", "cuda", "vulkan"}:
-            raise ConfigError("llama_cpp.backend must be auto or cuda or vulkan")
+        if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
+            raise ConfigError("llama_cpp.backend must be auto or cuda")
         cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
         for cache_key in ("cache_type_k", "cache_type_v"):
             cache_type = llama_cpp.get(cache_key)

@@ -606,7 +606,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "max_queue": 32},
         # Shared-memory text inference needs an explicitly supported GPU
         # provider (such as the optional llama.cpp SYCL server). Do not enable
-        # Vulkan automatically: it produced unreliable output on this setup.
+        # Vulkan: it produced unreliable output on this setup.
         "ollama": {
             "num_parallel": 1,
             "allow_integrated_gpu": False,
@@ -933,8 +933,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         "model_vram_estimates_bytes": {model: int(estimates[model] * 1024**3) for model in selected},
     })
     result["ollama"]["num_parallel"] = 1
-    # An explicit user setting may still select its own Vulkan configuration;
-    # automatic hardware tuning never turns it on.
+    # Vulkan is not a supported Hub-managed model backend.
     result["ollama"]["enable_vulkan"] = False
     if profile_name == "integrated":
         result["ollama"]["allow_integrated_gpu"] = False

@@ -7,6 +7,26 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
+def is_vulkan_model_library(value: Any) -> bool:
+    """Recognize a known Vulkan backend selection, including library variants."""
+    return isinstance(value, str) and "vulkan" in value.casefold()
+
+
+def require_non_vulkan_model_backend(config: Any) -> None:
+    """No Hub-managed model launch or explicit route may select Vulkan."""
+    if not isinstance(config, Mapping):
+        return
+    llama = config.get("llama_cpp")
+    if isinstance(llama, Mapping) and is_vulkan_model_library(llama.get("backend")):
+        raise ValueError("Vulkan model runtime is not supported; select a qualified CUDA, SYCL or CPU route")
+    ollama = config.get("ollama")
+    if isinstance(ollama, Mapping):
+        if "enable_vulkan" in ollama and ollama["enable_vulkan"] is not False:
+            raise ValueError("ollama.enable_vulkan must be false; Vulkan model runtime is not supported")
+        if is_vulkan_model_library(ollama.get("llm_library")):
+            raise ValueError("ollama.llm_library cannot select Vulkan")
+
+
 def loopback_url(value: Any) -> str:
     """Return a usable local provider URL, or an empty string."""
     if not isinstance(value, str):

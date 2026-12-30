@@ -1636,18 +1636,11 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "backend"):
                     LlamaCppManagedRuntime({"llama_cpp": {"backend": invalid}})
 
-    def test_explicit_vulkan_uses_separate_runtime_and_gpu_only(self):
-        with tempfile.TemporaryDirectory() as temp:
-            runtime = LlamaCppManagedRuntime({
-                "server": {"state_dir": temp},
-                "llama_cpp": {"backend": "vulkan", "startup_timeout_seconds": 180},
-                "_hardware": {"gpus": [{"vendor": "intel"}]},
-            })
-            self.assertEqual(runtime.runtime_dir.name, "llama.cpp-b13584-vulkan")
-            self.assertEqual(runtime._device_attempts(True), [("Vulkan0", 180.0)])
-            with patch.object(runtime, "_host_platform", return_value=("linux", "x86_64")):
-                with self.assertRaisesRegex(RuntimeError, "Managed Vulkan"):
-                    runtime.provision()
+    def test_explicit_vulkan_fails_before_any_managed_runtime_setup(self):
+        with patch("local_ai_hub.llama_cpp_runtime.Path") as path:
+            with self.assertRaisesRegex(ValueError, "Vulkan"):
+                LlamaCppManagedRuntime({"llama_cpp": {"backend": "vulkan"}})
+            path.assert_not_called()
 
     def test_isolated_preprocessing_reuses_exact_runtime_archive(self):
         with tempfile.TemporaryDirectory() as temp:

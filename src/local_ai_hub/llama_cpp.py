@@ -7,7 +7,7 @@ and process lifecycle live in :mod:`llama_cpp_runtime`.
 
 from __future__ import annotations
 
-from .managed_routes import loopback_url, managed_model_names, managed_model_scope, managed_cuda_admission
+from .managed_routes import loopback_url, managed_model_names, managed_model_scope, managed_cuda_admission, require_non_vulkan_model_backend
 
 import base64
 import binascii
@@ -874,6 +874,7 @@ class LlamaCppRouter:
     """Translate mapped Ollama chat/generate calls to local OpenAI-compatible APIs."""
 
     def __init__(self, config: dict[str, Any], managed_runtime: Any | None = None):
+        require_non_vulkan_model_backend(config)
         self.config = config
         self.managed_runtime = managed_runtime
         self._generation_lock = threading.RLock()
@@ -1060,7 +1061,7 @@ class LlamaCppRouter:
             return True
         if required_device == "none":
             return self.cpu_route_device_for_model(model) == "none"
-        if required_device not in {"CUDA0", "SYCL0", "Vulkan0"}:
+        if required_device not in {"CUDA0", "SYCL0"}:
             return False
         selected = self._entry(model)
         managed = self.managed_runtime

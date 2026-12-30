@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .managed_routes import managed_model_names, managed_cuda_admission, valid_managed_alias
+from .managed_routes import managed_model_names, managed_cuda_admission, valid_managed_alias, require_non_vulkan_model_backend
 
 import hashlib
 import json
@@ -144,8 +144,6 @@ SYCL_PREPROCESSING_WINDOWS_X64 = (
     "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915",
     "zip",
 )
-VULKAN_VERSION = "b13584"
-VULKAN_WINDOWS_X64 = ("llama-b13584-bin-win-vulkan-x64.zip", "7d4e626f47b5e200819ab21745386cd745dbcf0e8fc5015418ee30740eb5cf0f", "zip")
 CUDA_VERSION = "b13584"
 CUDA_WINDOWS_X64 = (
     ("llama-b13584-bin-win-cuda-13.5-x64.zip", "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd", "zip"),
@@ -218,6 +216,7 @@ class LlamaCppManagedRuntime:
     """Install and supervise the loopback llama-server selected by mode=on."""
 
     def __init__(self, config: dict[str, Any]):
+        require_non_vulkan_model_backend(config)
         self.config = config
         server = config.get("server", {}) if isinstance(config.get("server", {}), dict) else {}
         llama = config.get("llama_cpp", {}) if isinstance(config.get("llama_cpp", {}), dict) else {}
@@ -240,12 +239,10 @@ class LlamaCppManagedRuntime:
         self._preprocessing_cpu = config.get("_preprocessing_cpu")
         self._preprocessing_cpu = self._preprocessing_cpu if isinstance(self._preprocessing_cpu, dict) else None
         backend = llama.get("backend", "auto")
-        if not isinstance(backend, str) or backend not in {"auto", "cuda", "vulkan"}:
-            raise ValueError("llama_cpp.backend must be auto or cuda or vulkan")
+        if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
+            raise ValueError("llama_cpp.backend must be auto or cuda")
         self.cuda_selected = backend == "cuda"
-        self.vulkan_selected = backend == "vulkan"
-        runtime_name = (f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else
-                        f"llama.cpp-{VULKAN_VERSION}-vulkan" if self.vulkan_selected else f"llama.cpp-{LLAMA_VERSION}")
+        runtime_name = f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else f"llama.cpp-{LLAMA_VERSION}"
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
         configured_model_dir = llama.get("model_dir")
         self.model_dir = (
@@ -526,7 +523,7 @@ class LlamaCppManagedRuntime:
                             or "intel" in str(row.get("name", "")).lower()
                             for row in gpus if isinstance(row, dict))
             if (self._host_platform() != ("win32", "amd64") or not intel_gpu
-                    or self.cuda_selected or self.vulkan_selected):
+                    or self.cuda_selected):
                 raise RuntimeError("Isolated SYCL preprocessing requires Windows x64 and a detected Intel GPU")
             assets = (SYCL_PREPROCESSING_WINDOWS_X64,)
             version = SYCL_PREPROCESSING_VERSION
@@ -536,11 +533,6 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError("Managed CUDA llama.cpp requires Windows x64 and a detected NVIDIA GPU")
             assets = CUDA_WINDOWS_X64
             version = CUDA_VERSION
-        elif self.vulkan_selected:
-            if self._host_platform() != ("win32", "amd64") or not any(isinstance(row, dict) for row in gpus):
-                raise RuntimeError("Managed Vulkan llama.cpp requires Windows x64 and a detected GPU")
-            assets = (VULKAN_WINDOWS_X64,)
-            version = VULKAN_VERSION
         else:
             selected_asset = self.runtime_asset()
             intel_gpu = os.name == "nt" and any(
@@ -1654,8 +1646,6 @@ class LlamaCppManagedRuntime:
             if managed_cuda_admission(self.llama_config) or self.llama_config.get("allow_cpu_fallback") is False:
                 return [("CUDA0", timeout)]
             return [("CUDA0", timeout), ("none", timeout)]
-        if self.vulkan_selected:
-            return [("Vulkan0", timeout)]
         # First SYCL loads can take over a minute while the backend initializes
         # and uploads a shared-memory model. Keep the GPU attempt bounded, but
         # allow the configured startup window (up to three minutes) before CPU

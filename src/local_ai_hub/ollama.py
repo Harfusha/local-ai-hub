@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from .managed_routes import (managed_model_names, managed_cuda_admission,
-                             mapped_native_model_excluded, managed_model_scope_rejection)
+                             mapped_native_model_excluded, managed_model_scope_rejection,
+                             is_vulkan_model_library, require_non_vulkan_model_backend)
 
 import json
 import hashlib
@@ -342,6 +343,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     supports_task_strategy_requests = True
 
     def __init__(self, config: dict[str, Any], *, managed_name: str = "ollama"):
+        require_non_vulkan_model_backend(config)
         self.config = config
         self.base_url = config["server"]["ollama_url"].rstrip("/")
         self.timeout = float(config["server"].get("request_timeout_seconds", 300))
@@ -2177,6 +2179,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         return value
 
     def _configured_environment(self) -> dict[str, str]:
+        require_non_vulkan_model_backend(self.config)
         env = dict(os.environ)
         cfg = self.config.get("ollama", {})
         sched = self.config.get("scheduler", {})
@@ -2187,19 +2190,16 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             env["OLLAMA_IGPU_ENABLE"] = "1"
         else:
             env.pop("OLLAMA_IGPU_ENABLE", None)
-        # Vulkan is the portable Intel/AMD GPU path on Windows/Linux in Ollama.
-        # It stays opt-in globally and is enabled by the conservative integrated
-        # profile only; Ollama may still fall back to CPU when discovery fails.
-        if bool(cfg.get("enable_vulkan", False)):
-            env["OLLAMA_VULKAN"] = "1"
-        else:
-            env.pop("OLLAMA_VULKAN", None)
+        # Never pass an inherited Vulkan toggle to a Hub-managed model process.
+        env.pop("OLLAMA_VULKAN", None)
         if bool(cfg.get("flash_attention", True)):
             env["OLLAMA_FLASH_ATTENTION"] = "1"
         else:
             env.pop("OLLAMA_FLASH_ATTENTION", None)
         env["OLLAMA_KV_CACHE_TYPE"] = self._managed_kv_cache_type()
         llm_library = str(cfg.get("llm_library", "")).strip() or env.get("OLLAMA_LLM_LIBRARY", "")
+        if is_vulkan_model_library(llm_library):
+            raise ValueError("Managed Ollama cannot launch with a Vulkan LLM library")
         # On Windows SM 12.0, the bundled v13 backend can spend over a
         # minute compiling on first use. Prefer the installed v12 variant
         # only for this measured device class and only in automatic mode.
@@ -2407,10 +2407,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return False
         if self._startup_online(should_stop=stopped, deadline=deadline):
             return True
+        # Validate the selected child environment before stopping any old owner.
+        env = self._configured_environment()
         if not self._stop_managed_server_locked():
             return False
 
-        env = self._configured_environment()
         executable = self.config.get("ollama", {}).get("executable") or "ollama"
         args = [executable, "serve"]
         popen_kwargs: dict[str, Any] = hidden_run_kwargs(new_group=True)
