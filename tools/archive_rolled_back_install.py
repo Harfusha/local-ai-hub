@@ -249,8 +249,16 @@ def adoption_evidence(install: Path, stage: Path, state: Path, ready_url: str) -
         current = _toml(install / name)
         staged = _toml(stage / "payload" / name)
         if current != staged:
-            raise ValueError(f"configuration differs: {name}")
-        config[name] = _digest(current)
+            # The registered config migration retires models.reranker_device.
+            # Accept only that exact removal; all other settings must match.
+            models = current.get("models")
+            migrated = dict(current)
+            if name != "config.toml" or not isinstance(models, dict) or "reranker_device" not in models:
+                raise ValueError(f"configuration differs: {name}")
+            migrated["models"] = {key: value for key, value in models.items() if key != "reranker_device"}
+            if migrated != staged:
+                raise ValueError(f"configuration differs: {name}")
+        config[name] = {"current": _digest(current), "staged": _digest(staged)}
     configured_state = _toml(install / "config.toml").get("server", {}).get("state_dir")
     if not configured_state or Path(configured_state) != state:
         raise ValueError("configured state directory mismatch")
