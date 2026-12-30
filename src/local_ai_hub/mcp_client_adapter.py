@@ -32,20 +32,6 @@ class _MCPHubClientAdapter:
         self._supports_operational_metadata = {
             "operational_action", "requires_heavy_work"
         } <= set(parameters)
-        if self._supports_operational_metadata:
-            original_request = client.request
-
-            def request_with_policy(
-                path: str, payload: dict[str, Any] | None = None, **kwargs: Any
-            ) -> Any:
-                action, requires_heavy_work = services_module._CURRENT_OPERATIONAL_CONTEXT.get()
-                kwargs.setdefault("operational_action", action or None)
-                kwargs.setdefault("requires_heavy_work", requires_heavy_work)
-                return original_request(path, payload, **kwargs)
-
-            # HubClient.post() calls self.request(), so metadata reaches in-process
-            # transport without bypassing post's replay-safety and payload handling.
-            client.request = request_with_policy  # type: ignore[method-assign]
 
     def get(self, path: str, **kwargs: Any) -> Any:
         from . import mcp_server as services_module
@@ -67,6 +53,11 @@ class _MCPHubClientAdapter:
         return self._client.get(path, **kwargs)
 
     def post(self, *args: Any, **kwargs: Any) -> Any:
+        if self._supports_operational_metadata:
+            from . import mcp_server as services_module
+            action, requires_heavy_work = services_module._CURRENT_OPERATIONAL_CONTEXT.get()
+            kwargs.setdefault("operational_action", action or None)
+            kwargs.setdefault("requires_heavy_work", requires_heavy_work)
         return self._client.post(*args, **kwargs)
 
     def coord(self, action: str, **kwargs: Any) -> dict[str, Any]:

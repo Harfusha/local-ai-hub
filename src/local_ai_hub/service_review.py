@@ -790,8 +790,17 @@ class ServiceReviewMixin:
             try:
                 root = authorized_repository_root(self.config, args["root"])
             except RepositoryScopeError as exc:
-                return {"success": False, "error_code": exc.code, "status_code": exc.status_code,
-                        "operation_not_started": True, "terminal": True, "retryable": False}
+                # Missing checkouts may have a registration to remove. Permit
+                # only exact registered metadata cleanup under an allowed ancestor.
+                from .repository_scope import authorized_missing_registration
+                missing = (authorized_missing_registration(self.config, args["root"])
+                           if action in {"unregister", "remove", "delete"}
+                           and args.get("purge_data", False) is False else None)
+                if (missing is None or self.preprocessor is None
+                        or self.preprocessor._project_row(missing) is None):
+                    return {"success": False, "error_code": exc.code, "status_code": exc.status_code,
+                            "operation_not_started": True, "terminal": True, "retryable": False}
+                root = missing
         if action in STRUCTURAL_RAG_OPERATOR_ACTIONS and local_operator is not True:
             return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
         if action == "recheck_all" and local_operator is not True:

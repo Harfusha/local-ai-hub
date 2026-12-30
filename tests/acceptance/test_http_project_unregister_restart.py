@@ -107,6 +107,22 @@ def test_unregister_reregister_and_scope_survive_restart(tmp_path, monkeypatch):
             assert mcp_action("preprocess", root)["success"] is True
             reopen()
             inventory([root, other])
+
+            # Missing checkout: only exact registered metadata may be removed.
+            root.rmdir()
+            allowed = {**config, "security": {"allowed_roots": [str(tmp_path)]}}
+            app.config = services.config = allowed
+            assert http_action("unregister", tmp_path / "never-registered")["success"] is False
+            denied_purge = client.post("/api/preprocess", {
+                "action": "unregister", "root": str(root), "purge_data": True,
+            })
+            assert denied_purge["success"] is False
+            app.config = services.config = {**config, "security": {"allowed_roots": [str(other)]}}
+            assert mcp_action("preprocess_unregister", root)["success"] is False
+            app.config = services.config = allowed
+            assert mcp_action("preprocess_unregister", root)["success"] is True
+            reopen()
+            inventory([other])
         finally:
             client.close()
             server.shutdown()

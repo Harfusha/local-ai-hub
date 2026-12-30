@@ -105,9 +105,10 @@ def _stage_into(source: Path, destination: Path, version: str, revision: str) ->
         sboms = list(source.rglob(sbom_name))
         if len(sboms) != 1 or sboms[0].stat().st_size > 32 * 1024 * 1024:
             raise ValueError(f"Missing, duplicate or oversized desktop SBOM: {sbom_name}")
-        verify_sbom(sboms[0], binary=_binary, cargo_lock=ROOT / "desktop" / "Cargo.lock",
+        staged_sbom = destination / sbom_name
+        shutil.copyfile(sboms[0], staged_sbom)
+        verify_sbom(staged_sbom, binary=_binary, cargo_lock=ROOT / "desktop" / "Cargo.lock",
                     revision=revision, target=RUST_TARGETS[(system, arch)])
-        shutil.copyfile(sboms[0], destination / sbom_name)
         if system == "Windows":
             attestation_name = f"local-ai-hub-desktop-{system}-{arch}.authenticode.json"
             attestations = list(source.rglob(attestation_name))
@@ -115,16 +116,20 @@ def _stage_into(source: Path, destination: Path, version: str, revision: str) ->
                 raise ValueError(f"Missing or duplicate Windows Authenticode evidence: {attestation_name}")
             if attestations[0].stat().st_size > 8192:
                 raise ValueError(f"Oversized Windows Authenticode evidence: {attestation_name}")
-            evidence = json.loads(attestations[0].read_text(encoding="utf-8-sig"))
+            staged_attestation = destination / attestation_name
+            shutil.copyfile(attestations[0], staged_attestation)
+            if staged_attestation.stat().st_size > 8192:
+                raise ValueError(f"Oversized Windows Authenticode evidence: {attestation_name}")
+            evidence = json.loads(staged_attestation.read_text(encoding="utf-8-sig"))
             _verify_windows_attestation(evidence, _binary)
-            shutil.copyfile(attestations[0], destination / attestation_name)
         if system == "macOS":
             app_name = f"local-ai-hub-desktop-{system}-{arch}.app.zip"
             app_files = list(source.rglob(app_name))
             if len(app_files) != 1 or app_files[0].stat().st_size > 64 * 1024 * 1024:
                 raise ValueError(f"Missing, duplicate or oversized notarized macOS app: {app_name}")
-            _verify_mac_app(app_files[0], version=version, binary=_binary)
-            shutil.copyfile(app_files[0], destination / app_name)
+            staged_app = destination / app_name
+            shutil.copyfile(app_files[0], staged_app)
+            _verify_mac_app(staged_app, version=version, binary=_binary)
 
 
 def stage(source: Path, destination: Path, version: str, revision: str) -> None:

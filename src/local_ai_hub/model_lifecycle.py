@@ -114,6 +114,8 @@ def load_model(owner: Any, *, uses_cuda: bool, factory: Callable[[], Any], lock_
         return factory()
     with _cuda_guard("load", lock_timeout_seconds):
         already_tracked = owner in _CUDA_MODELS
+        if owner in _CUDA_PROCESS_MODELS:
+            raise RuntimeError("owned CUDA process must be released before loading another model")
         if not already_tracked:
             _CUDA_MODELS.add(owner)
         try:

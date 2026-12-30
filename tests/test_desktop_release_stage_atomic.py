@@ -76,3 +76,27 @@ def test_desktop_stage_publishes_complete_assets(release_dirs, monkeypatch):
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == {
         "keep": b"existing", "a.zip": b"first", "b.zip": b"second",
     }
+
+
+def test_desktop_stage_validates_copied_sbom(release_dirs, monkeypatch):
+    source, destination = release_dirs
+    stem = "local-ai-hub-desktop-Linux-X64"
+    (source / (stem + ".zip")).write_bytes(b"archive")
+    (source / (stem + ".sbom.cdx.json")).write_bytes(b"valid")
+    monkeypatch.setattr(release, "TARGETS", (("Linux", "X64"),))
+    monkeypatch.setattr(release, "verify_archive", lambda *a, **k: ({"format": 2}, b"binary"))
+    copy = release.shutil.copyfile
+
+    def corrupt_copy(src, dst):
+        copy(src, dst)
+        dst.write_bytes(b"corrupt")
+
+    def verify_sbom(path, **kwargs):
+        if path.read_bytes() != b"valid":
+            raise ValueError("invalid staged SBOM")
+
+    monkeypatch.setattr(release.shutil, "copyfile", corrupt_copy)
+    monkeypatch.setattr(release, "verify_sbom", verify_sbom)
+    with pytest.raises(ValueError, match="staged SBOM"):
+        release.stage(source, destination, "1.2.3", "revision")
+    assert {p.name: p.read_bytes() for p in destination.iterdir()} == {"keep": b"existing"}

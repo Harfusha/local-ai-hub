@@ -159,7 +159,9 @@ class TelemetryWriterMixin:
             return budget
 
         try:
-            if not self.flush(min(1.0, remaining())):
+            # Resolution needs the accepted boundary drained. Historical losses
+            # remain visible in flush durability accounting, but cannot be repaired.
+            if not self.flush_status(min(1.0, remaining()))["drained"]:
                 raise TimeoutError("telemetry resolution time budget exceeded")
             with closing(connect_sqlite(self.path, timeout_seconds=min(1.0, remaining()))) as con:
                 con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)

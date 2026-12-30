@@ -154,7 +154,8 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
         return None
     try:
         total, available = float(total), float(available)
-        if not math.isfinite(total) or not math.isfinite(available) or total <= 0 or available < 0:
+        if (not math.isfinite(total) or not math.isfinite(available) or total <= 0 or available < 0
+                or (not shared_pool and available > total)):
             return None
         total_bytes = round(total * 1024 * 1024)
         free_bytes = round(min(total, available) * 1024 * 1024)

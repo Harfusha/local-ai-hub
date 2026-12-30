@@ -542,7 +542,7 @@ class PreprocessInventoryMixin(PreprocessState):
             if not registered_at or now - registered_at >= 30:
                 return False
             self._set_project(
-                root, status="waiting", phase="inventory", next_check_at=registered_at + 30,
+                root, status="queued", phase="inventory", next_check_at=registered_at + 30,
                 retry_after=registered_at + 30, last_error=None,
             )
             return True

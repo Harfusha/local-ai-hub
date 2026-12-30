@@ -234,7 +234,7 @@ fn activity_event_key(app: &Desktop, event: &Value, index: usize) -> egui::Id {
             "activity_event",
             app.scope_id,
             seq,
-            event["created_at"].as_f64().map(f64::to_bits),
+            activity_timestamp(event).map(f64::to_bits),
         )),
         None => egui::Id::unique((
             "activity_event",
@@ -1219,6 +1219,15 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequenced_activity_focus_keys_distinguish_utc_timestamps_after_reset() {
+        let app = Desktop::ready_for_test();
+        let first = json!({"seq": 7, "created_at": "2026-12-29T10:00:00Z"});
+        let reset = json!({"seq": 7, "created_at": "2026-12-29T10:01:00Z"});
+        assert_eq!(activity_event_key(&app, &first, 0), activity_event_key(&app, &first, 1));
+        assert_ne!(activity_event_key(&app, &first, 0), activity_event_key(&app, &reset, 0));
+    }
 
     #[test]
     fn recent_activity_titles_localize_known_kinds_and_hide_unknown_values() {
