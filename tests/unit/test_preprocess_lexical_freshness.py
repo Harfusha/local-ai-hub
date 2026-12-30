@@ -73,6 +73,70 @@ def test_lexical_index_does_not_publish_stale_identity(tmp_path, race):
             assert con.execute("SELECT needs_hash FROM file_refs").fetchone()[0] == 1
 
 
+def test_cross_worktree_lexical_cas_links_fts_without_reading_source(tmp_path):
+    root_a = tmp_path / "worktree-a"
+    root_b = tmp_path / "worktree-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    content = "def shared_cas_probe():\n    return 'needle'\n"
+    (root_a / "shared.py").write_text(content, encoding="utf-8")
+    (root_b / "shared.py").write_text(content, encoding="utf-8")
+    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    db = tmp_path / "preprocess.sqlite3"
+
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+        con.execute(
+            "CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,text_origin TEXT,PRIMARY KEY(root,path))"
+        )
+        con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY,text TEXT,updated_at REAL)")
+        _create_shared_fts(con)
+        con.executemany(
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash) VALUES(?,?,?,0)",
+            [(str(root_a), "shared.py", content_hash), (str(root_b), "shared.py", content_hash)],
+        )
+        con.execute(
+            "INSERT INTO source_index VALUES(?,?,?,?,?,?)",
+            (str(root_a), "shared.py", content_hash, content, 1.0, "source"),
+        )
+        con.execute("INSERT INTO content_lexical VALUES(?,?,?)", (content_hash, content, 1.0))
+        con.commit()
+
+    def connect():
+        con = sqlite3.connect(db)
+        con.row_factory = sqlite3.Row
+        return con
+
+    class Repo:
+        reads = 0
+
+        def _read_snapshot(self, _path):
+            self.reads += 1
+            raise AssertionError("cross-worktree lexical CAS must not read source bytes")
+
+    pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    pre._connect, pre._db_lock = connect, threading.RLock()
+    pre.repo_tools = Repo()
+    pre._link_cached_file_cards = lambda *_args: None
+
+    pre._link_content_reuse(str(root_b))
+
+    with closing(connect()) as con:
+        linked = con.execute(
+            "SELECT content_hash,text,text_origin FROM source_index WHERE root=? AND path=?",
+            (str(root_b), "shared.py"),
+        ).fetchone()
+        fts = con.execute(
+            "SELECT content FROM source_fts WHERE root=? AND path=? AND source_fts MATCH 'needle'",
+            (str(root_b), "shared.py"),
+        ).fetchall()
+        assert tuple(linked) == (content_hash, content, "source")
+        assert len(fts) == 1
+        assert fts[0]["content"] == f"shared.py\n{content}"
+    assert pre.repo_tools.reads == 0
+
+
 def test_ranked_lexical_readers_filter_stale_paths_before_the_limit(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
