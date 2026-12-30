@@ -534,7 +534,9 @@ class PreprocessRAGMixin(PreprocessState):
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
             for p in paths:
                 cached_hash = pending_hashes.get(p)
-                if p not in content_overrides and cached_hash and self.ingest_cache.has(p, root=root, content_hash=cached_hash):
+                if p not in content_overrides and cached_hash:
+                    # A single exact lookup is authoritative; a preceding has()
+                    # repeats root resolution and cannot fence cache changes.
                     item = self.ingest_cache.get(p, root=root, content_hash=cached_hash)
                     if item is not None and item.content_hash == cached_hash:
                         content_overrides[p] = item.text

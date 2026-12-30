@@ -780,6 +780,22 @@ fn task_inventory_target_matches(target: Option<&str>, row_id: Option<&str>) -> 
     matches!((target, row_id), (Some(target), Some(row_id)) if target == row_id)
 }
 
+// Keep the recorded order, but never present either row of a duplicated
+// identity as a keyboard-selectable task. This index belongs to this render.
+fn task_inventory_unique_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    let mut duplicates = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            duplicates.insert(id.as_str());
+        }
+    }
+    ids.iter()
+        .filter(|id| !duplicates.contains(id.as_str()))
+        .cloned()
+        .collect()
+}
+
 fn task_inventory_return_target<'a>(
     pending: &'a TaskInventoryFocusReturn,
     visible_task_ids: &[String],
@@ -2371,11 +2387,7 @@ impl Desktop {
             .filter_map(|task| records::selection_id("Tasks", task).map(str::to_owned))
             .collect::<Vec<_>>();
         let selectable_task_ids = if can_select {
-            all_task_ids
-                .iter()
-                .filter(|id| all_task_ids.iter().filter(|candidate| *candidate == *id).count() == 1)
-                .cloned()
-                .collect::<Vec<_>>()
+            task_inventory_unique_ids(&all_task_ids)
         } else {
             Vec::new()
         };
@@ -2410,10 +2422,9 @@ impl Desktop {
                 }
             });
         }
-        let mut visible_task_ids = records
-            .iter()
-            .filter_map(|task| records::selection_id("Tasks", task).map(str::to_owned))
-            .collect::<Vec<_>>();
+        // Both views use the exact same recorded roster. Retain duplicates
+        // in the sorted return-focus multiset, but do not extract it again.
+        let mut visible_task_ids = all_task_ids;
         visible_task_ids.sort();
         let pending_focus = ui
             .ctx()
@@ -6300,6 +6311,33 @@ mod tests {
                 Some(values[1].clone()),
                 "Padding must select the exact second record, not another task with the same goal"
             );
+        }
+    }
+
+    #[test]
+    fn task_inventory_unique_ids_preserve_order_and_exclude_every_duplicate() {
+        let cases: &[&[&str]] = &[
+            &[],
+            &["task-a"],
+            &["task-b", "task-a", "task-b", "task-c"],
+            &["same", "same", "same"],
+            &["task-b", "task-A", "task-a", "task-b", "task-a"],
+            &["é", "e\u{301}", "任务", "é", "😀", "😀", " task-a "],
+            &["", " ", "", "𐐷", "𐐷", "A", "a"],
+        ];
+        for case in cases {
+            let ids: Vec<String> = case.iter().map(|id| (*id).to_owned()).collect();
+            let expected: Vec<_> = ids.iter()
+                .filter(|id| ids.iter().filter(|candidate| *candidate == *id).count() == 1)
+                .cloned()
+                .collect();
+            assert_eq!(super::task_inventory_unique_ids(&ids), expected);
+        }
+        // Every supported page size has ordinary distinct identities; their
+        // order must remain identical to the inventory, not hash iteration.
+        for size in [25, 50, 100, 250] {
+            let ids: Vec<_> = (0..size).rev().map(|index| format!("task-{index:04}")).collect();
+            assert_eq!(super::task_inventory_unique_ids(&ids), ids);
         }
     }
 

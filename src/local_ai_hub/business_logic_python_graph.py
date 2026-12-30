@@ -61,6 +61,12 @@ class _Bindings(ast.NodeVisitor):
         if node.name:
             self.names.append(node.name)
 
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        # Mapping rest captures are strings, not ast.Name store nodes.
+        if node.rest:
+            self.names.append(node.rest)
+        self.generic_visit(node)
+
 
 class _Calls(ast.NodeVisitor):
     def __init__(self) -> None:
@@ -269,7 +275,7 @@ def project_python_graph(con: Any, root: str, *, deadline: float) -> dict[str, A
     source_error = graph_source_error(root, stamps, deadline)
     if source_error:
         return unavailable(source_error)
-    revision = hashlib.sha256(json.dumps(["python-graph-v1", revision_rows], separators=(",", ":")).encode()).hexdigest()
+    revision = hashlib.sha256(json.dumps(["python-graph-v2", revision_rows], separators=(",", ":")).encode()).hexdigest()
     return {"status": "available", "revision": revision, "scanned_files": len(files) + unparsed_files,
             "unparsed_files": unparsed_files,
             "relationships": relationships, "evidence": evidence}
