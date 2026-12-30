@@ -381,9 +381,26 @@ def lexical_precision_query(query: str) -> str:
     return unique_anchors[0] if len(unique_anchors) == 1 else value
 
 
+def is_source_literal_query(query: str) -> bool:
+    """Recognize whole, single-line source literals without interpreting prose."""
+    if type(query) is not str:
+        return False
+    value = query.strip()
+    if not value or len(value) > 256 or "\n" in value or "\r" in value:
+        return False
+    sql = r"SELECT\s+(?:\*|[A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)\s+FROM\s+[A-Za-z_][\w.]*\s*;?"
+    assignment = r"""[A-Za-z_][\w.]*\s*=\s*(?:"[^"\r\n]{1,80}"|'[^'\r\n]{1,80}')"""
+    # Plain lowercase "select projects from database" can be ordinary prose.
+    sql_match = re.fullmatch(sql, value) is not None or (
+        any(marker in value for marker in ("*", ",", "."))
+        and re.fullmatch(sql, value, re.IGNORECASE) is not None
+    )
+    return sql_match or re.fullmatch(assignment, value) is not None
+
+
 def default_search_mode(query: str) -> str:
     """Use lexical for explicit symbols or endpoints and hybrid otherwise."""
-    return "lexical" if prefers_lexical_precision(query) else "hybrid"
+    return "lexical" if is_source_literal_query(query) or prefers_lexical_precision(query) else "hybrid"
 
 
 def default_agent_search_mode(query: str) -> str:

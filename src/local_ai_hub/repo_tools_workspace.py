@@ -27,9 +27,11 @@ from .repo_tools_contract import RepoToolsContract
 
 class RepoToolsWorkspaceMixin(RepoToolsContract):
     def _search_terms(self, query: str) -> tuple[list[str], str]:
-        from .search_modes import prefers_lexical_precision
+        from .search_modes import is_source_literal_query, prefers_lexical_precision
 
         phrase = query.strip().lower()
+        if is_source_literal_query(query):
+            return [phrase], phrase
         literal = (
             phrase if phrase and not re.search(r"\s", phrase)
             and (re.search(r"[-_/.:]", phrase) or prefers_lexical_precision(query)) else ""
@@ -39,6 +41,8 @@ class RepoToolsWorkspaceMixin(RepoToolsContract):
     @staticmethod
     def _line_matches(line: str, terms: list[str], literal: str) -> list[str]:
         if literal:
+            if " " in literal or "=" in literal:
+                return [literal] if literal in line else []
             return [literal] if re.search(
                 r"(?<![\w])" + re.escape(literal) + r"(?![\w])", line,
             ) else []

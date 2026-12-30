@@ -536,9 +536,11 @@ class RepoToolsProjectSearchMixin(RepoToolsContract):
         installation_intent_priority: bool,
     ) -> dict[str, Any]:
         """Count every eligible result while retaining only the requested prefix."""
-        terms = self._terms(query)
+        from .search_modes import is_source_literal_query
+
         raw_phrase = query.strip()
         phrase = raw_phrase.lower()
+        terms = [phrase] if is_source_literal_query(query) else self._terms(query)
         symbol_query = (
             bool(raw_phrase)
             and not any(ch.isspace() for ch in raw_phrase)
