@@ -408,6 +408,10 @@ def _record_tool_accounting(
         if type(retry_count) is int and retry_count >= 0:
             event["retry_count"] = retry_count
         event.update({"tool": tool_label, "agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
+        if isinstance(outcome_payload, dict):
+            for field in ("degraded", "fallback_used"):
+                if type(outcome_payload.get(field)) is bool:
+                    event[field] = outcome_payload[field]
         if event_id:
             raw_root = arguments.get("root", "")
             root = raw_root if isinstance(raw_root, str) and (services_module.os.path.isabs(raw_root) or services_module.ntpath.isabs(raw_root)) else ""

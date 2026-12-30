@@ -395,6 +395,8 @@ class TelemetryEventMixin:
             **({"retry_count": retries} if retries_measured else {}),
             **({"duration_ms": event["duration_ms"]} if duration_measured else {}),
             event_type="tool_accounting",
+            degraded=event.get("degraded") is True,
+            fallback_used=event.get("fallback_used") is True,
             agent=str(event.get("agent", ""))[:80],
             action=tool,
             task_type=str(operation)[:80] if tracked_operation else "",

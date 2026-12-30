@@ -123,6 +123,27 @@ def test_accounting_event_retains_actual_call_identity(monkeypatch, tmp_path):
     assert "private output marker" not in str(events[0])
 
 
+def test_mcp_accounting_preserves_degraded_and_fallback_flags(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.telemetry_events import TelemetryEventMixin
+
+    events, stored = [], []
+    monkeypatch.setattr(mcp_server, "_ACCOUNTING_REPORTER", SimpleNamespace(record=events.append))
+    monkeypatch.setattr(mcp_server, "CONTEXT_LEDGER", SimpleNamespace(record=lambda **kwargs: None))
+    mcp_server._record_tool_accounting(
+        tool_name="local_ai_rag", arguments={"action": "search", "root": str(tmp_path)},
+        response={"content": [], "structuredContent": {
+            "success": True, "degraded": True, "fallback_used": True,
+        }}, measured={"transport_retry_count": 0}, metadata={}, event_id="call-1",
+        duration_ms=12, call_success=True,
+    )
+    assert events[0]["degraded"] is True and events[0]["fallback_used"] is True
+    writer = SimpleNamespace(record=lambda **event: stored.append(event) or True)
+    assert TelemetryEventMixin.record_tool_accounting(writer, events[0])
+    assert stored[0]["degraded"] is True and stored[0]["fallback_used"] is True
+    assert stored[0]["retry_count"] == 0
+
+
 def test_raised_tool_exception_reports_same_failed_call_identity(monkeypatch, tmp_path):
     import pytest
 
