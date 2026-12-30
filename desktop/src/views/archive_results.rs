@@ -160,21 +160,32 @@ fn archive_size_locale(bytes: Option<u64>, locale: crate::settings::Locale) -> S
     let Some(bytes) = bytes else {
         return translations::text(locale, "Not reported").into();
     };
-    if bytes >= 1024 * 1024 * 1024 {
+    let czech = locale == crate::settings::Locale::Czech;
+    let unit = if czech {
+        match bytes {
+            1 => "bajt",
+            2..=4 => "bajty",
+            _ => "bajtů",
+        }
+    } else {
+        "bytes"
+    };
+    let size = if bytes >= 1024 * 1024 * 1024 {
         format!(
-            "{:.2} GiB · {bytes} bytes",
+            "{:.2} GiB · {bytes} {unit}",
             bytes as f64 / (1024.0 * 1024.0 * 1024.0)
         )
     } else if bytes >= 1024 * 1024 {
         format!(
-            "{:.2} MiB · {bytes} bytes",
+            "{:.2} MiB · {bytes} {unit}",
             bytes as f64 / (1024.0 * 1024.0)
         )
     } else if bytes >= 1024 {
-        format!("{:.1} KiB · {bytes} bytes", bytes as f64 / 1024.0)
+        format!("{:.1} KiB · {bytes} {unit}", bytes as f64 / 1024.0)
     } else {
-        format!("{bytes} bytes")
-    }
+        format!("{bytes} {unit}")
+    };
+    if czech { size.replace('.', ",") } else { size }
 }
 
 fn safe_message(text: &str, limit: usize, locale: crate::settings::Locale) -> String {

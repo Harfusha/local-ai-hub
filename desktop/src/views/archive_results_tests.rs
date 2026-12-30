@@ -209,6 +209,53 @@ fn archive_outcomes_preserve_partial_failed_unknown_and_scope_conflicts() {
 }
 
 #[test]
+fn archive_sizes_localize_czech_decimal_and_exact_byte_count() {
+    use crate::settings::Locale;
+
+    let cases = [
+        (0, "0 bytes", "0 bajtů"),
+        (1, "1 bytes", "1 bajt"),
+        (2, "2 bytes", "2 bajty"),
+        (3, "3 bytes", "3 bajty"),
+        (4, "4 bytes", "4 bajty"),
+        (5, "5 bytes", "5 bajtů"),
+        (21, "21 bytes", "21 bajtů"),
+        (1023, "1023 bytes", "1023 bajtů"),
+        (1024, "1.0 KiB · 1024 bytes", "1,0 KiB · 1024 bajtů"),
+        (1536, "1.5 KiB · 1536 bytes", "1,5 KiB · 1536 bajtů"),
+        (1572864, "1.50 MiB · 1572864 bytes", "1,50 MiB · 1572864 bajtů"),
+        (1610612736, "1.50 GiB · 1610612736 bytes", "1,50 GiB · 1610612736 bajtů"),
+        (u64::MAX, "17179869184.00 GiB · 18446744073709551615 bytes", "17179869184,00 GiB · 18446744073709551615 bajtů"),
+    ];
+    for (bytes, english, czech) in cases {
+        assert_eq!(archive_size_locale(Some(bytes), Locale::English), english);
+        assert_eq!(archive_size_locale(Some(bytes), Locale::Czech), czech);
+    }
+    for locale in [Locale::English, Locale::Czech] {
+        assert_eq!(archive_size_locale(None, locale), translations::text(locale, "Not reported"));
+    }
+}
+
+#[test]
+fn czech_import_receipt_displays_localized_archive_size_at_both_widths() {
+    for width in [420.0, 920.0] {
+        let mut app = app(
+            "Import project",
+            json!({
+                "success":true, "status":"complete", "root":"/reviewed-project",
+                "files_imported":12,
+                "desktop_transfer":{"operation":"bundle_import","root":"/reviewed-project","file":"/observed-source.zip","bytes":1536,"http_status":200},
+            }),
+        );
+        app.locale = crate::settings::Locale::Czech;
+        let output = frame(&mut app, &context(), width, vec![]);
+        let text = labels(&output);
+        assert!(text.iter().any(|label| label.contains("1,5 KiB · 1536 bajtů")), "{text:?}");
+        assert!(!text.iter().any(|label| label.contains("1536 bytes")), "{text:?}");
+    }
+}
+
+#[test]
 fn hub_reported_cancellation_is_labeled_as_a_receipt_not_an_available_action() {
     for (locale, title, next_step) in [
         (
