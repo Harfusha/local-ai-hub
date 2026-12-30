@@ -136,19 +136,26 @@ def test_cpu_memory_admission_uses_model_estimate_without_total_ram_percentage_r
     assert result["memory_headroom_bytes"] == 256 * 1024**2
 
 
-def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkeypatch):
+def _windows_cold_memory_sample(monkeypatch, total, available, commit):
     from local_ai_hub import hardware, scheduler as scheduler_module
 
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("Windows cold-load preflight must not use a split memory or Linux probe")
+
+    monkeypatch.setattr(scheduler_module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(hardware, "_memory_bytes", unexpected)
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", unexpected)
+    monkeypatch.setattr(hardware, "linux_cgroup_headroom_bytes", unexpected)
+    monkeypatch.setattr(scheduler_module, "Path", unexpected)
+    monkeypatch.setattr(hardware, "_windows_memory_status", lambda: SimpleNamespace(
+        ullTotalPhys=total, ullAvailPhys=available,
+        ullTotalPageFile=total, ullAvailPageFile=commit,
+    ))
+
+
+def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkeypatch):
     gib = 1024**3
-    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
-    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: gib)
-
-    class NoCgroup:
-        @staticmethod
-        def read_text(**_kwargs):
-            raise OSError("no cgroup file")
-
-    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    _windows_cold_memory_sample(monkeypatch, 16 * gib, 8 * gib, gib)
     result = AffinityScheduler._cpu_route_memory_admission(
         _scheduler(), "candidate-model", {"required_memory_bytes": 2 * gib},
     )
@@ -160,6 +167,81 @@ def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkey
     assert result["cpu_memory_commit_available_bytes"] == gib
 
 
+def test_cold_cpu_admission_never_combines_windows_memory_snapshots(monkeypatch):
+    from local_ai_hub import hardware
+
+    gib = 1024**3
+    _windows_cold_memory_sample(monkeypatch, 32 * gib, 12 * gib, gib)
+    snapshots = iter([
+        (12 * gib, gib),
+        (gib, 12 * gib),
+    ])
+    calls = []
+
+    def next_status():
+        calls.append("memory")
+        physical, commit = next(snapshots)
+        return SimpleNamespace(
+            ullTotalPhys=32 * gib, ullAvailPhys=physical,
+            ullTotalPageFile=40 * gib, ullAvailPageFile=commit,
+        )
+
+    monkeypatch.setattr(hardware, "_windows_memory_status", next_status)
+    for count, physical, commit in ((1, 12 * gib, gib), (2, gib, 12 * gib)):
+        result = AffinityScheduler._cpu_route_memory_admission(
+            _scheduler(), "candidate-model", {"required_memory_bytes": 2 * gib},
+        )
+        assert calls == ["memory"] * count
+        assert result["state"] == "rejected"
+        assert result["reason"] == "system_memory_pressure"
+        assert result["cpu_memory_available_bytes"] == gib
+        assert result["cpu_memory_physical_available_bytes"] == physical
+        assert result["cpu_memory_commit_available_bytes"] == commit
+
+
+def test_cold_cpu_admission_refuses_invalid_windows_memory_pairs(monkeypatch):
+    from local_ai_hub import hardware
+
+    gib = 1024**3
+    _windows_cold_memory_sample(monkeypatch, 32 * gib, 12 * gib, gib)
+    for total, physical, commit_total, commit in [
+        (32, 33, 40, 8),
+        (0, 0, 40, 8),
+        (32, 8, 0, 0),
+        (32, 8, 40, 41),
+        (32, -1, 40, 8),
+        (32, 8, 40, -1),
+    ]:
+        calls = []
+
+        def read():
+            calls.append("memory")
+            return SimpleNamespace(
+                ullTotalPhys=total * gib, ullAvailPhys=physical * gib,
+                ullTotalPageFile=commit_total * gib, ullAvailPageFile=commit * gib,
+            )
+
+        monkeypatch.setattr(hardware, "_windows_memory_status", read)
+        result = AffinityScheduler._cpu_route_memory_admission(
+            _scheduler(), "candidate-model", {"required_memory_bytes": gib},
+        )
+        assert calls == ["memory"]
+        assert result["state"] == "rejected"
+        assert result["reason"] == "cpu_memory_telemetry_unavailable"
+        assert result["operation_not_started"] is True
+
+    def unavailable():
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(hardware, "_windows_memory_status", unavailable)
+    result = AffinityScheduler._cpu_route_memory_admission(
+        _scheduler(), "candidate-model", {"required_memory_bytes": gib},
+    )
+    assert result["state"] == "rejected"
+    assert result["reason"] == "cpu_memory_telemetry_unavailable"
+    assert result["operation_not_started"] is True
+
+
 @pytest.mark.parametrize(("running", "switching", "resident", "expected"), [
     (True, False, "Model", 0),
     (True, False, "model", 1024**3),
@@ -169,18 +251,8 @@ def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkey
 def test_cpu_memory_admission_only_credits_exact_running_residency(
     monkeypatch, running, switching, resident, expected,
 ):
-    from local_ai_hub import hardware, scheduler as scheduler_module
-
     gib = 1024**3
-    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
-    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * gib)
-
-    class NoCgroup:
-        @staticmethod
-        def read_text(**_kwargs):
-            raise OSError("no cgroup file")
-
-    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    _windows_cold_memory_sample(monkeypatch, 16 * gib, 8 * gib, 8 * gib)
     scheduler = _scheduler()
     scheduler._running = running
     scheduler._switching = switching
@@ -193,18 +265,8 @@ def test_cpu_memory_admission_only_credits_exact_running_residency(
     ("same", False, 0), ("different", False, 1024**3), ("same", True, 1024**3),
 ])
 def test_cpu_memory_admission_checks_residency_route(monkeypatch, strategy, background, expected):
-    from local_ai_hub import hardware, scheduler as scheduler_module
-
     gib = 1024**3
-    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
-    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * gib)
-
-    class NoCgroup:
-        @staticmethod
-        def read_text(**_kwargs):
-            raise OSError("no cgroup file")
-
-    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    _windows_cold_memory_sample(monkeypatch, 16 * gib, 8 * gib, 8 * gib)
     scheduler = AffinityScheduler.__new__(AffinityScheduler)
     scheduler.__dict__.update(vars(_scheduler()))
     scheduler._running = True
@@ -221,18 +283,9 @@ def test_cpu_memory_admission_checks_residency_route(monkeypatch, strategy, back
 
 def test_cpu_memory_admission_does_not_double_count_prepared_resident_leases(monkeypatch):
     import time
-    from local_ai_hub import hardware, scheduler as scheduler_module
 
     gib = 1024**3
-    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 2 * gib))
-    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 2 * gib)
-
-    class NoCgroup:
-        @staticmethod
-        def read_text(**_kwargs):
-            raise OSError("no cgroup file")
-
-    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    _windows_cold_memory_sample(monkeypatch, 16 * gib, 2 * gib, 2 * gib)
     resident = {"lease_id": "resident", "required_memory_bytes": 4 * gib, "cpu_threads": 1}
     pending = {"lease_id": "pending", "required_memory_bytes": gib, "cpu_threads": 1}
     scheduler = _scheduler({"resident": resident, "pending": pending})

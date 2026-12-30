@@ -1663,30 +1663,46 @@ class AffinityScheduler:
                     "cpu_memory_admission": "unknown", "operation_not_started": True}
         commit_available: int | None = None
         try:
-            from .hardware import _memory_bytes, _windows_commit_available_bytes, linux_cgroup_headroom_bytes
+            from .hardware import (
+                _memory_bytes, _windows_commit_available_bytes, _windows_memory_status,
+                linux_cgroup_headroom_bytes,
+            )
             sampled_at_monotonic = time.monotonic()
-            total, available = _memory_bytes()
-            cgroup_read_ok, cgroup_headroom = linux_cgroup_headroom_bytes()
-            if type(cgroup_read_ok) is not bool:
-                raise ValueError("invalid Linux cgroup telemetry status")
-            if cgroup_read_ok:
-                if cgroup_headroom is not None:
-                    if type(cgroup_headroom) is not int or cgroup_headroom < 0:
-                        raise ValueError("invalid Linux cgroup headroom")
-                    available = min(available, cgroup_headroom)
-            elif sys.platform.startswith("linux"):
-                raise ValueError("Linux cgroup headroom unavailable")
-            # Honor a smaller container limit where the host exposes cgroup v2.
-            try:
-                maximum = Path("/sys/fs/cgroup/memory.max").read_text(encoding="ascii").strip()
-                current = Path("/sys/fs/cgroup/memory.current").read_text(encoding="ascii").strip()
-                if maximum.isdigit() and current.isdigit():
-                    total = min(total, int(maximum))
-                    available = min(available, max(0, int(maximum) - int(current)))
-            except OSError:
-                pass
+            if os.name == "nt":
+                # A single MEMORYSTATUSEX reading proves physical and commit
+                # headroom together. Separate reads can overstate cold-load fit.
+                status = _windows_memory_status()
+                total, available = status.ullTotalPhys, status.ullAvailPhys
+                commit_total, commit_available = status.ullTotalPageFile, status.ullAvailPageFile
+                if (type(total) is not int or total <= 0 or type(available) is not int
+                        or not 0 <= available <= total):
+                    raise ValueError("invalid Windows physical memory telemetry")
+                if (type(commit_total) is not int or commit_total <= 0
+                        or type(commit_available) is not int or not 0 <= commit_available <= commit_total):
+                    raise ValueError("invalid Windows commit telemetry")
+            else:
+                total, available = _memory_bytes()
+                cgroup_read_ok, cgroup_headroom = linux_cgroup_headroom_bytes()
+                if type(cgroup_read_ok) is not bool:
+                    raise ValueError("invalid Linux cgroup telemetry status")
+                if cgroup_read_ok:
+                    if cgroup_headroom is not None:
+                        if type(cgroup_headroom) is not int or cgroup_headroom < 0:
+                            raise ValueError("invalid Linux cgroup headroom")
+                        available = min(available, cgroup_headroom)
+                elif sys.platform.startswith("linux"):
+                    raise ValueError("Linux cgroup headroom unavailable")
+                # Honor a smaller container limit where the host exposes cgroup v2.
+                try:
+                    maximum = Path("/sys/fs/cgroup/memory.max").read_text(encoding="ascii").strip()
+                    current = Path("/sys/fs/cgroup/memory.current").read_text(encoding="ascii").strip()
+                    if maximum.isdigit() and current.isdigit():
+                        total = min(total, int(maximum))
+                        available = min(available, max(0, int(maximum) - int(current)))
+                except OSError:
+                    pass
+                commit_available = _windows_commit_available_bytes()
             physical_available = available
-            commit_available = _windows_commit_available_bytes()
             if os.name == "nt" and commit_available is None:
                 # Windows can have free physical pages while its commit limit
                 # is exhausted. A cold allocation cannot be admitted from
