@@ -522,7 +522,7 @@ class AppStatusMixin:
                 configured_kv = None
             result = {
                 "success": not core_degraded, "hub_online": True, "version": __version__,
-                "snapshot_cached": False, "degraded": core_degraded,
+                "snapshot_cached": False, "snapshot_stale": False, "status_age_ms": 0, "degraded": core_degraded,
                 "dependency_status": dependency_status,
                 "uptime_seconds": max(0, int(time.time() - self.started_at)),
                 "features": {
@@ -928,7 +928,7 @@ class AppStatusMixin:
             debug_traces = read("debug_traces", self.debug_traces.stats, {})
             agent_state = read("agent_state", self._agent_state_summary, {"enabled": None, "status": "unavailable"})
             res = {
-                "success": not degraded, "snapshot_cached": False, "degraded": degraded, "dependency_status": dependency_status,
+                "success": not degraded, "snapshot_cached": False, "snapshot_stale": False, "status_age_ms": 0, "degraded": degraded, "dependency_status": dependency_status,
                 "hub_pid": os.getpid(), "hub_online": True, "version": __version__,
                 "uptime_seconds": max(0, int(time.time() - self.started_at)),
                 "ollama_online": online, "ollama_status": ollama_status, "online": online, "ollama_version": version,

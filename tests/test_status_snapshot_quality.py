@@ -470,6 +470,31 @@ def test_cold_concurrent_status_request_returns_warming_without_waiting():
     assert scheduler.calls["status"] == 1
 
 
+def test_fresh_and_cached_full_status_provenance():
+    app = make_app()
+    fresh = app.status()
+    assert fresh["snapshot_cached"] is False
+    assert fresh["snapshot_stale"] is False
+    assert fresh["status_age_ms"] == 0
+    cached = app.status()
+    assert cached["snapshot_cached"] is True
+    assert cached["snapshot_stale"] is False
+    assert cached["status_age_ms"] >= 0
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_fresh_and_cached_realtime_snapshot_provenance(light):
+    app = make_realtime_app()
+    fresh = app.realtime_status(light=light)
+    assert fresh["snapshot_cached"] is False
+    assert fresh["snapshot_stale"] is False
+    assert fresh["status_age_ms"] == 0
+    cached = app.realtime_status(light=light)
+    assert cached["snapshot_cached"] is True
+    assert cached["snapshot_stale"] is False
+    assert cached["status_age_ms"] >= 0
+
+
 def test_cold_realtime_status_contention_returns_warming_without_waiting():
     class RecordingLock:
         def __init__(self):
