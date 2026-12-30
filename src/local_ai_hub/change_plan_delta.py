@@ -40,6 +40,9 @@ def _snapshot(result: dict[str, Any]) -> dict[str, dict[str, str]] | None:
     for group in groups:
         key = group["group_key"]
         deps = group.get("dependency_group_candidates", [])
+        # A compact projection cannot establish the complete dependency closure.
+        if group.get("dependency_group_candidates_omitted", 0) != 0:
+            return None
         if not isinstance(deps, list) or len(deps) > _MAX_GROUPS or any(
             not isinstance(dep, str) or not _HEX.fullmatch(dep) for dep in deps
         ):
