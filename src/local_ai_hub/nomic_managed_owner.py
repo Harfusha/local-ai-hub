@@ -159,6 +159,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         self._job_closed = False
         self._marker_cleaned = False
         self._receipt: dict[str, Any] | None = None
+        self._candidate_measurement: Any = None
 
     def _active(self, deadline: float, should_stop: Any) -> None:
         if (type(deadline) not in (int, float) or not math.isfinite(deadline) or time.monotonic() >= deadline
@@ -603,7 +604,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                                       "Nomic direct startup cleanup unconfirmed") from None
 
     @contextmanager
-    def admitted_session(self, deadline: float, should_stop: Any = None):
+    def admitted_session(self, deadline: float, should_stop: Any = None, *, _measure_candidate: bool = False):
         """One load across all caller tokenization/embedding batches.
 
         Enter only under the caller's existing reservation keepalive. The
@@ -617,15 +618,28 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         self._active(deadline, should_stop)
         _ordinary(self.state_dir, directory=True)
         with exclusive_file_update(self.state_dir / ".nomic-embedding-owner", timeout=0):
+            if _measure_candidate and (getattr(self, "_candidate_measurement", None) is not None
+                                       or self._started_once or self._session_guard_active):
+                raise NomicOwnerError("Nomic measured candidate session already used")
+            measurement = None
             self._session_guard_active = True
             self._session_thread = threading.get_ident()
             self._session_deadline = deadline
             self._session_should_stop = should_stop
             try:
+                if _measure_candidate:
+                    from .nomic_candidate_observer import RetainedCandidateMeasurement
+
+                    measurement = RetainedCandidateMeasurement(self)
+                    self._candidate_measurement = measurement
                 self.start(deadline, should_stop)
                 try:
-                    yield self
+                    if measurement is not None:
+                        measurement.ready()
+                    yield measurement if measurement is not None else self
                 except BaseException:
+                    if measurement is not None:
+                        measurement.invalidate("candidate_measurement_session_failed")
                     try:
                         self.close()
                     except BaseException:
@@ -634,11 +648,20 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 else:
                     if not self.close():
                         raise NomicOwnerError("Nomic direct cleanup unconfirmed")
+                    if measurement is not None:
+                        measurement.finished()
             finally:
+                if measurement is not None:
+                    self._candidate_measurement = None
+                    measurement.detach()
                 self._session_guard_active = False
                 self._session_thread = None
                 self._session_deadline = None
                 self._session_should_stop = None
+
+    def measured_candidate_session(self, deadline: float, should_stop: Any = None):
+        """One explicitly measured candidate; never an ordinary retrieval route."""
+        return self.admitted_session(deadline, should_stop, _measure_candidate=True)
 
     def document_token_count(self, text: str, *, route: dict[str, Any]) -> int:
         """RAG's exact document-token ABI; no cold load or fallback."""
@@ -663,6 +686,9 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
 
     def embed(self, texts: list[str], *, query: bool, deadline: float, should_stop: Any = None) -> dict[str, Any]:
         with self._lock:
+            measurement = getattr(self, "_candidate_measurement", None)
+            if measurement is not None:
+                measurement.require_measured_embed(texts, query)
             if (self._receipt is None or not self._session_guard_active or self._session_deadline is None
                     or type(query) is not bool or not isinstance(texts, list) or not texts
                     or type(deadline) not in (int, float) or not math.isfinite(deadline)):
@@ -766,6 +792,10 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 # positive Job/root evidence. The canonical helper detaches
                 # its finalizer; neither a reused PID nor another Job is used.
                 if not self._job_closed:
+                    measurement = getattr(self, "_candidate_measurement", None)
+                    if measurement is not None:
+                        # Observation never authorizes or prevents original cleanup.
+                        measurement.capture_peak(process)
                     if (getattr(process, "_local_ai_job_handle", None) is not self._owned_job
                             or not self._owned_job or _release_process_job(process) is not True
                             or getattr(process, "_local_ai_job_handle", None) is not None):

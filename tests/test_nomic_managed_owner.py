@@ -722,5 +722,264 @@ class NomicOwnerTests(unittest.TestCase):
             self.assertIs(o.cleanup_event.is_set(),bad is None)
 
 
+class NomicCandidateMeasurementTests(unittest.TestCase):
+    @contextmanager
+    def measured_fixture(self, *, peak_failure=None, terminal_ok=True):
+        """Virtual existing owner, real admitted_session/embed/close methods."""
+        from local_ai_hub import file_locks, nomic_candidate_observer as observer
+        from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+
+        o = owner()
+        o._session_guard_active = False
+        o._session_thread = None
+        o._session_deadline = None
+        o._capacity_bound = False
+        o._receipt = None
+        o.state_dir = Path("/virtual")
+        o._bound_operation = lambda deadline, stop: (deadline, stop, None)
+        o._current = lambda deadline, stop: None
+        proc = fake_job_process()
+        original_job = proc._local_ai_job_handle
+        events, marker = [], {}
+        receipt = {
+            "model": NOMIC_V2_MOE_MODEL, "alias": o.preset.alias,
+            "model_digest": m.NOMIC_Q5_SHA256, "engine_sha256": m.NOMIC_CUDA_ENGINE_SHA256,
+            "build_info": "stock " + m.NOMIC_CUDA_BUILD, "device": "CUDA0",
+            "gpu_identity": "6" * 64, "native_process_identity": (proc.pid, 91),
+            "reservation_generation": o.lease.generation,
+            "embedding_input_protocol": nomic_input_protocol_id(256),
+            "embedding_dimension": 256, "embedding_normalized": True,
+            "embedding_execution_protocol": m.NOMIC_OWNED_EXECUTION_PROTOCOL,
+        }
+
+        def start(deadline, stop):
+            self.assertTrue(o._session_guard_active)
+            self.assertEqual(o._session_thread, threading.get_ident())
+            events.append("start")
+            marker.update(attach_cleanup(o, proc))
+            # The existing helper owns the original marker dictionary.
+            o.pid_path.unlink = lambda: (events.append("marker"), marker.__setitem__("removed", True))
+            o.pid_path.exists = lambda: not marker["removed"]
+            o._receipt = dict(receipt)
+
+        def request(path, data, deadline, stop):
+            if path == "/tokenize":
+                return {"tokens": [0, 7, 2]}
+            self.assertEqual(path, "/v1/embeddings")
+            events.append("embed")
+            return {"model": o.preset.alias, "object": "list", "data": [
+                {"index": i, "object": "embedding", "embedding": [1.0] + [0.0] * 767}
+                for i, _ in enumerate(data["input"])
+            ]}
+
+        def terminate(job):
+            self.assertIs(job, original_job)
+            events.append("drain")
+            proc.code = 0
+            return True
+
+        def terminal(*args):
+            events.append("terminal")
+            return terminal_ok
+
+        def query_peak(job):
+            self.assertIs(job, original_job)
+            self.assertIs(proc._local_ai_job_handle, original_job)
+            self.assertIs(o._terminal_process, proc)
+            self.assertEqual(proc.poll(), 0)
+            events.append("peak")
+            if peak_failure is not None:
+                raise peak_failure
+            return 1024 ** 3
+
+        def release_job(process):
+            events.append("job_close")
+            return close_fake_job(process)
+
+        def release_capacity(*args):
+            events.append("capacity_release")
+            return True
+
+        o.start = start
+        o._request = request
+        o.lease.store.record_nomic_terminal = terminal
+        o.lease.store.release_nomic_terminal_capacity = release_capacity
+        with (patch.object(file_locks, "exclusive_file_update", lambda *a, **k: nullcontext()),
+              patch.object(m, "_ordinary", lambda *a, **k: None),
+              patch.object(m, "model_file_stat_identity", lambda *a: marker["identity"]),
+              patch.object(m, "wait_job_object_empty", lambda *a, **k: proc.poll() is not None),
+              patch.object(m, "terminate_job_object", terminate),
+              patch.object(m, "_release_process_job", release_job),
+              patch.object(observer, "_query_retained_peak_bytes", query_peak)):
+            yield o, proc, events
+
+    @staticmethod
+    def request_plan(o, index, texts, query, language):
+        from local_ai_hub.nomic_candidate_observer import candidate_input_digest
+        return {"request_id": f"{index:064x}", "role": "query" if query else "document",
+                "language": language, "item_count": len(texts),
+                "input_sha256": candidate_input_digest(o.preset, texts, query=query)}
+
+    def test_exact_owner_measurement_fragment_and_existing_adapter(self):
+        from datetime import datetime, timedelta
+        from local_ai_hub import nomic_candidate_measurements as adapter
+        from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
+
+        plans = []
+        with self.measured_fixture() as (o, proc, events):
+            with o.measured_candidate_session(time.monotonic() + 10) as measured:
+                for i, (query, language) in enumerate(
+                        (q, lang) for q in (True, False) for lang in ("cs", "en") for _ in range(20)):
+                    texts = ["Příliš\r\n žluťoučký"] if query else ["synthetic", "text"]
+                    plan = self.request_plan(o, i, texts, query, language)
+                    plans.append(plan)
+                    result = measured.embed(texts, query=query, language=language, plan=plan,
+                                            deadline=time.monotonic() + 10)
+                    self.assertTrue(result["success"])
+                    self.assertEqual(len(result["embeddings"]), len(texts))
+            self.assertTrue(o.cleanup_event.is_set())
+            self.assertIsNone(proc._local_ai_job_handle)
+            self.assertIsNone(measured._owner)
+            self.assertIsNone(measured._process)
+            self.assertIsNone(measured._job)
+            self.assertEqual(events.count("embed"), 80)
+            self.assertEqual(events[-6:], ["drain", "terminal", "peak", "job_close", "marker", "capacity_release"])
+
+        fragment = measured.observation_fields()
+        fields = fragment["owner_observation_fields"]
+        self.assertEqual(fields["peak_memory_bytes"], 1024 ** 3)
+        self.assertEqual(fields["peak_memory_basis"], adapter.PEAK_BASIS)
+        self.assertLess(fields["cold_started_ns"], fields["ready_ns"])
+        self.assertLessEqual(fields["ready_ns"], fields["requests"][0]["started_ns"])
+        self.assertLessEqual(fragment["peak_observed_ns"], fields["terminal_ns"])
+        self.assertTrue(all(row["load_state"] == "warm" for row in fields["requests"]))
+        self.assertNotIn("Příliš", json.dumps(fragment, ensure_ascii=False))
+        self.assertNotIn("embeddings", json.dumps(fragment))
+        self.assertFalse(fragment["activation_allowed"])
+        # This is explicitly a synthetic EXTERNAL terminal fixture, not an
+        # assertion by the owner that parent release or loaded closure occurred.
+        terminal = {"schema": "nomic_wide_stock_cuda_terminal_v1",
+                    "owner_identity_sha256": fields["owner_identity_sha256"],
+                    "runtime_manifest_sha256": adapter.RUNTIME_ROSTER_SHA,
+                    "owner_trace_sha256": "a" * 64, "resource_receipt_sha256": "b" * 64,
+                    "runtime_closure_receipt_sha256": "c" * 64, "guard": [],
+                    "owner_verified": True, "placement_confirmed": True,
+                    "runtime_closure_verified": True, "source_final_verified": True,
+                    "job_root_terminal": True, "marker_cleaned": True, "capacity_cas_released": True,
+                    "parent_released": True, "cleanup_verified": True}
+        observation = {"schema": "nomic_owned_candidate_measurement.v1", "run_id": "virtual",
+                       "dataset_sha256": "d" * 64, "host_fingerprint": "e" * 64,
+                       "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
+                       "terminal_sha256": adapter.canonical_digest(terminal),
+                       "resource_receipt_sha256": terminal["resource_receipt_sha256"], **fields}
+        now = datetime.fromisoformat(fields["measured_at"]) + timedelta(seconds=1)
+        binding = {"owner_receipt": fragment["owner_receipt"], "planned_requests": plans,
+                   "observation": observation, "terminal": terminal,
+                   "expected_observation_sha256": adapter.canonical_digest(observation),
+                   "expected_terminal_sha256": adapter.canonical_digest(terminal),
+                   "expected_host_fingerprint": "e" * 64, "dataset_sha256": "d" * 64, "run_id": "virtual",
+                   "started_at": (now - timedelta(seconds=10)).isoformat(),
+                   "valid_until": (now + timedelta(seconds=60)).isoformat()}
+        budgets = {role: {lang: {"latency_budget_ms": 10000, "memory_budget_bytes": 2 ** 31}
+                          for lang in ("cs", "en")} for role in ("query", "document")}
+        review = adapter.aggregate_candidate_measurements([binding], languages=["cs", "en"],
+                                                          budgets=budgets, now=now.isoformat())
+        self.assertFalse(review["activation_allowed"])
+        for group in review["groups"]:
+            self.assertEqual(group["warm_requests"], 20)
+            self.assertEqual(group["cold_requests"], 0)
+            self.assertNotIn("qualification_receipt_id", group["host_measurement_draft"])
+        with self.assertRaises(adapter.MeasurementHold):
+            adapter.collect_candidate_session(**{**binding, "terminal": None}, now=now.isoformat())
+
+    def test_peak_failure_does_not_prevent_exact_cleanup(self):
+        from local_ai_hub.nomic_candidate_measurements import MeasurementHold
+        for failure in (OSError("virtual"), KeyboardInterrupt()):
+            with self.subTest(failure=type(failure).__name__):
+                with self.measured_fixture(peak_failure=failure) as (o, proc, events):
+                    with self.assertRaises(MeasurementHold):
+                        with o.measured_candidate_session(time.monotonic() + 10) as measured:
+                            texts = ["test"]
+                            plan = self.request_plan(o, 1, texts, True, "en")
+                            measured.embed(texts, query=True, language="en", plan=plan,
+                                           deadline=time.monotonic() + 10)
+                    self.assertTrue(o.cleanup_event.is_set())
+                    self.assertIsNone(proc._local_ai_job_handle)
+                    self.assertEqual(events[-4:], ["peak", "job_close", "marker", "capacity_release"])
+                    self.assertIsNone(measured._owner)
+                    with self.assertRaises(MeasurementHold):
+                        measured.observation_fields()
+
+    def test_unmeasured_dispatch_and_missing_terminal_do_not_export(self):
+        from local_ai_hub.nomic_candidate_measurements import MeasurementHold
+        with self.measured_fixture() as (o, _, events):
+            with self.assertRaises(MeasurementHold):
+                with o.measured_candidate_session(time.monotonic() + 10) as measured:
+                    o.embed(["unplanned"], query=True, deadline=time.monotonic() + 10)
+            self.assertNotIn("embed", events)
+            self.assertTrue(o.cleanup_event.is_set())
+            with self.assertRaises(MeasurementHold):
+                measured.observation_fields()
+        with self.measured_fixture(terminal_ok=False) as (o, proc, events):
+            with self.assertRaises(m.NomicOwnerError):
+                with o.measured_candidate_session(time.monotonic() + 10) as measured:
+                    texts = ["test"]
+                    measured.embed(texts, query=False, language="en",
+                                   plan=self.request_plan(o, 1, texts, False, "en"),
+                                   deadline=time.monotonic() + 10)
+            self.assertFalse(o.cleanup_event.is_set())
+            self.assertIsNotNone(proc._local_ai_job_handle)
+            self.assertNotIn("peak", events)
+            self.assertNotIn("capacity_release", events)
+            with self.assertRaises(MeasurementHold):
+                measured.observation_fields()
+
+    def test_ordinary_owner_does_not_query_measurements(self):
+        with self.measured_fixture() as (o, _, events):
+            with o.admitted_session(time.monotonic() + 10) as actual:
+                self.assertIs(actual, o)
+                self.assertTrue(o.embed(["ordinary"], query=True, deadline=time.monotonic() + 10)["success"])
+            self.assertTrue(o.cleanup_event.is_set())
+            self.assertNotIn("peak", events)
+
+    def test_win32_peak_requires_original_nonnull_handle_and_complete_record(self):
+        import ctypes
+        from local_ai_hub import nomic_candidate_observer as observer
+        from local_ai_hub.nomic_candidate_measurements import MeasurementHold
+
+        if ctypes.sizeof(ctypes.c_void_p) != 8:
+            self.skipTest("Nomic CUDA owner is Windows x64 only")
+
+        class Query:
+            def __init__(self):
+                self.mode = "good"
+                self.calls = 0
+
+            def __call__(self, handle, kind, output, size, written):
+                self.calls += 1
+                self.parent.assertEqual((handle, kind, size), (12345, 9, 144))
+                self.parent.assertEqual(output._obj.__class__.PeakJobMemoryUsed.offset, 136)
+                output._obj.PeakJobMemoryUsed = 0 if self.mode == "zero" else 987654
+                written._obj.value = 143 if self.mode == "short" else 144
+                return 0 if self.mode == "failed" else 1
+
+        query = Query()
+        query.parent = self
+        fake_ctypes = SimpleNamespace(**{name: getattr(ctypes, name) for name in (
+            "sizeof", "c_void_p", "Structure", "c_int64", "c_uint32", "c_size_t",
+            "c_uint64", "c_int", "POINTER", "c_int32", "byref")},
+            WinDLL=lambda *args, **kwargs: SimpleNamespace(QueryInformationJobObject=query))
+        with (patch.object(observer, "os", SimpleNamespace(name="nt")),
+              patch.object(observer, "ctypes", fake_ctypes)):
+            self.assertEqual(observer._query_retained_peak_bytes(12345), 987654)
+            for mode in ("zero", "short", "failed"):
+                query.mode = mode
+                with self.assertRaises(MeasurementHold):
+                    observer._query_retained_peak_bytes(12345)
+            for invalid in (None, 0, -1, False, (1 << 64) - 1):
+                with self.assertRaises(MeasurementHold):
+                    observer._query_retained_peak_bytes(invalid)
+            self.assertEqual(query.calls, 4)
+
 if __name__ == "__main__":
     unittest.main()
