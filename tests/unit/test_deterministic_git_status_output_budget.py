@@ -44,6 +44,19 @@ def test_git_status_does_not_project_partial_inventory_as_complete(tmp_path, mon
     assert "modified_count" not in response
 
 
+def test_git_status_timeout_does_not_claim_root_is_not_git(tmp_path, monkeypatch):
+    monkeypatch.setattr(process_utils, "run_hidden", Mock(side_effect=subprocess.TimeoutExpired("git", 3)))
+
+    response = _engine().git_status(str(tmp_path))
+
+    assert response["success"] is False
+    assert response["is_git"] is None
+    assert response["status_complete"] is False
+    assert response["error_code"] == "git_status_timeout"
+    assert response["timed_out"] is True
+    assert "modified_count" not in response
+
+
 def test_git_status_separates_non_repository_from_other_git_failure(tmp_path, monkeypatch):
     result = subprocess.CompletedProcess(["git"], 128, stdout="", stderr="fatal: not a git repository")
     monkeypatch.setattr(process_utils, "run_hidden", Mock(return_value=result))

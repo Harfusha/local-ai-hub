@@ -562,7 +562,12 @@ class DeterministicSecurityMixin(DeterministicState):
                 "renames": parsed["renames"],
             }
         except Exception as exc:
-            return {"success": False, "error": str(exc), "is_git": False}
+            import subprocess
+            timed_out = isinstance(exc, subprocess.TimeoutExpired)
+            return {"success": False, "error": str(exc), "is_git": None,
+                    "root": resolved, "status_complete": False,
+                    "error_code": "git_status_timeout" if timed_out else "git_status_failed",
+                    "timed_out": timed_out, "terminal": True, "retryable": False}
 
     def git_diff(
         self, root: str, path: str | None = None, staged: bool = False,
