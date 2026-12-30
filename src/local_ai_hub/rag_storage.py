@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import threading
 from typing import Any, Iterable, Mapping
 
@@ -27,6 +28,8 @@ RAGStore = None
 
 
 def rag_index_fingerprint(config: dict[str, Any]) -> str:
+    from .nomic_retrieval_config import nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id
+
     model_cfg = config.get("models", {})
     cpu_cfg = config.get("cpu_retrieval", {})
     rag_cfg = config.get("rag", {})
@@ -44,7 +47,23 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
         "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
         "chunk_chars": rag_cfg.get("chunk_chars", 4500),
         "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
+        **({"nomic_cuda_retrieval_space": nomic_cuda_retrieval_space_id(config)}
+           if nomic_cuda_retrieval_declared(config) else {}),
     })
+
+
+def _require_nomic_index_leaves_ordinary(path: Path) -> None:
+    # A different filename is not isolation if the leaf or a SQLite sidecar
+    # is a symlink, junction or hardlink. The state directory's exclusive
+    # existing Hub ownership remains required; this is not a racing-path lock.
+    for leaf in (path, *(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))):
+        try:
+            info = leaf.lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 1024):
+            raise RuntimeError("Nomic CUDA RAG index or sidecar is not an ordinary independent file")
 
 
 class RAGStorageMixin:
@@ -58,9 +77,20 @@ class RAGStorageMixin:
     def __init__(self, config: dict[str, Any], services: Any = None):
         self.config = config
         self.services = services
+        from .nomic_retrieval_config import nomic_cuda_index_filename, nomic_cuda_retrieval_declared
+
         state_dir = Path(config["server"]["state_dir"])
+        nomic = nomic_cuda_retrieval_declared(config)
+        self._nomic_namespace_selected = nomic
+        if nomic:
+            if getattr(self, "_storage_variant_identity", None) is not None:
+                raise RuntimeError("Nomic CUDA RAG cannot select a different structural embedding variant")
+            self.index_fingerprint = rag_index_fingerprint(config)
+            self.db_path = state_dir / nomic_cuda_index_filename(self.index_fingerprint)
+            _require_nomic_index_leaves_ordinary(self.db_path)
         state_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = state_dir / "rag.sqlite3"
+        if not nomic:
+            self.db_path = state_dir / "rag.sqlite3"
         self._workspace_locks: dict[str, threading.RLock] = {}
         self._workspace_locks_guard = threading.Lock()
         self._workspace_repository_ids: dict[str, str] = {}
@@ -77,13 +107,16 @@ class RAGStorageMixin:
         self._sqlite_write_retries = max(
             1, int(preprocessing_cfg.get("sqlite_write_retries", 6))
         )
-        self.index_fingerprint = rag_index_fingerprint(config)
-        variant_identity = getattr(self, "_storage_variant_identity", None)
-        if variant_identity is not None:
-            self.index_fingerprint = stable_hash({"base": self.index_fingerprint, "storage_variant": variant_identity})
+        if not nomic:
+            self.index_fingerprint = rag_index_fingerprint(config)
+            variant_identity = getattr(self, "_storage_variant_identity", None)
+            if variant_identity is not None:
+                self.index_fingerprint = stable_hash({"base": self.index_fingerprint, "storage_variant": variant_identity})
         self.index_reset = False
         self.index_fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
         if self.index_fingerprint_mismatch:
+            if nomic:
+                raise RuntimeError("Nomic CUDA RAG namespace fingerprint differs; retained index unchanged")
             self.index_reset = True
             logging.getLogger(__name__).warning(
                 "RAG index fingerprint differs; continuing with per-workspace embedding-space checks and lexical fallback"
@@ -91,7 +124,8 @@ class RAGStorageMixin:
         workspace_cfg = config.get("workspace_cache", {})
         self.search_cache = TieredCache(
             SQLiteCache(
-                state_dir / "cache.sqlite", f"rag-search:{self.index_fingerprint[:16]}",
+                state_dir / "cache.sqlite",
+                f"rag-search:{self.index_fingerprint if nomic else self.index_fingerprint[:16]}",
                 int(workspace_cfg.get("rag_search_ttl_seconds", 86400)),
                 int(workspace_cfg.get("rag_search_max_entries", 10000)),
             ),
@@ -214,6 +248,18 @@ class RAGStorageMixin:
             return self._workspace_locks[ws_key]
 
     def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
+        from .nomic_retrieval_config import nomic_cuda_retrieval_declared
+
+        # A physical namespace is selected once at construction. An in-place
+        # model/config switch must never turn a retained BGE store into Nomic
+        # or attach a legacy fallback to the selected Nomic database.
+        try:
+            declared = nomic_cuda_retrieval_declared(getattr(self, "config", {}))
+            selected = getattr(self, "_nomic_namespace_selected", False)
+            if declared != selected or (selected and rag_index_fingerprint(self.config) != self.index_fingerprint):
+                raise ValueError("namespace configuration changed")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise RuntimeError("RAG embedding namespace changed; restart or explicit migration required") from exc
         con = connect_sqlite(self.db_path, timeout_seconds=5.0, wal=wal)
         try:
             con.execute("PRAGMA cache_size=-16000")

@@ -396,11 +396,18 @@ class ServiceRepositoryMixin:
                            _embedding_operation == ("query" if query is True else "document" if query is False else None))
         no_dispatch = not texts or not operation_valid or (cancel_event is not None and cancel_event.is_set())
         if not no_dispatch:
-            from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
+            from .nomic_managed_retrieval import nomic_managed_retrieval_requested, qualified_nomic_retrieval_route
             configured = self.config if _selected_embedder is None else owner.config
-            models = configured.get("models", {}) if isinstance(configured, dict) else {}
-            if isinstance(models, dict) and native_nomic_requested(models.get("embedding_backend"), models.get("embedding")):
-                return native_nomic_candidate_required()
+            if nomic_managed_retrieval_requested(configured):
+                if (_selected_embedder is not None or owner is None or owner.config is not configured
+                        or qualified_nomic_retrieval_route(configured,
+                            operation="query" if query is True else "document" if query is False else "",
+                            language=language) is None):
+                    from .nomic_candidate_execution import native_nomic_candidate_required
+                    return native_nomic_candidate_required()
+                return self._run_managed_nomic_retrieval(
+                    texts, query=query, priority=priority, wait_timeout=wait_timeout,
+                    cancel_event=cancel_event, language=language)
         result = (run_route(owner, dispatch, wait_timeout=wait_timeout)
                   if callable(run_route) and not no_dispatch else dispatch())
         if _selected_embedder is not None and texts and isinstance(result, dict) and result.get("success") is True:
@@ -419,6 +426,45 @@ class ServiceRepositoryMixin:
                 return {"success": False, "error_code": "embedding_route_identity_mismatch",
                         "terminal": True, "retryable": False}
         return result
+
+    def _run_managed_nomic_retrieval(self, texts: list[str], *, query: bool, priority: int,
+                                     wait_timeout: float | None, cancel_event: Any,
+                                     language: str | None, document_splitter: Any = None) -> dict[str, Any]:
+        from .embeddings import EmbeddingModel
+        from .nomic_candidate_execution import native_nomic_candidate_required
+        from .nomic_managed_retrieval import run_nomic_managed_retrieval
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+        from .async_jobs import capture_job_cancellation
+        owner = getattr(self, "embeddings", None)
+        run_route = getattr(self, "_run_embedding_route", None)
+        if (not isinstance(owner, EmbeddingModel) or not callable(run_route)
+                or owner.config is not self.config or current_execution_budget() is None):
+            return native_nomic_candidate_required()
+        try:
+            timeout = min(30.0, auxiliary_timeout(30.0 if wait_timeout is None else float(wait_timeout)))
+        except (BudgetExceededError, TypeError, ValueError, OverflowError):
+            return native_nomic_candidate_required()
+        inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
+        job_stop = capture_job_cancellation()
+        def run(shutdown):
+            linked = _LinkedCancelEvent(threading.Event(), lambda: (
+                shutdown.is_set() or owner.config is not self.config or (cancel_event is not None and cancel_event.is_set())
+                or (inherited is not None and inherited.is_set())
+                or (job_stop is not None and job_stop())))
+            return run_nomic_managed_retrieval(owner, texts, query=query, priority=priority,
+                wait_timeout_seconds=timeout, cancel_event=linked, language=language,
+                document_splitter=document_splitter)
+        return run_route(owner, run, wait_timeout=timeout, require_current_owner=True)
+
+    @request_budgeted
+    def prepare_nomic_document_chunks(self, texts: list[str], *, language: str | None,
+                                      splitter: Any, priority: int = 2,
+                                      wait_timeout: float | None = None,
+                                      cancel_event: Any = None) -> dict[str, Any]:
+        """One bounded exact native tokenizer session; no embedding inference."""
+        return self._run_managed_nomic_retrieval(
+            texts, query=False, priority=priority, wait_timeout=wait_timeout,
+            cancel_event=cancel_event, language=language, document_splitter=splitter)
 
     def probe_nomic_embedding_runtime_candidate(
         self, texts: list[str], *, expected_model_digest: str, expected_backend: str,
@@ -478,11 +524,37 @@ class ServiceRepositoryMixin:
                      "terminal": True, "retryable": False}
         if cancel_event is not None and cancel_event.is_set():
             return dict(cancelled, request_not_sent=True, operation_not_started=True)
+        from .nomic_contract import is_nomic_v2_moe_model
         from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
-        if native_nomic_requested(backend, model):
-            # Never reinterpret native Nomic as an Ollama tag in the generic
-            # branch below; the owned candidate is explicitly separate.
-            return native_nomic_candidate_required()
+        from .nomic_managed_retrieval import nomic_managed_retrieval_requested
+        from .nomic_managed_preset import NOMIC_Q5_SHA256
+        selected_q5 = (is_nomic_v2_moe_model(model)
+                       and models.get("embedding_digest") == NOMIC_Q5_SHA256)
+        managed_requested = nomic_managed_retrieval_requested(config)
+        if managed_requested or (is_nomic_v2_moe_model(model) and (native_nomic_requested(backend, model) or selected_q5)):
+            if managed_requested:
+                return native_nomic_candidate_required()
+            device = str(models.get("embedding_device", "") or "").strip().casefold()
+            if backend != "llama_cpp" or device != "cuda:0":
+                return {"success": False, "error_code": "nomic_provider_route_unavailable",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False, "fallback": False}
+            from .embeddings import EmbeddingModel
+            if (not isinstance(owner, EmbeddingModel) or owner.model_name != model
+                    or owner.backend != backend or owner.device.casefold() != device):
+                return {"success": False, "error_code": "nomic_provider_owner_mismatch",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False, "fallback": False}
+            from .client import CURRENT_REQUEST_CANCEL_EVENT
+            inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
+            linked = _LinkedCancelEvent(threading.Event(), lambda: bool(
+                (cancel_event is not None and cancel_event.is_set())
+                or (inherited is not None and inherited.is_set())))
+            return owner.encode(
+                list(texts), query=query, priority=priority,
+                wait_timeout_seconds=wait_timeout, cancel_event=linked,
+                language=str(language or "und"),
+            )
         try:
             auxiliary_preflight(config, kind="embedding", model=model, purpose="query" if query else "document")
         except AuxiliaryAdmissionError as error:

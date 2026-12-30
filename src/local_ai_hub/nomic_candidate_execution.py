@@ -52,10 +52,23 @@ def _positive_vectors(result: Any, receipt: dict[str, Any], count: int) -> bool:
 def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_model_digest: str,
                                 expected_backend: Any, expected_device: Any, query: bool,
                                 priority: int, wait_timeout_seconds: Any, cancel_event: Any, language: str) -> dict[str, Any]:
-    """One explicit, uncached benchmark request; returns only after positive drain.
+    """One explicit, uncached benchmark request; returns only after positive drain."""
+    return _run_owned_nomic(embedder, texts, expected_model_digest=expected_model_digest,
+                            expected_backend=expected_backend, expected_device=expected_device,
+                            query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds,
+                            cancel_event=cancel_event, language=language)
 
-    No ordinary embedding-space ID is issued. An enclosing server/caller budget
-    must exist. Retain the original native owner on any cleanup uncertainty.
+
+def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: str,
+                     expected_backend: Any, expected_device: Any, query: bool,
+                     priority: int, wait_timeout_seconds: Any, cancel_event: Any, language: str,
+                     retrieval_route: dict[str, Any] | None = None,
+                     document_splitter: Any = None) -> dict[str, Any]:
+    """One actual owner session shared by distinct candidate and admitted retrieval calls.
+
+    The caller cannot manufacture a production route by changing a result flag.
+    Re-resolve the current qualified route before admission and after terminal
+    cleanup. Ordinary vectors are issued only for a positively bound route.
     """
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight, check_auxiliary_budget)
@@ -66,6 +79,9 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                                       NomicManagedOwner, NomicOwnerError)
     from .request_budget import BudgetExceededError, current_execution_budget
 
+    production = retrieval_route is not None
+    if document_splitter is not None and (not production or query is not False or not callable(document_splitter)):
+        return _rejection("nomic_candidate_invalid_or_unqualified")
     if (expected_backend != "llama_cpp" or expected_device != "cuda:0"
             or expected_model_digest != NOMIC_Q5_SHA256 or embedder.backend != "llama_cpp"
             or embedder.device != "cuda:0" or embedder.model_name != NOMIC_V2_MOE_MODEL
@@ -84,6 +100,14 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
             return _rejection("nomic_candidate_invalid_input")
         selected = list(texts)
         config = embedder.config
+        if production:
+            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_retrieval_config import nomic_cuda_owner_config
+            if retrieval_route != qualified_nomic_retrieval_route(
+                    config, operation="query" if query else "document", language=language):
+                return _rejection("nomic_retrieval_qualification_unavailable")
+            config = nomic_cuda_owner_config(config)
+            owner_state_dir = config["server"]["state_dir"]
         settings = config["llama_cpp"]
         preset = managed_nomic_preset(embedder.model_name, settings["models"][embedder.model_name], settings)
         if preset is None:
@@ -110,7 +134,21 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
         except (BudgetExceededError, AuxiliaryAdmissionError, AttributeError, RuntimeError):
             return True
 
-    if stop():
+    def current_route() -> bool:
+        if not production:
+            return True
+        try:
+            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_retrieval_config import nomic_cuda_owner_config
+            current_owner_config = nomic_cuda_owner_config(embedder.config)
+            return (retrieval_route == qualified_nomic_retrieval_route(
+                        embedder.config, operation=purpose, language=language)
+                    and config == current_owner_config
+                    and current_owner_config["server"]["state_dir"] == owner_state_dir)
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return False
+
+    if stop() or not current_route():
         return _rejection("nomic_candidate_cancelled_or_expired")
     try:
         auxiliary_preflight(config, kind="embedding", model=embedder.model_name, purpose=purpose)
@@ -119,7 +157,7 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
         # acquire encoder first and wait for the GPU gate behind another load.
         with gate.slot(priority, timeout=max(0.0, deadline - time.monotonic())):
             with acquire_locks((embedder._encoder_lock,), max(0.0, deadline - time.monotonic())) as acquired:
-                if not acquired or stop():
+                if not acquired or stop() or not current_route():
                     return _rejection("nomic_candidate_busy_or_expired")
                 if (embedder._model is not None or embedder._snapshot_pin is not None
                         or getattr(embedder, "_nomic_candidate_active", False)
@@ -147,7 +185,7 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                         parent_owner = f"embedding:{os.getpid()}:{threading.get_ident()}"
                         with store.keepalive(token, generation, state="active") as lost:
                             lease = NomicExclusiveLease(store, token, generation, parent_owner, lost)
-                            if not stop() and lease.current():
+                            if not stop() and lease.current() and current_route():
                                 owner = NomicManagedOwner(config, lease)
                                 embedder._nomic_candidate_owner = owner
                                 with owner.admitted_session(deadline, stop):
@@ -163,39 +201,82 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                                             or not isinstance(receipt.get("build_info"), str)
                                             or NOMIC_CUDA_BUILD not in receipt["build_info"]):
                                         raise NomicOwnerError("Nomic candidate actual receipt unavailable")
-                                    vectors = []
-                                    for start in range(0, len(selected), NOMIC_HTTP_BATCH_SIZE):
-                                        if stop():
-                                            raise BudgetExceededError("cancelled", budget)
-                                        batch = selected[start:start + NOMIC_HTTP_BATCH_SIZE]
-                                        # Exact declared V5 native payload; owner itself
-                                        # verifies same text via exact tokenizer before
-                                        # the only /v1/embeddings dispatch. The bounded
-                                        # charge is 512 per item, not an observed token
-                                        # count, and is never refunded on failure.
-                                        payload = {"model": preset.alias,
-                                                   "input": prefixed[start:start + len(batch)],
-                                                   "encoding_format": "float", "embd_normalize": 2}
-                                        upper_bound = 512 * len(batch)
-                                        identity = auxiliary_identity(model_digest=receipt["model_digest"],
-                                                    provider="llama_cpp", device="cuda:0", payload=payload,
-                                                    contract=NOMIC_OWNED_EXECUTION_PROTOCOL,
-                                                    runtime_version=receipt["build_info"], quantization="Q5_K_M")
-                                        admit_auxiliary(config, kind="embedding", model=preset.alias, purpose=purpose,
-                                                        payload=payload, execution=identity, input_tokens=upper_bound,
-                                                        resource_counts={"items":len(batch)}, language=language)
-                                        with auxiliary_call(model=embedder.model_name, kind="embedding", input_tokens=upper_bound):
-                                            inference_attempted = True
-                                            part = owner.embed(batch, query=query, deadline=deadline, should_stop=stop)
-                                            if not _positive_vectors(part, receipt, len(batch)):
-                                                raise NomicOwnerError("Nomic candidate vector identity mismatch")
-                                            vectors.extend(part["embeddings"])
-                                    result = {"success": True, **receipt, "embeddings": vectors,
-                                              "backend": "llama_cpp", "device": "cuda:0",
-                                              "candidate_only": True, "production_authorized": False,
-                                              "qualification": False, "embedding_space_id": None,
-                                              "cache_hits": 0, "computed": len(selected),
-                                              "budget_input_token_upper_bound": 512 * len(selected)}
+                                    if not current_route():
+                                        raise NomicOwnerError("Nomic retrieval qualification changed")
+                                    if document_splitter is not None:
+                                        groups = []
+                                        seen = set()
+                                        def fits(part):
+                                            if stop():
+                                                raise NomicOwnerError("Nomic document tokenization cancelled")
+                                            nonlocal inference_attempted
+                                            inference_attempted = True  # A native tokenizer request may be sent.
+                                            count = owner.document_token_count(part, route=retrieval_route)
+                                            if type(count) is not int or count < 1:
+                                                raise NomicOwnerError("Invalid Nomic document token count")
+                                            if count <= 512:
+                                                seen.add(part)
+                                                return True
+                                            return False
+                                        for text in selected:
+                                            parts = document_splitter([text], fits, require_fit=True)
+                                            if (type(parts) is not list or not parts
+                                                    or any(type(part) is not str for part in parts)
+                                                    or "".join(parts) != text
+                                                    or any(part.strip() and part not in seen for part in parts)):
+                                                raise NomicOwnerError("Nomic chunk input was not certified")
+                                            nonblank = [part for part in parts if part.strip()]
+                                            if not nonblank:
+                                                raise NomicOwnerError("Nomic chunking returned no content")
+                                            groups.append(nonblank)
+                                        # Only a positively drained, exact tokenization operation
+                                        # can provide chunks. It does not publish vectors.
+                                        result = {"success": True, "chunks": groups,
+                                                  "embedding_space_id": retrieval_route["embedding_space_id"],
+                                                  "runtime_fingerprint": retrieval_route["runtime_fingerprint"],
+                                                  "qualification_id": retrieval_route["qualification_id"]}
+                                    else:
+                                        vectors = []
+                                        for start in range(0, len(selected), NOMIC_HTTP_BATCH_SIZE):
+                                            if stop() or not current_route():
+                                                raise BudgetExceededError("cancelled", budget)
+                                            batch = selected[start:start + NOMIC_HTTP_BATCH_SIZE]
+                                            # Exact declared V5 native payload; owner itself
+                                            # verifies same text via exact tokenizer before
+                                            # the only /v1/embeddings dispatch. The bounded
+                                            # charge is 512 per item, not an observed token
+                                            # count, and is never refunded on failure.
+                                            payload = {"model": preset.alias,
+                                                       "input": prefixed[start:start + len(batch)],
+                                                       "encoding_format": "float", "embd_normalize": 2}
+                                            upper_bound = 512 * len(batch)
+                                            identity = auxiliary_identity(model_digest=receipt["model_digest"],
+                                                        provider="llama_cpp", device="cuda:0", payload=payload,
+                                                        contract=NOMIC_OWNED_EXECUTION_PROTOCOL,
+                                                        runtime_version=receipt["build_info"], quantization="Q5_K_M")
+                                            admit_auxiliary(config, kind="embedding", model=preset.alias, purpose=purpose,
+                                                            payload=payload, execution=identity, input_tokens=upper_bound,
+                                                            resource_counts={"items":len(batch)}, language=language)
+                                            with auxiliary_call(model=embedder.model_name, kind="embedding", input_tokens=upper_bound):
+                                                if production and (stop() or not current_route()):
+                                                    raise NomicOwnerError("Nomic retrieval qualification changed before dispatch")
+                                                inference_attempted = True
+                                                part = owner.embed(batch, query=query, deadline=deadline, should_stop=stop)
+                                                if not _positive_vectors(part, receipt, len(batch)):
+                                                    raise NomicOwnerError("Nomic candidate vector identity mismatch")
+                                                vectors.extend(part["embeddings"])
+                                        if production:
+                                            from .nomic_managed_retrieval import production_embedding_result
+                                            result = production_embedding_result(retrieval_route, receipt, vectors)
+                                        else:
+                                            from .nomic_retrieval_config import nomic_cuda_runtime_fingerprint
+                                            result = {"success": True, **receipt, "embeddings": vectors,
+                                                      "backend": "llama_cpp", "device": "cuda:0",
+                                                      "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
+                                                      "candidate_only": True, "production_authorized": False,
+                                                      "qualification": False, "embedding_space_id": None,
+                                                      "cache_hits": 0, "computed": len(selected),
+                                                      "budget_input_token_upper_bound": 512 * len(selected)}
                         # Never publish result before exit from owned session.
                 except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                     result = error.result()
@@ -220,7 +301,7 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                         embedder._nomic_candidate_active = False
                 if not cleanup:
                     return _rejection("nomic_candidate_cleanup_unconfirmed", unknown=True)
-                if result is None or stop():
+                if result is None or stop() or not current_route():
                     output = _rejection("nomic_candidate_cancelled_or_expired")
                     output["cleanup_confirmed"] = True
                     if inference_attempted:
@@ -241,3 +322,90 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
         return {**error.result(), "candidate_only": True, "production_authorized": False}
     except TimeoutError:
         return _rejection("nomic_candidate_busy_or_expired")
+
+
+def run_nomic_embedding_provider(
+    embedder: Any, texts: list[str], *, query: bool, priority: int = 3,
+    wait_timeout_seconds: float | None = None, cancel_event: Any = None,
+    language: str = "und",
+) -> dict[str, Any]:
+    """Serve ordinary RAG only after an exact Nomic owner receipt and cleanup.
+
+    The runtime-candidate hook remains non-production. This provider wrapper
+    gives the verified request a deterministic vector-space identity so RAG
+    can keep Nomic vectors separate from every prior embedding space.
+    """
+    from .nomic_managed_preset import managed_nomic_embedding_space, managed_nomic_preset
+    from .nomic_managed_owner import NOMIC_CUDA_BUILD, NOMIC_CUDA_ENGINE_SHA256
+
+    try:
+        config = embedder.config
+        settings = config["llama_cpp"]
+        entry = settings["models"][NOMIC_V2_MOE_MODEL]
+        preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, entry, settings)
+        if preset is None:
+            raise ValueError("Nomic managed preset unavailable")
+        space = managed_nomic_embedding_space(config, preset)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"success": False, "error_code": "nomic_provider_route_unavailable",
+                "operation_not_started": True, "request_not_sent": True,
+                "terminal": True, "retryable": False, "fallback": False}
+
+    if wait_timeout_seconds is not None and (
+            type(wait_timeout_seconds) not in (int, float)
+            or not math.isfinite(float(wait_timeout_seconds)) or wait_timeout_seconds <= 0):
+        return {"success": False, "error_code": "nomic_provider_invalid_timeout",
+                "operation_not_started": True, "request_not_sent": True,
+                "terminal": True, "retryable": False, "fallback": False}
+    timeout = 30.0 if wait_timeout_seconds is None else min(30.0, float(wait_timeout_seconds))
+    result = run_nomic_runtime_candidate(
+        embedder, texts, expected_model_digest=NOMIC_Q5_SHA256,
+        expected_backend="llama_cpp", expected_device="cuda:0", query=query,
+        priority=priority, wait_timeout_seconds=timeout, cancel_event=cancel_event,
+        language=language,
+    )
+    if not isinstance(result, dict) or result.get("success") is not True:
+        failure = dict(result) if isinstance(result, dict) else {
+            "success": False, "error_code": "nomic_provider_invalid_result",
+            "terminal": True, "retryable": False,
+        }
+        if str(failure.get("error_code", "")).startswith("nomic_candidate_"):
+            failure["error_code"] = str(failure["error_code"]).replace("nomic_candidate_", "nomic_provider_", 1)
+        failure.pop("embeddings", None)
+        failure["candidate_only"] = False
+        failure["production_authorized"] = False
+        return failure
+
+    vectors = result.get("embeddings")
+    if (result.get("model_digest") != NOMIC_Q5_SHA256
+            or result.get("engine_sha256") != NOMIC_CUDA_ENGINE_SHA256
+            or NOMIC_CUDA_BUILD not in str(result.get("build_info", ""))
+            or result.get("embedding_backend") != "llama_cpp"
+            or result.get("embedding_device") != "cuda:0"
+            or result.get("cleanup_confirmed") is not True
+            or type(vectors) is not list or len(vectors) != len(texts)
+            or any(type(vector) is not list or len(vector) != 256 for vector in vectors)):
+        return {"success": False, "error_code": "nomic_provider_receipt_mismatch",
+                "operation_not_started": False, "outcome_unknown": False,
+                "terminal": True, "retryable": False, "fallback": False}
+
+    result.update(space)
+    result.update({
+        "model": NOMIC_V2_MOE_MODEL,
+        "backend": "llama_cpp",
+        "device": "cuda:0",
+        "embedding_backend": "llama_cpp",
+        "embedding_device": "cuda:0",
+        "embedding_dimension": 256,
+        "embedding_normalized": True,
+        "normalized": True,
+        "embedding_space_id": space["embedding_space_id"],
+        "candidate_only": False,
+        "production_authorized": True,
+        "fallback": False,
+        "degraded": False,
+        "cache_hits": 0,
+        "computed": len(texts),
+    })
+    result.pop("qualification", None)
+    return result

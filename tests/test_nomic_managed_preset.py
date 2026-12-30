@@ -25,7 +25,7 @@ def fixture():
     }
     config = {
         "models": {"embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
-                   "embedding_url": entry["url"], "embedding_digest": NOMIC_Q5_SHA256,
+                   "embedding_device": "cuda:0", "embedding_url": entry["url"], "embedding_digest": NOMIC_Q5_SHA256,
                    "embedding_dimension": 256, "embedding_normalized": True,
                    "embedding_input_protocol": nomic_input_protocol_id(256)},
         "cpu_retrieval": {"embedding_max_seq_length": 512, "embedding_batch_size": 64},
@@ -36,6 +36,27 @@ def fixture():
         "--ubatch-size", "--fit", "--cache-type-k", "--cache-type-v",
     })
     return entry, settings, config, options
+
+
+def test_managed_space_identity_binds_exact_vector_protocol():
+    entry, settings, config, options = fixture()
+    preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, entry, settings,
+                                  supported_options=options)
+    assert preset is not None
+    from local_ai_hub.nomic_managed_preset import managed_nomic_embedding_space
+
+    space = managed_nomic_embedding_space(config, preset)
+    assert space["embedding_space_id"] == managed_nomic_embedding_space(config, preset)["embedding_space_id"]
+    assert len(space["embedding_space_id"]) == 64
+    assert space["model_digest"] == NOMIC_Q5_SHA256
+    assert space["embedding_dimension"] == 256
+    assert space["embedding_normalized"] is True
+    assert space["embedding_input_protocol"] == nomic_input_protocol_id(256)
+
+    incompatible = deepcopy(config)
+    incompatible["models"]["embedding_device"] = "cpu"
+    with pytest.raises(ValueError):
+        managed_nomic_embedding_space(incompatible, preset)
 
 
 def test_exact_preset_and_space_no_mutation():

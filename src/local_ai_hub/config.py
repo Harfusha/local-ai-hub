@@ -185,6 +185,14 @@ def validate_config(data: dict[str, Any]) -> None:
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
+    if "nomic_retrieval" in data:
+        from .nomic_retrieval_config import nomic_cuda_owner_config, nomic_cuda_retrieval_declared
+        try:
+            if nomic_cuda_retrieval_declared(data):
+                nomic_cuda_owner_config(data)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ConfigError(str(exc)) from exc
+
     capture = data.get("training_capture", {})
     if type(capture.get("enabled", False)) is not bool:
         raise ConfigError("training_capture.enabled must be a boolean")

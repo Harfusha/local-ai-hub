@@ -213,7 +213,7 @@ def apply_static_capability_surface(
                                        or not features.subagent_profiles))
             or (flags["embedding_retrieval_enabled"]
                 and (not flags["rag"] or raw_flags.get("local_models") is False
-                     or features.embedding_disabled_reason == "nomic_native_runtime_candidate_only"))):
+                     or not features.embedding_retrieval_enabled))):
         return None
     tasks = flags["task_tools_enabled"] and flags["text_route_configured"]
     complex_text = tasks

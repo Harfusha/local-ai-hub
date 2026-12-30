@@ -1,0 +1,181 @@
+"""Nomic provider wiring and vector-space isolation without a native runtime."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from local_ai_hub import nomic_candidate_execution as candidate
+from local_ai_hub.model_capability_matrix import current_embedding_retrieval_route
+from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from local_ai_hub.nomic_managed_owner import NOMIC_CUDA_BUILD, NOMIC_CUDA_ENGINE_SHA256
+from local_ai_hub.nomic_managed_preset import NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256
+from local_ai_hub.rag_index import RAGIndexMixin
+from local_ai_hub.embeddings import EmbeddingModel
+from local_ai_hub.service_repository import ServiceRepositoryMixin
+
+
+def _config() -> dict:
+    entry = {
+        "embedding": True,
+        "model_filename": NOMIC_Q5_FILENAME,
+        "model_sha256": NOMIC_Q5_SHA256,
+        "served_model": "nomic-test",
+        "url": "http://127.0.0.1:18776",
+        "context_length": 512,
+        "batch_size": 512,
+        "ubatch_size": 512,
+        "parallel": 1,
+        "cache_type_k": "f16",
+        "cache_type_v": "f16",
+        "fit": "off",
+    }
+    return {
+        "features": {"rag": True, "local_models": True},
+        "models": {
+            "embedding": NOMIC_V2_MOE_MODEL,
+            "embedding_backend": "llama_cpp",
+            "embedding_device": "cuda:0",
+            "embedding_url": entry["url"],
+            "embedding_digest": NOMIC_Q5_SHA256,
+            "embedding_dimension": 256,
+            "embedding_normalized": True,
+            "embedding_input_protocol": nomic_input_protocol_id(256),
+        },
+        "llama_cpp": {
+            "mode": "on",
+            "backend": "cuda",
+            "managed_model_logicals": [NOMIC_V2_MOE_MODEL],
+            "models": {NOMIC_V2_MOE_MODEL: entry},
+            "lazy_load_models": True,
+            "managed_with_ollama": False,
+            "fallback_to_ollama": False,
+            "allow_cpu_fallback": False,
+        },
+        "cpu_retrieval": {"embedding_max_seq_length": 512, "embedding_batch_size": 64},
+    }
+
+
+def _receipt(vectors: list[list[float]]) -> dict:
+    return {
+        "success": True,
+        "model_digest": NOMIC_Q5_SHA256,
+        "engine_sha256": NOMIC_CUDA_ENGINE_SHA256,
+        "build_info": NOMIC_CUDA_BUILD,
+        "embedding_backend": "llama_cpp",
+        "embedding_device": "cuda:0",
+        "cleanup_confirmed": True,
+        "embeddings": vectors,
+    }
+
+
+def test_provider_adapter_issues_nomic_space_only_after_exact_owner_result(monkeypatch):
+    calls = []
+
+    def run(embedder, texts, **kwargs):
+        calls.append((embedder, texts, kwargs))
+        return _receipt([[0.0] * 256 for _ in texts])
+
+    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", run)
+    embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
+                               backend="llama_cpp", device="cuda:0")
+    result = candidate.run_nomic_embedding_provider(
+        embedder, ["document text"], query=False, priority=3,
+        wait_timeout_seconds=45.0, language="cs",
+    )
+
+    assert result["success"] is True
+    assert result["candidate_only"] is False
+    assert result["production_authorized"] is True
+    assert result["embedding_space_id"]
+    assert result["embedding_dimension"] == 256
+    assert result["embedding_normalized"] is True
+    assert result["embedding_input_protocol"] == nomic_input_protocol_id(256)
+    assert result["fallback"] is False
+    assert calls[0][2]["expected_model_digest"] == NOMIC_Q5_SHA256
+    assert calls[0][2]["expected_backend"] == "llama_cpp"
+    assert calls[0][2]["expected_device"] == "cuda:0"
+    assert calls[0][2]["wait_timeout_seconds"] == 30.0
+
+
+def test_provider_adapter_rejects_wrong_runtime_receipt_without_vectors(monkeypatch):
+    invalid = _receipt([[0.0] * 256])
+    invalid["model_digest"] = "0" * 64
+    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", lambda *a, **k: invalid)
+    embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
+                               backend="llama_cpp", device="cuda:0")
+
+    result = candidate.run_nomic_embedding_provider(
+        embedder, ["document text"], query=False,
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "nomic_provider_receipt_mismatch"
+    assert result["fallback"] is False
+    assert "embeddings" not in result
+
+
+def test_service_embedding_path_dispatches_exact_nomic_provider(monkeypatch):
+    calls = []
+
+    def run(embedder, texts, **kwargs):
+        calls.append((texts, kwargs))
+        return _receipt([[0.0] * 256 for _ in texts])
+
+    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", run)
+    embedder = object.__new__(EmbeddingModel)
+    embedder.config = _config()
+    embedder.model_name = NOMIC_V2_MOE_MODEL
+    embedder.backend = "llama_cpp"
+    embedder.device = "cuda:0"
+    service = object.__new__(ServiceRepositoryMixin)
+    service.config = embedder.config
+    service.embeddings = embedder
+
+    result = service._embed_with_owner(["document text"], query=False, language="cs")
+
+    assert result["success"] is True
+    assert result["embedding_space_id"]
+    assert calls and calls[0][1]["expected_device"] == "cuda:0"
+
+
+def test_service_embedding_path_fails_closed_for_nomic_auto_backend():
+    embedder = object.__new__(EmbeddingModel)
+    embedder.config = _config()
+    embedder.config["models"]["embedding_backend"] = "auto"
+    embedder.backend = "auto"
+    embedder.device = "cuda:0"
+    embedder.model_name = NOMIC_V2_MOE_MODEL
+    service = object.__new__(ServiceRepositoryMixin)
+    service.config = embedder.config
+    service.embeddings = embedder
+
+    result = service._embed_with_owner(["document text"], query=False)
+
+    assert result["success"] is False
+    assert result["error_code"] == "nomic_provider_route_unavailable"
+    assert result["fallback"] is False
+
+
+def test_nomic_and_bge_routes_have_disjoint_vector_space_ids():
+    config = _config()
+    query = current_embedding_retrieval_route(config, operation="query", language="en")
+    document = current_embedding_retrieval_route(config, operation="document", language="cs")
+    assert query is not None and document is not None
+    assert query["embedding_space_id"] == document["embedding_space_id"]
+
+    bge_config = {
+        "features": {"rag": True, "local_models": True},
+        "models": {"embedding": "BAAI/bge-small-en-v1.5",
+                   "embedding_backend": "sentence-transformers", "embedding_device": "cpu"},
+    }
+    bge = current_embedding_retrieval_route(bge_config, operation="document")
+    assert bge is not None
+    assert "embedding_space_id" not in bge
+    assert RAGIndexMixin._document_route_id(document) != RAGIndexMixin._document_route_id(bge)
+    assert RAGIndexMixin._document_vector_identity(document) != RAGIndexMixin._document_vector_identity(bge)
+
+    actual = {**document, "success": True, "model": NOMIC_V2_MOE_MODEL,
+              "backend": "llama_cpp", "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
+              "embedding_space_id": document["embedding_space_id"]}
+    assert RAGIndexMixin._embedding_route_matches(document, actual)
+    actual["embedding_space_id"] = "f" * 64
+    assert not RAGIndexMixin._embedding_route_matches(document, actual)

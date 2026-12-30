@@ -1,0 +1,185 @@
+"""Opt-in ADC Nomic Q5 CUDA declaration and isolated retrieval identities.
+
+Pure configuration projection, not a launch, qualification, index readiness,
+or authority receipt. The existing managed native owner still owns all actual
+artifact, endpoint, process, lease, token-count and cleanup checks.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import PureWindowsPath
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from .nomic_managed_preset import (
+    NOMIC_Q5_FILENAME,
+    NOMIC_Q5_SHA256,
+    managed_nomic_preset,
+    validate_managed_nomic_space,
+)
+
+
+# Exact measured b13584 CUDA owner profile. The native caller must verify its
+# actual launch receipt against these pins; a configured fingerprint alone
+# never admits a request or permits a vector to enter the published index.
+_ENGINE = "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"
+_BUILD = "30b3543c"
+_PROTOCOL = "llama-cpp-managed-nomic-q5-direct-v1"
+_CONFIG_KEYS = frozenset({"enabled", "model_dir", "url"})
+_ENDPOINT_KEYS = frozenset({"url", "ollama_url", "cpu_ollama_url", "base_url", "endpoint"})
+
+
+def nomic_cuda_retrieval_declared(config: dict[str, Any]) -> bool:
+    """An absent/explicitly false declaration preserves legacy behavior."""
+    if "nomic_retrieval" not in config:
+        return False
+    section = config["nomic_retrieval"]
+    if (type(section) is not dict or set(section) - _CONFIG_KEYS
+            or type(section.get("enabled")) is not bool):
+        raise ValueError("Invalid [nomic_retrieval] declaration")
+    if section["enabled"] and section.keys() != _CONFIG_KEYS:
+        raise ValueError("Nomic CUDA retrieval declaration is incomplete")
+    return section["enabled"]
+
+
+def _model_directory(value: Any) -> str:
+    if type(value) is not str or not value or len(value) > 1024:
+        raise ValueError("Nomic CUDA model_dir must be an ordinary absolute Windows directory")
+    path = PureWindowsPath(value)
+    if (not path.is_absolute() or re.fullmatch(r"[A-Za-z]:", path.drive) is None
+            or str(path) != value or len(path.parts) < 2
+            or any(part in (".", "..") or part.endswith((".", " "))
+                   or any(ord(char) < 32 or char in '<>:"|?*' for char in part)
+                   for part in path.parts[1:])):
+        raise ValueError("Nomic CUDA model_dir must be an ordinary absolute Windows directory")
+    # Pure lexical check only. The owned runtime independently proves the
+    # actual ordinary directory and same-file GGUF identity before launch.
+    return value
+
+
+def _local_port(value: Any) -> int | None:
+    if type(value) is not str:
+        return None
+    try:
+        p = urlsplit(value)
+        if p.hostname in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}:
+            return p.port or (443 if p.scheme == "https" else 80 if p.scheme == "http" else None)
+    except ValueError:
+        pass
+    return None
+
+
+def _declared_ports(config: dict[str, Any]) -> set[int]:
+    """Known existing owner endpoints; actual socket absence is checked later."""
+    ports = set()
+    for name in ("server", "mcp_http"):
+        section = config.get(name, {})
+        if type(section) is dict:
+            port = section.get("port")
+            if type(port) is int and 1 <= port <= 65535:
+                ports.add(port)
+    def walk(section: Any) -> None:
+        if type(section) is not dict:
+            return
+        for key, value in section.items():
+            if key in _ENDPOINT_KEYS:
+                port = _local_port(value)
+                if port is not None:
+                    ports.add(port)
+            if type(value) is dict:
+                walk(value)
+    for name in ("server", "llama_cpp", "ollama", "model_execution", "preprocessing",
+                 "_preprocessing_cuda", "_preprocessing_igpu", "_preprocessing_cpu"):
+        walk(config.get(name))
+    return ports
+
+
+def nomic_cuda_owner_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Build the existing owner's dedicated sole-model config, never mutate Hub config."""
+    if not nomic_cuda_retrieval_declared(config):
+        raise ValueError("Nomic CUDA retrieval is not declared")
+    section = config["nomic_retrieval"]
+    model_dir = _model_directory(section["model_dir"])
+    url = section["url"]
+    port = _local_port(url)
+    if type(port) is not int or not 1 <= port <= 65535 or url != f"http://127.0.0.1:{port}":
+        raise ValueError("Nomic CUDA retrieval URL must be a canonical IPv4 loopback endpoint")
+    if port in _declared_ports(config):
+        raise ValueError("Nomic CUDA retrieval URL conflicts with another configured owner")
+    server = config.get("server")
+    if (type(server) is not dict or type(server.get("state_dir")) is not str
+            or not server["state_dir"].strip() or "\x00" in server["state_dir"]):
+        raise ValueError("Nomic CUDA retrieval requires the existing explicit Hub state directory")
+    models = config.get("models")
+    if (type(models) is not dict or models.get("embedding_device") != "cuda:0"
+            or models.get("allow_hf_downloads") is not False
+            or models.get("embedding_precision_contract") not in (None, "")):
+        raise ValueError("Nomic CUDA retrieval requires exact local CUDA0 selection")
+    entry = {
+        "embedding": True, "model_filename": NOMIC_Q5_FILENAME,
+        "model_sha256": NOMIC_Q5_SHA256, "model_dir": model_dir,
+        "served_model": NOMIC_V2_MOE_MODEL, "url": url,
+        "context_length": 512, "parallel": 1, "batch_size": 512, "ubatch_size": 512,
+        "fit": "off", "cache_type_k": "f16", "cache_type_v": "f16", "cache_ram": 0,
+        "pooling": "mean", "embd_normalize": 2, "flash_attention": "on",
+        "threads": 2, "threads_batch": 2, "gpu_layers": 99, "spec_type": "none",
+    }
+    settings = {
+        "mode": "on", "backend": "cuda", "lazy_load_models": True,
+        "managed_with_ollama": False, "fallback_to_ollama": False,
+        "allow_cpu_fallback": False, "managed_model_logicals": [NOMIC_V2_MOE_MODEL],
+        "managed_model_filename": NOMIC_Q5_FILENAME,
+        "managed_model_sha256": NOMIC_Q5_SHA256,
+        "model_dir": model_dir, "models": {NOMIC_V2_MOE_MODEL: entry},
+    }
+    # Keep the canonical state dir, hardware evidence and all policy inputs.
+    # Only the dedicated owner receives this new map. Its parent Hub's
+    # foreground/preprocessing catalogs and their marker namespaces are not changed.
+    projected = dict(config)
+    projected["models"] = dict(models)
+    projected["llama_cpp"] = settings
+    for name in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"):
+        projected.pop(name, None)
+    preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, entry, settings)
+    if preset is None:
+        raise ValueError("Nomic CUDA managed preset unavailable")
+    validate_managed_nomic_space(projected, preset)
+    return projected
+
+
+def _digest(value: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def nomic_cuda_runtime_fingerprint() -> str:
+    """Configured exact runtime contract, not evidence that it is installed or running."""
+    return _digest({
+        "engine_sha256": _ENGINE, "build": _BUILD, "device": "CUDA0",
+        "protocol": _PROTOCOL, "gpu_layers": 99, "context": 512, "parallel": 1,
+        "batch": 512, "ubatch": 512, "http_batch": 64, "threads": 2,
+        "threads_batch": 2, "cache_k": "f16", "cache_v": "f16", "cache_ram": 0,
+        "fit": "off", "flash_attention": "on", "pooling": "mean",
+        "embd_normalize": 2, "encoding_format": "float", "spec_type": "none",
+    })
+
+
+def nomic_cuda_retrieval_space_id(config: dict[str, Any]) -> str:
+    """Exact intended vector-space identity; actual qualification remains separate."""
+    nomic_cuda_owner_config(config)
+    return _digest({
+        "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+        "backend": "llama_cpp", "device": "cuda:0", "dimension": 256,
+        "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+        "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
+    })
+
+
+def nomic_cuda_index_filename(full_fingerprint: str) -> str:
+    """A distinct physical database name, not a migrated/qualified index receipt."""
+    if type(full_fingerprint) is not str or re.fullmatch(r"[a-f0-9]{64}", full_fingerprint) is None:
+        raise ValueError("Nomic CUDA RAG fingerprint must be an exact SHA-256")
+    return f"rag-nomic-q5-d256-{full_fingerprint}.sqlite3"

@@ -1265,9 +1265,42 @@ def current_embedding_retrieval_route(
     backend = backend_value.strip().casefold() if isinstance(backend_value, str) and backend_value.strip() else "auto"
     device = device_value.strip().casefold() if isinstance(device_value, str) and device_value.strip() else "auto"
     from .nomic_candidate_execution import native_nomic_requested
-    if native_nomic_requested(backend, model):
-        # The owned native experiment is not an ordinary retrieval route.
-        return None
+    from .nomic_managed_retrieval import nomic_managed_retrieval_requested, qualified_nomic_retrieval_route
+    if nomic_managed_retrieval_requested(config):
+        return qualified_nomic_retrieval_route(config, operation=operation, language=language)
+    from .nomic_contract import is_nomic_v2_moe_model
+    from .nomic_managed_preset import NOMIC_Q5_SHA256
+    q5_selected = (native_nomic_requested(backend, model)
+                   or models.get("embedding_digest") == NOMIC_Q5_SHA256)
+    if q5_selected:
+        # A Q5 selection must use the dedicated managed CUDA route. It may
+        # never fall through to a generic backend, while other Nomic logical
+        # model routes retain their existing non-Q5 behavior.
+        if (not is_nomic_v2_moe_model(model) or not native_nomic_requested(backend, model)
+                or backend != "llama_cpp" or device != "cuda:0"):
+            return None
+        from .nomic_managed_preset import managed_nomic_embedding_space, managed_nomic_preset
+
+        settings_value = config.get("llama_cpp")
+        if not isinstance(settings_value, Mapping):
+            return None
+        settings = dict(settings_value)
+        presets = settings.get("models")
+        entry = presets.get(model) if isinstance(presets, Mapping) else None
+        if not isinstance(entry, dict):
+            return None
+        try:
+            preset = managed_nomic_preset(model, entry, settings)
+            if preset is None:
+                return None
+            space = managed_nomic_embedding_space(dict(config), preset)
+        except (TypeError, ValueError):
+            return None
+        if (not isinstance(space, dict) or not isinstance(space.get("embedding_space_id"), str)
+                or not space["embedding_space_id"].strip()):
+            return None
+        language_value = language.strip().casefold() if isinstance(language, str) and language.strip() else None
+        return {"operation": operation, "language": language_value, **space}
     language_value = language.strip().casefold() if isinstance(language, str) and language.strip() else None
     route: dict[str, Any] = {
         "operation": operation,

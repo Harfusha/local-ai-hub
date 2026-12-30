@@ -144,6 +144,7 @@ def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPre
         raise ValueError("Nomic retrieval space is not configured")
     if (models.get("embedding") != preset.logical
             or models.get("embedding_backend") != "llama_cpp"
+            or models.get("embedding_device") != "cuda:0"
             or models.get("embedding_url") != preset.url
             or models.get("embedding_digest") != NOMIC_Q5_SHA256
             or models.get("embedding_normalized") is not True
@@ -158,6 +159,29 @@ def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPre
         _require_int(cpu["embedding_dimension"], NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM, "cpu embedding_dimension")
     _require_int(cpu.get("embedding_max_seq_length"), NOMIC_V2_MOE_MAX_SEQ_LENGTH, "embedding_max_seq_length")
     _require_int(cpu.get("embedding_batch_size"), NOMIC_HTTP_BATCH_SIZE, "embedding_batch_size")
+
+
+def managed_nomic_embedding_space(config: dict[str, Any], preset: NomicManagedPreset) -> dict[str, Any]:
+    """Return the immutable vector-space identity for the exact Nomic Q5 route.
+
+    This is configuration identity, not proof that the managed runtime is
+    loaded. Callers must still validate each actual owner receipt before use.
+    """
+    validate_managed_nomic_space(config, preset)
+    from .cache import stable_hash
+
+    identity = {
+        "space_contract": "nomic-q5-k-m-256-normalized-v1",
+        "model": preset.logical,
+        "backend": "llama_cpp",
+        "device": "cuda:0",
+        "model_digest": NOMIC_Q5_SHA256,
+        "embedding_dimension": NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM,
+        "embedding_normalized": True,
+        "embedding_input_protocol": nomic_input_protocol_id(
+            NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM),
+    }
+    return {**identity, "embedding_space_id": stable_hash(identity)}
 
 
 def nomic_tokenize_payload(preset: NomicManagedPreset, text: str, *, query: bool) -> dict[str, Any]:

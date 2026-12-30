@@ -679,6 +679,12 @@ class RAGMaintenanceMixin(RAGIndexMixin):
                 set(requested_deleted)
                 | policy_deleted
             )
+            native_nomic = not structural and self._nomic_index_selected()
+            if native_nomic and any(item["route"] is None for item in file_data):
+                return {"success": False, "workspace": workspace, "degraded": True,
+                        "error_code": "nomic_retrieval_qualification_unavailable",
+                        "processed_paths": [], "index_preserved": True,
+                        "request_not_sent": True, "terminal": True, "retryable": False}
             qualified_routes = {item["language"]: item["route"] for item in file_data if item["route"] is not None}
             vector_identities = {self._document_vector_identity(route) for route in qualified_routes.values()}
             if len(vector_identities) > 1:
@@ -793,8 +799,22 @@ class RAGMaintenanceMixin(RAGIndexMixin):
                 runtime_backend not in {"", "ollama", "auto"}
                 or (runtime_backend == "auto" and isinstance(runtime_model, str) and "/" in runtime_model)
             )
+            if has_pending_cache_miss and native_nomic:
+                positions = [(index, chunk_no) for index, item in enumerate(file_data)
+                             if item["route"] is not None for chunk_no, chunk in enumerate(item["chunks"])]
+                prepared = self._prepare_nomic_chunk_groups([
+                    (file_data[index]["chunks"][chunk_no], file_data[index]["route"])
+                    for index, chunk_no in positions], should_yield=should_yield)
+                if prepared.get("success") is not True:
+                    return {**prepared, "workspace": workspace, "processed_paths": []}
+                grouped = {}
+                for (index, _), parts in zip(positions, prepared["chunks"]):
+                    grouped.setdefault(index, []).extend(parts)
+                for index, parts in grouped.items():
+                    file_data[index]["chunks"] = parts
             if (
                 has_pending_cache_miss
+                and not native_nomic
                 and runtime is not None
                 and getattr(runtime, "_model", None) is None
                 and callable(prepare_contract)

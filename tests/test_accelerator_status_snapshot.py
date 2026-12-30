@@ -57,7 +57,7 @@ def test_native_nomic_is_not_an_ordinary_notebook_embedding_route(monkeypatch):
             assert native_nomic_requested(backend, model)
             feature = FeatureSet(config)
             assert feature.embedding_retrieval_enabled is False
-            assert feature.embedding_disabled_reason == "nomic_native_runtime_candidate_only"
+            assert feature.embedding_disabled_reason == "nomic_embedding_route_unavailable"
             assert feature.model_task_available("embedding") is False
             assert current_embedding_retrieval_route(config, operation="query") is None
             assert current_embedding_retrieval_route(config, operation="document") is None

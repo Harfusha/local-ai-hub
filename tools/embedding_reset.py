@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from contextlib import closing
 from pathlib import Path
@@ -456,6 +457,42 @@ def _reset_marker_present(state_dir: Path, index_fingerprint: str) -> bool:
     return bool(marker and fingerprint == (index_fingerprint,))
 
 
+def verify_nomic_preserved_indexes(state_dir: Path, index_fingerprint: str) -> None:
+    """Read only prior v8 and selected Nomic metadata; not retrieval readiness.
+
+    The old index keeps its original fingerprint. A new Nomic fingerprint
+    must never be written into the old BGE database just to pass setup.
+    """
+    from local_ai_hub.nomic_retrieval_config import nomic_cuda_index_filename
+    from local_ai_hub.rag_storage import _require_nomic_index_leaves_ordinary
+
+    old = state_dir / "rag.sqlite3"
+    selected = state_dir / nomic_cuda_index_filename(index_fingerprint)
+    for path in (old, selected):
+        _require_nomic_index_leaves_ordinary(path)
+        if not path.is_file():
+            raise ValueError("preserving Nomic state requires both retained and selected indexes")
+
+    def metadata(path: Path) -> dict[str, str]:
+        with closing(_connect(path, read_only=True)) as con:
+            rows = con.execute(
+                "SELECT key,value FROM rag_meta WHERE key IN ('index_fingerprint','embedding_reset_version')"
+            ).fetchall()
+        if (len(rows) != len({row[0] for row in rows})
+                or any(type(key) is not str or type(value) is not str for key, value in rows)):
+            raise ValueError("preserving Nomic state requires unambiguous index metadata")
+        return dict(rows)
+
+    legacy = metadata(old)
+    fingerprint = legacy.get("index_fingerprint", "")
+    if (legacy.get("embedding_reset_version") != RESET_VERSION
+            or re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None
+            or fingerprint == index_fingerprint):
+        raise ValueError("preserving Nomic state requires the original completed legacy embedding reset marker")
+    if metadata(selected).get("index_fingerprint") != index_fingerprint:
+        raise ValueError("preserving Nomic state requires the exact selected index fingerprint")
+
+
 def apply_embedding_reset(
     state_dir: Path | str, *, index_fingerprint: str, create_backup: bool = True,
 ) -> dict[str, Any]:
@@ -476,6 +513,9 @@ def apply_embedding_reset(
                 raise RuntimeError("RAG database is missing its index fingerprint; updater left state unchanged")
     if _reset_marker_present(state, index_fingerprint):
         return {"status": "already_applied", "backup": None}
+    if any(re.fullmatch(r"rag-nomic-q5-d256-[a-f0-9]{64}\.sqlite3(?:-wal|-shm|-journal)?",
+                        child.name.casefold()) for child in state.iterdir()):
+        raise RuntimeError("legacy embedding reset refuses a retained Nomic index namespace; use preserve-current-state")
     databases = _embedding_databases(state)
     backup = _backup(state, databases) if create_backup else None
     try:

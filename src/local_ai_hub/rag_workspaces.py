@@ -339,6 +339,19 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         metadata: dict[str, Any] | None = None,
             ) -> dict[str, Any]:
         """Ingest raw document or specification content into a RAG workspace."""
+        native_nomic = self._nomic_index_selected()
+
+        def nomic_pending(reason="nomic_retrieval_qualification_unavailable"):
+            return {"success": False, "workspace": workspace, "error_code": reason,
+                    "index_preserved": True, "degraded": True, "terminal": True,
+                    "retryable": False}
+
+        if native_nomic:
+            from .nomic_retrieval_config import nomic_cuda_retrieval_space_id
+            try:
+                nomic_cuda_retrieval_space_id(self.config)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return nomic_pending()
         try:
             _root_path, clean_ws = self._prepare_ingest_workspace(
                 root=root, workspace=workspace
@@ -415,6 +428,13 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         indexed_text = "\n".join(index_parts)
         document_content_hash = _fragment_hash(indexed_text)
         document_language, embedding_route = self._embedding_document_route(document_language)
+        def current_nomic_route():
+            return (self._nomic_index_selected() == native_nomic and
+                    (not native_nomic or (embedding_route is not None and
+                     self._embedding_document_route(document_language) == (document_language, embedding_route))))
+
+        if not current_nomic_route():
+            return nomic_pending()
         route_id = self._document_route_id(embedding_route)
         with closing(self._connect()) as con:
             old_provenance = con.execute(
@@ -443,11 +463,24 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         stored_file_identity = stable_hash({"content_hash": document_content_hash,
                                            "language": document_language, "route_id": stored_route_id})
 
-        raw_chunks = self._embedding_safe_chunks(
-            self._text_chunks(indexed_text, size=1000, overlap=100), embedding_route,
-        )
-        if not raw_chunks:
-            raw_chunks = [indexed_text[:1000]]
+        seeds = self._text_chunks(indexed_text, size=1000, overlap=100)
+        if native_nomic:
+            if not seeds or not current_nomic_route():
+                return nomic_pending()
+            try:
+                prepared = self._prepare_nomic_chunk_groups(
+                    [(seed, embedding_route) for seed in seeds])
+            except Exception:
+                return {**nomic_pending("document_embedding_outcome_unknown"), "outcome_unknown": True}
+            if prepared.get("success") is not True:
+                return {**prepared, "workspace": clean_ws, "index_preserved": True}
+            raw_chunks = [part for parts in prepared["chunks"] for part in parts]
+            if not raw_chunks or not current_nomic_route():
+                return nomic_pending()
+        else:
+            raw_chunks = self._embedding_safe_chunks(seeds, embedding_route)
+            if not raw_chunks:
+                raw_chunks = [indexed_text[:1000]]
 
         records: list[dict[str, Any]] = []
         for i, ch_text in enumerate(raw_chunks):
@@ -488,6 +521,8 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         if self.services is not None and not lexical_only:
             for offset in range(0, len(records), _INDEX_EMBED_BATCH_SIZE):
                 batch_records = records[offset:offset + _INDEX_EMBED_BATCH_SIZE]
+                if not current_nomic_route():
+                    return nomic_pending()
                 try:
                     vec_res = self.services.embed(
                         [record["text"] for record in batch_records],
@@ -497,23 +532,33 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                         language=document_language,
                     )
                 except QueueFullError as exc:
+                    if native_nomic:
+                        return {**nomic_pending("embedding_admission_rejected"),
+                                "retryable": bool(exc.retryable)}
                     use_lexical_fallback(
                         "embedding_admission_rejected", failure_kind="QueueFullError",
                         retryable=bool(exc.retryable),
                     )
                     break
                 except TimeoutError:
+                    if native_nomic:
+                        return {**nomic_pending("document_embedding_outcome_unknown"),
+                                "timed_out": True, "outcome_unknown": True}
                     use_lexical_fallback(
                         "document_embedding_timeout", failure_kind="TimeoutError", retryable=True,
                     )
                     break
                 except Exception as exc:
+                    if native_nomic:
+                        return {**nomic_pending("document_embedding_outcome_unknown"), "outcome_unknown": True}
                     use_lexical_fallback(
                         "document_embedding_failed", failure_kind=type(exc).__name__, retryable=True,
                     )
                     break
                 unconfirmed = unconfirmed_embedding_result(vec_res)
                 if unconfirmed is not None:
+                    if native_nomic:
+                        return {**unconfirmed, "workspace": clean_ws, "index_preserved": True}
                     vec_res = unconfirmed
                 if not isinstance(vec_res, dict) or not vec_res.get("success"):
                     error_code = vec_res.get("error_code") if isinstance(vec_res, dict) else None
@@ -522,6 +567,9 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                         and error_code.isascii() and error_code.replace("_", "").isalnum()
                         else "document_embedding_failed"
                     )
+                    if native_nomic:
+                        return {**nomic_pending(safe_error_code),
+                                "retryable": vec_res.get("retryable") is True}
                     use_lexical_fallback(
                         safe_error_code,
                         failure_kind="EmbeddingRequestFailed",
@@ -564,6 +612,12 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                 if lexical_only:
                     break
 
+        if native_nomic and (lexical_only or not current_nomic_route()
+                or observed_embedding_space != embedding_route.get("embedding_space_id")
+                or any(not record["embedding"] for record in records)):
+            return nomic_pending(embedding_fallback or "embedding_route_identity_changed")
+        if not current_nomic_route():
+            return nomic_pending()
         for r in records:
             if r["embedding"] is None:
                 r["embedding"] = ""
@@ -616,6 +670,8 @@ class RAGWorkspaceMixin(RAGIndexMixin):
         def publish_document() -> None:
             nonlocal preserved_existing_vectors, preserved_index_complete
             with self._get_workspace_lock(clean_ws):
+                if not current_nomic_route():
+                    raise _RAGDocumentProvenanceChanged("embedding route changed before publish")
                 self._publish_ingest_workspace_binding(_root_path, clean_ws)
                 if lexical_only and preserve_matching_vectors:
                     with closing(self._connect()) as check_con:
@@ -645,6 +701,8 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                     ) if current else None
                     if current_provenance != expected_provenance:
                         raise _RAGDocumentProvenanceChanged("document language provenance changed before publish")
+                    if not current_nomic_route():
+                        raise _RAGDocumentProvenanceChanged("embedding route changed before document write")
                     if lexical_only and matching_existing_vectors(con):
                         preserved_index_complete = complete_existing_vectors(con)
                         preserved_existing_vectors = True

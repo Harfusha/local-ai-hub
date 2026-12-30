@@ -250,18 +250,25 @@ class CandidateTests(unittest.TestCase):
         owner.backend="gguf"
         self.assertFalse(owner.encode(["fiction"])["success"])
         self.assertEqual(owner.events,[])
-    def test_actual_service_api_has_no_ollama_or_handoff_for_native_nomic(self):
+    def test_actual_service_api_dispatches_exact_nomic_provider_without_ollama(self):
         owner=VirtualEmbedder()
         service=object.__new__(sr.ServiceRepositoryMixin)
         service.config=owner.config
         service.embeddings=owner
-        service._run_embedding_route=lambda *a,**k:self.fail("unexpected route handoff")
+        service._run_embedding_route=lambda active_owner, dispatch, **kwargs: dispatch()
         method=getattr(sr.ServiceRepositoryMixin.embed,"__wrapped__",sr.ServiceRepositoryMixin.embed)
-        result=method(service,["fiction"],query=False)
-        self.assertEqual(result["error_code"],"nomic_native_runtime_candidate_only")
-        result=service._embed_with_owner(["fiction"],query=False)
-        self.assertEqual(result["error_code"],"nomic_native_runtime_candidate_only")
-        self.assertEqual(owner.events,[])
+        receipt={"success":True,"model_digest":native.NOMIC_Q5_SHA256,
+                 "engine_sha256":native.NOMIC_CUDA_ENGINE_SHA256,"build_info":native.NOMIC_CUDA_BUILD,
+                 "embedding_backend":"llama_cpp","embedding_device":"cuda:0",
+                 "cleanup_confirmed":True,"embeddings":[[0.0]*256]}
+        with patch.object(c,"run_nomic_runtime_candidate",return_value=receipt):
+            result=method(service,["fiction"],query=False)
+        self.assertTrue(result["success"],result)
+        self.assertRegex(result["embedding_space_id"], r"^[a-f0-9]{64}$")
+        self.assertEqual(result["backend"],"llama_cpp")
+        self.assertEqual(result["device"],"cuda:0")
+        self.assertFalse(result["fallback"])
+        self.assertEqual(len(result["embeddings"][0]), 256)
     def test_explicit_candidate_route_no_handoff_and_real_service_hook(self):
         case=Case()
         service=object.__new__(svc.LocalAIServices)
@@ -433,3 +440,358 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(service._embedding_candidate_route_calls,0)
         self.assertEqual(service._embedding_route_calls,0)
         self.assertTrue(service.close_embedding_routes(timeout_seconds=0.1))
+
+class ManagedRetrievalTests(unittest.TestCase):
+    def configured(self, case):
+        from local_ai_hub.nomic_retrieval_config import nomic_cuda_runtime_fingerprint
+        cfg = case.owner.config
+        cfg["server"] = {"state_dir": r"C:\synthetic-hub-state", "port": 18775}
+        cfg["models"]["allow_hf_downloads"] = False
+        cfg["llama_cpp"] = {"mode": "on", "models": {"foreground": {"url": "http://127.0.0.1:18774"}}}
+        cfg["nomic_retrieval"] = {"enabled": True, "model_dir": r"C:\synthetic-nomic", "url": "http://127.0.0.1:18776"}
+        fp = nomic_cuda_runtime_fingerprint()
+        qualifies, hosts = [], []
+        for operation in ("query", "document"):
+            purpose = "embedding_retrieval." + operation + ".v1"
+            receipt_id = "synthetic-" + operation
+            common = {"model": MODEL, "model_digest": DIGEST, "purpose": purpose, "language": "en",
+                      "dataset_hash": "3"*64, "runtime_fingerprint": fp, "backend": "llama_cpp",
+                      "device": "cuda:0", "valid_until": "2099-01-01T00:00:00Z"}
+            qualifies.append({**common, "receipt_id": receipt_id, "evaluation_kind": "held_out",
+                "operator_reviewed": True, "reviewer_id": "synthetic-review", "passed": True,
+                "artifact_attestation": {"artifact_digest": DIGEST, "pin_mode": "immutable_digest",
+                                         "attestation_id": "synthetic-artifact"}})
+            hosts.append({**common, "qualification_receipt_id": receipt_id, "host_fingerprint": "4"*64,
+                "measured": True, "measurement_kind": "live", "sample_count": 20, "load_state": "cold",
+                "p95_total_ms": 100, "latency_budget_ms": 1000, "peak_memory_bytes": 100,
+                "memory_budget_bytes": 1000})
+        evidence = {"embedding_retrieval_qualifications": qualifies, "embedding_retrieval_host_results": hosts}
+        original = case.native
+        class Native(original):
+            def __init__(self, cfg, lease):
+                super().__init__(cfg, lease)
+                self._receipt["alias"] = MODEL
+            def document_token_count(self, text, *, route):
+                assert route["operation"] == "document"
+                assert case.store.thread == threading.get_ident()
+                case.events.append("tokenize")
+                return len(text) + 2
+        case.native = Native
+        return evidence
+
+    def managed_call(self, case, evidence, *, query=False, texts=None, splitter=None):
+        from local_ai_hub import model_capability_matrix as matrix
+        from local_ai_hub.nomic_managed_retrieval import run_nomic_managed_retrieval
+        with (patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
+              patch.object(matrix, "load_capability_evidence", lambda *_: evidence),
+              patch.object(native, "NomicManagedOwner", case.native),
+              rb.execution_budget_scope(budget())):
+            return run_nomic_managed_retrieval(
+                case.owner, texts or ["synthetic input"], query=query, priority=2,
+                wait_timeout_seconds=10.0, cancel_event=case.cancel, language="en",
+                document_splitter=splitter)
+
+    def test_exact_paired_evidence_and_terminal_actual_owner_result(self):
+        from local_ai_hub.nomic_retrieval_config import nomic_cuda_retrieval_space_id
+        for query in (False, True):
+            case = Case()
+            evidence = self.configured(case)
+            result = self.managed_call(case, evidence, query=query)
+            self.assertTrue(result["success"], result)
+            self.assertEqual(result["embedding_space_id"], nomic_cuda_retrieval_space_id(case.owner.config))
+            self.assertEqual(result["embedding_dimension"], 256)
+            self.assertIs(result["normalized"], True)
+            self.assertIs(result["cleanup_confirmed"], True)
+            self.assertNotIn("candidate_only", result)
+            self.assertNotIn("native_process_identity", result)
+            self.assertEqual(case.events, ["claim", "native_construct", "session_enter", "embed",
+                                          "session_exit", "parent_release"])
+            self.assertEqual(result["qualification_id"], "synthetic-query" if query else "synthetic-document")
+
+    def test_missing_drifted_or_over_budget_evidence_refuses_before_native(self):
+        for bad in ("missing", "runtime", "memory", "unreviewed", "wrong-space-config", "cancelled"):
+            case = Case()
+            evidence = self.configured(case)
+            if bad == "missing":
+                evidence["embedding_retrieval_host_results"].pop()
+            elif bad == "runtime":
+                evidence["embedding_retrieval_qualifications"][0]["runtime_fingerprint"] = "9"*64
+            elif bad == "memory":
+                evidence["embedding_retrieval_host_results"][0]["peak_memory_bytes"] = 1001
+            elif bad == "unreviewed":
+                evidence["embedding_retrieval_qualifications"][0]["operator_reviewed"] = False
+            elif bad == "wrong-space-config":
+                case.owner.config["models"]["embedding_dimension"] = 384
+            elif bad == "cancelled":
+                case.cancel.set()
+            result = self.managed_call(case, evidence)
+            self.assertFalse(result["success"], bad)
+            self.assertNotIn("embeddings", result)
+            self.assertEqual(case.events, [], bad)
+
+    def test_managed_cleanup_cancel_and_ownership_fail_closed(self):
+        for bad in ("wrong_receipt", "wrong_row", "wrong_backend", "cleanup_unknown", "startup_unknown", "cancel_after_first", "claim", "release"):
+            case = Case(bad)
+            evidence = self.configured(case)
+            if bad == "claim":
+                case.owner.claim_value = False
+            elif bad == "release":
+                case.owner.release_ok = False
+            result = self.managed_call(case, evidence)
+            self.assertFalse(result["success"], bad)
+            self.assertNotIn("embeddings", result)
+            if bad in ("cleanup_unknown", "startup_unknown", "release"):
+                self.assertTrue(result["cleanup_unconfirmed"])
+
+    def test_chunker_requires_exact_certified_nontruncated_groups(self):
+        from local_ai_hub.rag_index import RAGIndexMixin
+        case = Case()
+        evidence = self.configured(case)
+        text = "synthetic source " * 60
+        result = self.managed_call(case, evidence, texts=[text, "short"],
+                                   splitter=RAGIndexMixin._split_chunks_by_fit)
+        self.assertTrue(result["success"], result)
+        self.assertEqual("".join(result["chunks"][0]), text)
+        self.assertTrue(all(len(part) + 2 <= 512 for group in result["chunks"] for part in group))
+        self.assertEqual(case.events.count("session_enter"), 1)
+        self.assertEqual(case.events.count("embed"), 0)
+        self.assertEqual(case.events[-1], "parent_release")
+        self.assertNotIn("embeddings", result)
+        for splitter in (lambda chunks, fits, **kw: [chunks[0]],
+                         lambda chunks, fits, **kw: [chunks[0][:-1]]):
+            case = Case()
+            evidence = self.configured(case)
+            denied = self.managed_call(case, evidence, texts=[text], splitter=splitter)
+            self.assertFalse(denied["success"])
+            self.assertNotIn("chunks", denied)
+
+    def test_space_mismatch_and_unconfirmed_group_are_not_admitted(self):
+        from local_ai_hub import model_capability_matrix as matrix
+        from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
+        from local_ai_hub.rag_index import RAGIndexMixin
+        case = Case()
+        evidence = self.configured(case)
+        with (patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
+              patch.object(matrix, "load_capability_evidence", lambda *_: evidence)):
+            route = qualified_nomic_retrieval_route(case.owner.config, operation="document", language="en")
+        result = self.managed_call(case, evidence)
+        self.assertTrue(RAGIndexMixin._embedding_route_matches(route, result))
+        self.assertFalse(RAGIndexMixin._embedding_route_matches(route, {**result, "embedding_space_id": "a"*64}))
+        rag = object.__new__(RAGIndexMixin)
+        rag.services = SimpleNamespace(prepare_nomic_document_chunks=lambda *a, **k: {
+            "success": True, "cleanup_unconfirmed": True, "chunks": [["synthetic input"]]})
+        rejected = rag._prepare_nomic_chunk_groups([("synthetic input", route)])
+        self.assertFalse(rejected["success"])
+        self.assertNotIn("chunks", rejected)
+
+    def test_public_service_uses_current_owner_and_linked_shutdown(self):
+        from local_ai_hub import model_capability_matrix as matrix
+        case = Case()
+        evidence = self.configured(case)
+        service = object.__new__(svc.LocalAIServices)
+        service.config = case.owner.config
+        service.embeddings = case.owner
+        service._initialize_embedding_routes()
+        method = getattr(sr.ServiceRepositoryMixin.embed, "__wrapped__", sr.ServiceRepositoryMixin.embed)
+        with (patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
+              patch.object(matrix, "load_capability_evidence", lambda *_: evidence),
+              patch.object(native, "NomicManagedOwner", case.native),
+              rb.execution_budget_scope(budget())):
+            service._embedding_route_owner = SimpleNamespace()
+            denied = method(service, ["synthetic input"], query=False, language="en",
+                            _embedding_operation="document", wait_timeout=10.0)
+            self.assertFalse(denied["success"])
+            self.assertEqual(case.events, [])
+            service._embedding_route_owner = case.owner
+            result = method(service, ["synthetic input"], query=False, language="en",
+                            _embedding_operation="document", wait_timeout=10.0)
+            self.assertTrue(result["success"], result)
+        self.assertEqual(service._embedding_route_calls, 0)
+        self.assertEqual(service._embedding_candidate_route_calls, 0)
+        self.assertEqual(service._embedding_route_epoch, 0)
+        self.assertEqual(case.events[-1], "parent_release")
+
+    def test_qualification_drift_after_native_work_never_publishes(self):
+        case = Case()
+        evidence = self.configured(case)
+        original = case.native.embed
+        def drift(owner, *a, **k):
+            result = original(owner, *a, **k)
+            evidence["embedding_retrieval_host_results"].clear()
+            return result
+        case.native.embed = drift
+        out = self.managed_call(case, evidence)
+        self.assertFalse(out["success"])
+        self.assertNotIn("embeddings", out)
+        self.assertIs(out["cleanup_confirmed"], True)
+        self.assertNotIn("request_not_sent", out)
+        self.assertEqual(case.events[-1], "parent_release")
+
+    def test_late_qualification_change_in_admission_prevents_send(self):
+        from local_ai_hub import auxiliary_execution
+        case = Case()
+        evidence = self.configured(case)
+        original = auxiliary_execution.admit_auxiliary
+        def drift(*a, **k):
+            result = original(*a, **k)
+            evidence["embedding_retrieval_host_results"].clear()
+            return result
+        with patch.object(auxiliary_execution, "admit_auxiliary", drift):
+            out = self.managed_call(case, evidence)
+        self.assertFalse(out["success"])
+        self.assertNotIn("embeddings", out)
+        self.assertNotIn("embed", case.events)
+        self.assertEqual(case.events[-1], "parent_release")
+
+    def test_explicit_declaration_drift_denies_generic_and_evidence_io(self):
+        from local_ai_hub import model_capability_matrix as matrix
+        from local_ai_hub.nomic_managed_retrieval import nomic_managed_retrieval_requested
+        from local_ai_hub.rag_index import RAGIndexMixin
+        for mode in ("model", "backend", "malformed"):
+            case = Case()
+            self.configured(case)
+            cfg = case.owner.config
+            if mode == "model":
+                cfg["models"]["embedding"] = "bge"
+            elif mode == "backend":
+                cfg["models"]["embedding_backend"] = "ollama"
+            else:
+                cfg["nomic_retrieval"] = {"enabled": "true"}
+            self.assertTrue(nomic_managed_retrieval_requested(cfg))
+            srv = object.__new__(svc.LocalAIServices)
+            srv.config = cfg
+            srv.embeddings = case.owner
+            srv._embed_with_owner = lambda *a, **k: self.fail("generic dispatch")
+            srv._run_embedding_route = lambda *a, **k: self.fail("owner admission")
+            with patch.object(matrix, "load_capability_evidence", lambda *_: self.fail("evidence I/O")):
+                self.assertIsNone(matrix.current_embedding_retrieval_route(cfg, operation="document", language="en"))
+                method = getattr(sr.ServiceRepositoryMixin.embed, "__wrapped__", sr.ServiceRepositoryMixin.embed)
+                self.assertFalse(method(srv, ["synthetic input"], query=False, language="en")["success"])
+                rag = object.__new__(RAGIndexMixin)
+                rag.config = cfg
+                rag._nomic_namespace_selected = True
+                self.assertIsNone(rag._embedding_retrieval_route("document", language="en"))
+                self.assertFalse(rag._embedding_route_disabled())
+            self.assertEqual(case.events, [])
+        for mode in ("disabled", "absent"):
+            cfg = {"models": {"embedding": "bge", "embedding_backend": "ollama"}}
+            if mode == "disabled":
+                cfg["nomic_retrieval"] = {"enabled": False}
+            self.assertFalse(nomic_managed_retrieval_requested(cfg))
+            self.assertEqual(matrix.current_embedding_retrieval_route(cfg, operation="document")["model"], "bge")
+            rag = object.__new__(RAGIndexMixin)
+            rag.config = cfg
+            rag._nomic_namespace_selected = True
+            self.assertIsNone(rag._embedding_retrieval_route("document", language="en"))
+            self.assertFalse(rag._embedding_route_disabled())
+
+    def test_manual_document_native_prepare_and_no_false_publication(self):
+        from local_ai_hub import model_capability_matrix as matrix
+        from local_ai_hub.rag_workspaces import RAGWorkspaceMixin
+        from contextlib import nullcontext
+        for mode in ("ok", "pending", "prepare_fail", "prepare_raise", "embed_fail", "embed_uncertain", "drift", "late_drift", "removed", "bad_model"):
+            case = Case()
+            evidence = self.configured(case)
+            r = object.__new__(RAGWorkspaceMixin)
+            r.config = case.owner.config
+            r._nomic_namespace_selected = True
+            events = []
+            class Conn:
+                def close(self): pass
+                def execute(self, query, args=()):
+                    if query.strip().startswith(("DELETE", "INSERT")):
+                        events.append("write")
+                    return self
+                def fetchone(self): return None
+                def executemany(self, query, rows):
+                    events.append(("rows", list(rows)))
+            r._connect = lambda: Conn()
+            r._prepare_ingest_workspace = lambda **kw: ("synthetic-root", "synthetic")
+            r._document_language = lambda value: value
+            r._embedding_safe_chunks = lambda *a: self.fail("legacy truncate")
+            r._publish_ingest_workspace_binding = lambda *a: events.append("bind")
+            def lock(*a):
+                if mode == "late_drift":
+                    evidence["embedding_retrieval_host_results"].clear()
+                return nullcontext()
+            r._get_workspace_lock = lock
+            r._stored_workspace_chunker_version = lambda *a: "existing"
+            r._stored_workspace_embedding_space = lambda *a: None
+            r._stored_workspace_reindex_target = lambda *a: None
+            r._store_workspace_embedding_space = lambda *a: None
+            r._bump_workspace_index_generation = lambda *a: events.append("commit")
+            r._sqlite_write_retries = 1
+            r._sqlite_busy_seconds = .1
+            def prepare(texts, **kw):
+                events.append("prepare")
+                if mode == "prepare_raise":
+                    raise RuntimeError("synthetic transport uncertainty")
+                if mode == "prepare_fail":
+                    return {"success": False, "error_code": "embedding_chunk_limit_unavailable"}
+                return self.managed_call(case, evidence, texts=texts, splitter=kw["splitter"])
+            def embed(texts, **kw):
+                events.append("embed")
+                if mode == "embed_uncertain":
+                    return {"success": False, "cleanup_unconfirmed": True, "outcome_unknown": True}
+                if mode == "embed_fail":
+                    return {"success": False, "error_code": "embedding_backend_unavailable"}
+                result = self.managed_call(case, evidence, texts=texts)
+                if mode == "drift":
+                    evidence["embedding_retrieval_host_results"].clear()
+                return result
+            r.services = SimpleNamespace(prepare_nomic_document_chunks=prepare, embed=embed)
+            if mode == "pending":
+                evidence["embedding_retrieval_host_results"].clear()
+            elif mode == "removed":
+                del r.config["nomic_retrieval"]
+            elif mode == "bad_model":
+                r.config["models"]["embedding"] = "bge"
+            with (patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
+                  patch.object(matrix, "load_capability_evidence", lambda *_: evidence)):
+                result = r.ingest_document(root="synthetic", workspace="synthetic",
+                    title="Synthetic", content="synthetic source " * 90, metadata={"language": "en"})
+            if mode == "ok":
+                self.assertTrue(result["success"], result)
+                self.assertTrue(result["embedded"])
+                self.assertIn("commit", events)
+                rows = next(event[1] for event in events if type(event) is tuple)
+                self.assertGreater(len(rows), 2)
+                self.assertTrue(all(len(row[4]) + 2 <= 512 and row[5] and row[6] for row in rows))
+            else:
+                self.assertFalse(result["success"], (mode,result))
+                self.assertNotIn("bind", events)
+                self.assertNotIn("write", events)
+                self.assertNotIn("commit", events)
+                if mode in ("prepare_raise", "embed_uncertain"):
+                    self.assertTrue(result["outcome_unknown"])
+                if mode == "embed_uncertain":
+                    self.assertTrue(result["cleanup_unconfirmed"])
+                if mode in ("pending", "removed", "bad_model"):
+                    self.assertNotIn("prepare", events)
+
+    def test_native_model_config_drifts_after_claim_or_inference(self):
+        for stage in ("admission", "response"):
+            case = Case()
+            evidence = self.configured(case)
+            if stage == "admission":
+                from local_ai_hub import auxiliary_execution
+                original = auxiliary_execution.admit_auxiliary
+                def drift(*a, **k):
+                    result = original(*a, **k)
+                    case.owner.config["models"]["embedding_backend"] = "ollama"
+                    return result
+                with patch.object(auxiliary_execution, "admit_auxiliary", drift):
+                    result = self.managed_call(case, evidence)
+                self.assertNotIn("embed", case.events)
+            else:
+                original = case.native.embed
+                def drift(owner, *a, **k):
+                    result = original(owner, *a, **k)
+                    case.owner.config["models"]["embedding"] = "bge"
+                    return result
+                case.native.embed = drift
+                result = self.managed_call(case, evidence)
+                self.assertIn("embed", case.events)
+            self.assertFalse(result["success"])
+            self.assertNotIn("embeddings", result)
+            self.assertEqual(case.events[-1], "parent_release")

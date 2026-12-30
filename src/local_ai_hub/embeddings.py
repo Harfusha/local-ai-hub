@@ -974,6 +974,12 @@ class EmbeddingModel:
         return self._embedding_key_for_space(space_hash, query, text)
 
     def embedding_space_id(self, identity: str | None = None, *, dimension: int | None = None) -> str:
+        if identity is None and dimension in (None, 256) and is_nomic_v2_moe_model(self.model_name):
+            from .nomic_retrieval_config import nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id
+            if nomic_cuda_retrieval_declared(self.config):
+                # Declared namespace, not evidence that a native model is loaded.
+                # Actual retrieval returns this identity only after owner/terminal proof.
+                return nomic_cuda_retrieval_space_id(self.config)
         for _ in range(2):
             active_before = self._active_cache_identity
             selected = identity or active_before or f"configured:{self.backend}:{self.device}:{self.model_name}"
@@ -2399,11 +2405,27 @@ class EmbeddingModel:
     @request_budgeted
     def encode(
         self, texts: list[str], query: bool = False, priority: int = 3,
-        wait_timeout_seconds: float | None = None,
+        wait_timeout_seconds: float | None = None, *, cancel_event: Any = None,
+        language: str = "und",
     ) -> dict[str, Any]:
-        from .nomic_candidate_execution import native_nomic_requested, native_nomic_candidate_required
-        if texts and native_nomic_requested(self.backend, self.model_name):
-            return native_nomic_candidate_required()
+        from .nomic_candidate_execution import native_nomic_requested
+        from .nomic_managed_preset import NOMIC_Q5_SHA256
+        model_config = self.config.get("models", {})
+        selected_q5 = (is_nomic_v2_moe_model(self.model_name)
+                       and isinstance(model_config, dict)
+                       and model_config.get("embedding_digest") == NOMIC_Q5_SHA256)
+        if texts and is_nomic_v2_moe_model(self.model_name) and (
+                native_nomic_requested(self.backend, self.model_name) or selected_q5):
+            if self.backend != "llama_cpp" or self.device.casefold() != "cuda:0":
+                return {"success": False, "error_code": "nomic_provider_route_unavailable",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False, "fallback": False}
+            from .nomic_candidate_execution import run_nomic_embedding_provider
+            return run_nomic_embedding_provider(
+                self, texts, query=query, priority=priority,
+                wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
+                language=language,
+            )
         if texts and not self.model_name:
             return {"success": False, "error_code": "embedding_route_unavailable",
                     "error": "No embedding model is configured.", "operation_not_started": True,

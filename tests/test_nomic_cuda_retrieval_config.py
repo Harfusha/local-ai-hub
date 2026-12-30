@@ -1,0 +1,276 @@
+"""Offline exact Nomic CUDA config and physical index namespace boundaries."""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import PureWindowsPath
+import stat
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+from local_ai_hub.nomic_retrieval_config import (
+    nomic_cuda_index_filename,
+    nomic_cuda_owner_config,
+    nomic_cuda_retrieval_declared,
+    nomic_cuda_retrieval_space_id,
+    nomic_cuda_runtime_fingerprint,
+)
+from local_ai_hub import rag_storage
+
+
+def configured_nomic():
+    url = "http://127.0.0.1:19001"
+    return {
+        "server": {"state_dir": r"C:\AI\synthetic-state", "port": 11435,
+                   "ollama_url": "http://127.0.0.1:11434"},
+        "mcp_http": {"port": 11436},
+        "models": {"embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
+                   "embedding_device": "cuda:0", "embedding_digest": NOMIC_Q5_SHA256,
+                   "embedding_url": url, "embedding_normalized": True,
+                   "embedding_dimension": 256, "embedding_input_protocol": nomic_input_protocol_id(256),
+                   "allow_hf_downloads": False, "fast_code": "synthetic-foreground"},
+        "cpu_retrieval": {"embedding_dimension": 256, "embedding_max_seq_length": 512,
+                          "embedding_batch_size": 64},
+        "llama_cpp": {"mode": "on", "models": {"synthetic-foreground": {"url": "http://127.0.0.1:19002"}},
+                      "managed_model_logicals": ["synthetic-foreground"]},
+        "_preprocessing_cuda": {"model_dir": r"C:\AI\synthetic-foreground",
+                                "url": "http://127.0.0.1:19003"},
+        "nomic_retrieval": {"enabled": True, "model_dir": r"C:\AI\synthetic-models", "url": url},
+        "rag": {"chunk_chars": 512},
+    }
+
+
+def test_projection_does_not_replace_main_models_or_state():
+    original = configured_nomic()
+    before = deepcopy(original)
+    projected = nomic_cuda_owner_config(original)
+    assert original == before
+    assert projected is not original and projected["models"] is not original["models"]
+    assert projected["models"]["fast_code"] == original["models"]["fast_code"]
+    assert projected["server"]["state_dir"] == original["server"]["state_dir"]
+    assert original["llama_cpp"]["managed_model_logicals"] == ["synthetic-foreground"]
+    assert "_preprocessing_cuda" in original and "_preprocessing_cuda" not in projected
+    dedicated = projected["llama_cpp"]
+    assert dedicated["managed_model_logicals"] == [NOMIC_V2_MOE_MODEL]
+    assert set(dedicated["models"]) == {NOMIC_V2_MOE_MODEL}
+    assert (dedicated["fallback_to_ollama"], dedicated["managed_with_ollama"],
+            dedicated["allow_cpu_fallback"]) == (False, False, False)
+    entry = dedicated["models"][NOMIC_V2_MOE_MODEL]
+    assert (entry["context_length"], entry["parallel"], entry["batch_size"], entry["ubatch_size"],
+            entry["gpu_layers"], entry["threads"], entry["threads_batch"], entry["flash_attention"],
+            entry["cache_type_k"], entry["cache_type_v"], entry["pooling"],
+            entry["embd_normalize"], entry["cache_ram"], entry["spec_type"]) == (
+                512, 1, 512, 512, 99, 2, 2, "on", "f16", "f16", "mean", 2, 0, "none")
+
+
+def test_exact_space_stable_across_transport_not_profiles():
+    config = configured_nomic()
+    space = nomic_cuda_retrieval_space_id(config)
+    runtime = nomic_cuda_runtime_fingerprint()
+    before = rag_storage.rag_index_fingerprint(config)
+    moved = deepcopy(config)
+    moved["nomic_retrieval"]["model_dir"] = r"D:\Other\synthetic-models"
+    moved["nomic_retrieval"]["url"] = moved["models"]["embedding_url"] = "http://127.0.0.1:19004"
+    assert nomic_cuda_retrieval_space_id(moved) == space
+    assert rag_storage.rag_index_fingerprint(moved) == before
+    assert nomic_cuda_runtime_fingerprint() == runtime
+    assert len({space, runtime, before}) == 3 and all(len(x) == 64 for x in (space, runtime, before))
+    assert nomic_cuda_index_filename(before) == f"rag-nomic-q5-d256-{before}.sqlite3"
+    changed = deepcopy(config)
+    changed["rag"]["chunk_chars"] += 1
+    assert rag_storage.rag_index_fingerprint(changed) != before
+    assert nomic_cuda_retrieval_space_id(changed) == space
+    disabled = deepcopy(config)
+    disabled["nomic_retrieval"] = {"enabled": False}
+    absent = deepcopy(disabled)
+    del absent["nomic_retrieval"]
+    assert not nomic_cuda_retrieval_declared(disabled) and not nomic_cuda_retrieval_declared(absent)
+    assert rag_storage.rag_index_fingerprint(disabled) == rag_storage.rag_index_fingerprint(absent)
+    with pytest.raises(ValueError):
+        nomic_cuda_retrieval_space_id(absent)
+
+
+@pytest.mark.parametrize("section,key,value", [
+    ("nomic_retrieval", "enabled", 1),
+    ("nomic_retrieval", "unexpected", True),
+    ("nomic_retrieval", "model_dir", r"C:\AI\..\synthetic-models"),
+    ("nomic_retrieval", "model_dir", r"C:synthetic"),
+    ("nomic_retrieval", "model_dir", r"\\server\share\synthetic"),
+    ("nomic_retrieval", "model_dir", r"C:\AI\synthetic."),
+    ("nomic_retrieval", "url", "http://localhost:19001"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:19001/"),
+    ("nomic_retrieval", "url", "https://127.0.0.1:19001"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:19002"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:19003"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:11435"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:11436"),
+    ("nomic_retrieval", "url", "http://127.0.0.1:11434"),
+    ("models", "embedding", "synthetic-BGE"),
+    ("models", "embedding_backend", "auto"),
+    ("models", "embedding_device", "cpu"),
+    ("models", "embedding_digest", "0" * 64),
+    ("models", "embedding_sha256", "0" * 64),
+    ("models", "embedding_revision", "old-model"),
+    ("models", "embedding_dimension", 384),
+    ("models", "embedding_normalized", 1),
+    ("models", "embedding_input_protocol", "other"),
+    ("models", "allow_hf_downloads", True),
+    ("models", "embedding_precision_contract", "old-contract"),
+    ("cpu_retrieval", "embedding_dimension", 384),
+    ("cpu_retrieval", "embedding_max_seq_length", 513),
+    ("cpu_retrieval", "embedding_batch_size", 32),
+    ("server", "state_dir", ""),
+])
+def test_bad_declaration_refuses_before_native_or_index(section, key, value):
+    config = configured_nomic()
+    config[section][key] = value
+    if section == "nomic_retrieval" and key == "url":
+        config["models"]["embedding_url"] = value
+    before = deepcopy(config)
+    with pytest.raises(ValueError):
+        nomic_cuda_owner_config(config)
+    assert config == before
+    with pytest.raises(ValueError):
+        rag_storage.rag_index_fingerprint(config)
+
+
+class FakePath:
+    def __init__(self, value):
+        self.p = PureWindowsPath(value)
+    def __truediv__(self, value):
+        return FakePath(self.p / value)
+    @property
+    def name(self):
+        return self.p.name
+    def with_name(self, value):
+        return FakePath(self.p.with_name(value))
+    def __str__(self):
+        return str(self.p)
+    def lstat(self):
+        self.events.append(("lstat", self.name))
+        try:
+            return self.leaves[self.name]
+        except KeyError:
+            raise FileNotFoundError from None
+    def mkdir(self, **kwargs):
+        self.events.append(("mkdir", self.name))
+
+
+def new_store_fixture(monkeypatch, *, leaves=None, mismatch=False):
+    events = []
+    FakePath.events = events
+    FakePath.leaves = leaves or {}
+    monkeypatch.setattr(rag_storage, "Path", FakePath)
+    monkeypatch.setattr(rag_storage.RAGStorageMixin, "_validate_existing_database",
+                        staticmethod(lambda path, fp: events.append(("inspect", path.name, fp)) or mismatch))
+    monkeypatch.setattr(rag_storage.RAGStorageMixin, "_init_db",
+                        lambda owner: events.append(("init_db", owner.db_path.name)))
+    monkeypatch.setattr(rag_storage, "SQLiteCache",
+                        lambda path, name, *_: events.append(("cache", path.name, name)))
+    monkeypatch.setattr(rag_storage, "TieredCache", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rag_storage, "SingleFlightCache", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rag_storage, "retry_busy", lambda call, **kwargs: call())
+    return events
+
+
+def test_constructor_selects_separate_index_and_full_cache_namespace(monkeypatch):
+    cfg = configured_nomic()
+    events = new_store_fixture(monkeypatch)
+    store = rag_storage.RAGStorageMixin(cfg)
+    fp = store.index_fingerprint
+    expected = nomic_cuda_index_filename(fp)
+    assert store.db_path.name == expected
+    assert ("inspect", expected, fp) in events and ("init_db", expected) in events
+    assert ("cache", "cache.sqlite", f"rag-search:{fp}") in events
+    assert not any("rag.sqlite3" in row[1:] for row in events)
+    del cfg["nomic_retrieval"]
+    events.clear()
+    legacy = rag_storage.RAGStorageMixin(cfg)
+    assert legacy.db_path.name == "rag.sqlite3"
+    assert ("cache", "cache.sqlite", f"rag-search:{legacy.index_fingerprint[:16]}") in events
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("mode,links,attributes", [
+    (stat.S_IFLNK, 1, 0), (stat.S_IFREG, 2, 0), (stat.S_IFREG, 1, 1024),
+    (stat.S_IFDIR, 1, 0),
+])
+def test_namespace_aliases_are_rejected_before_publication(monkeypatch, suffix, mode, links, attributes):
+    config = configured_nomic()
+    target = nomic_cuda_index_filename(rag_storage.rag_index_fingerprint(config))
+    events = new_store_fixture(monkeypatch, leaves={target + suffix: SimpleNamespace(
+        st_mode=mode, st_nlink=links, st_file_attributes=attributes)})
+    with pytest.raises(RuntimeError, match="ordinary independent"):
+        rag_storage.RAGStorageMixin(config)
+    assert not any(row[0] in ("mkdir", "inspect", "init_db", "cache") for row in events)
+
+
+def test_wrong_existing_fingerprint_never_reinitialized(monkeypatch):
+    events = new_store_fixture(monkeypatch, mismatch=True)
+    with pytest.raises(RuntimeError, match="fingerprint differs"):
+        rag_storage.RAGStorageMixin(configured_nomic())
+    assert any(row[0] == "inspect" for row in events)
+    assert not any(row[0] in ("init_db", "cache") for row in events)
+
+
+def test_exact_structural_variant_is_not_a_nomic_secondary_index(monkeypatch):
+    class OtherVariant(rag_storage.RAGStorageMixin):
+        _storage_variant_identity = "synthetic-E5"
+    events = new_store_fixture(monkeypatch)
+    with pytest.raises(RuntimeError, match="structural embedding variant"):
+        OtherVariant(configured_nomic())
+    assert not events
+
+
+@pytest.mark.parametrize("drift", ["disable", "backend", "digest", "chunker"])
+def test_open_nomic_namespace_refuses_config_drift_before_connect(monkeypatch, drift):
+    cfg = configured_nomic()
+    events = new_store_fixture(monkeypatch)
+    store = rag_storage.RAGStorageMixin(cfg)
+    monkeypatch.setattr(rag_storage, "connect_sqlite",
+                        lambda *args, **kwargs: events.append(("unexpected_connect",)))
+    if drift == "disable":
+        cfg["nomic_retrieval"]["enabled"] = False
+    elif drift == "backend":
+        cfg["models"]["embedding_backend"] = "auto"
+        cfg["models"]["embedding"] = "synthetic-BGE"
+    elif drift == "digest":
+        cfg["models"]["embedding_digest"] = "0" * 64
+    else:
+        cfg["rag"]["chunk_chars"] += 1
+    with pytest.raises(RuntimeError, match="namespace changed"):
+        store._connect()
+    assert not any(row[0] == "unexpected_connect" for row in events)
+
+
+def test_open_legacy_namespace_cannot_be_reused_after_nomic_enable(monkeypatch):
+    cfg = configured_nomic()
+    saved = cfg.pop("nomic_retrieval")
+    events = new_store_fixture(monkeypatch)
+    store = rag_storage.RAGStorageMixin(cfg)
+    monkeypatch.setattr(rag_storage, "connect_sqlite",
+                        lambda *args, **kwargs: events.append(("unexpected_connect",)))
+    cfg["nomic_retrieval"] = saved
+    with pytest.raises(RuntimeError, match="namespace changed"):
+        store._connect()
+    assert not any(row[0] == "unexpected_connect" for row in events)
+
+
+def test_unchanged_namespace_can_connect(monkeypatch):
+    cfg = configured_nomic()
+    events = new_store_fixture(monkeypatch)
+    class Connection:
+        def execute(self, statement):
+            events.append(("pragma", statement))
+    connection = Connection()
+    monkeypatch.setattr(rag_storage, "connect_sqlite",
+                        lambda path, **kwargs: events.append(("connect", path.name)) or connection)
+    selected = rag_storage.RAGStorageMixin(cfg)
+    assert selected._connect() is connection
+    assert ("connect", selected.db_path.name) in events
+    del cfg["nomic_retrieval"]
+    legacy = rag_storage.RAGStorageMixin(cfg)
+    assert legacy._connect() is connection
+    assert ("connect", "rag.sqlite3") in events

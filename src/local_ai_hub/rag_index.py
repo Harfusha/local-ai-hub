@@ -112,29 +112,41 @@ class RAGIndexMixin(RAGState):
         if route is None:
             return None
         from .cache import stable_hash
-        return stable_hash({key: route.get(key) for key in (
+        identity = {key: route.get(key) for key in (
             "language", "model", "backend", "device", "model_digest", "model_revision",
-        )})
+        )}
+        if isinstance(route.get("embedding_space_id"), str):
+            identity["embedding_space_id"] = route["embedding_space_id"]
+        return stable_hash(identity)
 
     @staticmethod
     def _document_vector_identity(route: dict[str, Any] | None) -> tuple[Any, ...] | None:
         if route is None:
             return None
-        return tuple(route.get(key) for key in (
+        identity = tuple(route.get(key) for key in (
             "model", "backend", "device", "model_digest", "model_revision",
         ))
+        return (*identity, route["embedding_space_id"]) if isinstance(route.get("embedding_space_id"), str) else identity
+
+    def _nomic_index_selected(self) -> bool:
+        from .nomic_managed_retrieval import nomic_managed_retrieval_requested
+        return (getattr(self, "_managed_structural_identity", None) is None
+                and (getattr(self, "_nomic_namespace_selected", False)
+                     or nomic_managed_retrieval_requested(self.config)))
 
     def _embedding_route_disabled(self) -> bool:
+        if self._nomic_index_selected():
+            return False
         features = self.config.get("features", {})
         models = self.config.get("models", {})
         if isinstance(models, dict) and "embedding" in models:
             model = models["embedding"]
             if not isinstance(model, str) or not model.strip() or "\0" in model:
                 return True
-            from .nomic_candidate_execution import native_nomic_requested
+            from .nomic_contract import is_nomic_v2_moe_model
 
-            if native_nomic_requested(models.get("embedding_backend"), model):
-                return True
+            if is_nomic_v2_moe_model(model):
+                return self._embedding_retrieval_route("document", language="und") is None
         return isinstance(features, dict) and (
             features.get("rag", True) is False or features.get("local_models", True) is False
         )
@@ -145,6 +157,9 @@ class RAGIndexMixin(RAGState):
         from .model_capability_matrix import current_embedding_retrieval_route
 
         route_options = {"language": language} if language is not None else {}
+        if self._nomic_index_selected():
+            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            return qualified_nomic_retrieval_route(self.config, operation=operation, **route_options)
         return current_embedding_retrieval_route(self.config, operation=operation, **route_options)
 
     def _embedding_document_route(
@@ -168,6 +183,10 @@ class RAGIndexMixin(RAGState):
         """
         if (not isinstance(route, dict) or not isinstance(result, dict) or result.get("success") is not True
                 or unconfirmed_embedding_result(result) is not None):
+            return False
+        if "qualification_id" in route and any(
+                result.get(key) != route.get(key) for key in
+                ("runtime_fingerprint", "embedding_space_id", "qualification_id")):
             return False
         expected_model = route.get("model")
         actual_model = result.get("model")
@@ -193,9 +212,61 @@ class RAGIndexMixin(RAGState):
                     if expected.strip().casefold() != actual.strip().casefold():
                         return False
                     matches.append(True)
+        expected_space = route.get("embedding_space_id")
+        if isinstance(expected_space, str) and result.get("embedding_space_id") != expected_space:
+            return False
         pinned = any(isinstance(value, str) and value.strip()
-                     for value in (expected_digest, expected_revision))
-        return not pinned or any(matches)
+                     for value in (expected_digest, expected_revision, expected_space))
+        space_matches = (isinstance(expected_space, str) and bool(expected_space.strip())
+                         and result.get("embedding_space_id") == expected_space)
+        return not pinned or any(matches) or space_matches
+
+    def _prepare_nomic_chunk_groups(self, seeds, *, should_yield=None):
+        """One owned tokenizer session per bounded same-language group of misses."""
+        prepare = getattr(self.services, "prepare_nomic_document_chunks", None)
+        if not callable(prepare):
+            return {"success": False, "error_code": "embedding_chunk_limit_unavailable",
+                    "request_not_sent": True, "terminal": True, "retryable": False}
+        grouped = {}
+        for index, (text, route) in enumerate(seeds):
+            grouped.setdefault(route["language"], []).append((index, text, route))
+        result = [None] * len(seeds)
+        class Cancellation:
+            def is_set(self):
+                return callable(should_yield) and should_yield()
+        cancel = Cancellation()
+        for language, rows in grouped.items():
+            for offset in range(0, len(rows), 64):
+                batch = rows[offset:offset + 64]
+                route = batch[0][2]
+                if cancel.is_set():
+                    return {"success": False, "cancelled": True, "request_not_sent": True,
+                            "terminal": True, "retryable": False}
+                if any(row[2] != route for row in batch):
+                    return {"success": False, "error_code": "embedding_route_identity_changed",
+                            "request_not_sent": True, "terminal": True, "retryable": False}
+                response = prepare([row[1] for row in batch], language=language,
+                    splitter=self._split_chunks_by_fit, priority=0 if callable(should_yield) else 2,
+                    cancel_event=cancel)
+                uncertain = unconfirmed_embedding_result(response)
+                if uncertain is not None:
+                    return uncertain
+                if not isinstance(response, dict) or response.get("success") is not True:
+                    return response if isinstance(response, dict) else {"success": False,
+                            "error_code": "embedding_chunk_limit_unavailable", "retryable": False}
+                groups = response.get("chunks")
+                if (response.get("cleanup_confirmed") is not True
+                        or any(response.get(key) != route.get(key) for key in
+                               ("runtime_fingerprint", "embedding_space_id", "qualification_id"))
+                        or type(groups) is not list or len(groups) != len(batch)
+                        or any(type(parts) is not list or not parts or any(
+                               type(part) is not str or not part.strip() for part in parts) for parts in groups)
+                        or cancel.is_set()):
+                    return {"success": False, "error_code": "embedding_chunk_contract_unconfirmed",
+                            "terminal": True, "retryable": False}
+                for row, parts in zip(batch, groups):
+                    result[row[0]] = parts
+        return {"success": True, "chunks": result}
 
     def _embedding_safe_chunks(
         self, chunks: list[str], route: dict[str, Any] | None,
@@ -1276,6 +1347,12 @@ class RAGIndexMixin(RAGState):
                 "error": "language routes do not share one model, backend, device, digest, and vector identity",
                 "request_not_sent": True, "terminal": True, "retryable": False,
             }
+        native_nomic = self._nomic_index_selected()
+        if native_nomic and any(route is None for route in route_by_path.values()):
+            return {"success": False, "workspace": workspace, "degraded": True,
+                    "error_code": "nomic_retrieval_qualification_unavailable",
+                    "processed_paths": [], "index_preserved": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
         embedding_route = next(iter(routes_by_language.values()), None)
         lexical_only = embedding_route is None
         discovery_error_hides_old_file = any(
@@ -1714,8 +1791,18 @@ class RAGIndexMixin(RAGState):
                 or (runtime_backend == "auto" and isinstance(runtime_model, str) and "/" in runtime_model)
             )
             cold_known_bge = route_models == {"harfusha/local-ai-hub-bge-small-en-v1-5-code"}
-            if (
-                runtime is not None
+            nomic_parts = None
+            if native_nomic:
+                positions = [index for index, record in enumerate(changed_records)
+                             if record["embedding"] is None and route_by_path.get(str(record["path"])) is not None]
+                prepared = self._prepare_nomic_chunk_groups([
+                    (str(changed_records[index]["text"]), route_by_path[str(changed_records[index]["path"])])
+                    for index in positions], should_yield=should_yield)
+                if prepared.get("success") is not True:
+                    return {**prepared, "workspace": workspace, "processed_paths": []}
+                nomic_parts = dict(zip(positions, prepared["chunks"]))
+            if nomic_parts is not None or (
+                not native_nomic and runtime is not None
                 and getattr(runtime, "_model", None) is None
                 and callable(prepare_contract)
                 and uses_sentence_transformers
@@ -1760,11 +1847,12 @@ class RAGIndexMixin(RAGState):
 
                 expanded_records: list[dict[str, Any]] = []
                 chunk_counts: dict[str, int] = {}
-                for record in changed_records:
+                for record_index, record in enumerate(changed_records):
                     record_path = str(record["path"])
                     route = route_by_path.get(record_path)
                     parts = (
-                        self._embedding_safe_chunks([str(record["text"])], route)
+                        nomic_parts[record_index] if nomic_parts is not None and record_index in nomic_parts
+                        else self._embedding_safe_chunks([str(record["text"])], route)
                         if record["embedding"] is None and route is not None
                         else [str(record["text"])]
                     )

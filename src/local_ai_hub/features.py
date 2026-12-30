@@ -276,10 +276,13 @@ class FeatureSet:
         if not retrieval_disabled and not embedding_configured:
             self.embedding_disabled_reason = "embedding_model_unconfigured"
         elif not retrieval_disabled:
-            from .nomic_candidate_execution import native_nomic_requested
+            from .nomic_contract import is_nomic_v2_moe_model
 
-            if native_nomic_requested(mdl.get("embedding_backend"), embedding_value):
-                self.embedding_disabled_reason = "nomic_native_runtime_candidate_only"
+            if is_nomic_v2_moe_model(embedding_value):
+                from .model_capability_matrix import current_embedding_retrieval_route
+
+                if current_embedding_retrieval_route(clean_cfg, operation="document") is None:
+                    self.embedding_disabled_reason = "nomic_embedding_route_unavailable"
         self.embedding_retrieval_enabled = self.embedding_disabled_reason is None
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
         # This is an operator opt-out. The orchestrator's own enablement and
