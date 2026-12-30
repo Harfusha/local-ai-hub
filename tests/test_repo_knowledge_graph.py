@@ -136,3 +136,52 @@ def test_graph_findings_have_distinct_subjects_and_track_target_revision():
     assert changed["b"]["id"] == initial["b"]["id"]
     assert changed["b"]["subject_digest"] != initial["b"]["subject_digest"]
     assert changed["c"]["subject_digest"] == initial["c"]["subject_digest"]
+
+
+def test_catalog_limit_reverse_chain_propagates_final_state():
+    # The catalog retains at most 128 records. Prerequisites appear after
+    # their dependents in this ordinary alphabetical snapshot order.
+    records = [
+        _item(f"node-{index:03d}", str(index),
+              relations=[_ref(f"node-{index + 1:03d}", str(index + 1))])
+        for index in range(127)
+    ]
+    records.append(_item("node-127", "127", freshness="stale"))
+    projected, issues = project_dependency_freshness(records)
+    assert issues == []
+    assert [row["freshness"] for row in projected] == ["stale"] * 128
+    assert [row["dependency_status"] for row in projected[:-1]] == ["stale"] * 127
+    assert "dependency_status" not in projected[-1]
+    assert [row["freshness"] for row in records[:-1]] == ["matching_sources"] * 127
+
+
+def test_strongest_state_wins_cycles_and_preserves_direct_issue_order():
+    records = [
+        _item("a", "1", relations=[
+            _ref("b", "b-checkout"), _ref("b", "b-checkout"),
+            _ref("unobserved", "expected"), _ref("missing-second", ""),
+        ]),
+        _item("b", "2", relations=[{**_ref("a", "1"), "type": "derived_from"},
+                                  {**_ref("stale", "3"), "type": "verified_by"}]),
+        _item("unknown", "4", freshness="unknown",
+              relations=[_ref("a", "1")]),
+        _item("stale", "3", freshness="stale"),
+        _item("navigation", "5", relations=[{**_ref("stale", "3"), "type": "related_to"}]),
+        _item("isolated", "6", freshness="unknown"),
+        _item("unknown-parent", "7", relations=[_ref("isolated", "6")]),
+    ]
+    projected, issues = project_dependency_freshness(
+        records, checkout_revisions={("business_rule", "b"): "b-checkout"}
+    )
+    assert [(row["record"]["id"], row["freshness"], row.get("dependency_status"))
+            for row in projected] == [
+        ("a", "stale", "stale"), ("b", "stale", "stale"),
+        ("unknown", "stale", "stale"), ("stale", "stale", None),
+        ("navigation", "matching_sources", None), ("isolated", "unknown", None),
+        ("unknown-parent", "unknown", "unknown"),
+    ]
+    assert [(issue["target_id"], issue["code"]) for issue in issues] == [
+        ("unobserved", "dependency_missing_or_unpinned"),
+        ("missing-second", "dependency_missing_or_unpinned"),
+    ]
+    assert [row["record"]["id"] for row in projected] == [row["record"]["id"] for row in records]

@@ -123,16 +123,21 @@ def project_dependency_freshness(
             direct[key] = status
             edges[key] = targets
             states[key] = max((states[key], status), key=_STATE_RANK.__getitem__)
-    # At most |V| rounds are needed for transitive monotone propagation.
-    for _ in range(len(items)):
-        changed = False
-        for key, targets in edges.items():
-            candidate = max((states[key], *(states[target] for target in targets)), key=_STATE_RANK.__getitem__)
-            if candidate != states[key]:
-                states[key] = candidate
-                changed = True
-        if not changed:
-            break
+    # Propagate the strongest state first over reverse dependency edges.
+    # A vertex cannot improve again after its final state is enqueued.
+    dependents: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for key, targets in edges.items():
+        for target in targets:
+            dependents.setdefault(target, []).append(key)
+    for status in ("stale", "unknown"):
+        rank = _STATE_RANK[status]
+        queue = deque(key for key in dependents if states[key] == status)
+        while queue:
+            target = queue.popleft()
+            for key in dependents.get(target, ()):
+                if _STATE_RANK[states[key]] < rank:
+                    states[key] = status
+                    queue.append(key)
     result = []
     for key, row in items.items():
         if key in direct:
