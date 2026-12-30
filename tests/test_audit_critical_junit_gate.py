@@ -1,4 +1,7 @@
 from pathlib import Path
+import os
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 from tools.check_critical_junit import WINDOWS_EXPECTED_SKIPS, check_junit, critical_cohort_modules
@@ -69,6 +72,26 @@ def test_critical_junit_requires_each_ci_module_and_unique_cases(tmp_path):
     assert any("Missing critical module" in issue for issue in missing)
     duplicate = check_junit(_report(report, cases + [cases[0]]), required_modules=modules)
     assert any("Duplicate" in issue for issue in duplicate)
+
+
+def test_critical_gate_accepts_real_pytest_junit_identity(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    report = tmp_path / "critical.xml"
+    node = "test_critical_workflow_enforces_junit_gate_after_cohort"
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    for key in list(env):
+        if key.startswith("COV_CORE_"):
+            env.pop(key)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-n", "0", "-o", "addopts=", "--import-mode=importlib",
+         "-p", "no:cacheprovider", "-q", f"{Path(__file__).resolve()}::{node}", f"--junitxml={report}"],
+        cwd=root, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert check_junit(report, required_modules=(f"tests.test_audit_critical_junit_gate::{node}",)) == []
+    assert check_junit(report, required_modules=("tests.test_audit_critical_junit_gate::test_absent",))
 
 
 def test_critical_workflow_enforces_junit_gate_after_cohort():
