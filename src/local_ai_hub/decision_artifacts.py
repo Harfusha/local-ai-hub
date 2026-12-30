@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -22,6 +23,18 @@ _HISTORY = Path("models/decision_ml/history")
 _ROLE_FIELDS = {"artifact_path", "artifact_sha256", "contract_version", "qualification_path",
                 "qualification_sha256", "qualification_id", "legal_options", "activated_revision",
                 "operator_reason"}
+
+
+@lru_cache(maxsize=8)
+def _cached_model(path: str, artifact_sha256: str) -> LinearDecisionModel:
+    # Digest participates in the key, so replacing bytes never reuses an older
+    # parsed model. Runtime still verifies the file before reaching this cache.
+    return LinearDecisionModel.load(path)
+
+
+def clear_decision_model_cache() -> None:
+    """Release parsed CPU artifacts after an operator reset or maintenance."""
+    _cached_model.cache_clear()
 
 
 def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str | Path,
@@ -97,7 +110,7 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
             or record["qualification_id"] != record["qualification_sha256"]):
         raise ValueError("active decision digest changed")
     _qualified(_json(qualification, 2 * 1024 * 1024), role, record["artifact_sha256"])
-    model = LinearDecisionModel.load(artifact)
+    model = _cached_model(str(artifact), record["artifact_sha256"])
     if model.role != role or set(model.options) != set(registered):
         raise ValueError("active decision artifact no longer matches registered contract")
     return model, manifest["revision"]

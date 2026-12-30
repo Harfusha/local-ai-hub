@@ -73,6 +73,11 @@ def test_activation_resolves_only_pinned_role_and_allows_legal_subset(tmp_path):
                                        legal_options=["standard", "expanded"])
     assert resolved is not None and resolved[1] == 1
     assert resolved[0].predict({"typed": True}, ["standard", "expanded"]).suggestion == "standard"
+    resolved_again = resolve_active_decision(
+        tmp_path, role="context_budget", contract_version="laya-decision-v1",
+        legal_options=["standard", "expanded"],
+    )
+    assert resolved_again is not None and resolved_again[0] is resolved[0]
     with pytest.raises(ValueError, match="revision changed"):
         _activate(tmp_path, artifact, qualification, 0)
 
