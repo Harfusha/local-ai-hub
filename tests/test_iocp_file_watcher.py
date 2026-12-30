@@ -223,6 +223,42 @@ def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later
     assert callback_events == events
 
 
+def test_iocp_rearms_before_callback_and_preserves_completed_buffer(tmp_path):
+    arms = []
+    observed = []
+    name = "source.py".encode("utf-16le")
+    notification = struct.pack("<III", 0, 3, len(name)) + name
+
+    def callback(event):
+        observed.append((event.action, event.path, len(arms)))
+
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=callback)
+
+    class Kernel:
+        calls = 0
+
+        def ReadDirectoryChangesW(self, *args):
+            arms.append(args)
+            # A newly armed read may overwrite the previous buffer immediately.
+            if len(arms) == 2:
+                ctypes.memset(args[1], 0, len(notification))
+            return 1
+
+        def GetQueuedCompletionStatus(self, _port, count, _key, overlapped, _timeout):
+            self.calls += 1
+            if self.calls == 1:
+                ctypes.memmove(arms[-1][1], notification, len(notification))
+                ctypes.cast(count, ctypes.POINTER(ctypes.c_ulong))[0] = len(notification)
+                ctypes.cast(overlapped, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(1)
+            else:
+                watcher._stop_event.set()
+            return 1
+
+    watcher._kernel32 = Kernel()
+    watcher._worker_loop_body()
+    assert observed == [("modified", str(tmp_path / "source.py"), 2)]
+
+
 def test_iocp_dequeue_failure_does_not_rearm_pending_overlapped(monkeypatch, tmp_path):
     events = []
     watcher = IOCPFileWatcher(directory=tmp_path, callback=events.append)

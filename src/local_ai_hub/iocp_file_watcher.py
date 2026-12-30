@@ -242,25 +242,28 @@ class IOCPFileWatcher:
                         self._stop_event.wait(0.15)
                 continue
 
+            # The next overlapped read may overwrite the buffer immediately.
+            # Copy the completed bytes before rearming, then invoke callbacks
+            # only after the new read is pending. Callbacks may perform DB I/O.
+            completed_bytes = buffer.raw[:num_bytes.value] if res and num_bytes.value else b""
             armed = False
             self._pending_read = False
-            if not res:
-                # A failed completion may have lost notifications. Consumers
-                # must reconcile the full root before trusting cached state.
-                self._publish_control_event("watcher_error")
-                recovery_pending = True
-            elif num_bytes.value == 0:
-                # ReadDirectoryChangesW documents zero bytes as buffer overflow:
-                # all details were discarded, so request a full subtree rescan.
-                self._publish_control_event("rescan_required")
-                recovery_pending = True
-            else:
-                if not self._parse_notifications(buffer.raw, num_bytes.value):
-                    recovery_pending = True
-
             if not self._stop_event.is_set():
                 armed = self._arm_read(k32, buffer, overlapped)
                 self._pending_read = armed
+
+            # Deliver loss before a successful rearm notification so consumers
+            # invalidate their cached snapshot before trusting the new watch.
+            if not res:
+                self._publish_control_event("watcher_error")
+                recovery_pending = True
+            elif num_bytes.value == 0:
+                self._publish_control_event("rescan_required")
+                recovery_pending = True
+            elif not self._parse_notifications(completed_bytes, num_bytes.value):
+                recovery_pending = True
+
+            if not self._stop_event.is_set():
                 if not armed:
                     self._publish_control_event("watcher_error")
                     recovery_pending = True
