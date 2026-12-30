@@ -34,6 +34,22 @@ The report includes development tuning and a one-time untouched test evaluation.
 
 Decision capture is also opt-in: set `training_capture.enabled=true`, `training_capture.mode="personal"`, and name the exact authorized repository in `training_capture.personal_roots`. The Hub stores only typed decision features, legal options, deterministic baseline, result and task/session/evidence provenance. It omits `training_content`; records start at `raw` with `quality.status=unreviewed`. A baseline or model prediction is not a training label. Human approval is required before a grouped manifest can include a row. Metadata-only mode and the shipped disabled default store no example content.
 
+## Shared pipeline operator CLI
+
+The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute existing installation state directory; it does not start a teacher, infer labels, or train/activate a model. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
+
+```powershell
+python -m tools.model_training.pipeline_cli --state-dir $stateDir summary
+python -m tools.model_training.pipeline_cli --state-dir $stateDir list --stage raw --limit 50
+python -m tools.model_training.pipeline_cli --state-dir $stateDir show RECORD_ID
+python -m tools.model_training.pipeline_cli --state-dir $stateDir approve RECORD_ID --label compact --reason "Reviewed against the task outcome"
+python -m tools.model_training.pipeline_cli --state-dir $stateDir reject RECORD_ID --reason "Insufficient evidence"
+python -m tools.model_training.pipeline_cli --state-dir $stateDir build-manifest --task-type context_budget
+python -m tools.model_training.pipeline_cli --state-dir $stateDir delete RECORD_ID --confirm-record-id RECORD_ID
+```
+
+The CLI is a local operator control, not an authenticated remote API. Do not copy private records or manifests outside the authorized state scope. Training still requires the separate classical trainer command and its held-out evaluation; manifest creation alone is not model qualification.
+
 ## Personal retrieval review queue
 
 Automatic capture stays off by default. Metadata-only mode collects counts, never example content. Explicit personal mode requires the exact canonical owned repository AND narrower code directories. Do not select employer, third-party, imported data or media, secrets or generated content; a work notebook remains metadata-only unless its independently authorized personal directories are selected. Recognized sensitive or long/pasted queries and excerpts are discarded, not redacted into mislabeled training targets. Detection is not an exhaustive secret/third-party classifier; the selected source scope and human review still matter.

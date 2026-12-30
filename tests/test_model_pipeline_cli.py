@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from tools.model_training.pipeline_cli import _manifest_target, main
+
+
+def _store(state_dir):
+    store = ModelPipelineStore(state_dir / "model_training" / "pipeline.sqlite3")
+    return store
+
+
+def _sample(index: int, *, group: str | None = None):
+    return {
+        "task_types": ["context_budget"],
+        "role": "context_budget",
+        "input": {"features": {"tokens": 400 + index}},
+        "allowed_options": ["compact", "standard"],
+        "contract_version": "laya-decision-v1",
+        "model_version": "deterministic-baseline",
+        "group_id": group or f"project-{index}",
+        "provenance": {"source": "synthetic-fixture", "source_id": f"fixture-{index}"},
+        "quality": {"status": "unreviewed"},
+    }
+
+
+def _run(state_dir, capsys, *args):
+    code = main(["--state-dir", str(state_dir), *args])
+    output = capsys.readouterr().out
+    return code, json.loads(output)
+
+
+def test_cli_lists_metadata_and_shows_only_exact_record(tmp_path, capsys):
+    store = _store(tmp_path)
+    inserted = store.record(_sample(1), capture_authorized=True)
+    code, listed = _run(tmp_path, capsys, "list", "--task-type", "context_budget")
+    assert code == 0
+    assert listed["records"][0]["record_id"] == inserted["record_id"]
+    assert "sample" not in listed["records"][0]
+
+    code, shown = _run(tmp_path, capsys, "show", inserted["record_id"])
+    assert code == 0 and shown["sample"]["input"]["features"] == {"tokens": 401}
+
+
+def test_cli_approve_valid_label_then_build_immutable_manifest(tmp_path, capsys, monkeypatch):
+    store = _store(tmp_path)
+    for index in range(40):
+        inserted = store.record(_sample(index), capture_authorized=True)
+        code, result = _run(
+            tmp_path, capsys, "approve", inserted["record_id"],
+            "--label", "compact" if index % 2 == 0 else "standard",
+            "--reason", "synthetic CLI wiring fixture",
+        )
+        assert code == 0 and result["stage"] == "approved"
+    code, built = _run(tmp_path, capsys, "build-manifest", "--task-type", "context_budget")
+    assert code == 0 and built["examples"] == 40
+    path = tmp_path / "model_training" / "datasets" / f"context_budget-{built['manifest_sha256']}.json"
+    assert path.is_file()
+    code, _failed = _run(tmp_path, capsys, "build-manifest", "--task-type", "context_budget")
+    assert code == 2
+
+
+def test_cli_rejects_bad_label_and_delete_confirmation_without_mutating(tmp_path, capsys):
+    store = _store(tmp_path)
+    inserted = store.record(_sample(2), capture_authorized=True)
+    code, error = _run(tmp_path, capsys, "approve", inserted["record_id"], "--label", "wrong", "--reason", "manual check")
+    assert code == 2 and "allowed_option" in error["error"]
+    code, error = _run(tmp_path, capsys, "delete", inserted["record_id"], "--confirm-record-id", "different")
+    assert code == 2 and "exactly match" in error["error"]
+    assert store.get_record(inserted["record_id"], retrieval_authorized=True)["stage"] == "raw"
+
+
+def test_cli_rejects_and_deletes_only_after_exact_confirmation(tmp_path, capsys):
+    store = _store(tmp_path)
+    rejected = store.record(_sample(3), capture_authorized=True)
+    code, result = _run(
+        tmp_path, capsys, "reject", rejected["record_id"], "--reason", "out of scope",
+    )
+    assert code == 0 and result["stage"] == "rejected"
+
+    removable = store.record(_sample(4), capture_authorized=True)
+    code, result = _run(
+        tmp_path, capsys, "delete", removable["record_id"],
+        "--confirm-record-id", removable["record_id"],
+    )
+    assert code == 0 and result["deleted"] is True
+    assert store.get_record(removable["record_id"], retrieval_authorized=True) is None
+
+
+def test_cli_confines_manifest_output_to_state_dir(tmp_path, capsys):
+    store = _store(tmp_path)
+    for index in range(30):
+        inserted = store.record(_sample(index), capture_authorized=True)
+        _run(tmp_path, capsys, "approve", inserted["record_id"], "--label", "compact", "--reason", "fixture")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.json"
+    code, error = _run(
+        tmp_path, capsys, "build-manifest", "--task-type", "context_budget", "--output", str(outside),
+    )
+    assert code == 2 and "under state_dir" in error["error"]
+    assert not outside.exists()
+
+
+def test_cli_requires_absolute_state_dir(tmp_path, capsys):
+    code, error = main(["--state-dir", "relative", "summary"]), json.loads(capsys.readouterr().out)
+    assert code == 2 and "absolute" in error["error"]
+
+
+def test_manifest_target_rejects_symlink_even_when_it_points_inside(tmp_path):
+    state_dir = tmp_path / "state"
+    target_dir = state_dir / "model_training" / "real"
+    target_dir.mkdir(parents=True)
+    link = state_dir / "model_training" / "alias"
+    try:
+        link.symlink_to(target_dir, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlink unavailable: {exc}")
+    with pytest.raises(ValueError, match="symlink or junction"):
+        _manifest_target(state_dir, str(link / "manifest.json"), "context_budget", "abc")
