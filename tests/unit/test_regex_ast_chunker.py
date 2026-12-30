@@ -173,3 +173,34 @@ def test_tree_sitter_absence_dispatches_to_lexical_chunker(monkeypatch) -> None:
     assert any("work();" in chunk for chunk in chunks)
     assert chunks[-1].rstrip().endswith("}")
     assert all(len(chunk) <= 40 for chunk in chunks)
+
+def test_csharp_verbatim_string_fallback_does_not_copy_remaining_source(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import rag_chunking
+
+    class ObservedSource(str):
+        suffix_copies = 0
+
+        def __getitem__(self, key):
+            if isinstance(key, slice) and key.start and key.stop is None:
+                self.suffix_copies += len(self) - key.start
+            return super().__getitem__(key)
+
+    # The conservative lexical fallback must also handle generated C# with
+    # many ordinary (not interpolated) verbatim strings at nonzero offsets.
+    source = ObservedSource(
+        "class C {\n" + "".join(
+            f'  string Field{i} = @"Příliš ""quoted"" {{}}";\n' for i in range(1024)
+        ) + "}\n"
+    )
+    monkeypatch.setattr(rag_chunking, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    store = RAGStore.__new__(RAGStore)
+    store.config = {"rag": {"chunk_chars": 128, "chunk_overlap_chars": 0}}
+    monkeypatch.setattr(store, "_ast_chunks", lambda *_args: [])
+
+    chunks = store._chunks(source, "generated.cs")
+
+    assert "".join(chunks) == source
+    assert all(len(chunk) <= 128 for chunk in chunks)
+    assert source.suffix_copies == 0

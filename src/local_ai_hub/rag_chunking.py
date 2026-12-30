@@ -257,6 +257,9 @@ def _python_ast_chunks(text: str, size: int | Any = 4500, overlap: int | Any = 4
     return store._python_ast_chunks(text, sz, ov)
 
 
+_CSHARP_INTERPOLATED_QUOTE_RE = re.compile(r'(?:\$+@?|@\$+)"')
+
+
 def _regex_ast_chunks(text: str, language: str, size: int = 4500) -> list[str]:
     """Conservatively split brace languages without cutting balanced code blocks.
 
@@ -334,7 +337,8 @@ def _regex_ast_chunks(text: str, language: str, size: int = 4500) -> list[str]:
             continue
 
         if language == "c_sharp" and text[index] in "$@":
-            if re.match(r"(?:\$+@?|@\$+)\"", text[index:]):
+            # Match at the marker without copying the entire remaining source.
+            if _CSHARP_INTERPOLATED_QUOTE_RE.match(text, index):
                 # Interpolation expressions may contain quoted strings and
                 # nested braces; this scanner cannot prove their boundaries.
                 return [text] if text.strip() else []
