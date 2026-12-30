@@ -936,6 +936,29 @@ fn optimization_cards(ui: &mut egui::Ui, locale: crate::settings::Locale, snapsh
     });
 }
 
+// Keep the full matching count, but borrow only the rows the UI can present.
+// The default empty search needs neither a full scan nor per-name allocations.
+fn matching_tuning_models<'a>(
+    models: &'a serde_json::Map<String, Value>,
+    query: &str,
+) -> (usize, Vec<(&'a String, &'a Value)>) {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (models.len(), models.iter().take(MAX_MODEL_ROWS).collect());
+    }
+    let mut matching_count = 0;
+    let mut visible = Vec::new();
+    for (name, model) in models {
+        if name.to_lowercase().contains(&query) {
+            matching_count += 1;
+            if visible.len() < MAX_MODEL_ROWS {
+                visible.push((name, model));
+            }
+        }
+    }
+    (matching_count, visible)
+}
+
 fn tuning_models(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -976,19 +999,15 @@ fn tuning_models(
         ));
         return;
     }
-    let query = query.trim().to_lowercase();
-    let matches: Vec<_> = models
-        .iter()
-        .filter(|(name, _)| name.to_lowercase().contains(&query))
-        .collect();
-    let matching_count = matches.len().to_string();
+    let (matching_count, matches) = matching_tuning_models(models, query);
+    let matching_count_text = matching_count.to_string();
     let reported_count = models.len().to_string();
     let summary = translations::text(locale, "{0} matching models · {1} reported")
-        .replace("{0}", &matching_count)
+        .replace("{0}", &matching_count_text)
         .replace("{1}", &reported_count);
     ui.small(summary);
     let minimum = measured(&snapshot["autotune"]["min_samples"]).filter(|value| *value >= 1.0);
-    for (name, model) in matches.iter().take(MAX_MODEL_ROWS) {
+    for (name, model) in &matches {
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
             .corner_radius(6)
@@ -1020,12 +1039,12 @@ fn tuning_models(
             });
         ui.add_space(6.0);
     }
-    if matches.is_empty() {
+    if matching_count == 0 {
         ui.small(translations::text(
             locale,
             "No observed model matches this search.",
         ));
-    } else if matches.len() > MAX_MODEL_ROWS {
+    } else if matching_count > MAX_MODEL_ROWS {
         ui.small(format!(
             "{} {MAX_MODEL_ROWS} {}. {}",
             translations::text(locale, "Showing the first"),
