@@ -43,6 +43,8 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
             else:
                 placement_observed = entry.get("placement_observed") is True
                 placement_source = entry.get("placement_source")
+            runner_memory_status = entry.get("runner_memory_status")
+            runner_memory_effective_state = entry.get("runner_memory_effective_state")
             row: dict[str, Any] = {
                 "name": entry["name"],
                 "placement_observed": placement_observed,
@@ -62,15 +64,15 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 "parameter_size": None,
                 "quantization": None,
                 "runner_memory_status": (
-                    entry.get("runner_memory_status")
-                    if entry.get("runner_memory_status") in {
+                    runner_memory_status
+                    if isinstance(runner_memory_status, str) and runner_memory_status in {
                         "unavailable", "unmeasured", "measuring", "measured", "failed", "unknown",
                     }
                     else "unavailable"
                 ),
                 "runner_memory_effective_state": (
-                    entry.get("runner_memory_effective_state")
-                    if entry.get("runner_memory_effective_state") in {
+                    runner_memory_effective_state
+                    if isinstance(runner_memory_effective_state, str) and runner_memory_effective_state in {
                         "unknown", "not_loaded", "invalid", "observed",
                     }
                     else "unknown"
