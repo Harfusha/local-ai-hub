@@ -421,6 +421,77 @@ pub(super) fn output_rate(result: &Value, locale: crate::settings::Locale) -> (&
     (translations::text(locale, label), value, translations::text(locale, detail))
 }
 
+fn reported_sha256(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn hardware_identity_fields(
+    result: &Value,
+    locale: crate::settings::Locale,
+) -> Vec<(&'static str, String)> {
+    let unavailable = || translations::text(locale, "Not reported").to_owned();
+    let mut fields = Vec::new();
+    // An installed digest is reported by the backend, not necessarily a hash
+    // of weights independently read from the execution process.
+    if matches!(
+        result["model_digest_status"].as_str(),
+        Some("backend_reported_installed" | "owned_magnitude_verified")
+    ) {
+        fields.push((
+            "Reported installed model SHA-256",
+            reported_sha256(&result["model_digest"])
+                .map(str::to_owned)
+                .unwrap_or_else(unavailable),
+        ));
+    }
+    let request = &result["request_identity"];
+    if request.is_object() {
+        fields.push((
+            "Requested prompt SHA-256",
+            reported_sha256(&request["prompt_sha256"])
+                .map(str::to_owned)
+                .unwrap_or_else(unavailable),
+        ));
+        fields.push((
+            "Requested output token limit",
+            request["max_output_tokens"]
+                .as_u64()
+                .filter(|count| *count > 0)
+                .map(|count| count.to_string())
+                .unwrap_or_else(unavailable),
+        ));
+        fields.push((
+            "Requested thinking",
+            match request["thinking"].as_bool() {
+                Some(true) => translations::text(locale, "Yes").into(),
+                Some(false) => translations::text(locale, "No").into(),
+                None => unavailable(),
+            },
+        ));
+    }
+    let execution = &result["execution_identity"];
+    if execution.is_object() {
+        for (label, key) in [
+            ("Reported execution provider", "provider"),
+            ("Reported execution quantization", "quantization"),
+            ("Reported execution device", "device"),
+            ("Reported runtime version", "runtime_version"),
+        ] {
+            fields.push((
+                label,
+                execution[key]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| preview(value).into())
+                    .unwrap_or_else(unavailable),
+            ));
+        }
+    }
+    fields
+}
+
 fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
     let (speed_label, speed_value, basis_detail) = output_rate(result, locale);
     let first_token = if result["streaming"] == false {
@@ -610,6 +681,13 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::L
             "Installed model identity",
             scalar(&result["model_digest_status"]),
         );
+        let identity = hardware_identity_fields(result, locale);
+        if !identity.is_empty() {
+            ui.separator();
+            for (label, value) in identity {
+                field(ui, locale, label, value);
+            }
+        }
     });
 }
 

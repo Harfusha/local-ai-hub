@@ -517,3 +517,69 @@ fn compact_full_window_keeps_suite_controls_and_all_primary_hardware_measurement
         assert!(app.pending.is_none());
     }
 }
+
+
+#[test]
+fn hardware_evidence_exposes_reported_digest_request_and_execution_identity() {
+    use crate::settings::Locale;
+    let mut result = hardware();
+    let digest = "a".repeat(64);
+    let prompt = "b".repeat(64);
+    result["model_digest_status"] = json!("backend_reported_installed");
+    result["model_digest"] = json!(digest);
+    result["request_identity"] = json!({
+        "prompt_sha256": prompt, "max_output_tokens": 4096,
+        "requested_context_tokens": 8192, "thinking": false
+    });
+    result["execution_identity"] = json!({
+        "provider": "magnitude", "quantization": "IQ2", "device": "CUDA0",
+        "runtime_version": "example-runtime"
+    });
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale, key);
+        let rows = hardware_identity_fields(&result, locale);
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[0].1, "a".repeat(64));
+        assert_eq!(rows[1].1, "b".repeat(64));
+        assert_eq!(rows[2].1, "4096");
+        assert_eq!(rows[3].1, tr("No"));
+        assert_eq!(rows[4].1, "magnitude");
+        assert_eq!(rows[5].1, "IQ2");
+        assert_eq!(rows[6].1, "CUDA0");
+        assert_eq!(rows[7].1, "example-runtime");
+        let mut app = app("Run hardware benchmark", result.clone());
+        app.locale = locale;
+        let (text, _) = render(&mut app, 1000.0, false);
+        for (label, _) in rows {
+            assert!(text.contains(tr(label)), "Missing {label}");
+        }
+        assert!(text.contains(&"a".repeat(64)));
+        assert!(text.contains(&"b".repeat(64)));
+        assert!(text.contains("IQ2"));
+        assert!(app.operations.is_empty());
+    }
+}
+
+#[test]
+fn hardware_identity_does_not_infer_missing_or_invalid_evidence() {
+    use crate::settings::Locale;
+    assert!(hardware_identity_fields(&hardware(), Locale::English).is_empty());
+    let result = json!({
+        "model_digest_status": "unavailable",
+        "model_digest": "a".repeat(64),
+        "request_identity": {
+            "prompt_sha256": "g".repeat(64), "max_output_tokens": "512",
+            "thinking": "false"
+        },
+        "execution_identity": {"provider": false, "quantization": 4,
+                               "device": "", "runtime_version": ["1"]}
+    });
+    let rows = hardware_identity_fields(&result, Locale::English);
+    assert_eq!(rows.len(), 7);
+    assert!(rows.iter().all(|(_, value)| value == "Not reported"));
+    let invalid = json!({"model_digest_status":"owned_magnitude_verified","model_digest":"short"});
+    assert_eq!(
+        hardware_identity_fields(&invalid, Locale::English),
+        vec![("Reported installed model SHA-256", "Not reported".to_owned())]
+    );
+}
