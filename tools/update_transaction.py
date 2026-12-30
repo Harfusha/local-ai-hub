@@ -537,6 +537,8 @@ def replace_install_payload(
         return False, f"source path contains a link or junction; update refused: {source_root}"
     if _has_link_component(config_source):
         return False, f"config source path contains a link or junction: {config_source}"
+    if not config_source.is_file():
+        return False, f"required update config source is missing or not a regular file: {config_source}"
     if runtime_config_source is not None and (
         _has_link_component(runtime_config_source) or not runtime_config_source.is_file()
     ):

@@ -26,3 +26,22 @@ def test_update_rejects_missing_or_unsafe_requested_file_before_stopping(tmp_pat
     assert not stopped
     assert (install / "version.txt").read_text(encoding="utf-8") == "old"
     assert not list(tmp_path.glob(".install.update-stage-*"))
+
+
+def test_missing_config_blocks_update_before_runtime_stop(tmp_path):
+    root = tmp_path.resolve()
+    source, install = root / "source", root / "install"
+    source.mkdir()
+    install.mkdir()
+    for name in REQUIRED_PAYLOAD_DIRECTORIES:
+        (source / name).mkdir()
+    (install / "config.toml").write_text("old", encoding="utf-8")
+    stopped = []
+    success, detail = replace_install_payload(
+        source, install, root / "missing.toml", (),
+        before_commit=lambda: (stopped.append(True) or True, ""),
+    )
+    assert not success and "config source" in detail
+    assert not stopped
+    assert (install / "config.toml").read_text(encoding="utf-8") == "old"
+    assert not list(root.glob(".install.update-stage-*"))
