@@ -12,7 +12,7 @@ import collections
 import math
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 
 @dataclass(frozen=True)
@@ -104,58 +104,69 @@ def classify_query_intent(query: str) -> dict[str, float]:
     return {"lexical": 1.0, "ast": 1.0, "dense": 1.0}
 
 
+def prepare_deterministic_boost(query: str) -> Callable[[str, str], float]:
+    """Prepare immutable query features once for one candidate ranking."""
+    raw_terms = split_identifier_tokens(query, include_original=True, min_len=2)
+    if not raw_terms:
+        return lambda _path, _text: 1.0
+    query_terms = tuple(t.casefold() for t in raw_terms[:16])
+    query_terms = tuple(term for term in query_terms if len(term) >= 3)
+    definition_patterns = tuple(
+        tuple(template.format(t=term) for template in _DEF_TEMPLATES)
+        for term in query_terms
+    )
+    unique_terms = tuple(dict.fromkeys(query_terms))
+
+    def score(path: str, text: str) -> float:
+        lowered_text = str(text).casefold()
+        lowered_path = str(path).replace("\\", "/").casefold()
+        basename = lowered_path.rsplit("/", 1)[-1]
+
+        boost = 0.0
+        # Exact symbol/identifier definition match (capped at one strong bonus + small extra).
+        def_hits = 0
+        for patterns in definition_patterns:
+            if any(pattern in lowered_text for pattern in patterns):
+                def_hits += 1
+                if def_hits >= 2:
+                    break
+        if def_hits:
+            boost += 0.32 if def_hits == 1 else 0.42
+
+        # File path & basename match.
+        path_hits = sum(1 for term in query_terms if term in lowered_path)
+        if path_hits:
+            if any(term in basename for term in query_terms):
+                boost += min(0.22, 0.12 + 0.05 * (path_hits - 1))
+            else:
+                boost += min(0.14, 0.07 * path_hits)
+
+        # Markdown / section heading match.
+        headings = " ".join(m.group(1).casefold() for m in _HEADING_RE.finditer(str(text)[:2000]))
+        if headings:
+            heading_hits = sum(1 for term in query_terms if term in headings)
+            if heading_hits:
+                boost += min(0.16, 0.08 + 0.04 * (heading_hits - 1))
+
+        # Multi-term coverage ratio (log-damped).
+        if len(unique_terms) >= 2:
+            matched = sum(1 for term in unique_terms if term in lowered_text)
+            coverage = matched / len(unique_terms)
+            if coverage >= 0.5:
+                boost += 0.12 * math.log1p(coverage * 2.0) / math.log1p(2.0)
+
+        return min(1.85, 1.0 + boost)
+
+    return score
+
+
 def compute_deterministic_boost(query: str, path: str, text: str) -> float:
     """Compute a bounded, non-exponential boost for exact symbols, paths, and headings.
 
     Returns a multiplier in ``[1.0, 1.85]`` so RRF ordering is refined without
     letting repeated short tokens overwhelm strong semantic matches.
     """
-    raw_terms = [t for t in split_identifier_tokens(query, include_original=True, min_len=2)]
-    if not raw_terms:
-        return 1.0
-    query_terms = [t.casefold() for t in raw_terms[:16]]
-    lowered_text = str(text).casefold()
-    lowered_path = str(path).replace("\\", "/").casefold()
-    basename = lowered_path.rsplit("/", 1)[-1]
-
-    boost = 0.0
-    # Exact symbol/identifier definition match (capped at one strong bonus + small extra).
-    def_hits = 0
-    for term in query_terms:
-        if len(term) < 3:
-            continue
-        if any(tpl.format(t=term) in lowered_text for tpl in _DEF_TEMPLATES):
-            def_hits += 1
-            if def_hits >= 2:
-                break
-    if def_hits:
-        boost += 0.32 if def_hits == 1 else 0.42
-
-    # File path & basename match.
-    path_hits = sum(1 for term in query_terms if len(term) >= 3 and term in lowered_path)
-    if path_hits:
-        if any(len(term) >= 3 and term in basename for term in query_terms):
-            boost += min(0.22, 0.12 + 0.05 * (path_hits - 1))
-        else:
-            boost += min(0.14, 0.07 * path_hits)
-
-    # Markdown / section heading match.
-    headings = " ".join(m.group(1).casefold() for m in _HEADING_RE.finditer(str(text)[:2000]))
-    if headings:
-        heading_hits = sum(1 for term in query_terms if len(term) >= 3 and term in headings)
-        if heading_hits:
-            boost += min(0.16, 0.08 + 0.04 * (heading_hits - 1))
-
-    # Multi-term coverage ratio (log-damped).
-    unique_terms = list(dict.fromkeys(t for t in query_terms if len(t) >= 3))
-    if len(unique_terms) >= 2:
-        matched = sum(1 for term in unique_terms if term in lowered_text)
-        coverage = matched / len(unique_terms)
-        if coverage >= 0.5:
-            boost += 0.12 * math.log1p(coverage * 2.0) / math.log1p(2.0)
-
-    return min(1.85, 1.0 + boost)
-
+    return prepare_deterministic_boost(query)(path, text)
 
 def deduplicate_candidates(
     candidates: Sequence[Mapping[str, Any]],

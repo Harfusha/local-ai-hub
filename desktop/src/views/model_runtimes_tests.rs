@@ -411,6 +411,32 @@ fn observed_model_search_is_bounded_and_can_reach_rows_beyond_first_hundred() {
 }
 
 #[test]
+fn observed_model_matching_borrows_only_visible_rows_without_changing_full_count_or_order() {
+    for size in [0, 1, 99, 100, 101, 105, 1000] {
+        let mut models = serde_json::Map::new();
+        for index in 0..size {
+            let prefix = ["Model", "ČESKÝ", "İSTANBUL", "ΣΙΓΜΑ", "ẞ", "rare-end"][index % 6];
+            models.insert(format!("{prefix}-{index:04}"), json!({"samples": index}));
+        }
+        for query in ["", " \t\n ", "MODEL", " český ", "İ", "i\u{307}", "Σ", "ß", "rare-end", "-0999", "absent"] {
+            let normalized = query.trim().to_lowercase();
+            let legacy: Vec<_> = models.iter()
+                .filter(|(name, _)| name.to_lowercase().contains(&normalized))
+                .collect();
+            let (count, visible) = matching_tuning_models(&models, query);
+            assert_eq!(count, legacy.len(), "{size} rows, {query:?}");
+            assert_eq!(visible.len(), legacy.len().min(MAX_MODEL_ROWS));
+            for ((actual_name, actual_model), (expected_name, expected_model)) in
+                visible.iter().zip(legacy.iter())
+            {
+                assert!(std::ptr::eq(*actual_name, *expected_name));
+                assert!(std::ptr::eq(*actual_model, *expected_model));
+            }
+        }
+    }
+}
+
+#[test]
 fn managed_profiles_require_reported_ownership_and_verification_in_both_shapes() {
     let single =
         json!({"managed":true,"profile_verifiable":true,"managed_name":"primary","pid":123});

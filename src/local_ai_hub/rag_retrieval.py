@@ -32,7 +32,7 @@ from .rag_outcomes import unconfirmed_embedding_result
 from .search_modes import search_execution_stopped
 from .hybrid_fusion import (
     classify_query_intent,
-    compute_deterministic_boost,
+    prepare_deterministic_boost,
     deduplicate_candidates,
 )
 from .sqlite_support import connect_sqlite, sqlite_batches, write_transaction
@@ -1143,8 +1143,9 @@ class RAGRetrievalMixin(RAGIndexMixin):
 
         # Bounded deterministic boost for exact identifiers, file paths, and headings.
         if not semantic_only and candidates:
+            score_candidate = prepare_deterministic_boost(query)
             for c in candidates:
-                boost = compute_deterministic_boost(query, str(c.get("path", "")), str(c.get("text", "")))
+                boost = score_candidate(str(c.get("path", "")), str(c.get("text", "")))
                 c["hybrid_boost"] = round(boost, 4)
                 c["hybrid_score"] = float(c.get("rrf_score", 0.0)) * boost
             candidates = sorted(

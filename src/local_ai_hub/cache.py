@@ -277,8 +277,9 @@ class MemoryLRUCache:
 
     def get(self, key: str) -> Any | None:
         idx = self._shard_idx(key)
-        now = time.monotonic()
         with self._locks[idx]:
+            # Measure expiry after waiting for the shard, not before.
+            now = time.monotonic()
             items = self._shards[idx]
             item = items.get(key)
             if item is None:
@@ -304,9 +305,10 @@ class MemoryLRUCache:
         by_shard: dict[int, list[str]] = {}
         for key in keys:
             by_shard.setdefault(self._shard_idx(key), []).append(key)
-        now = time.monotonic()
         for idx, shard_keys in by_shard.items():
             with self._locks[idx]:
+                # A later shard may have waited past an entry's deadline.
+                now = time.monotonic()
                 items = self._shards[idx]
                 for key in shard_keys:
                     item = items.get(key)
