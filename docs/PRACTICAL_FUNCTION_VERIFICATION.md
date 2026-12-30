@@ -1,5 +1,13 @@
 # Practical Local AI Hub verification
 
+## Focused verification after P1 synchronization
+
+- HTTP registry 509 passed. Scheduler admission and fencing 111 passed. Browser privacy 34 passed using synthetic transport. Diagnostics 77 passed, 1 skipped. Laya provenance 6 passed.
+- RAG Unicode tokenization dropped Czech words. Preserve Unicode tokens alongside identifier splits. Audit regression and HTTP lifecycle checks rerun successfully after source and fixture corrections.
+- Nomic guarded transport and HTTP lifecycle fixtures corrected. Real model inference and installed deployment remain unverified.
+- Windows watchdog startup race reproduced with a delayed first read. Existing IOCP arm notification works in isolation. Scheduler integration remains open.
+- Mistral95 exact pack absent from the observed catalog. No GPU inference, installation or restart performed.
+
 ### Current regression and runtime evidence
 
 - Direct installed loopback reads: `/health` HTTP 200, Hub online, version 8.2.1, installed version 8.2.1; `/ready` HTTP 200, `ready=true`, `reason=ready`, `retryable=false`. Both responses omit install identity/source hash, so source checkout parity remains unknown.
