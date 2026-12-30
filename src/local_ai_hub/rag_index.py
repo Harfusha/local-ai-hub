@@ -1846,6 +1846,7 @@ class RAGIndexMixin(RAGState):
                         "terminal": True, "retryable": False,
                     }
 
+            if cold_prepare or nomic_parts is not None:
                 expanded_records: list[dict[str, Any]] = []
                 chunk_counts: dict[str, int] = {}
                 for record_index, record in enumerate(changed_records):

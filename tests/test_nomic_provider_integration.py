@@ -212,11 +212,12 @@ def test_provider_rejects_all_zero_vectors_even_with_qualification(monkeypatch):
 
 
 def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_path):
+    from contextlib import closing
     from local_ai_hub.rag import RAGStore
 
     root = tmp_path / "repo"
     root.mkdir()
-    (root / "example.py").write_text("def example():\n    return 'nomic'\n", encoding="utf-8")
+    (root / "example.py").write_text("alpha beta", encoding="utf-8")
     route = _route()
     route["language"] = "und"
     prepare_calls = []
@@ -231,13 +232,15 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
             )
 
         def prepare_nomic_document_chunks(self, texts, **_kwargs):
+            assert texts == ["alpha beta"]
             return {
-                "success": True, "chunks": [[text] for text in texts], "cleanup_confirmed": True,
+                "success": True, "chunks": [["alpha", "beta"] for _text in texts], "cleanup_confirmed": True,
                 **{key: route[key] for key in ("runtime_fingerprint", "embedding_space_id", "qualification_id",
                                                 "paired_qualification_id", "host_fingerprint")},
             }
 
         def embed(self, texts, *, query=False, **_kwargs):
+            assert texts == ["alpha", "beta"]
             return {
                 "success": True, "embeddings": [[1.0] + [0.0] * 255 for _ in texts],
                 "model": route["model"], "backend": route["backend"], "device": route["device"],
@@ -262,7 +265,15 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
     result = store.index(str(root), workspace="nomic-cold-prepare")
 
     assert result["success"] is True, result
+    assert result["chunks"] == 2
+    assert result["embedded_chunks"] == 2
     assert prepare_calls == []
+    with closing(store._connect()) as con:
+        rows = con.execute(
+            "SELECT chunk_no, text FROM chunks WHERE workspace=? ORDER BY chunk_no",
+            ("nomic-cold-prepare",),
+        ).fetchall()
+    assert rows == [(0, "alpha"), (1, "beta")]
 
 
 def test_service_embedding_path_fails_closed_for_nomic_auto_backend():
