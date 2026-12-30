@@ -57,6 +57,8 @@ def fts_expanded_query_terms(query: str, *, max_terms: int = 16) -> list[str]:
 
     cap = max(1, min(32, int(max_terms)))
     raw = split_identifier_tokens(query, include_original=True, min_len=2)
+    # Preserve Unicode words that the ASCII identifier splitter drops.
+    raw = [word for word in re.findall(r"\w+", query) if not word.isascii()] + raw
     useful = [
         word for word in raw
         if word.casefold() not in _FTS_STOP_WORDS and re.fullmatch(r"\w+", word) is not None

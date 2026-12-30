@@ -194,8 +194,11 @@ def test_embeddings_nomic_protocol_cache_separation_and_llama_cpp_backend(tmp_pa
         rows = [{"index": i, "embedding": _deterministic_vec(t, 768)} for i, t in enumerate(payload["input"])]
         return _FakeResp(json.dumps({"data": rows}).encode("utf-8"))
 
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-        vecs = emb_256._encode_llama_cpp(["hello world"], query=True)
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen) as urlopen:
+        assert emb_256._encode_llama_cpp(["hello world"], query=True) is None
+        urlopen.assert_not_called()
+        with patch("local_ai_hub.nomic_candidate_execution.native_nomic_requested", return_value=False):
+            vecs = emb_256._encode_llama_cpp(["hello world"], query=True)
     assert vecs is not None and len(vecs) == 1 and len(vecs[0]) == 256
     assert math.isclose(math.sqrt(sum(v * v for v in vecs[0])), 1.0, rel_tol=1e-6)
     assert captured[0]["input"] == [f"{NOMIC_QUERY_PREFIX}hello world"]
@@ -204,7 +207,9 @@ def test_embeddings_nomic_protocol_cache_separation_and_llama_cpp_backend(tmp_pa
     remote_cfg = json.loads(json.dumps(base_cfg))
     remote_cfg["models"]["embedding_url"] = "https://example.com"
     emb_remote = EmbeddingModel(remote_cfg)
-    assert emb_remote._encode_llama_cpp(["hello"], query=True) is None
+    with patch("local_ai_hub.nomic_candidate_execution.native_nomic_requested", return_value=False):
+        assert emb_remote._encode_llama_cpp(["hello"], query=True) is None
+    assert "loopback" in emb_remote._load_error
 
 
 def test_markdown_heading_chunker_preserves_breadcrumbs_and_code_fences():
