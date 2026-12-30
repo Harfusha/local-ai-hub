@@ -74,6 +74,40 @@ def test_runtime_baseline_registry_accepts_pipeline_delegation_method():
     )
 
 
+@pytest.mark.parametrize("operation", ["label", "reject", "model_review"])
+def test_candidate_review_rejects_rebound_task_session(candidate_env, operation):
+    repo, _state, task_store, store = candidate_env
+    captured = store.handle(_capture(), root=str(repo), task_store=task_store)
+    task_store.get("task-1").context.session_id = "session-2"
+    request = {"action": operation, "candidate_id": captured["candidate_id"]}
+    if operation == "label":
+        request["target"] = "fast"
+    elif operation == "reject":
+        request.update(status="rejected", reason_code="incorrect")
+    else:
+        store._local_model_reviewer = lambda _request: pytest.fail("stale session reached reviewer")
+    with pytest.raises(ValueError, match="session identity no longer matches"):
+        store.handle(request, root=str(repo), task_store=task_store)
+
+
+def test_model_review_rechecks_session_after_callback(candidate_env):
+    repo, _state, task_store, store = candidate_env
+    captured = store.handle(_capture(), root=str(repo), task_store=task_store)
+
+    def review(_request):
+        task_store.get("task-1").context.session_id = "session-2"
+        return LocalModelReviewResult("fast", 0.9, "local", "model", "revision", "1", "cpu")
+
+    store._local_model_reviewer = review
+    with pytest.raises(ValueError, match="session identity no longer matches"):
+        store.handle({"action": "model_review", "candidate_id": captured["candidate_id"]},
+                     root=str(repo), task_store=task_store)
+    with closing(store._connect(task_store)) as con:
+        candidate = json.loads(con.execute("SELECT candidate_json FROM laya_candidates WHERE candidate_id=?",
+                                           (captured["candidate_id"],)).fetchone()["candidate_json"])
+    assert "model_reviews" not in candidate
+
+
 def test_candidate_hash_requires_current_task_and_session_binding():
     candidate_json = json.dumps({"state": "captured", "targets": {}, "label_status": "pending",
                                  "label_provenance": {"events": []}})
@@ -3157,9 +3191,13 @@ def test_evaluation_policy_rejects_insufficient_groups_and_mixed_runtime():
 
     policy = {"min_test_groups": 2, "min_pair_coverage": 1.0, "min_accuracy_delta": 0.1}
     coverage = {"route": {"en": {"paired_rows": 2, "test_rows": 3,
-                                "laya_accuracy": 0.5, "deterministic_accuracy": 1.0}}}
-    rows = {"route": [{"language": "en", "group_id": "g1", "runtime_identity": {"model": "a"}},
-                      {"language": "en", "group_id": "g1", "runtime_identity": {"model": "b"}}]}
+                                "laya_accuracy": 0.5, "deterministic_accuracy": 1.0,
+                                "paired_correctness": {"both_correct": 1, "laya_only_correct": 0,
+                                                       "baseline_only_correct": 1, "neither_correct": 0}}}}
+    rows = {"route": [{"language": "en", "group_id": "g1", "runtime_identity": {"model": "a"},
+                       "target": "a", "laya": "a", "baseline": "a"},
+                      {"language": "en", "group_id": "g1", "runtime_identity": {"model": "b"},
+                       "target": "a", "laya": "b", "baseline": "a"}]}
     result = assess_evaluation_policy(policy, coverage, rows)
     assert result["status"] == "THRESHOLDS_NOT_MET"
     assert set(result["groups"]["route"]["en"]["reasons"]) == {
@@ -3175,8 +3213,10 @@ def test_promotion_review_rejects_missing_observations_despite_verified_pair(mis
     policy = {"min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
               "required_categories": ["model_route"], "required_languages": ["en"]}
     coverage = {"model_route": {"en": {"paired_rows": 1, "test_rows": 1,
-                                       "laya_accuracy": 1, "deterministic_accuracy": 0}}}
-    rows = {"model_route": [{"language": "en", "group_id": "g1",
+                                       "laya_accuracy": 1, "deterministic_accuracy": 0,
+                                       "paired_correctness": {"both_correct": 0, "laya_only_correct": 1,
+                                                              "baseline_only_correct": 0, "neither_correct": 0}}}}
+    rows = {"model_route": [{"language": "en", "group_id": "g1", "target": "a", "laya": "a", "baseline": "b",
                              "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}}]}
     if missing == "language":
         policy["required_languages"].append("cs")
@@ -3202,11 +3242,15 @@ def test_promotion_review_requires_one_runtime_across_languages():
 
     policy = {"min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
               "required_categories": ["route"], "required_languages": ["cs", "en"]}
-    metric = {"paired_rows": 1, "test_rows": 1, "laya_accuracy": 1, "deterministic_accuracy": 1}
+    metric = {"paired_rows": 1, "test_rows": 1, "laya_accuracy": 1, "deterministic_accuracy": 1,
+              "paired_correctness": {"both_correct": 1, "laya_only_correct": 0,
+                                     "baseline_only_correct": 0, "neither_correct": 0}}
     coverage = {"route": {"cs": metric, "en": metric}}
     rows = {"route": [
-        {"language": "cs", "group_id": "g1", "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}},
-        {"language": "en", "group_id": "g2", "runtime_identity": {"model": "b", "execution_verification": "VERIFIED"}},
+        {"language": "cs", "group_id": "g1", "target": "a", "laya": "a", "baseline": "a",
+         "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}},
+        {"language": "en", "group_id": "g2", "target": "a", "laya": "a", "baseline": "a",
+         "runtime_identity": {"model": "b", "execution_verification": "VERIFIED"}},
     ]}
     for row in rows["route"]:
         row["split_name"] = "test"

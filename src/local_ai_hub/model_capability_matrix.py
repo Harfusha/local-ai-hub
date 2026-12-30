@@ -530,6 +530,8 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
     latency_budget = _positive_finite(host.get("latency_budget_ms"))
     if not latency_budget:
         return "host_latency_budget_unknown"
+    if not _not_expired(host):
+        return "host_measurement_expired"
     # Routes include cold-load overhead for warm measurements. Enforce the
     # same conservative bound before granting a route.
     cold_load = _positive_finite(host.get("cold_load_p95_ms")) if host["load_state"] == "warm" else 0
@@ -550,8 +552,6 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
                 return "host_memory_unknown"
             if used_bytes > budget_bytes:
                 return "host_memory_exceeded"
-    if not _not_expired(host):
-        return "host_measurement_expired"
     return None
 
 
@@ -766,9 +766,15 @@ def resolve_execution_manifest(
                 diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "backend_incompatible_or_disabled"})
                 continue
             candidates = [host for host in measurements if host.get("model") == model.get("model")]
-            matching = [host for host in candidates
-                        if _host_task_matches(host, record)
-                        and _host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id) is None]
+            task_hosts = [host for host in candidates if _host_task_matches(host, record)]
+            host_reasons = [_host_reason(host, model, host_id, hardware_fingerprint, hardware_fingerprint_id)
+                            for host in task_hosts]
+            if any(reason in {"host_latency_budget_exceeded", "host_memory_exceeded"} for reason in host_reasons):
+                latency_rejected |= "host_latency_budget_exceeded" in host_reasons
+                blocked |= "host_memory_exceeded" in host_reasons
+                diagnostics.append({"receipt_id": str(record["receipt_id"]), "reason": "host_budget_conflict"})
+                continue
+            matching = [host for host, reason in zip(task_hosts, host_reasons) if reason is None]
             admitted = False
             for host in matching:
                 limits = effective_context_envelope(cfg, model, record, host)

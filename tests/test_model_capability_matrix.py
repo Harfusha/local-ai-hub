@@ -39,6 +39,19 @@ def resolve(*, cfg=None, models=None, receipts=None, measurements=None):
     )
 
 
+def test_conflicting_task_host_measurements_do_not_qualify():
+    qualification = receipt()
+    host = {**perf(), **{key: qualification.get(key) for key in (
+        "task_kind", "purpose", "language", "output_schema_id", "receipt_id",
+    )}}
+    slow = {**host, "p95_total_ms": 10000}
+    for measurements in ([host, slow], [slow, host]):
+        manifest = resolve(receipts=[qualification], measurements=measurements)
+        assert manifest["tasks"]["classify"]["state"] != "green"
+    expired = {**slow, "expires_at": "2000-01-01T00:00:00Z"}
+    assert resolve(receipts=[qualification], measurements=[host, expired])["tasks"]["classify"]["state"] == "green"
+
+
 def choose(manifest, **overrides):
     args = {"purpose": "log_level", "language": "en", "input_tokens": 100,
             "output_tokens": 64, "label_count": 4}

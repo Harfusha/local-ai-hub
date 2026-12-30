@@ -599,6 +599,14 @@ class LayaCandidateStore:
             return task
         raise ValueError("task_id is outside the authorized repository scope")
 
+    def _require_current_candidate(self, row: Mapping[str, Any], task_store: Any, root: str, scope: str) -> None:
+        task_id, session_id = str(row["task_id"]), str(row["session_id"])
+        task = self._find_task(task_store, root, task_id)
+        if self._session_for_task(task) != session_id:
+            raise ValueError("candidate session identity no longer matches its task")
+        if not _candidate_hash_matches(row["content_hash"], scope, task_id, session_id, row["candidate_json"]):
+            raise ValueError("candidate content changed")
+
     @staticmethod
     def _candidate_input(value: Any) -> dict[str, Any]:
         candidate_fields = {
@@ -2366,13 +2374,13 @@ class LayaCandidateStore:
         candidate_id = _identity(op["candidate_id"], "candidate_id")
         with self._lock, closing(self._connect(task_store)) as con:
             row = con.execute(
-                "SELECT task_id,candidate_json,content_hash,status FROM laya_candidates "
+                "SELECT task_id,session_id,candidate_json,content_hash,status FROM laya_candidates "
                 "WHERE repository_scope=? AND candidate_id=?",
                 (scope, candidate_id),
             ).fetchone()
             if row is None:
                 raise ValueError("candidate not found in authorized repository scope")
-            self._find_task(task_store, root, row["task_id"])
+            self._require_current_candidate(row, task_store, root, scope)
             if row["status"] not in {"pending", "reviewed", "ambiguous", "verified"}:
                 raise ValueError("candidate cannot receive a model review in current state")
             candidate_json = str(row["candidate_json"])
@@ -2414,13 +2422,13 @@ class LayaCandidateStore:
         with self._lock, closing(self._connect(task_store)) as con:
             with write_transaction(con, max_duration_seconds=5.0, rollback_label="Laya model review"):
                 row = con.execute(
-                    "SELECT task_id,candidate_json,content_hash,status FROM laya_candidates "
+                    "SELECT task_id,session_id,candidate_json,content_hash,status FROM laya_candidates "
                     "WHERE repository_scope=? AND candidate_id=?",
                     (scope, candidate_id),
                 ).fetchone()
                 if row is None:
                     raise ValueError("candidate not found in authorized repository scope")
-                self._find_task(task_store, root, row["task_id"])
+                self._require_current_candidate(row, task_store, root, scope)
                 if hashlib.sha256(str(row["candidate_json"]).encode("utf-8")).hexdigest() != candidate_fingerprint:
                     raise ValueError("candidate changed during local model review")
                 if row["status"] not in {"pending", "reviewed", "ambiguous", "verified"}:
@@ -2586,7 +2594,10 @@ class LayaCandidateStore:
                 ).fetchone()
                 if row is None:
                     raise ValueError("candidate not found in authorized repository scope")
-                self._find_task(task_store, root, row["task_id"])
+                if action == "delete":
+                    self._find_task(task_store, root, row["task_id"])
+                else:
+                    self._require_current_candidate(row, task_store, root, scope)
                 candidate = json.loads(row["candidate_json"])
                 current = row["status"]
                 now = time.time()
