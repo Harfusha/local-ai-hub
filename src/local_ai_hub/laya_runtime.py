@@ -172,6 +172,10 @@ class _LayaWorkerSession:
                 raise _LayaCleanupUnconfirmed(
                     "isolated Laya worker cleanup after model load failure was unconfirmed"
                 ) from error
+            if (openvino_graph is not None and response.get("success") is False
+                    and response.get("error_code") == "laya_npu_runtime_not_ready"
+                    and response.get("operation_not_started") is True):
+                raise _LayaNpuRuntimeNotReady("Optional OpenVINO runtime is not installed yet")
             if openvino_graph is not None and response.get("error_code") == "laya_npu_cache_not_ready":
                 raise _LayaCapacityUnavailable("npu_cache_not_ready")
             if (openvino_graph is not None and response.get("error_code") == "laya_openvino_shape_unqualified"
@@ -555,6 +559,10 @@ class LayaRuntimeUnavailable(RuntimeError):
     """The pinned local checkpoint or all eligible provider attempts failed."""
 
 
+class _LayaNpuRuntimeNotReady(LayaRuntimeUnavailable):
+    """The owned worker confirmed optional provider absence before model load."""
+
+
 class _LayaUnqualifiedShape(LayaRuntimeUnavailable):
     """The owned NPU worker confirmed no inference was started for this input."""
 
@@ -913,7 +921,9 @@ class LayaRuntimeAdapter:
                 raise
             except Exception as exc:
                 last_error = exc
-                if not isinstance(exc, _LayaCapacityUnavailable):
+                if isinstance(exc, _LayaNpuRuntimeNotReady):
+                    _LOGGER.info("Laya optional NPU runtime is not installed yet")
+                elif not isinstance(exc, _LayaCapacityUnavailable):
                     self._failed_devices.add((selected.provider, selected.device))
                 else:
                     capacity_kind = "host" if exc.reason in {
