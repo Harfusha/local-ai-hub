@@ -203,6 +203,12 @@ def _positive_metric_int(value: Any) -> int | None:
         return None
 
 
+def _positive_backend_token_count(value: Any) -> int | None:
+    """A token count must be integral; do not truncate fractional observations."""
+    count = _positive_metric_int(value)
+    return count if count is not None and value == count else None
+
+
 _isolated_measurement_lock = threading.Lock()
 
 
@@ -1528,7 +1534,7 @@ class HardwareBenchmarkRunner:
                                 and prompt_duration >= 0
                             ):
                                 prompt_eval_duration_ns = int(prompt_duration)
-                            eval_count = _positive_metric_int(chunk.get("eval_count"))
+                            eval_count = _positive_backend_token_count(chunk.get("eval_count"))
                             if eval_count is not None:
                                 tokens_count = eval_count
                                 token_count_estimated = False
@@ -1636,7 +1642,7 @@ class HardwareBenchmarkRunner:
                     if not response_text:
                         response_text = str(result.get("response", result.get("text", "")) or "")
                     thinking_chars = len(str(result.get("thinking", "") or ""))
-                    tokens_count = _positive_metric_int(result.get("eval_count")) or 0
+                    tokens_count = _positive_backend_token_count(result.get("eval_count")) or 0
                     token_count_estimated = tokens_count <= 0
                     generation_duration_ns = _positive_metric_int(result.get("eval_duration"))
                     load_duration = result.get("load_duration")
@@ -1686,7 +1692,7 @@ class HardwareBenchmarkRunner:
                         context_recovery = dict(recovery)
                     response_text = str(res.get("response", res.get("text", "")) or "")
                     thinking_chars = len(str(res.get("thinking", "") or ""))
-                    tokens_count = _positive_metric_int(res.get("eval_count")) or 0
+                    tokens_count = _positive_backend_token_count(res.get("eval_count")) or 0
                     token_count_estimated = tokens_count <= 0
                     generation_duration_ns = _positive_metric_int(res.get("eval_duration"))
                     load_duration = res.get("load_duration")
