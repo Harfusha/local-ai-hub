@@ -181,8 +181,7 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
             timestamp = resource.get(timestamp_key)
             if (
                 type(value) is not int or value < 0
-                or isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
-                or not math.isfinite(timestamp)
+                or not _finite_resource_number(timestamp)
                 or not 0 <= now - float(timestamp) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
             ):
                 return None
