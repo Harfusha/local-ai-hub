@@ -110,6 +110,26 @@ def test_marker_cannot_reference_foreign_files_or_forge_content_identity(tmp_pat
     assert verify.verified_plugin_generation(root)[0] is None
 
 
+def test_codex_locked_cache_never_invokes_destructive_refresh(tmp_path, monkeypatch):
+    source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
+    original = (cache / "capability-generation.json").read_bytes()
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        assert command[1:4] == ["plugin", "marketplace", "list"]
+        return subprocess.CompletedProcess(command, 0, json.dumps({"marketplaces": [
+            {"name": "local-ai-hub", "root": str(tmp_path / "hub")}
+        ]}), "")
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "_codex_cache_delete_access_error", lambda path: "Windows error 32")
+    ok, detail = setup.refresh_codex_hub_plugin_cache(config_path, tmp_path / "hub")
+    assert not ok and "Windows error 32" in detail
+    assert len(commands) == 1
+    assert (cache / "capability-generation.json").read_bytes() == original
+
+
 def test_codex_same_version_refresh_verifies_result_and_preserves_settings(tmp_path, monkeypatch):
     source, home, config_path, cache = codex_fixture(tmp_path, monkeypatch)
     original_settings = config_path.read_bytes()

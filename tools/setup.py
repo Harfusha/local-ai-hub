@@ -3996,6 +3996,32 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
     return isinstance(plugin, dict) and plugin.get("enabled") is True
 
 
+def _codex_cache_delete_access_error(path: Path) -> str | None:
+    """Check Windows directory sharing without deleting or changing the cache."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                           wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        create.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+        # DELETE access, share read/write/delete, OPEN_EXISTING, directory handle.
+        handle = create(str(path), 0x00010000, 0x00000007, None, 3, 0x02000000, None)
+        if handle == ctypes.c_void_p(-1).value:
+            return f"Windows error {ctypes.get_last_error()}"
+        close(handle)
+    except (OSError, AttributeError, ValueError) as exc:
+        return type(exc).__name__
+    return None
+
+
 def refresh_codex_hub_plugin_cache(
     codex_config: Path, install_dir: Path,
 ) -> tuple[bool, str]:
@@ -4086,6 +4112,17 @@ def refresh_codex_hub_plugin_cache(
         cache_status, detail = check_codex_plugin_cache(active_codex_home, expected_version, source_plugin=source_plugin)
         if cache_status == "PLUGIN_CACHE_CURRENT":
             return True, f"Codex plugin cache already current ({expected_version}); {detail}"
+
+    # Codex may remove files before failing to detach a locked directory.
+    # Check every existing version before allowing the CLI to touch any cache.
+    for entries in cached_versions.values():
+        for cached_path, _identity in entries:
+            access_error = _codex_cache_delete_access_error(cached_path)
+            if access_error is not None:
+                return False, (
+                    f"Codex plugin cache is in use or cannot be replaced ({access_error}); "
+                    "close the affected Codex sessions and retry. Cache was not changed"
+                )
 
     try:
         install_result = run(
