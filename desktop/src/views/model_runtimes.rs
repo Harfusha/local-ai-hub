@@ -689,19 +689,28 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     policy(scalar(locale, &data["pressure_level"])),
                 );
             });
+            let observed = observed_memory_fields(snapshot).filter(|_| online);
+            // The producer normalizes either pool's capacity into vram_total_mb.
+            // Report the shared pool as such; it is not dedicated GPU memory.
+            let shared_pool_reported = observed.is_some()
+                && data["policy_measurement_basis"] == "shared_unified_observed";
             if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
                 theme::meter(ui, percent / 100.0, Some(&format!(
                     "{percent:.1}% {}",
                     translations::text(locale, "measured GPU memory use")
                 )), 280.0, theme::accent(ui));
+            } else if shared_pool_reported {
+                ui.small(translations::text(
+                    locale,
+                    "Shared/unified memory capacity is not dedicated VRAM. GPU-only usage is unavailable.",
+                ));
             } else {
                 ui.small(translations::text(
                     locale,
                     "A current GPU memory measurement is unavailable.",
                 ));
             }
-            let (used, total, available, _) = observed_memory_fields(snapshot)
-                .filter(|_| online)
+            let (used, total, available, _) = observed
                 .unwrap_or((&Value::Null, &Value::Null, &Value::Null, &Value::Null));
             ui.horizontal_wrapped(|ui| {
                 field(
@@ -713,7 +722,7 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                 field(
                     ui,
                     locale,
-                    "Reported total",
+                    if shared_pool_reported { "Reported shared/unified pool total" } else { "Reported total" },
                     number(locale, total, "MB"),
                 );
                 field(

@@ -267,6 +267,61 @@ fn memory_amounts_hide_unavailable_sentinels_and_do_not_mix_shared_pool_with_ape
 }
 
 #[test]
+fn shared_memory_capacity_is_not_presented_as_dedicated_gpu_capacity() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale, key);
+        for width in [420.0, 900.0] {
+            let mut snapshot = fixture();
+            let data = &mut snapshot["vram_balancer"];
+            data["gpu_name"] = json!("Intel Arc Graphics");
+            data["integrated"] = json!(true);
+            data["shared_memory"] = json!(true);
+            data["policy_measurement_basis"] = json!("shared_unified_observed");
+            // Actual balancer status uses the normalized shared-pool total in
+            // this legacy field. The other VRAM fields may be aperture zeros.
+            data["vram_total_mb"] = json!(32768);
+            data["vram_used_mb"] = json!(0);
+            data["vram_used_pct"] = json!(0);
+            data["vram_available_mb"] = Value::Null;
+            data["policy_pressure_pct"] = json!(50.0);
+            data["policy_headroom_mb"] = json!(16384);
+            let mut current = app("Search runtimes", snapshot.clone());
+            current.locale = locale;
+            current.service = Some(true);
+            let text = labels(&render_tab(&mut current, width, 2));
+            assert!(text.contains(tr("Reported shared/unified pool total")));
+            assert!(text.contains(tr("Shared/unified memory capacity is not dedicated VRAM. GPU-only usage is unavailable.")));
+            assert!(text.contains("32768 MB"));
+            assert!(!text.contains(tr("measured GPU memory use")));
+            assert!(!text.contains(tr("A current GPU memory measurement is unavailable.")));
+            assert!(!text.contains(tr("Reported total")));
+            assert!(text.contains(tr("Policy headroom")));
+            assert!(current.operations.is_empty());
+
+            for (field, value) in [
+                ("telemetry_stale", json!(true)),
+                ("available", json!(false)),
+                ("policy_measurement_basis", json!("inventory_only")),
+                ("vram_total_mb", json!(0)),
+            ] {
+                let mut unavailable = snapshot.clone();
+                unavailable["vram_balancer"][field] = value;
+                let mut inactive = app("Search runtimes", unavailable);
+                inactive.locale = locale;
+                inactive.service = Some(true);
+                let text = labels(&render_tab(&mut inactive, width, 2));
+                assert!(text.contains(tr("A current GPU memory measurement is unavailable.")));
+                assert!(text.contains(tr("Reported total")));
+                assert!(!text.contains(tr("Reported shared/unified pool total")));
+                assert!(!text.contains("32768 MB"));
+                assert!(inactive.operations.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_writes() {
     for width in [420.0, 800.0, 1200.0] {
         let mut app = app("Search runtimes", fixture());

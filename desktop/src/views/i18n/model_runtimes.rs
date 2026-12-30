@@ -108,6 +108,14 @@ const CATALOG: &[(&str, &str)] = &[
     ("Pressure", "Zátěž"),
     ("measured GPU memory use", "naměřené využití paměti GPU"),
     ("A current GPU memory measurement is unavailable.", "Aktuální měření paměti GPU není dostupné."),
+    (
+        "Shared/unified memory capacity is not dedicated VRAM. GPU-only usage is unavailable.",
+        "Kapacita sdílené nebo jednotné paměti není dedikovaná VRAM. Využití pouze GPU není dostupné.",
+    ),
+    (
+        "Reported shared/unified pool total",
+        "Nahlášená celková kapacita sdílené/jednotné paměti",
+    ),
     ("Reported used", "Nahlášené využití"),
     ("Reported total", "Nahlášený celkový stav"),
     ("Reported available", "Nahlášená dostupná kapacita"),
