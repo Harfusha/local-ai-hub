@@ -70,6 +70,28 @@ fn weight_group_summary(
     )
 }
 
+fn weight_group_badge(
+    locale: crate::settings::Locale,
+    group_key: &str,
+    variant_count: usize,
+) -> Option<String> {
+    if variant_count <= 1 {
+        return None;
+    }
+    // A name fallback keeps rows together for presentation, but does not
+    // establish that different provider observations have the same weights.
+    Some(if group_key.len() == 64 && group_key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!(
+            "{} · {} {}",
+            translations::text(locale, "Same weights"),
+            variant_count,
+            translations::tags(locale, variant_count),
+        )
+    } else {
+        translations::text(locale, "Weight set count unknown").to_owned()
+    })
+}
+
 fn model_variant_family(name: &str) -> String {
     let Some((model, tag)) = name.rsplit_once(':') else {
         return name.to_owned();
@@ -567,10 +589,11 @@ impl Desktop {
             egui::CollapsingHeader::new(label)
                 .id_salt((self.scope_id, view, family))
                 .show(ui, |ui| {
-                    for (_, aliases) in &weight_groups {
+                    for (group_key, aliases) in &weight_groups {
                         self.model_library_cards(
                             ui,
                             aliases,
+                            group_key,
                             resident,
                             name_key,
                             destination,
@@ -582,10 +605,11 @@ impl Desktop {
                     }
                 });
         } else {
-            for (_, aliases) in &weight_groups {
+            for (group_key, aliases) in &weight_groups {
                 self.model_library_cards(
                     ui,
                     aliases,
+                    group_key,
                     resident,
                     name_key,
                     destination,
@@ -713,6 +737,7 @@ impl Desktop {
         &mut self,
         ui: &mut egui::Ui,
         variants: &[&Value],
+        group_key: &str,
         resident: bool,
         name_key: &str,
         destination: &mut Option<(&'static str, Option<String>)>,
@@ -838,17 +863,8 @@ impl Desktop {
                 ui.add_space(1.0);
             });
         }
-        if variants.len() > 1 {
-            theme::badge(
-                ui,
-                &format!(
-                    "{} · {} {}",
-                    translations::text(self.locale, "Same weights"),
-                    variants.len(),
-                    translations::tags(self.locale, variants.len())
-                ),
-                theme::muted(ui),
-            );
+        if let Some(label) = weight_group_badge(self.locale, group_key, variants.len()) {
+            theme::badge(ui, &label, theme::muted(ui));
         }
     }
 
@@ -1535,8 +1551,36 @@ impl Desktop {
 
 #[cfg(test)]
 mod weight_group_summary_tests {
-    use super::weight_group_summary;
+    use super::{weight_group_badge, weight_group_summary};
     use crate::settings::Locale;
+
+    #[test]
+    fn only_a_digest_group_can_claim_shared_weights() {
+        let digest = "a".repeat(64);
+        let same_hex_upper = "A".repeat(64);
+        assert_eq!(
+            weight_group_badge(Locale::English, &digest, 2).as_deref(),
+            Some("Same weights · 2 tags")
+        );
+        assert_eq!(
+            weight_group_badge(Locale::Czech, &same_hex_upper, 2).as_deref(),
+            Some("Stejné váhy · 2 tagy")
+        );
+        let invalid = "g".repeat(64);
+        let short = "a".repeat(63);
+        for key in ["name:synthetic:tag", "", "sha256:abc", invalid.as_str(), short.as_str()] {
+            assert_eq!(
+                weight_group_badge(Locale::English, key, 2).as_deref(),
+                Some("Weight set count unknown")
+            );
+            assert_eq!(
+                weight_group_badge(Locale::Czech, key, 2).as_deref(),
+                Some("Počet sad vah není znám")
+            );
+        }
+        assert_eq!(weight_group_badge(Locale::English, &digest, 1), None);
+        assert_eq!(weight_group_badge(Locale::Czech, "name:synthetic:tag", 1), None);
+    }
 
     #[test]
     fn unknown_digests_do_not_claim_distinct_weight_sets() {

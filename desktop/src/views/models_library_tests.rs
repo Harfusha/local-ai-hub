@@ -320,6 +320,36 @@ fn offline_or_failed_residency_probe_is_not_an_empty_memory_inventory() {
 }
 
 #[test]
+fn same_name_resident_provider_rows_do_not_claim_identical_weights() {
+    // The projected resident inventory can contain independent provider rows
+    // with an identical reported tag and no disclosed digest.
+    let snapshot = json!({
+        "success": true,
+        "loaded_models_available": true,
+        "loaded_model_details": [
+            {"name": "synthetic:tag", "backend": "ollama", "placement_observed": true,
+                "size_bytes": 2048, "vram_bytes": 1024},
+            {"name": "synthetic:tag", "backend": "llama.cpp-cuda", "placement_observed": false}
+        ],
+    });
+    for (locale, truthful, false_claim) in [
+        (crate::settings::Locale::English, "Weight set count unknown", "Same weights"),
+        (crate::settings::Locale::Czech, "Počet sad vah není znám", "Stejné váhy"),
+    ] {
+        for width in [460.0, 1000.0] {
+            let mut app = app("Resident inventory", snapshot.clone());
+            app.locale = locale;
+            let output = frame(&mut app, &context(), width, vec![]);
+            let visible = labels(&output);
+            assert!(visible.iter().any(|label| label.contains(truthful)),
+                "Missing exact uncertainty label: {visible:?}");
+            assert!(!visible.iter().any(|label| label.contains(false_claim)),
+                "A same-name row is not a shared-weight proof: {visible:?}");
+        }
+    }
+}
+
+#[test]
 fn authoritative_native_residency_does_not_depend_on_ollama_online() {
     let mut snapshot = json!({
         "success": true, "ollama_online": false, "online": false,
