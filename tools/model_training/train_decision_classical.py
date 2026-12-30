@@ -1,0 +1,334 @@
+"""Train a small CPU decision classifier from a hashed approved manifest.
+
+This command creates an artifact only. It does not activate or qualify it.
+Dataset labels must come from the human-approved events in ModelPipelineStore.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import sys
+import tempfile
+from typing import Any, Mapping
+
+try:
+    from local_ai_hub.classical_decisions import _encode_features
+except ImportError:  # Running the script directly from a source checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+    from local_ai_hub.classical_decisions import _encode_features
+
+
+_FORMAT = "local-ai-hub-linear-decision-v1"
+_MAX_RUNTIME_ARTIFACT_BYTES = 4 * 1024 * 1024
+_MAX_REPORT_BYTES = 8 * 1024 * 1024
+_SPLITS = {"train", "dev", "test"}
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _softmax(scores: Mapping[str, float], temperature: float = 1.0) -> dict[str, float]:
+    scaled = {key: value / temperature for key, value in scores.items()}
+    peak = max(scaled.values())
+    exp = {key: math.exp(max(-80.0, value - peak)) for key, value in scaled.items()}
+    total = sum(exp.values())
+    return {key: value / total for key, value in exp.items()}
+
+
+def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[str, Any]], list[str], str]:
+    if set(manifest) != {"schema_version", "task_type", "examples", "sha256"} or manifest.get("schema_version") != 1:
+        raise ValueError("unsupported approved decision manifest schema")
+    digest = manifest.get("sha256")
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    if not isinstance(digest, str) or _sha256(_canonical(body)) != digest:
+        raise ValueError("decision manifest sha256 does not match contents")
+    task_type = manifest.get("task_type")
+    if not isinstance(task_type, str) or not task_type:
+        raise ValueError("manifest task_type is missing")
+    source_rows = manifest.get("examples")
+    if not isinstance(source_rows, list) or not source_rows:
+        raise ValueError("manifest has no approved examples")
+
+    groups: dict[str, str] = {}
+    rows: list[dict[str, Any]] = []
+    option_contract: tuple[str, ...] | None = None
+    split_labels: dict[str, set[str]] = {split: set() for split in _SPLITS}
+    for row in source_rows:
+        if not isinstance(row, dict) or set(row) != {"record_id", "group_id", "split", "task_types", "sample", "events"}:
+            raise ValueError("manifest row fields do not match schema")
+        split, group = row["split"], row["group_id"]
+        if split not in _SPLITS or not isinstance(group, str) or not group:
+            raise ValueError("manifest row has invalid split or group")
+        previous = groups.setdefault(group, split)
+        if previous != split:
+            raise ValueError("independent group crosses dataset splits")
+        if not isinstance(row["task_types"], list) or task_type not in row["task_types"]:
+            raise ValueError("manifest row does not belong to requested task type")
+        sample = row["sample"]
+        if not isinstance(sample, dict) or sample.get("role", task_type) != role:
+            raise ValueError("example role does not match requested role")
+        if not isinstance(sample.get("contract_version"), str) or not sample["contract_version"].strip():
+            raise ValueError("example contract_version is missing")
+        if not isinstance(sample.get("provenance"), Mapping) or not sample["provenance"]:
+            raise ValueError("example provenance is missing")
+        features_obj = sample.get("input")
+        if not isinstance(features_obj, Mapping):
+            raise ValueError("example input must be a typed feature object")
+        features = features_obj.get("features")
+        if not isinstance(features, Mapping):
+            raise ValueError("example input.features must be an object")
+        encoded = _encode_features(features)
+        if not encoded:
+            raise ValueError("empty feature vectors are not trainable")
+        options = sample.get("allowed_options")
+        if (not isinstance(options, list) or len(options) < 2
+                or any(not isinstance(item, str) or not item for item in options)
+                or len(set(options)) != len(options)):
+            raise ValueError("example needs unique allowed_options")
+        contract = tuple(options)
+        if option_contract is None:
+            option_contract = contract
+        elif contract != option_contract:
+            raise ValueError("decision option contract differs between examples")
+        events = row["events"]
+        approvals = [event for event in events if isinstance(event, dict) and event.get("stage") == "approved"]
+        if not approvals or not isinstance(events, list) or events[-1] not in approvals:
+            raise ValueError("example lacks a final approved label event")
+        approval = approvals[-1]
+        if any(not isinstance(approval.get(key), str) or not approval[key].strip()
+               for key in ("reviewer", "reason", "label")):
+            raise ValueError("approved label needs human reviewer, reason, and label")
+        label = approval["label"]
+        if label not in options:
+            raise ValueError("approved label is outside allowed_options")
+        split_labels[split].add(label)
+        rows.append({"split": split, "group_id": group, "features": encoded, "label": label})
+    if option_contract is None or any(not any(row["split"] == split for row in rows) for split in _SPLITS):
+        raise ValueError("train, dev, and test splits must all be non-empty")
+    if len(split_labels["train"]) < 2:
+        raise ValueError("train split needs at least two observed labels")
+    if len(groups) < 3:
+        raise ValueError("at least three independent groups are required")
+    return rows, list(option_contract), digest
+
+
+def _fit(rows: list[dict[str, Any]], options: list[str], *, seed: int,
+         epochs: int = 400, learning_rate: float = 0.15, l2: float = 1e-4) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
+    features = sorted({feature for row in rows for feature in row["features"]})
+    scales = {
+        feature: max(1.0, max(abs(row["features"].get(feature, 0.0)) for row in rows))
+        for feature in features
+    }
+    bias = {option: 0.0 for option in options}
+    weights = {feature: {option: 0.0 for option in options} for feature in features}
+    counts = {option: sum(row["label"] == option for row in rows) for option in options}
+    n = len(rows)
+    class_weight = {option: n / (len(options) * max(1, count)) for option, count in counts.items()}
+    rng = random.Random(seed)
+    order = list(range(n))
+    for _epoch in range(epochs):
+        rng.shuffle(order)
+        grad_bias = {option: 0.0 for option in options}
+        grad_weights = {feature: {option: 0.0 for option in options} for feature in features}
+        normalizer = 0.0
+        for index in order:
+            row = rows[index]
+            scale = class_weight[row["label"]]
+            normalizer += scale
+            scores = {option: bias[option] for option in options}
+            for feature, value in row["features"].items():
+                feature_row = weights[feature]
+                for option in options:
+                    scores[option] += feature_row[option] * (value / scales[feature])
+            probs = _softmax(scores)
+            for option in options:
+                error = (probs[option] - (1.0 if option == row["label"] else 0.0)) * scale
+                grad_bias[option] += error
+                for feature, value in row["features"].items():
+                    grad_weights[feature][option] += error * (value / scales[feature])
+        divisor = max(1.0, normalizer)
+        for option in options:
+            bias[option] -= learning_rate * grad_bias[option] / divisor
+        for feature in features:
+            for option in options:
+                gradient = grad_weights[feature][option] / divisor + l2 * weights[feature][option]
+                weights[feature][option] -= learning_rate * gradient
+    sparse = {feature: {option: value / scales[feature] for option, value in row.items()
+                        if abs(value / scales[feature]) > 1e-12}
+              for feature, row in weights.items()}
+    return bias, {feature: row for feature, row in sparse.items() if row}
+
+
+def _predict(features: Mapping[str, float], bias: Mapping[str, float],
+             weights: Mapping[str, Mapping[str, float]], options: list[str], temperature: float) -> dict[str, float]:
+    scores = {option: bias[option] for option in options}
+    for feature, value in features.items():
+        row = weights.get(feature)
+        if row:
+            for option in options:
+                scores[option] += row.get(option, 0.0) * value
+    return _softmax(scores, temperature)
+
+
+def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
+                    weights: Mapping[str, Mapping[str, float]], options: list[str]) -> tuple[float, float, dict[str, float]]:
+    temperatures = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
+    best_temperature = 1.0
+    best_loss = float("inf")
+    for temperature in temperatures:
+        loss = 0.0
+        for row in rows:
+            probabilities = _predict(row["features"], bias, weights, options, temperature)
+            loss -= math.log(max(1e-12, probabilities[row["label"]]))
+        loss /= len(rows)
+        if loss < best_loss:
+            best_loss, best_temperature = loss, temperature
+    probabilities = [_predict(row["features"], bias, weights, options, best_temperature) for row in rows]
+    probability_floors = sorted({0.0, *(round(value, 4) for item in probabilities for value in item.values())})
+    margin_floors = sorted({0.0, *(round(sorted(item.values(), reverse=True)[0]
+                                      - sorted(item.values(), reverse=True)[1], 4)
+                            for item in probabilities)})
+    best = (-1.0, -1.0, 0.0, 0.0)
+    for minimum in probability_floors:
+        for margin_floor in margin_floors:
+            accepted = []
+            for row, probs in zip(rows, probabilities):
+                ranked = sorted(probs.values(), reverse=True)
+                if ranked[0] >= minimum and ranked[0] - ranked[1] >= margin_floor:
+                    accepted.append((row, probs))
+            coverage = len(accepted) / len(rows)
+            if coverage < 0.5 or not accepted:
+                continue
+            accuracy = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted) / len(accepted)
+            score = 0.75 * accuracy + 0.25 * coverage
+            candidate = (score, coverage, minimum, margin_floor)
+            if candidate > best:
+                best = candidate
+    return best_temperature, best[2], {"min_margin": best[3], "dev_coverage": best[1], "dev_selective_accuracy": (best[0] - .25 * best[1]) / .75}
+
+
+def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Mapping[str, Mapping[str, float]],
+             options: list[str], temperature: float, minimum: float, margin_floor: float) -> dict[str, Any]:
+    confusion = {actual: {predicted: 0 for predicted in [*options, "ABSTAIN"]} for actual in options}
+    accepted = correct = 0
+    for row in rows:
+        probs = _predict(row["features"], bias, weights, options, temperature)
+        ranked = sorted(((value, option) for option, value in probs.items()), reverse=True)
+        prediction = ranked[0][1] if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin_floor else "ABSTAIN"
+        confusion[row["label"]][prediction] += 1
+        if prediction != "ABSTAIN":
+            accepted += 1
+            correct += prediction == row["label"]
+    f1s = []
+    for option in options:
+        tp = confusion[option][option]
+        fp = sum(confusion[actual][option] for actual in options if actual != option)
+        fn = sum(confusion[option][predicted] for predicted in confusion[option] if predicted != option)
+        f1s.append(2 * tp / max(1, 2 * tp + fp + fn))
+    return {
+        "count": len(rows), "coverage": accepted / len(rows),
+        "accuracy_all": correct / len(rows),
+        "selective_accuracy": correct / accepted if accepted else 0.0,
+        "macro_f1": sum(f1s) / len(f1s), "confusion": confusion,
+    }
+
+
+def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("role must be non-empty")
+    if type(seed) is not int or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+    rows, options, dataset_sha = _validated_rows(manifest, role)
+    splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
+    bias, weights = _fit(splits["train"], options, seed=seed)
+    temperature, min_probability, dev = _dev_thresholds(splits["dev"], bias, weights, options)
+    # Test data is touched only here, after every train/dev parameter is fixed.
+    test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"])
+    artifact = {
+        "format": _FORMAT, "role": role, "options": options,
+        "bias": bias, "weights": weights, "temperature": temperature,
+        "min_probability": min_probability, "min_margin": dev["min_margin"],
+    }
+    report = {
+        "schema_version": 1, "role": role, "dataset_manifest_sha256": dataset_sha,
+        "recipe": {"algorithm": "sparse-multinomial-logistic-sgd", "epochs": 400,
+                   "learning_rate": 0.15, "l2": 1e-4, "class_weighting": "inverse_frequency"},
+        "seed": seed, "split_counts": {key: len(value) for key, value in splits.items()},
+        "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},
+        "dev_tuning": {"temperature": temperature, **dev}, "test": test,
+        "artifact_sha256": _sha256(_canonical(artifact)),
+        "qualification": "training_only_not_qualified",
+        "activation": "not_performed",
+    }
+    return artifact, report
+
+
+def _write_once(path: str | Path, value: Mapping[str, Any], *, max_bytes: int | None = None) -> str:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(target)
+    raw = _canonical(dict(value)) + b"\n"
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise ValueError(f"serialized output exceeds {max_bytes}-byte limit")
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, target)
+        os.unlink(temporary)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return _sha256(raw)
+
+
+def write_artifact(path: str | Path, artifact: Mapping[str, Any]) -> str:
+    """Atomically create runtime JSON artifact once; return persisted-byte SHA-256."""
+    return _write_once(path, artifact, max_bytes=_MAX_RUNTIME_ARTIFACT_BYTES)
+
+
+def write_report(path: str | Path, report: Mapping[str, Any]) -> str:
+    """Persist training metrics without creating a qualification receipt."""
+    if (report.get("qualification") != "training_only_not_qualified"
+            or report.get("activation") != "not_performed"):
+        raise ValueError("training report must remain unqualified and inactive")
+    return _write_once(path, report, max_bytes=_MAX_REPORT_BYTES)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--role", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--report-output", required=True, type=Path)
+    parser.add_argument("--seed", type=int, default=17)
+    args = parser.parse_args(argv)
+    if args.output.resolve() == args.report_output.resolve():
+        raise ValueError("artifact and report output paths must differ")
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    artifact, report = train_manifest(manifest, role=args.role, seed=args.seed)
+    artifact_sha = write_artifact(args.output, artifact)
+    report["artifact_sha256"] = artifact_sha
+    write_report(args.report_output, report)
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
