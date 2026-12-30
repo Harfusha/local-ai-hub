@@ -18,7 +18,7 @@ from pathlib import Path
 _LOGGER = logging.getLogger(__name__)
 from typing import Any, overload
 
-from .hardware import _is_integrated_gpu, _memory_bytes, _windows_commit_available_bytes, detect_hardware
+from .hardware import _is_integrated_gpu, _memory_bytes, _windows_memory_status, detect_hardware
 from .process_utils import hidden_run_kwargs
 
 GPU_TELEMETRY_CACHE_SECONDS = 1.5
@@ -626,10 +626,26 @@ def get_host_resource_telemetry() -> dict[str, Any]:
     The hardware inventory cache is intentionally not used for live RAM values.
     """
     result: dict[str, Any] = {}
-    try:
-        total_bytes, available_bytes = _memory_bytes()
-    except Exception:
-        total_bytes, available_bytes = 0, 0
+    commit_available = None
+    if os.name == "nt":
+        # One MEMORYSTATUSEX reading provides both physical RAM and commit.
+        # Combining two readings can overstate shared-pool headroom when
+        # physical memory and commit availability change between them.
+        try:
+            status = _windows_memory_status()
+        except Exception:
+            total_bytes, available_bytes = 0, 0
+        else:
+            total_bytes, available_bytes = status.ullTotalPhys, status.ullAvailPhys
+            commit_total, commit_free = status.ullTotalPageFile, status.ullAvailPageFile
+            if (type(commit_total) is int and commit_total > 0
+                    and type(commit_free) is int and 0 <= commit_free <= commit_total):
+                commit_available = commit_free
+    else:
+        try:
+            total_bytes, available_bytes = _memory_bytes()
+        except Exception:
+            total_bytes, available_bytes = 0, 0
     memory_timestamp = time.time()
     if (isinstance(total_bytes, int) and not isinstance(total_bytes, bool) and total_bytes > 0
             and isinstance(available_bytes, int) and not isinstance(available_bytes, bool)
@@ -640,14 +656,10 @@ def get_host_resource_telemetry() -> dict[str, Any]:
             "host_ram_sample_timestamp": memory_timestamp,
         })
     if os.name == "nt":
-        try:
-            commit_available = _windows_commit_available_bytes()
-        except Exception:
-            commit_available = None
-        if isinstance(commit_available, int) and not isinstance(commit_available, bool) and commit_available >= 0:
+        if commit_available is not None:
             result.update({
                 "host_commit_available_bytes": commit_available,
-                "host_commit_sample_timestamp": time.time(),
+                "host_commit_sample_timestamp": memory_timestamp,
                 "host_commit_sample_state": "available",
             })
         else:
