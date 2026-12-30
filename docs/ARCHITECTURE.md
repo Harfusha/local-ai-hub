@@ -59,9 +59,11 @@ supply the root and task/session fields required by the endpoint.
 
 Local-model results are advisory. Quality metadata reports weak or malformed
 semantic output; deterministic evidence, operation permissions and verification
-gates retain authority. Laya provides typed suggestions for eligible decisions;
-it is enabled in shipped defaults, loads its configured checkpoint lazily and
-cannot grant permission or fabricate evidence. See [model distribution](MODEL_DISTRIBUTION.md).
+gates retain authority. Typed decision requests can use a qualified compact CPU
+artifact and otherwise retain the server's deterministic baseline. They cannot
+grant permission or fabricate evidence. Legacy Laya checkpoint setup remains
+for compatibility but is not on the typed decision inference path. See
+[model distribution](MODEL_DISTRIBUTION.md).
 
 ## Local control boundary
 
