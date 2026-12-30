@@ -2308,13 +2308,17 @@ class IdleGPUWorker:
             stats = dict(self._stats)
             lease = self._lease
             active = self._active
-            last_error = self._last_error
-            details = [dict(item) for item in self._model_details] if lease else []
-        server_online = bool(lease and self.runtime.is_online())
+            paired_cleanup_hold = getattr(self, "_exclusive_pair_cleanup_hold", False) is True
+            last_error = ("paired qualification cleanup unconfirmed"
+                          if paired_cleanup_hold else self._last_error)
+            details = [dict(item) for item in self._model_details] if lease and not paired_cleanup_hold else []
+        # The retained direct qualification Job is not the ordinary managed
+        # server. Do not report its unrelated runtime as observed or ready.
+        server_online = bool(not paired_cleanup_hold and lease and self.runtime.is_online())
         cuda = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
         candidate = cuda or getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
         unsupported_primary = bool(getattr(self, "_primary_structured_model_unsupported", False))
-        qualified_device = (None if unsupported_primary else
+        qualified_device = (None if unsupported_primary or paired_cleanup_hold else
                             getattr(self.runtime, "qualified_preprocessing_device", lambda: None)())
         cpu_policy_only = (self.cfg.get("enabled") is False and self.cpu_fallback_enabled
                            and not self.enabled)
@@ -2327,7 +2331,8 @@ class IdleGPUWorker:
             "preprocessing_accelerator": {
                 "preferred": preferred,
                 "qualified": bool(qualified_device),
-                "reason": "basalt_mini_request_unsupported" if unsupported_primary else
+                "reason": "paired_qualification_cleanup_unconfirmed" if paired_cleanup_hold else
+                    "basalt_mini_request_unsupported" if unsupported_primary else
                     "cpu_preprocessing_policy" if cpu_policy_only else
                     ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
                     ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
@@ -2361,8 +2366,9 @@ class IdleGPUWorker:
                 "gpu_layers": fit_plan.gpu_layers, "gpu_required_bytes": fit_plan.gpu_required_bytes,
                 "host_required_bytes": fit_plan.host_required_bytes} if fit_plan is not None else None),
             "active": active,
-            "ready": self.ready(server_online=server_online),
+            "ready": False if paired_cleanup_hold else self.ready(server_online=server_online),
             "server_online": server_online,
+            **({"cleanup_unconfirmed": True} if paired_cleanup_hold else {}),
             "models": details,
             "last_error": last_error or (getattr(self, "_cpu_last_error", None) if not server_online else None),
             "gpu_last_error": last_error,

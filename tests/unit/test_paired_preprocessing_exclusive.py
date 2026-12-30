@@ -71,6 +71,59 @@ def test_ordinary_runtime_cannot_clear_uncertain_direct_job():
     assert IdleGPUWorker._stop_and_release_gpu(SimpleNamespace(_exclusive_pair_cleanup_hold=True)) is False
 
 
+def test_paired_cleanup_hold_is_visible_without_probing_ordinary_runtime():
+    import threading
+
+    calls = []
+
+    def ordinary_online():
+        calls.append("online")
+        return True
+
+    def ordinary_qualified():
+        calls.append("qualified")
+        return "CUDA0"
+
+    worker = SimpleNamespace(
+        _lock=threading.Lock(), _refresh_registered_cpu_route=lambda: None,
+        _stats={}, _lease=True, _active=False, _last_error=None,
+        _model_details=[{"model": "ordinary-stale"}],
+        _bg_config={"_preprocessing_cuda": True},
+        runtime=SimpleNamespace(is_online=ordinary_online,
+                                qualified_preprocessing_device=ordinary_qualified),
+        cfg={"enabled": True}, enabled=True, model=pair.MODEL, endpoint="loopback",
+        cpu_fallback_enabled=False, idle_seconds=10, parallel=1,
+        cpu_endpoint="cpu-loopback", cpu_parallel=1, _cpu_lease=False,
+        scheduler=SimpleNamespace(foreground_idle_seconds=lambda: 10),
+        ready=lambda *, server_online: not worker._stop_unconfirmed and server_online,
+        _retry_after=0, _startup_circuit_open=False,
+        _stop_unconfirmed=False, _exclusive_pair_cleanup_hold=False,
+    )
+    ordinary = IdleGPUWorker.status(worker)
+    assert ordinary["server_online"] is True
+    assert ordinary["ready"] is True
+    assert ordinary["preprocessing_accelerator"]["qualified"] is True
+    assert calls == ["online", "qualified"]
+    assert "cleanup_unconfirmed" not in ordinary
+
+    # The direct screen retains its own Job/lease, not the ordinary server.
+    calls.clear()
+    worker._stop_unconfirmed = True
+    worker._exclusive_pair_cleanup_hold = True
+    held = IdleGPUWorker.status(worker)
+    assert held["lease"] is True
+    assert held["cleanup_unconfirmed"] is True
+    assert held["ready"] is False
+    assert held["server_online"] is False
+    assert held["models"] == []
+    assert held["gpu_last_error"] == "paired qualification cleanup unconfirmed"
+    assert held["last_error"] == held["gpu_last_error"]
+    assert held["preprocessing_accelerator"]["qualified"] is False
+    assert held["preprocessing_accelerator"]["device"] is None
+    assert held["preprocessing_accelerator"]["reason"] == "paired_qualification_cleanup_unconfirmed"
+    assert calls == []
+
+
 def test_new_exclusive_generation_cannot_borrow_or_release_foreign():
     import threading
     worker = SimpleNamespace(_cond=threading.Condition(), _background_gpu_lease=True,
