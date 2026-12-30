@@ -211,6 +211,7 @@ def test_registered_search_path_hints_use_candidate_worktree_config(
                 "enrich": False,
                 "limit": 24,
                 "offset": 0,
+                "exact_count": True,
                 "search_mode": "lexical",
                 "path_hints": [hint],
             }

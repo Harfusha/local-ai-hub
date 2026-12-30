@@ -556,7 +556,7 @@ def sync_checkpoint_to_plan(
 
 def _serialize_contract_reconciliation(method: Callable[Concatenate[RepoPlanStorage, TaskBinding, _P], _R]) -> Callable[Concatenate[RepoPlanStorage, TaskBinding, _P], _R]:
     @functools.wraps(method)
-    def wrapped(storage: RepoPlanStorage, binding: TaskBinding, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    def wrapped(storage: RepoPlanStorage, binding: TaskBinding, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         name = hashlib.sha256(binding.task_id.encode("utf-8")).hexdigest() + ".json"
         relative = f".local-ai-hub/local/pending-contract-reconciliation/{name}"
         validate_repo_path(relative, repo_root=storage.repo_root)

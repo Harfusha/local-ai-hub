@@ -848,6 +848,7 @@ class PreprocessStorageMixin(PreprocessState):
         # A step can make progress by persisting an intentional wait. Preserve
         # its reason and retry deadline instead of immediately clearing them.
         if (current["status"] in {"waiting", "paused"} or current["paused"]
+                or (current["status"] == "queued" and float(current["retry_after"] or 0) > services_module.time.time())
                 or current["last_error"] in {"project_cleanup_pending", "checkpoint_outcome_unknown"}):
             return
         try:
