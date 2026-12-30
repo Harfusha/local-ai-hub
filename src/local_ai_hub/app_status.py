@@ -5,6 +5,8 @@ from typing import Any
 
 
 
+_LIGHT_STATUS_REFRESH_WAIT_SECONDS = 0.05
+
 _PREPROCESS_LIVE_COUNTERS = frozenset({
     "steps", "gpu_card_steps", "yields", "errors", "file_card_hits", "file_card_generations",
     "module_generations", "module_failures", "project_generations", "deterministic_card_hits",
@@ -246,6 +248,7 @@ class AppStatusMixin:
 
         with self._live_status_lock:
             cached = self._live_status_cache.get(cache_key)
+            now = time.monotonic()
         if cached and now - cached[0] < cache_ttl:
             return cached_snapshot(cached, now)
         cache_lock = ExitStack()
@@ -255,10 +258,17 @@ class AppStatusMixin:
                 refresh_locks = self._live_status_refresh_locks = {}
             refresh_lock = refresh_locks.setdefault(cache_key, threading.Lock())
         if not refresh_lock.acquire(blocking=False):
+            # Light polling can briefly coalesce with an existing refresh. Never
+            # start duplicate work or wait indefinitely for a slow dependency.
+            if light and refresh_lock.acquire(timeout=_LIGHT_STATUS_REFRESH_WAIT_SECONDS):
+                refresh_lock.release()
             with self._live_status_lock:
                 cached = self._live_status_cache.get(cache_key)
+                now = time.monotonic()
             if cached:
-                return cached_snapshot(cached, now, stale=True)
+                # The producer may have published a new snapshot before releasing
+                # its refresh lock. Classify the snapshot actually returned.
+                return cached_snapshot(cached, now, stale=now - cached[0] >= cache_ttl)
             return self._snapshot_warming(scope)
         cache_lock.callback(refresh_lock.release)
 
