@@ -45,7 +45,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
         if code_index is None:
             if progress_stats.get("code_index_retry"):
                 retry_at = services_module.time.time() + 300.0
-                self._set_project(root, phase="code_index", status="waiting",
+                self._set_project(root, phase="code_index", status="queued",
                                   last_error="code_index_unavailable", retry_after=retry_at, next_check_at=retry_at)
                 return True
             self._set_project(root, phase="deterministic")
@@ -285,7 +285,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                         return True
                     retry_at = services_module.time.time() + 300.0
                     self._set_project(
-                        root, phase="code_index", status="waiting",
+                        root, phase="code_index", status="queued",
                         last_error="code_index_budget_limited",
                         retry_after=retry_at, next_check_at=retry_at,
                     )
@@ -404,7 +404,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                     services_module.logger.warning("Code-index batch skipped due to project configuration error (%s)", batch_exc)
                     retry_at = services_module.time.time() + 60.0
                     self._set_project(
-                        root, phase="code_index", status="waiting",
+                        root, phase="code_index", status="queued",
                         last_error="code_index_project_configuration_error",
                         retry_after=retry_at, next_check_at=retry_at,
                     )
@@ -417,7 +417,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                     self._record_progress(root, progressed)
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
-                    root, phase="code_index", status="waiting",
+                    root, phase="code_index", status="queued",
                     last_error=f"code_index_batch_failed:{type(batch_exc).__name__}",
                     retry_after=retry_at, next_check_at=retry_at,
                 )
@@ -430,7 +430,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                     self._record_progress(root, progressed)
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
-                    root, phase="code_index", status="waiting",
+                    root, phase="code_index", status="queued",
                     last_error="code_index_batch_failed:TimeoutError",
                     retry_after=retry_at, next_check_at=retry_at,
                 )
@@ -461,7 +461,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 self._record_progress(root, progressed)
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
-                    root, phase="code_index", status="waiting",
+                    root, phase="code_index", status="queued",
                     last_error="code_index_file_update_failed",
                     retry_after=retry_at, next_check_at=retry_at,
                 )
@@ -478,7 +478,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
             )
             retry_at = services_module.time.time() + 60.0
             self._set_project(
-                root, phase="code_index", status="waiting",
+                root, phase="code_index", status="queued",
                 last_error=f"code_index_completion_check_failed:{type(selection_exc).__name__}",
                 retry_after=retry_at, next_check_at=retry_at,
             )
@@ -496,7 +496,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 self._set_project(root, phase="inventory", status="queued", next_check_at=0, retry_after=0,
                                   last_error="code_index_inventory_stale")
                 return True
-            self._set_project(root, phase="code_index", status="waiting",
+            self._set_project(root, phase="code_index", status="queued",
                               last_error="code_index_identity_mismatch",
                               retry_after=services_module.time.time() + 60.0,
                               next_check_at=services_module.time.time() + 60.0)
@@ -515,7 +515,7 @@ class PreprocessCodeIndexMixin(PreprocessState):
         elif progressed == 0:
             retry_at = services_module.time.time() + 60.0
             self._set_project(
-                root, phase="code_index", status="waiting",
+                root, phase="code_index", status="queued",
                 last_error="code_index_batch_made_no_progress",
                 retry_after=retry_at, next_check_at=retry_at,
             )
