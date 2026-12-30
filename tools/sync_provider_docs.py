@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.generator import (  # noqa: E402
     TOKEN_ECONOMIZER_SKILL_MD,
     CODEX_PLUGIN_MCP_ASSET,
-    codex_plugin_transport_bytes,
+    codex_portable_transport_bytes,
     provider_runtime_asset_hashes,
     generate_antigravity_skill_policy,
     generate_codex_plugin_policy,
@@ -65,7 +65,7 @@ def expected_files(root: Path = ROOT) -> dict[Path, bytes]:
         generate_antigravity_skill_policy().rstrip() + "\n"
     ).encode()
     result[root / "plugins/codex/local-ai-hub/AGENTS.md"] = generate_codex_plugin_policy().encode()
-    result[root / CODEX_PLUGIN_MCP_ASSET] = codex_plugin_transport_bytes()
+    result[root / CODEX_PLUGIN_MCP_ASSET] = codex_portable_transport_bytes()
     for provider in PROVIDERS:
         target = root / "plugins" / provider / "local-ai-hub" / "skills"
         result.update({target / name: content for name, content in shared.items()})
@@ -98,9 +98,9 @@ def provider_capability_manifests(
             for name, content in shared.items()
         }
     codex_transport = root / CODEX_PLUGIN_MCP_ASSET
-    canonical_transport = codex_plugin_transport_bytes()
+    canonical_transport = codex_portable_transport_bytes()
     if generated_files.get(codex_transport, canonical_transport) != canonical_transport:
-        raise ValueError("Portable provider markers require canonical stdio transport")
+        raise ValueError("Portable provider markers require the canonical default HTTP transport")
     generated["codex"]["mcp.json"] = canonical_transport
     antigravity_policy = root / "plugins/antigravity/local-ai-hub/rules/AGENTS.md"
     generated["antigravity"]["rules/AGENTS.md"] = generated_files.get(
@@ -162,7 +162,7 @@ def _portable_codex_transport_path(root: Path) -> Path:
     from local_ai_hub.generated_assets import _regular_target
 
     path = _regular_target(root, CODEX_PLUGIN_MCP_ASSET)
-    if path.is_file() and json.loads(path.read_bytes()) != json.loads(codex_plugin_transport_bytes()):
+    if path.is_file() and json.loads(path.read_bytes()) != json.loads(codex_portable_transport_bytes()):
         raise ValueError("Portable provider sync cannot overwrite nonportable Codex transport")
     return path
 
@@ -170,7 +170,7 @@ def _portable_codex_transport_path(root: Path) -> Path:
 def write_provider_capability_manifests(root: Path = ROOT) -> None:
     """Refresh portable markers only after their canonical transport is present."""
     path = _portable_codex_transport_path(root)
-    content = codex_plugin_transport_bytes()
+    content = codex_portable_transport_bytes()
     if not path.is_file() or path.read_bytes() != content:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)

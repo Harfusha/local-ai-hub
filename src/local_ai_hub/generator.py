@@ -1647,6 +1647,11 @@ def codex_plugin_transport_bytes(http_url: str | None = None) -> bytes:
     }, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def codex_portable_transport_bytes() -> bytes:
+    """Default portable route. Setup selects stdio or the configured port explicitly."""
+    return codex_plugin_transport_bytes("http://127.0.0.1:11436/mcp")
+
+
 def _canonical_codex_transport(content: bytes) -> bytes:
     """Reject noncanonical schemas; tolerate only serialization differences in portable files."""
     import json
@@ -1685,27 +1690,29 @@ def _select_codex_transport(root: Path, previous_files: dict, portable_assets: d
     current = path.read_bytes() if path.exists() else None
     expected = previous_files.get(name)
     canonical_stdio = codex_plugin_transport_bytes()
+    portable_default = codex_portable_transport_bytes()
+    portable_routes = (canonical_stdio, portable_default)
     if expected is not None:
         if current is None:
             if selected is None:
                 raise ValueError("Owned Codex MCP manifest missing; select the transport explicitly")
         elif hashlib.sha256(current).hexdigest() != expected:
             # A verified release swap can replace an owned HTTP manifest with the
-            # incoming portable stdio bytes before the explicit installed generation.
+            # incoming portable bytes before the explicit installed generation.
             if not (installed and selected is not None and portable_assets.get(name) == current
-                    and _canonical_codex_transport(current) == canonical_stdio):
+                    and _canonical_codex_transport(current) in portable_routes):
                 raise ValueError("Managed generation conflict: Codex MCP manifest")
-        elif not installed and _canonical_codex_transport(current) != canonical_stdio:
+        elif not installed and _canonical_codex_transport(current) not in portable_routes:
             raise ValueError("Portable generation cannot overwrite an installed HTTP MCP route")
     elif current is not None:
         canonical_current = _canonical_codex_transport(current)
-        if canonical_current == canonical_stdio:
-            # Exact semantic portable input (including checkout newline differences).
+        if canonical_current in portable_routes:
+            # Recognize the portable default and the legacy stdio source input.
             portable_assets.setdefault(name, current)
         elif not installed or selected is None or portable_assets.get(name) != current:
             raise ValueError("Unowned Codex MCP transport requires explicit one-time migration")
     if not installed:
-        return canonical_stdio
+        return portable_default
     if selected is not None:
         canonical = _canonical_codex_transport(selected)
         if selected != canonical:
@@ -1713,7 +1720,7 @@ def _select_codex_transport(root: Path, previous_files: dict, portable_assets: d
         return selected
     if expected is not None and current is not None:
         return _canonical_codex_transport(current)
-    return canonical_stdio
+    return portable_default
 
 
 def write_all_generated(

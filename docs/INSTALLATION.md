@@ -8,6 +8,16 @@ On Windows x64, no signed graphical installer is currently published; follow
 [Choose the source revision](#choose-the-source-revision) for installation and
 see [Windows setup executable](#windows-setup-executable) for its status.
 
+## Codex MCP transport
+
+The portable Codex plugin targets the shared loopback HTTP endpoint at
+`http://127.0.0.1:11436/mcp`. Setup selects the configured
+`mcp_http.port` when HTTP is enabled and verifies the endpoint before
+switching the installed plugin. With `mcp_http.enabled = false`, setup selects
+the plugin's stdio launcher. Run setup after changing these settings so the
+owned plugin generation and host cache can be refreshed together. Existing
+custom or modified manifests remain subject to the ownership checks.
+
 ## Requirements
 
 - Windows, macOS or Linux; Python 3.11 or newer with `venv` and `ensurepip`.

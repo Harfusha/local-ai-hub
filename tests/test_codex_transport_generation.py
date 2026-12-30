@@ -7,7 +7,7 @@ from local_ai_hub.generated_assets import (
     generation_matches, publish_generation, read_generation, validate_payload_replacement,
 )
 from local_ai_hub.generator import (
-    CODEX_PLUGIN_MCP_ASSET, codex_plugin_transport_bytes, write_all_generated,
+    CODEX_PLUGIN_MCP_ASSET, codex_plugin_transport_bytes, codex_portable_transport_bytes, write_all_generated,
 )
 
 
@@ -40,29 +40,32 @@ def test_single_generation_owns_selected_mcp_and_plugin_marker(tmp_path):
     assert generation_matches(tmp_path, changed["generation"][0])
 
 
-def test_portable_generation_cannot_erase_owned_http_and_fresh_portable_owns_stdio(tmp_path):
+def test_portable_generation_preserves_owned_custom_http_and_defaults_to_shared_http(tmp_path):
     installed = tmp_path / "installed"
     p = plugin(installed)
-    first = write_all_generated(CFG, installed, installed_codex_transport=codex_plugin_transport_bytes(HTTP))
+    custom = "http://127.0.0.1:11437/mcp"
+    first = write_all_generated(CFG, installed, installed_codex_transport=codex_plugin_transport_bytes(custom))
     (installed / "defaults.toml").write_text('[hardware]\nprofile="high"\n')
     with pytest.raises(ValueError, match="Portable generation cannot overwrite"):
         write_all_generated(CFG, installed, include_profiled_plugin_assets=False)
-    assert p.read_bytes() == codex_plugin_transport_bytes(HTTP)
+    assert p.read_bytes() == codex_plugin_transport_bytes(custom)
     assert generation_matches(installed, first["generation"][0])
     portable = tmp_path / "portable"; p2 = plugin(portable)
     (portable / "defaults.toml").write_text('[hardware]\nprofile="high"\n')
     result = write_all_generated({}, portable, include_profiled_plugin_assets=False)
-    assert p2.read_bytes() == codex_plugin_transport_bytes()
+    assert p2.read_bytes() == codex_portable_transport_bytes()
+    assert p2.read_bytes() == codex_plugin_transport_bytes(HTTP)
     assert generation_matches(portable, result["generation"][0])
     assert CODEX_PLUGIN_MCP_ASSET in read_generation(portable)["files"]
 
 
 def test_edited_or_unowned_http_manifest_not_adopted_implicitly(tmp_path):
     p = plugin(tmp_path)
-    p.write_bytes(codex_plugin_transport_bytes(HTTP))
+    unowned = "http://127.0.0.1:11438/mcp"
+    p.write_bytes(codex_plugin_transport_bytes(unowned))
     with pytest.raises(ValueError, match="one-time migration"):
         write_all_generated(CFG, tmp_path)
-    assert p.read_bytes() == codex_plugin_transport_bytes(HTTP)
+    assert p.read_bytes() == codex_plugin_transport_bytes(unowned)
     first = write_all_generated(CFG, tmp_path, portable_assets={CODEX_PLUGIN_MCP_ASSET:p.read_bytes()},
                                 installed_codex_transport=codex_plugin_transport_bytes(HTTP))
     p.write_bytes(codex_plugin_transport_bytes("http://127.0.0.1:11437/mcp"))
@@ -70,6 +73,37 @@ def test_edited_or_unowned_http_manifest_not_adopted_implicitly(tmp_path):
         write_all_generated(CFG, tmp_path)
     assert read_generation(tmp_path)["generation_id"] == first["generation"][0]
     assert p.read_bytes() == codex_plugin_transport_bytes("http://127.0.0.1:11437/mcp")
+
+
+@pytest.mark.parametrize("http_config, expected_url", [
+    ({"enabled": True}, HTTP),
+    ({"enabled": True, "port": 11437}, "http://127.0.0.1:11437/mcp"),
+    ({"enabled": False}, None),
+])
+def test_setup_selects_explicit_installed_transport(tmp_path, monkeypatch, http_config, expected_url):
+    from tools import setup
+
+    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_: {"local-ai": {"command": "python"}})
+    entry = setup.build_codex_mcp_entries(tmp_path, Path("python"), None, {"mcp_http": http_config})["local-ai"]
+    assert entry.get("url") == expected_url
+    selected = codex_plugin_transport_bytes(expected_url)
+    root = tmp_path / "installed"
+    manifest = plugin(root)
+    manifest.write_bytes(codex_portable_transport_bytes())
+    first = write_all_generated(CFG, root, installed_codex_transport=selected)
+    assert manifest.read_bytes() == selected
+    assert generation_matches(root, first["generation"][0])
+    assert write_all_generated(CFG, root)["generation"][0] == first["generation"][0]
+
+
+def test_portable_source_manifest_and_marker_match_generator():
+    from tools.sync_provider_docs import provider_capability_manifests
+
+    root = Path(__file__).resolve().parents[1]
+    manifest = root / CODEX_PLUGIN_MCP_ASSET
+    marker = root / MARKER
+    assert manifest.read_text(encoding="utf-8").encode() == codex_portable_transport_bytes()
+    assert marker.read_bytes() == provider_capability_manifests(root)[marker]
 
 
 @pytest.mark.parametrize("url", ["https://127.0.0.1:11436/mcp", "http://localhost:11436/mcp", "http://127.0.0.1:0/mcp", "http://127.0.0.1:65536/mcp", "http://127.0.0.1:11436/mcp?x=1"])
