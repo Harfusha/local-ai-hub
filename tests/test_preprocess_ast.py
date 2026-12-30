@@ -95,3 +95,56 @@ def test_grounded_file_card_accepts_only_locally_attached_ast_chunks(monkeypatch
     assert not preprocessor._valid_enriched_file_card(grounded)
     assert not preprocessor._valid_grounded_file_card({**grounded, "ast_symbol_chunks": "invalid"})
     assert not preprocessor._valid_grounded_file_card({**grounded, "unknown": True})
+
+
+def test_enrichment_serializes_only_published_prefix(monkeypatch):
+    chunks = extract_ast_symbol_chunks(
+        "many.py", "\n".join(f"def item_{i}(): pass" for i in range(65))
+    )
+    original = AstSymbolChunk.to_dict
+    calls = []
+
+    def counted(chunk):
+        calls.append(chunk.name)
+        return original(chunk)
+
+    monkeypatch.setattr(AstSymbolChunk, "to_dict", counted)
+    for count in (0, 1, 63, 64, 65):
+        calls.clear()
+        selected = tuple(chunks[:count])
+        base = {"purpose": "test", "symbols": ["existing"]}
+        result = enrich_card_with_ast_symbols(base, selected)
+        assert calls == [chunk.name for chunk in selected[:64]]
+        assert result["ast_symbol_chunks"] == [original(chunk) for chunk in selected[:64]]
+        assert result["symbols"] == sorted({"existing", *(chunk.name for chunk in selected[:31])})
+        assert base == {"purpose": "test", "symbols": ["existing"]}
+
+
+def test_grounded_dense_card_skips_unpublished_serialization(monkeypatch):
+    from local_ai_hub import preprocess_ast
+    from local_ai_hub.preprocess import ProjectPreprocessor
+
+    # Repeated definitions fill the record prefix, while distinct later names
+    # still contribute to the independently capped symbols list.
+    source = "\n".join(
+        ["def repeated(): pass"] * 64
+        + [f"def late_{i:04d}(): return {i}" for i in range(4032)]
+    )
+    chunks = preprocess_ast.extract_ast_symbol_chunks("many.py", source)
+    assert len(chunks) == 4096
+    original = preprocess_ast.AstSymbolChunk.to_dict
+    calls = []
+
+    def counted(chunk):
+        calls.append(chunk.name)
+        return original(chunk)
+
+    monkeypatch.setattr(preprocess_ast.AstSymbolChunk, "to_dict", counted)
+    preprocessor = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    raw = {"purpose": "Synthetic functions.", "symbols": [], "dependencies": [],
+           "side_effects": [], "risks": [], "tests": [], "keywords": []}
+    grounded = preprocessor._ground_card_data(raw, "many.py", source)
+    assert calls == [chunk.name for chunk in chunks[:64]]
+    assert grounded["ast_symbol_chunks"] == [original(chunk) for chunk in chunks[:64]]
+    assert grounded["symbols"] == sorted({"repeated", *(f"late_{i:04d}" for i in range(31))})
+    assert grounded["epistemic_class"] == "llm_draft"

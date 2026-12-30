@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from dataclasses import asdict, dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -221,8 +222,8 @@ def diff_ast_symbols(
 def enrich_card_with_ast_symbols(card_data: dict[str, Any], chunks: Sequence[AstSymbolChunk]) -> dict[str, Any]:
     """Attach granular AST symbol metadata and hash registry to preprocess card."""
     enriched = dict(card_data)
-    symbol_records = [c.to_dict() for c in chunks]
-    enriched["ast_symbol_chunks"] = symbol_records[:64]
+    # Only the published prefix needs dataclass serialization.
+    enriched["ast_symbol_chunks"] = [c.to_dict() for c in islice(chunks, 64)]
     
     # Merge detected AST names into symbols array if not present
     existing_syms = set(enriched.get("symbols", []))
