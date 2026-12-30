@@ -62,7 +62,7 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
 def run_nomic_measurement_candidate(
     embedder: Any, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
     run_id: str, valid_until: str, priority: int, wait_timeout_seconds: float,
-    cancel_event: Any,
+    cancel_event: Any, measurement_model_dir: str | None = None, measurement_url: str | None = None,
 ) -> dict[str, Any]:
     """Internal synthetic-only workload, never exposed by the ordinary candidate action."""
     from .nomic_candidate_workload import NomicMeasuredWorkload
@@ -72,12 +72,18 @@ def run_nomic_measurement_candidate(
                                          run_id=run_id, valid_until=valid_until)
     except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
         return _rejection("nomic_candidate_measurement_manifest_invalid")
+    target = None
+    if measurement_model_dir is not None or measurement_url is not None:
+        if type(measurement_model_dir) is not str or type(measurement_url) is not str:
+            return _rejection("nomic_candidate_measurement_target_invalid")
+        target = (measurement_model_dir, measurement_url)
     first = workload.requests[0]
     return _run_owned_nomic(embedder, list(first["texts"]), expected_model_digest=NOMIC_Q5_SHA256,
                             expected_backend="llama_cpp", expected_device="cuda:0",
                             query=first["role"] == "query", priority=priority,
                             wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
-                            language=first["language"], measurement_workload=workload)
+                            language=first["language"], measurement_workload=workload,
+                            measurement_target=target)
 
 
 def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: str,
@@ -85,7 +91,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                      priority: int, wait_timeout_seconds: Any, cancel_event: Any, language: str,
                      retrieval_route: dict[str, Any] | None = None,
                      document_splitter: Any = None,
-                     measurement_workload: Any = None) -> dict[str, Any]:
+                     measurement_workload: Any = None,
+                     measurement_target: tuple[str, str] | None = None) -> dict[str, Any]:
     """One actual owner session shared by distinct candidate and admitted retrieval calls.
 
     The caller cannot manufacture a production route by changing a result flag.
@@ -103,6 +110,10 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
 
     production = retrieval_route is not None
     measured = measurement_workload is not None
+    projected_measurement = measurement_target is not None
+    if projected_measurement and (not measured or type(measurement_target) is not tuple
+                                  or len(measurement_target) != 2 or any(type(v) is not str for v in measurement_target)):
+        return _rejection("nomic_candidate_measurement_target_invalid")
     if measured:
         from .nomic_candidate_workload import NomicMeasuredWorkload
 
@@ -114,9 +125,20 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             return _rejection("nomic_candidate_invalid_or_unqualified")
     if document_splitter is not None and (not production or query is not False or not callable(document_splitter)):
         return _rejection("nomic_candidate_invalid_or_unqualified")
+    if projected_measurement:
+        from .nomic_retrieval_config import nomic_cuda_measurement_owner_config
+        def projected_incumbent_matches() -> bool:
+            models = embedder.config.get("models") if type(embedder.config) is dict else None
+            return (type(models) is dict and models.get("embedding") == embedder.model_name
+                    and embedder.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+                    and embedder.backend in {"auto", "sentence-transformers"}
+                    and embedder.device in {"auto", "cuda", "cuda:0"})
+        incumbent_valid = projected_incumbent_matches()
+    else:
+        incumbent_valid = (embedder.backend == "llama_cpp" and embedder.device == "cuda:0"
+                           and embedder.model_name == NOMIC_V2_MOE_MODEL)
     if (expected_backend != "llama_cpp" or expected_device != "cuda:0"
-            or expected_model_digest != NOMIC_Q5_SHA256 or embedder.backend != "llama_cpp"
-            or embedder.device != "cuda:0" or embedder.model_name != NOMIC_V2_MOE_MODEL
+            or expected_model_digest != NOMIC_Q5_SHA256 or not incumbent_valid
             or type(query) is not bool or type(priority) is not int
             or type(language) is not str or not language or language != language.strip()
             or len(language) > 64 or any(ord(char) < 32 for char in language)
@@ -131,7 +153,14 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                or len(text.encode("utf-8")) > 65536 for text in texts):
             return _rejection("nomic_candidate_invalid_input")
         selected = list(texts)
-        config = embedder.config
+        live_config = embedder.config
+        config = live_config
+        logical = embedder.model_name
+        if projected_measurement:
+            config = nomic_cuda_measurement_owner_config(live_config, model_dir=measurement_target[0],
+                                                        url=measurement_target[1])
+            owner_state_dir = config["server"]["state_dir"]
+            logical = NOMIC_V2_MOE_MODEL
         if production:
             from .nomic_managed_retrieval import qualified_nomic_retrieval_route
             from .nomic_retrieval_config import nomic_cuda_owner_config
@@ -141,7 +170,7 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             config = nomic_cuda_owner_config(config)
             owner_state_dir = config["server"]["state_dir"]
         settings = config["llama_cpp"]
-        preset = managed_nomic_preset(embedder.model_name, settings["models"][embedder.model_name], settings)
+        preset = managed_nomic_preset(logical, settings["models"][logical], settings)
         if preset is None:
             return _rejection("nomic_candidate_preset_unavailable")
         validate_managed_nomic_space(config, preset)
@@ -168,6 +197,18 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             return True
 
     def current_route() -> bool:
+        if projected_measurement:
+            try:
+                current = nomic_cuda_measurement_owner_config(embedder.config, model_dir=measurement_target[0],
+                                                              url=measurement_target[1])
+                current_settings = current["llama_cpp"]
+                current_preset = managed_nomic_preset(logical, current_settings["models"][logical], current_settings)
+                validate_managed_nomic_space(current, current_preset)
+                return (embedder.config is live_config and current == config and current_preset == preset
+                        and current["server"]["state_dir"] == owner_state_dir
+                        and projected_incumbent_matches())
+            except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+                return False
         if measured:
             try:
                 current_settings = embedder.config["llama_cpp"]
@@ -193,9 +234,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     if stop() or not current_route():
         return _rejection("nomic_candidate_cancelled_or_expired")
     try:
-        auxiliary_preflight(config, kind="embedding", model=embedder.model_name, purpose=purpose)
+        auxiliary_preflight(config, kind="embedding", model=logical, purpose=purpose)
         if measured:
-            auxiliary_preflight(config, kind="embedding", model=embedder.model_name, purpose="document")
+            auxiliary_preflight(config, kind="embedding", model=logical, purpose="document")
         gate = embedder._embedding_gpu_gate
         # Same existing GPU gate order as ordinary local execution. Never
         # acquire encoder first and wait for the GPU gate behind another load.
@@ -208,6 +249,13 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                         or getattr(embedder, "_nomic_candidate_hold", False)
                         or getattr(embedder, "_nomic_candidate_owner", None) is not None):
                     return _rejection("nomic_candidate_owner_unavailable")
+                if projected_measurement:
+                    try:
+                        inflight = embedder.flight_group.stats()["inflight"]
+                    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+                        return _rejection("nomic_candidate_owner_unavailable")
+                    if type(inflight) is not int or inflight != 0:
+                        return _rejection("nomic_candidate_owner_unavailable")
                 store = embedder._gpu_reservation_store
                 if store is None:
                     return _rejection("nomic_candidate_reservation_unavailable")
@@ -218,7 +266,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                 cleanup = False
                 inference_attempted = False
                 try:
-                    reservation = embedder._claim_embedding_gpu(exclusive_only=True)
+                    reservation = (embedder._claim_nomic_measurement_gpu(config, measurement_target)
+                                   if projected_measurement else embedder._claim_embedding_gpu(exclusive_only=True))
                     if (type(reservation) is not tuple or len(reservation) != 2
                             or type(reservation[0]) is not str or not re.fullmatch(r"[a-f0-9]{64}", reservation[0])
                             or type(reservation[1]) is not str or not re.fullmatch(r"[a-f0-9]{32}", reservation[1])):

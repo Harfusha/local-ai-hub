@@ -1543,6 +1543,10 @@ class HTTPPostRoutesMixin:
                     self._send(200, result); return
                 self._send(200, services_module.APP.services.task_scaffold(payload)); return
             if 'post_models_manage_1' in post_route_ids:
+                if payload.get("action") == "measure_nomic_cuda_candidate":
+                    result = self._handle_nomic_measurement_action(payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 action = str(payload.get("action", "list"))
                 model_name = str(payload.get("model", ""))
                 self._send(200, self._handle_models_action(action, model_name)); return

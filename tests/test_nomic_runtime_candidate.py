@@ -821,6 +821,37 @@ class MeasuredWorkloadTests(unittest.TestCase):
         raw, manifest_sha, names = self.virtual_manifest()
         owner = VirtualEmbedder()
         owner.config["_hardware"] = {"gpus": []}
+        projected = mode.startswith("projected_")
+        if projected:
+            import copy
+            from local_ai_hub.nomic_retrieval_config import nomic_cuda_measurement_owner_config
+            incumbent = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+            owner.model_name, owner.backend, owner.device = incumbent, "sentence-transformers", "cuda:0"
+            owner.config["server"] = {"state_dir": r"C:\virtual\state", "ollama_url": "http://127.0.0.1:11434"}
+            owner.config["models"] = {"embedding": incumbent, "embedding_backend": owner.backend,
+                "embedding_device": owner.device, "embedding_revision": "old", "embedding_sha256": "b"*64,
+                "embedding_precision_contract": "legacy", "embedding_dimension": 512}
+            owner.config["llama_cpp"] = {"mode": "on", "models": {
+                "foreground": {"url": "http://127.0.0.1:12438"}, "preprocessing": {"url": "http://127.0.0.1:12439"}}}
+            owner.flight_group = SimpleNamespace(stats=lambda: {"inflight": 1 if mode == "projected_busy" else 0})
+            if mode == "projected_resident":
+                owner._model = object()
+            original_config = copy.deepcopy(owner.config)
+            original_claim = owner._claim_embedding_gpu
+            def projected_claim(cfg, target):
+                self.assertEqual(cfg, nomic_cuda_measurement_owner_config(owner.config, model_dir=target[0], url=target[1]))
+                self.assertEqual(owner.config, original_config)
+                self.assertIsNot(cfg, owner.config)
+                self.assertFalse("nomic_retrieval" in owner.config)
+                if mode == "projected_claim_denied":
+                    owner.events.append("claim_denied")
+                    return False
+                reservation = original_claim(exclusive_only=True)
+                if mode == "projected_config_drift":
+                    owner.config["models"]["embedding"] = "foreign"
+                return reservation
+            owner._claim_nomic_measurement_gpu = projected_claim
+            owner._claim_embedding_gpu = lambda **_kwargs: self.fail("ordinary BGE claim used for Nomic measurement")
         store = owner._gpu_reservation_store
         released = False
         row = None
@@ -967,6 +998,13 @@ class MeasuredWorkloadTests(unittest.TestCase):
                   "runtime_manifest_raw": raw, "run_id": "virtual-measured",
                   "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
                   "wait_timeout": 10.0}
+        if projected:
+            kwargs["measurement_model_dir"] = r"C:\virtual\nomic"
+            if mode != "projected_partial_target":
+                kwargs["measurement_url"] = ("http://127.0.0.1:12438" if mode == "projected_conflict"
+                                             else "http://127.0.0.1:18776")
+        if mode == "projected_foreign":
+            service._embedding_route_owner = SimpleNamespace()
         with (patch.object(native, "NomicManagedOwner", Native),
               patch.object(terminal, "windows_host_identity", lambda: "f"*64),
               patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
@@ -995,6 +1033,11 @@ class MeasuredWorkloadTests(unittest.TestCase):
                 self.assertFalse(accepted["activation_allowed"])
         self.assertEqual(service._embedding_candidate_route_calls, 0)
         self.assertEqual(service._embedding_route_calls, 0)
+        if projected:
+            if mode == "projected_config_drift":
+                original_config["models"]["embedding"] = "foreign"
+            self.assertEqual(owner.config, original_config)
+            self.assertIs(service.embeddings, owner)
         return result, owner, b.snapshot()["usage"]
 
     def test_exact_synthetic_outer_owner_and_receipts(self):
@@ -1067,3 +1110,199 @@ class MeasuredWorkloadTests(unittest.TestCase):
                     placed + b"load_tensors: offloaded 12/13 layers to GPU\n"):
             with self.assertRaises(MeasurementHold):
                 w._parse_placement(bad)
+
+    def test_registered_idle_incumbent_projects_only_measured_nomic(self):
+        result, owner, usage = self.measured_case("projected_ok")
+        self.assertTrue(result["success"], result)
+        self.assertTrue(result["candidate_only"])
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["qualification_receipt_issued"])
+        self.assertEqual(usage["physical_calls"], 80)
+        self.assertEqual(usage["physical_input_tokens"], 102400)
+        self.assertEqual(owner.model_name, "Harfusha/local-ai-hub-bge-small-en-v1-5-code")
+        self.assertEqual(owner.config["models"]["embedding_dimension"], 512)
+        self.assertEqual(set(owner.config["llama_cpp"]["models"]), {"foreground", "preprocessing"})
+        self.assertEqual(owner.events.count("claim"), 1)
+        self.assertEqual(owner.events.count("embed"), 80)
+        self.assertEqual(owner.events[-1], "parent_release")
+
+    def test_projected_candidate_refuses_busy_resident_foreign_or_invalid_incumbent(self):
+        for mode in ("projected_busy", "projected_resident", "projected_foreign", "projected_partial_target",
+                     "projected_conflict", "projected_claim_denied"):
+            with self.subTest(mode=mode):
+                result, owner, usage = self.measured_case(mode)
+                self.assertFalse(result["success"])
+                self.assertNotIn("construct", owner.events)
+                self.assertNotIn("embed", owner.events)
+                self.assertEqual(usage["physical_calls"], 0)
+                self.assertNotIn("claim", owner.events)
+        result, owner, usage = self.measured_case("projected_config_drift")
+        self.assertFalse(result["success"])
+        self.assertNotIn("construct", owner.events)
+        self.assertEqual(usage["physical_calls"], 0)
+        self.assertEqual(owner.events, ["claim", "parent_release"])
+
+class NomicProjectedReservationTests(unittest.TestCase):
+    def test_real_exclusive_reservation_guard_and_cas_reuse(self):
+        import hashlib
+        from local_ai_hub import external_gpu_reservation as reservation, opencode_priority, trained_models
+        from local_ai_hub import gpu_sharing
+        from local_ai_hub.nomic_retrieval_config import nomic_cuda_measurement_owner_config
+        from local_ai_hub.state_paths import configured_state_dir
+
+        owner = object.__new__(em.EmbeddingModel)
+        owner.model_name = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+        owner.backend, owner.device = "sentence-transformers", "cuda:0"
+        owner.active_backend, owner.active_device = owner.backend, owner.device
+        owner.config = {"server": {"state_dir": r"C:\virtual\state"}, "models": {
+            "embedding": owner.model_name, "embedding_backend": owner.backend, "embedding_device": owner.device,
+            "embedding_revision": trained_models.TRAINED_BGE_REVISION,
+            "embedding_sha256": trained_models.TRAINED_BGE_WEIGHT_SHA256}, "llama_cpp": {"models": {}}}
+        owner._nomic_candidate_active = True
+        owner._nomic_candidate_hold = False
+        owner._nomic_candidate_owner = owner._model = owner._snapshot_pin = None
+        owner._execution_local = threading.local()
+        owner._gpu_reservation_path = configured_state_dir(owner.config, create=False) / "external-gpu-reservation"
+        target = (r"C:\virtual\nomic", "http://127.0.0.1:18776")
+        projected = nomic_cuda_measurement_owner_config(owner.config, model_dir=target[0], url=target[1])
+        events = []
+        digest = hashlib.sha256(b"a" * 32).hexdigest()
+        class Reserve:
+            def reserve(self, token, **kw):
+                events.append(("reserve", token, kw["owner_vram_budget_bytes"]))
+                return {"generation": GEN}
+            def renew(self, token, generation, *, state):
+                events.append(("renew", token, generation, state))
+                return True
+        owner._gpu_reservation_store = Reserve()
+        with (patch.object(opencode_priority, "opencode_has_priority", lambda: False),
+              patch.object(gpu_sharing, "ordinary_cuda_route_matches", lambda *_: True),
+              patch.object(reservation, "conservative_gpu_capacity_budget_bytes", lambda: 4 * 1024**3),
+              patch.object(os, "urandom", lambda n: b"a"*n)):
+            self.assertIs(owner._claim_embedding_gpu(exclusive_only=True), False)
+            self.assertEqual(events, [])
+            self.assertEqual(owner._claim_nomic_measurement_gpu(projected, target), (digest, GEN))
+            self.assertEqual(events, [("reserve", digest, 4*1024**3), ("renew", digest, GEN, "active")])
+            events.clear()
+            for field, value in (("_model", object()), ("_snapshot_pin", object()),
+                                 ("_nomic_candidate_active", False), ("_nomic_candidate_hold", True),
+                                 ("_nomic_candidate_owner", object())):
+                with patch.object(owner, field, value):
+                    self.assertIs(owner._claim_nomic_measurement_gpu(projected, target), False)
+            self.assertIs(owner._claim_nomic_measurement_gpu(projected, ()), False)
+            with patch.dict(owner.config["models"], {"embedding":"foreign"}):
+                self.assertIs(owner._claim_nomic_measurement_gpu(projected, target), False)
+            self.assertIs(owner._claim_nomic_measurement_gpu({**projected, "server": {"state_dir": "foreign"}}, target), False)
+            with patch.object(opencode_priority, "opencode_has_priority", lambda: True):
+                self.assertIs(owner._claim_nomic_measurement_gpu(projected, target), False)
+            self.assertEqual(events, [])
+
+class NomicMeasurementAdminTests(unittest.TestCase):
+    def admin_case(self, mode="ok"):
+        import base64
+        import hashlib
+        from datetime import datetime, timedelta, timezone
+        from local_ai_hub import http_server, nomic_candidate_measurements as adapter
+        from local_ai_hub import nomic_candidate_workload as w
+        from local_ai_hub.auxiliary_execution import auxiliary_call
+        from local_ai_hub.http_admin import HTTPAdminMixin
+        raw = b"x"*5149
+        digest = hashlib.sha256(raw).hexdigest()
+        run_id = "a"*32
+        payload = {"action": "measure_nomic_cuda_candidate", "model": MODEL, "confirm": True,
+                   "approved_manifest_sha256": w.SYNTHETIC_MANIFEST_SHA,
+                   "runtime_manifest_b64": base64.b64encode(raw).decode("ascii"),
+                   "run_id": run_id, "valid_until": (datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()}
+        handler = SimpleNamespace(_authorization_actor="local", _loopback_client=lambda: True,
+            headers={"X-LocalAI-Client":"desktop", "X-LocalAI-Cancel-On-Disconnect":"1", "X-LocalAI-Request-ID":run_id},
+            _journal_request_id=run_id, _journal_finished=False, connection=object())
+        if mode=="browser": handler.headers["Origin"]="http://127.0.0.1"
+        if mode=="native_header": handler.headers.pop("X-LocalAI-Client")
+        if mode=="disconnect_header": handler.headers.pop("X-LocalAI-Cancel-On-Disconnect")
+        if mode=="foreign": handler._loopback_client=lambda: False
+        if mode=="actor": handler._authorization_actor="unrecognized"
+        if mode=="journal": handler._journal_finished=True
+        if mode=="id": handler.headers["X-LocalAI-Request-ID"]="b"*32
+        if mode=="confirm": payload["confirm"]=1
+        if mode=="path": payload["model_dir"]=r"C:\other"
+        if mode=="manifest": payload["runtime_manifest_b64"]=base64.b64encode(b"y"*5149).decode("ascii")
+        if mode=="expiry": payload["valid_until"]=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
+        if mode=="model": payload["model"]="another model"
+        events=[]
+        class Jobs:
+            def try_begin_exclusive_resource_release(self):
+                if mode=="existing_release": return None
+                events.append("begin");return "b"*32
+            def register_resource_release_worker(self, token, worker):
+                case.assertEqual(token,"b"*32)
+                case.assertIs(worker,threading.current_thread())
+                return mode!="register"
+            def end_resource_release(self,token):
+                events.append("end")
+            def inference_actions_active(self): return mode=="active"
+            def stats(self): return {"counts":{"running":0,"queued":1 if mode=="job_queue" else 0},"counts_truncated":mode=="unknown_jobs"}
+        case=self
+        def status():
+            return {"inflight":1 if mode=="inflight" else 0,"queued":0,"pending_jobs_total":0,
+                    "switching":False,"background_gpu_lease":False,"gpu_admission_state":"available",
+                    "background_cpu":{"active_leases":0}}
+        def measure(**kw):
+            events.append("measure")
+            case.assertEqual(kw["measurement_model_dir"],r"C:\AI\models\research\moe-20261222")
+            case.assertEqual(kw["measurement_url"],"http://127.0.0.1:12675")
+            case.assertEqual(kw["run_id"],run_id)
+            case.assertEqual(kw["runtime_manifest_raw"],raw)
+            case.assertEqual(kw["wait_timeout"],600.0)
+            for i in range(80 if mode!="bad_usage" else 79):
+                with auxiliary_call(model=MODEL,kind="embedding",input_tokens=512 if i<40 else 2048):
+                    pass
+            return {"success":True,"candidate_only":True,"synthetic_only":True,
+                    "production_authorized":False,"qualification_receipt_issued":False,
+                    "activation_allowed":False,"cleanup_confirmed":True}
+        app = SimpleNamespace(recovery=object(),async_jobs=Jobs(),scheduler=SimpleNamespace(status=status),
+                              services=SimpleNamespace(probe_nomic_embedding_measurement_workload=measure))
+        registry=SimpleNamespace(active_count=lambda:1 if mode=="delegate" else 0)
+        def invoke(reg, callback, body, *, connection):
+            case.assertIs(reg,registry)
+            case.assertIs(connection,handler.connection)
+            cancel=threading.Event()
+            if mode=="cancel":cancel.set()
+            return callback(body,cancel_event=cancel)
+        with (patch.object(http_server,"APP",app),patch.object(http_server,"_ACTIVE_DELEGATES",registry),
+              patch.object(http_server,"_invoke_cancellable_request",invoke),
+              patch.object(adapter,"RUNTIME_ROSTER_SHA",digest),patch.object(os,"name","nt"),
+              patch.dict(os.environ,{"COMPUTERNAME":"AdamPC"})):
+            result=HTTPAdminMixin._handle_nomic_measurement_action(handler,payload)
+        return result,events
+
+    def test_local_admin_fixed_measurement_and_no_replayable_invalid_admission(self):
+        result,events=self.admin_case()
+        self.assertTrue(result["success"],result)
+        self.assertEqual(events,["begin","measure","end"])
+        self.assertEqual(result["measurement_budget_usage"]["physical_calls"],80)
+        for mode in ("browser","native_header","disconnect_header","foreign","actor","journal","id",
+                     "confirm","path","manifest","expiry","model","existing_release","register",
+                     "active","job_queue","unknown_jobs","inflight","delegate","cancel"):
+            with self.subTest(mode=mode):
+                result,events=self.admin_case(mode)
+                self.assertFalse(result["success"])
+                self.assertNotIn("measure",events)
+                if "begin" in events: self.assertEqual(events[-1],"end")
+        result,events=self.admin_case("bad_usage")
+        self.assertFalse(result["success"])
+        self.assertTrue(result["outcome_unknown"])
+        self.assertEqual(events,["begin","measure","end"])
+
+    def test_exclusive_resource_release_preserves_ordinary_reference_counts(self):
+        from local_ai_hub.async_jobs import AsyncJobManager
+        manager=object.__new__(AsyncJobManager)
+        manager._shutdown=threading.Event()
+        manager._mode_transition_lock=threading.RLock()
+        manager._lock=threading.RLock()
+        manager._resource_release_tokens=set()
+        first=manager.try_begin_exclusive_resource_release()
+        self.assertIn(first,manager._resource_release_tokens)
+        self.assertIsNone(manager.try_begin_exclusive_resource_release())
+        second=manager.begin_resource_release()
+        self.assertIn(second,manager._resource_release_tokens)
+        self.assertEqual(len(manager._resource_release_tokens),2)

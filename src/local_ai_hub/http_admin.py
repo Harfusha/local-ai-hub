@@ -836,6 +836,141 @@ class HTTPAdminMixin:
         except Exception as exc:
             return {"success": False, "error": f"Ollama query failed: {exc}", "models": []}
 
+    def _handle_nomic_measurement_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Local operator-only fixed synthetic measurement; not a model manager/promotion."""
+        import base64
+        import binascii
+        import hashlib
+        import os
+        import re
+        import threading
+        from datetime import datetime, timedelta, timezone
+        from . import http_server as services_module
+        from .nomic_candidate_measurements import RUNTIME_ROSTER_SHA
+        from .nomic_candidate_workload import SYNTHETIC_MANIFEST_SHA
+        from .nomic_contract import NOMIC_V2_MOE_MODEL
+        from .request_budget import ExecutionBudget, execution_budget_scope
+
+        def hold(reason: str, status: int = 409, *, uncertain: bool = False):
+            out = {"success": False, "error_code": reason, "status_code": status,
+                   "candidate_only": True, "production_authorized": False,
+                   "terminal": True, "retryable": False}
+            if uncertain:
+                out["outcome_unknown"] = True
+            else:
+                out.update(operation_not_started=True, request_not_sent=True)
+            return out
+
+        headers = self.headers
+        if (getattr(self, "_authorization_actor", None) != "local" or not self._loopback_client()
+                or headers.get("X-LocalAI-Client") != "desktop"
+                or any(headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))
+                or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
+            return hold("nomic_measurement_local_operator_required", 403)
+        if (type(payload) is not dict or set(payload) != {"action", "model", "confirm",
+                "approved_manifest_sha256", "runtime_manifest_b64", "run_id", "valid_until"}
+                or payload.get("action") != "measure_nomic_cuda_candidate"
+                or payload.get("model") != NOMIC_V2_MOE_MODEL or payload.get("confirm") is not True
+                or payload.get("approved_manifest_sha256") != SYNTHETIC_MANIFEST_SHA):
+            return hold("nomic_measurement_explicit_approval_required", 400)
+        run_id = payload["run_id"]
+        if (type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
+                or headers.get("X-LocalAI-Request-ID") != run_id
+                or getattr(self, "_journal_request_id", None) != run_id
+                or getattr(self, "_journal_finished", True) is not False):
+            return hold("nomic_measurement_durable_request_required", 400)
+        try:
+            now = datetime.now(timezone.utc)
+            valid_until = payload["valid_until"]
+            if type(valid_until) is not str or not 1 <= len(valid_until) <= 40:
+                return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            encoded = payload["runtime_manifest_b64"]
+            if (expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15)
+                    or type(encoded) is not str or len(encoded) != 6868):
+                return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
+            raw = base64.b64decode(encoded, validate=True)
+            if (len(raw) != 5149 or hashlib.sha256(raw).hexdigest() != RUNTIME_ROSTER_SHA
+                    or base64.b64encode(raw).decode("ascii") != encoded):
+                return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
+        except (AttributeError, TypeError, ValueError, UnicodeError, binascii.Error, OverflowError):
+            return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
+        app = services_module.APP
+        if (os.name != "nt" or os.environ.get("COMPUTERNAME", "").casefold() != "adampc"
+                or app is None or getattr(app, "recovery", None) is None):
+            return hold("nomic_measurement_exact_host_or_journal_unavailable")
+        jobs = getattr(app, "async_jobs", None)
+        scheduler = getattr(app, "scheduler", None)
+        services = getattr(app, "services", None)
+        if not all(callable(fn) for fn in (getattr(jobs, "try_begin_exclusive_resource_release", None),
+                    getattr(jobs, "end_resource_release", None), getattr(jobs, "register_resource_release_worker", None),
+                    getattr(jobs, "inference_actions_active", None), getattr(jobs, "stats", None),
+                    getattr(scheduler, "status", None), getattr(services, "probe_nomic_embedding_measurement_workload", None))):
+            return hold("nomic_measurement_owner_unavailable")
+        token = None
+        dispatched = False
+        try:
+            token = jobs.try_begin_exclusive_resource_release()
+            if type(token) is not str or re.fullmatch(r"[a-f0-9]{32}", token) is None:
+                return hold("nomic_measurement_resource_busy")
+            if jobs.register_resource_release_worker(token, threading.current_thread()) is not True:
+                return hold("nomic_measurement_resource_busy")
+            status = scheduler.status()
+            stats = jobs.stats()
+            counts = stats.get("counts") if type(stats) is dict else None
+            if (jobs.inference_actions_active() is not False or type(status) is not dict
+                    or any(type(status.get(key)) is not int or status[key] != 0
+                           for key in ("inflight", "queued", "pending_jobs_total"))
+                    or status.get("switching") is not False or status.get("background_gpu_lease") is not False
+                    or status.get("gpu_admission_state") != "available"
+                    or type(status.get("background_cpu")) is not dict
+                    or type(status["background_cpu"].get("active_leases")) is not int
+                    or status["background_cpu"]["active_leases"] != 0
+                    or type(counts) is not dict or stats.get("counts_truncated") is not False
+                    or any(type(counts.get(key, 0)) is not int or counts.get(key, 0) != 0 for key in ("queued", "running"))):
+                return hold("nomic_measurement_resource_busy")
+            delegate_count = services_module._ACTIVE_DELEGATES.active_count()
+            if type(delegate_count) is not int or delegate_count != 0:
+                return hold("nomic_measurement_resource_busy")
+            budget = ExecutionBudget({"timeout_seconds": 600.0, "max_model_calls": 0,
+                        "max_input_tokens_per_call": 65536, "max_input_tokens": 262144,
+                        "max_output_tokens": 0, "max_retries": 0, "max_model_switches": 0,
+                        "max_auxiliary_calls": 80, "max_auxiliary_input_tokens": 102400})
+            def run(_payload, *, cancel_event):
+                nonlocal dispatched
+                if cancel_event.is_set():
+                    return hold("nomic_measurement_cancelled")
+                with execution_budget_scope(budget) as effective:
+                    before = effective.snapshot()["usage"]
+                    dispatched = True
+                    result = services.probe_nomic_embedding_measurement_workload(
+                        approved_manifest_sha256=SYNTHETIC_MANIFEST_SHA, runtime_manifest_raw=raw,
+                        run_id=run_id, valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
+                        cancel_event=cancel_event, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
+                        measurement_url="http://127.0.0.1:12675")
+                    after = effective.snapshot()["usage"]
+                if type(result) is not dict:
+                    return hold("nomic_measurement_result_unconfirmed", 503, uncertain=True)
+                usage = {k: after[k] - before[k] for k in ("auxiliary_calls", "auxiliary_input_tokens",
+                                                              "physical_calls", "physical_input_tokens")}
+                if result.get("success") is True and (usage != {"auxiliary_calls": 80,
+                        "auxiliary_input_tokens": 102400, "physical_calls": 80, "physical_input_tokens": 102400}
+                        or result.get("candidate_only") is not True or result.get("synthetic_only") is not True
+                        or result.get("production_authorized") is not False or result.get("cleanup_confirmed") is not True
+                        or result.get("qualification_receipt_issued") is not False
+                        or result.get("activation_allowed") is not False or "embeddings" in result):
+                    return hold("nomic_measurement_result_unconfirmed", 503, uncertain=True)
+                return {**result, "measurement_budget_usage": usage}
+            return services_module._invoke_cancellable_request(
+                services_module._ACTIVE_DELEGATES, run, {}, connection=self.connection)
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
+            return hold("nomic_measurement_operation_unconfirmed", 503, uncertain=dispatched)
+        finally:
+            # Release only this administrative fence; the original GPU owner
+            # independently preserves any unconfirmed durable Job/capacity state.
+            if type(token) is str and re.fullmatch(r"[a-f0-9]{32}", token):
+                jobs.end_resource_release(token)
+
     def _handle_models_action(self, action: str, model_name: str) -> dict[str, Any]:
         from . import http_server as services_module
         if not model_name:

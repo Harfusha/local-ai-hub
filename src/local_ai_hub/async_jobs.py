@@ -534,6 +534,13 @@ class AsyncJobManager:
             self._resource_release_tokens.add(token)
         return token
 
+    def try_begin_exclusive_resource_release(self) -> str | None:
+        """Use the existing lock order; do not stack a diagnostic over another release."""
+        with self._mode_transition_lock:
+            if self.resource_release_active():
+                return None
+            return self.begin_resource_release()
+
     def register_resource_release_worker(
         self, token: str, worker: threading.Thread
     ) -> bool:

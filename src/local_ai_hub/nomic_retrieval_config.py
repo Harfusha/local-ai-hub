@@ -150,6 +150,26 @@ def nomic_cuda_owner_config(config: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def nomic_cuda_measurement_owner_config(config: dict[str, Any], *, model_dir: str, url: str) -> dict[str, Any]:
+    """Private measured-candidate declaration, never an active retrieval switch."""
+    preview = dict(config)
+    preview["nomic_retrieval"] = {"enabled": True, "model_dir": model_dir, "url": url}
+    models = dict(config.get("models", {}))
+    for key in ("embedding_sha256", "embedding_revision", "embedding_precision_contract"):
+        models.pop(key, None)
+    models.update(embedding=NOMIC_V2_MOE_MODEL, embedding_backend="llama_cpp",
+                  embedding_device="cuda:0", embedding_url=url, embedding_digest=NOMIC_Q5_SHA256,
+                  embedding_normalized=True, embedding_dimension=256,
+                  embedding_input_protocol=nomic_input_protocol_id(256), allow_hf_downloads=False)
+    preview["models"] = models
+    cpu = dict(config.get("cpu_retrieval", {}))
+    cpu.update(embedding_max_seq_length=512, embedding_batch_size=64, embedding_dimension=256)
+    preview["cpu_retrieval"] = cpu
+    # The existing helper validates the original configured endpoint roster,
+    # canonical state directory and exact sole-model no-fallback preset.
+    return nomic_cuda_owner_config(preview)
+
+
 def _digest(value: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()

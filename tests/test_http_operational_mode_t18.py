@@ -364,7 +364,7 @@ def test_gaming_policy_rejects_agent_state_mutation_and_unknown_method() -> None
     assert http_server._http_mode_policy("DELETE", "/api/agent-state/tasks") == "blocked"
 
 
-def test_gaming_mode_blocks_heavy_preprocess_get_with_retryable_envelope(monkeypatch) -> None:
+def test_gaming_mode_allows_cached_preprocess_status_get(monkeypatch) -> None:
     snapshot = SimpleNamespace(mode="gaming", revision=13, degraded=False)
     calls = []
     error = {
@@ -381,13 +381,19 @@ def test_gaming_mode_blocks_heavy_preprocess_get_with_retryable_envelope(monkeyp
         load_operational_mode=lambda *, state_dir: snapshot,
         operational_mode_gate_error=gate,
     ))
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=SimpleNamespace(path=Path("state/jobs.sqlite3"))))
-    handler = _handler("/api/preprocess")
+    from local_ai_hub import preprocess_project_page
+    monkeypatch.setattr(preprocess_project_page, "public_preprocess_status",
+                        lambda *_args, **_kwargs: (200, {"success": True, "projects": []}))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        async_jobs=SimpleNamespace(path=Path("state/jobs.sqlite3")), preprocessor=object(), config={},
+    ))
+    monkeypatch.setattr(http_server.Handler, "_bind_repository_root_query", lambda _self, _query: True)
+    handler = _handler("/api/preprocess?root=fixture")
 
     handler.do_GET()
 
-    assert calls == [("gaming", "preprocess", True)]
-    assert handler.responses == [(503, error)]
+    assert calls == []
+    assert handler.responses == [(200, {"success": True, "projects": []})]
 
 
 @pytest.mark.parametrize("mode", ["gaming", "maintenance"])
@@ -440,7 +446,7 @@ def test_heavy_or_mutating_http_route_returns_retryable_mode_envelope(
     assert len(gate_calls) in {1, 2}
     assert all(call == (mode, expected_action, True) for call in gate_calls)
     assert dispatched == []
-    assert handler.responses == [(423, gate_error)]
+    assert handler.responses == [(423, {**gate_error, "operation_not_started": True, "outcome_unknown": False})]
 
 
 def test_mode_get_returns_current_unload_status(monkeypatch) -> None:
@@ -484,7 +490,7 @@ def test_mode_get_returns_completed_background_unload(monkeypatch) -> None:
         "remaining": [],
         "debug": "must not reach status response",
         "in_process_cuda_detached": ["embeddings"],
-        "in_process_cuda_release_failed": {"reranker": "TimeoutError", "secret": "must not leak"},
+        "in_process_cuda_release_failed": {"embeddings": "TimeoutError", "reranker": "TimeoutError", "secret": "must not leak"},
     }
     http_server._start_gaming_model_unload(8, object(), lambda *_args, **_kwargs: result, SimpleNamespace())
     assert complete_status_stored.wait(1)
@@ -505,7 +511,7 @@ def test_mode_get_returns_completed_background_unload(monkeypatch) -> None:
         "unloaded": ["model-a"],
         "remaining": [],
         "in_process_cuda_detached": ["embeddings"],
-        "in_process_cuda_release_failed": {"reranker": "TimeoutError"},
+        "in_process_cuda_release_failed": {"embeddings": "TimeoutError"},
     }
 
 

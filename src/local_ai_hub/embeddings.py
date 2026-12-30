@@ -1805,6 +1805,40 @@ class EmbeddingModel:
             if getattr(self, "_gpu_reservation_path", None) is not None:
                 return denied("reservation_store_unavailable")
             return None
+        return self._reserve_exclusive_embedding_gpu(store, denied)
+
+    def _claim_nomic_measurement_gpu(self, projected_config: dict[str, Any], target: tuple[str, str]):
+        """Only an already gated, unloaded incumbent may host this owned diagnostic."""
+        from .opencode_priority import opencode_has_priority
+        from .nomic_retrieval_config import nomic_cuda_measurement_owner_config
+
+        execution_local = getattr(self, "_execution_local", None)
+        def denied(reason: str) -> bool:
+            if execution_local is not None:
+                execution_local.gpu_admission_reason = reason
+            return False
+
+        store = getattr(self, "_gpu_reservation_store", None)
+        if (type(target) is not tuple or len(target) != 2 or any(type(v) is not str for v in target)
+                or opencode_has_priority() or store is None or self._nomic_candidate_active is not True
+                or self._nomic_candidate_hold is not False or self._nomic_candidate_owner is not None
+                or self._model is not None or self._snapshot_pin is not None
+                or self.model_name != "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+                or self.backend not in {"auto", "sentence-transformers"}
+                or self.device not in {"auto", "cuda", "cuda:0"}):
+            return denied("nomic_exclusive_reservation_unavailable")
+        try:
+            if self.config["models"]["embedding"] != self.model_name:
+                return denied("nomic_exclusive_reservation_unavailable")
+            current = nomic_cuda_measurement_owner_config(self.config, model_dir=target[0], url=target[1])
+            if (current != projected_config or configured_state_dir(current, create=False) != configured_state_dir(self.config, create=False)
+                    or self._gpu_reservation_path != configured_state_dir(current, create=False) / "external-gpu-reservation"):
+                return denied("nomic_exclusive_reservation_unavailable")
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            return denied("nomic_exclusive_reservation_unavailable")
+        return self._reserve_exclusive_embedding_gpu(store, denied)
+
+    def _reserve_exclusive_embedding_gpu(self, store: Any, denied: Any) -> tuple[str, str] | bool:
         digest = hashlib.sha256(os.urandom(32)).hexdigest()
         try:
             from .external_gpu_reservation import conservative_gpu_capacity_budget_bytes

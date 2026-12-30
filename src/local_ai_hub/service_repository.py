@@ -492,9 +492,10 @@ class ServiceRepositoryMixin:
     def probe_nomic_embedding_measurement_workload(
         self, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
         run_id: str, valid_until: str, priority: int = 3, wait_timeout: float,
-        cancel_event: threading.Event | None = None,
+        cancel_event: threading.Event | None = None, measurement_model_dir: str | None = None,
+        measurement_url: str | None = None,
     ) -> dict[str, Any]:
-        """Private local diagnostic: fixed synthetic workload on the current owner only."""
+        """Private local diagnostic on the current owner, with optional isolated Nomic projection."""
         from .embeddings import EmbeddingModel
         from .nomic_candidate_execution import native_nomic_candidate_required, run_nomic_measurement_candidate
 
@@ -515,6 +516,7 @@ class ServiceRepositoryMixin:
                 runtime_manifest_raw=runtime_manifest_raw, run_id=run_id,
                 valid_until=valid_until, priority=priority,
                 wait_timeout_seconds=wait_timeout, cancel_event=linked,
+                measurement_model_dir=measurement_model_dir, measurement_url=measurement_url,
             )
         return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 
