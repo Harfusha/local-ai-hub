@@ -1547,6 +1547,12 @@ class HTTPPostRoutesMixin:
                     result = self._handle_nomic_measurement_action(payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
+                if type(payload.get("action")) is str and payload["action"] in {
+                    "activate_decision_candidate", "rollback_decision_role",
+                }:
+                    result = self._handle_decision_artifact_admin_action(payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 action = str(payload.get("action", "list"))
                 model_name = str(payload.get("model", ""))
                 self._send(200, self._handle_models_action(action, model_name)); return

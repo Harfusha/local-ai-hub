@@ -1094,6 +1094,96 @@ class HTTPAdminMixin:
                         "error": "model pull response unavailable"}
             return {"success": False, "error": str(exc)}
 
+    def _handle_decision_artifact_admin_action(self, payload: Any) -> dict[str, Any]:
+        """Apply one explicit local decision-artifact action through the admin surface."""
+        def hold(code: str, status: int = 400) -> dict[str, Any]:
+            return {"success": False, "error_code": code, "status_code": status,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
+        headers = getattr(self, "headers", {})
+        if (getattr(self, "_authorization_actor", None) != "local"
+                or not callable(getattr(self, "_loopback_client", None)) or not self._loopback_client()
+                or headers.get("X-LocalAI-Client") != "desktop"
+                or any(headers.get(name) for name in (
+                    "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+                ))):
+            return hold("decision_artifact_local_operator_required", 403)
+        if type(payload) is not dict:
+            return hold("decision_artifact_request_invalid")
+
+        action = payload.get("action")
+        if action == "activate_decision_candidate":
+            required = {"action", "role", "artifact_path", "qualification_path", "contract_version",
+                        "operator_reason", "expected_revision", "confirm_role"}
+            if set(payload) != required:
+                return hold("decision_artifact_request_invalid")
+            role = payload["role"]
+            if (type(role) is not str or not role or payload["confirm_role"] != role
+                    or type(payload["confirm_role"]) is not str):
+                return hold("decision_artifact_role_confirmation_required", 403)
+            if (type(payload["artifact_path"]) is not str or not payload["artifact_path"]
+                    or type(payload["qualification_path"]) is not str or not payload["qualification_path"]
+                    or type(payload["contract_version"]) is not str
+                    or not payload["contract_version"] or len(payload["contract_version"]) > 128
+                    or type(payload["operator_reason"]) is not str
+                    or not payload["operator_reason"].strip() or len(payload["operator_reason"]) > 1000
+                    or type(payload["expected_revision"]) is not int or payload["expected_revision"] < 0):
+                return hold("decision_artifact_request_invalid")
+        elif action == "rollback_decision_role":
+            required = {"action", "role", "target_revision", "expected_revision", "operator_reason", "confirm_role"}
+            if set(payload) != required:
+                return hold("decision_artifact_request_invalid")
+            role = payload["role"]
+            if (type(role) is not str or not role or payload["confirm_role"] != role
+                    or type(payload["confirm_role"]) is not str):
+                return hold("decision_artifact_role_confirmation_required", 403)
+            if (type(payload["target_revision"]) is not int or payload["target_revision"] < 0
+                    or type(payload["expected_revision"]) is not int or payload["expected_revision"] < 0
+                    or type(payload["operator_reason"]) is not str
+                    or not payload["operator_reason"].strip() or len(payload["operator_reason"]) > 1000):
+                return hold("decision_artifact_request_invalid")
+        else:
+            return hold("decision_artifact_action_unsupported", 404)
+
+        from . import http_server as services_module
+        app = services_module.APP
+        config = getattr(app, "config", None)
+        server_config = config.get("server") if isinstance(config, dict) else None
+        state_dir = server_config.get("state_dir") if isinstance(server_config, dict) else None
+        if type(state_dir) is not str or not state_dir or not Path(state_dir).is_absolute():
+            return hold("decision_artifact_state_unavailable", 503)
+
+        try:
+            from .decision_artifacts import activate_candidate, rollback_role
+
+            if action == "activate_decision_candidate":
+                result = activate_candidate(
+                    state_dir, role=role, artifact_path=payload["artifact_path"],
+                    qualification_path=payload["qualification_path"],
+                    contract_version=payload["contract_version"],
+                    operator_reason=payload["operator_reason"], operator_approved=True,
+                    expected_revision=payload["expected_revision"],
+                )
+            else:
+                result = rollback_role(
+                    state_dir, role=role, target_revision=payload["target_revision"],
+                    expected_revision=payload["expected_revision"],
+                    operator_reason=payload["operator_reason"],
+                )
+            return {"success": True, "action": action, **result}
+        except PermissionError:
+            return hold("decision_artifact_operator_approval_required", 403)
+        except ValueError as exc:
+            if str(exc) == "active decision manifest revision changed":
+                return hold("decision_manifest_revision_conflict", 409)
+            return hold("decision_artifact_candidate_invalid", 400)
+        except FileNotFoundError:
+            return hold("decision_artifact_candidate_missing", 404)
+        except OSError:
+            return hold("decision_artifact_state_unavailable", 503)
+        except Exception:
+            return hold("decision_artifact_operation_unavailable", 503)
+
 
 
     def _handle_post_diagnostics_export(self, payload: dict[str, Any]) -> None:
