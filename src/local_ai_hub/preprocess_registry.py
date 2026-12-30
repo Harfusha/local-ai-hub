@@ -467,9 +467,16 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                 self._watch_extensions_cache[root_key] = (project_context, project_extensions)
         return project_extensions
 
+    def _is_managed_state_path(self, path: Path) -> bool:
+        """Exclude Hub-owned runtime state even when it lives inside a watched root."""
+        state_dir = getattr(self, "state_dir", None)
+        if state_dir is None:
+            return False
+        return path.resolve(strict=False).is_relative_to(Path(state_dir).resolve(strict=False))
+
     def _watch_relevant(self, root: Path, changed: Path) -> str | None:
         from . import preprocess as services_module
-        if not root.is_dir():
+        if self._is_managed_state_path(changed) or not root.is_dir():
             return None
         try:
             rel_path = changed.relative_to(root)
@@ -748,7 +755,10 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
             if not raw:
                 continue
             try:
-                relative = services_module.Path(raw).resolve(strict=False).relative_to(base)
+                changed = services_module.Path(raw).resolve(strict=False)
+                if self._is_managed_state_path(changed):
+                    continue
+                relative = changed.relative_to(base)
             except (OSError, RuntimeError, ValueError):
                 continue
             if relative.parts and not any(part.lower() in self.repo_tools.ignore_dirs for part in relative.parts):

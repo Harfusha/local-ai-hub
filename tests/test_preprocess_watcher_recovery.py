@@ -77,6 +77,22 @@ def test_iocp_deleted_ignored_path_does_not_request_inventory(tmp_path, monkeypa
     prep.request_project_inventory.assert_called_once_with(str(tmp_path.resolve()), content_recheck=False)
 
 
+def test_managed_state_events_do_not_requeue_inventory(tmp_path):
+    root = tmp_path / "repo"
+    state = root / "state"
+    state.mkdir(parents=True)
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep.state_dir = state
+    prep.repo_tools = SimpleNamespace(ignore_dirs=set(), special_filenames=set(), extensions={".json"})
+    prep._background_work_allowed = lambda: True
+    prep.request_project_inventory = MagicMock(return_value=True)
+    assert prep._watch_relevant(root, state / "status.json") is None
+    assert not prep.notify_directory_changed(str(root), [str(state / "preprocess.sqlite3-wal")])
+    prep.request_project_inventory.assert_not_called()
+    assert prep.notify_directory_changed(str(root), [str(root / "source.py")], content_recheck=False)
+    prep.request_project_inventory.assert_called_once_with(str(root.resolve()), content_recheck=False)
+
+
 def test_iocp_preprocess_watch_failed_initial_arm_is_not_covered(tmp_path, monkeypatch):
     from local_ai_hub import iocp_file_watcher
     from local_ai_hub.preprocess_scheduler import _IOCPPreprocessObserver
