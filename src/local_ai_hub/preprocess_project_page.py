@@ -18,6 +18,7 @@ from .repository_scope import (RepositoryScopeError, authorized_missing_registra
 
 
 MAX_STATUS_PAGE_SIZE = 8
+MAX_LIVE_STATUS_BATCH_SIZE = 100
 
 # Only the bounded in-process reader may share a snapshot across pages.
 _LIVE_SNAPSHOT: ContextVar[dict | None] = ContextVar("live_project_snapshot", default=None)
@@ -131,7 +132,7 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
     if offset > len(snapshot.rows):
         return 400, invalid
     # Bound per-page SQL work even when clients request a larger page.
-    page_limit = min(limit, MAX_STATUS_PAGE_SIZE)
+    page_limit = min(limit, MAX_LIVE_STATUS_BATCH_SIZE if shared else MAX_STATUS_PAGE_SIZE)
     selected = tuple(row.root for row in snapshot.rows[offset:offset + page_limit])
     # Reserve time for the registration recheck after a slow status query.
     now = time.monotonic()
@@ -375,14 +376,14 @@ def _bounded_live_preprocessing_status(preprocessor: Any, config: dict, *, deadl
             if time.monotonic() >= budget.deadline:
                 return incomplete(503, "inventory_deadline")
             status, page = preprocessing_projects_page(
-                preprocessor, config=config, offset=offset, limit=MAX_STATUS_PAGE_SIZE, revision=revision
+                preprocessor, config=config, offset=offset, limit=MAX_LIVE_STATUS_BATCH_SIZE, revision=revision
             )
             if time.monotonic() >= budget.deadline:
                 return incomplete(503, "inventory_deadline")
             if status != 200:
                 code = page.get("error_code", "inventory_unavailable") if isinstance(page, dict) else "inventory_unavailable"
                 return incomplete(status, code, retryable=status >= 500)
-            validated = validate_preprocess_projects_page(page, offset, MAX_STATUS_PAGE_SIZE, revision)
+            validated = validate_preprocess_projects_page(page, offset, MAX_LIVE_STATUS_BATCH_SIZE, revision)
             if validated.get("success") is not True:
                 return incomplete(409, validated.get("error_code", "invalid_inventory_page"), retryable=False)
             if first is None:
