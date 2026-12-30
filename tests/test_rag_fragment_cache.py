@@ -44,10 +44,6 @@ class _Services:
         return result
 
 
-class _Reranker:
-    pass
-
-
 def _store(tmp_path, services: _Services) -> RAGStore:
     return RAGStore(
         {
@@ -59,7 +55,6 @@ def _store(tmp_path, services: _Services) -> RAGStore:
             "resilience": {"singleflight_wait_timeout_seconds": 2},
         },
         services,
-        _Reranker(),
     )
 
 
@@ -485,7 +480,6 @@ def test_index_fingerprint_tracks_embedding_space_configuration(tmp_path):
                 "rag": {"extensions": [".py"], "ignore_dirs": []},
             },
             _Services(),
-            _Reranker(),
         )
 
     baseline = make_store("fingerprint-base", base_models).index_fingerprint
@@ -520,7 +514,6 @@ def test_index_fingerprint_change_is_degraded_and_preserves_rows(tmp_path):
                 "rag": {"extensions": [".py"], "ignore_dirs": []},
             },
             _Services(),
-            _Reranker(),
         )
 
     first = make_store(base_models)

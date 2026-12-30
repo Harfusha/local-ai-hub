@@ -9965,25 +9965,6 @@
         "action_literals": []
       }
     },
-    "POST /api/rerank": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve bounded ranking results and the effective candidate limit, including the explicit over-limit error. Do not imply a semantic ranking occurred when runtime fallback or an error says otherwise.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_rerank_1",
-        "literal_response_fields": [
-          "candidate_limit",
-          "error",
-          "error_code",
-          "results",
-          "success"
-        ],
-        "response_producers": ["APP.reranker.rerank", "local:result"      ],
-        "action_literals": []
-      }
-    },
     "POST /api/resolve_imports": {
       "decision": "retain",
       "role": "agent",

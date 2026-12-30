@@ -68,7 +68,7 @@ def lifecycle(tmp_path: Path, monkeypatch):
         'install_companion_skills = true\n'
         f'[server]\nstate_dir = {json.dumps(state.as_posix())}\nauto_start_ollama = true\n'
         '[hardware]\nprofile = "auto"\n'
-        '[features]\nrag = false\nreranker = false\npull_models_during_setup = true\n'
+        '[features]\nrag = false\npull_models_during_setup = true\n'
         'install_local_nlp_dependencies = false\ninstall_openvino_dependencies = false\n'
         '[models]\nallow_hf_downloads = false\nallow_laya_downloads = false\n'
         '[ollama]\nenabled = true\n'
