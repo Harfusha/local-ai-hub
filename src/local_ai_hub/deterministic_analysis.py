@@ -55,11 +55,14 @@ class DeterministicAnalysisMixin(DeterministicState):
 
     def _file_card_from_rows(self, root_s: str, path: str, expected_hash: str | None,
                              file_row: Any, rows: list[dict[str, Any]]) -> dict[str, Any]:
-        kinds: dict[str, list[str]] = defaultdict(list)
+        # Keep each kind's first-seen order without a growing list scan for
+        # every fact in a dense generated file.
+        values_by_kind: dict[str, dict[str, None]] = defaultdict(dict)
         for r in rows:
             value = str(r.get("name") or r.get("value") or "")
-            if value and value not in kinds[str(r.get("kind"))]:
-                kinds[str(r.get("kind"))].append(value)
+            if value:
+                values_by_kind[str(r.get("kind"))][value] = None
+        kinds = {kind: list(values) for kind, values in values_by_kind.items()}
         language = str(file_row["language"]) if file_row else self._language(path)
         is_test = bool(file_row["is_test"]) if file_row else self._is_test(path)
         symbols = (kinds.get("class", []) + kinds.get("function", []))[:24]

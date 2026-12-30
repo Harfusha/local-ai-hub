@@ -691,6 +691,121 @@ def test_t12_runtime_cancel_measures_transport_stop_and_cleanup() -> None:
     assert result["metrics"]["cancel_to_stop_ms"] >= 0
 
 
+@pytest.mark.parametrize("case", ["pending_cancel", "pending_timeout", "late_stop", "before_signal", "no_signal"])
+def test_t12_cancel_latency_requires_observed_stop(monkeypatch, case) -> None:
+    from local_ai_hub.scheduler import SchedulerCancelledError, SchedulerTimeoutError
+
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {}
+    clock = [100.0]
+    entered = threading.Event()
+    release = threading.Event()
+    worker_result = []
+    worker = None
+    timers = []
+
+    class Timer:
+        def __init__(self, _interval, callback):
+            self.callback = callback
+            timers.append(self)
+
+        def signal(self):
+            clock[0] = 100.1
+            self.callback()
+
+        def start(self):
+            if case not in {"before_signal", "no_signal"}:
+                self.signal()
+
+        def cancel(self):
+            pass
+
+        def join(self, **_kwargs):
+            pass
+
+    monkeypatch.setattr(ollama_benchmark, "threading", SimpleNamespace(**{**vars(threading), "Timer": Timer}))
+    monkeypatch.setattr(ollama_benchmark, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def request_interruptible(endpoint, payload, should_stop, **_kwargs):
+        if case in {"before_signal", "no_signal"}:
+            assert not should_stop()
+            return {"response": "already complete", "success": True}
+        assert should_stop()
+        entered.set()
+        assert release.wait(5)
+        return {"success": False, "preempted": True}
+
+    class CleanupEvent(threading.Event):
+        def wait(self, timeout=None):
+            # Virtualize the scheduler's bounded cleanup wait, not the stop event.
+            assert timeout is not None
+            clock[0] = 100.3
+            if case == "late_stop":
+                release.set()
+                return super().wait(5)
+            return self.is_set()
+
+    job = SimpleNamespace(id=1, done=CleanupEvent(), finished_at=0.0)
+
+    class Scheduler:
+        def submit(self, _model, *, execute, **_kwargs):
+            nonlocal worker
+            if case in {"before_signal", "no_signal"}:
+                result = execute()
+                if case == "before_signal":
+                    timers[0].signal()
+                return result
+
+            def work():
+                try:
+                    worker_result.append(execute())
+                finally:
+                    job.finished_at = clock[0]
+                    job.done.set()
+
+            worker = threading.Thread(target=work)
+            worker.start()
+            assert entered.wait(5)
+            if case == "pending_timeout":
+                raise SchedulerTimeoutError(job, "running", 1.0)
+            raise SchedulerCancelledError(job, "running")
+
+    runtime.request_interruptible = request_interruptible
+    contract = {
+        "scenario": "cancel",
+        "required_fields": ["cancel_requested", "cancelled", "cleanup_complete", "cancel_to_stop_ms"],
+        "scenario_inputs": {
+            "model": "fixture-model", "profile": "balanced",
+            "items": [{"id": "cancel-check", "prompt": "bounded synthetic request"}],
+            "max_tokens": 8, "deadline_ms": 1000, "cancel_after_ms": 100,
+        },
+    }
+    try:
+        result = runtime.run_benchmark_scenario(name="cancel", contract=contract, scheduler=Scheduler())
+        metrics = result["metrics"]
+        assert metrics["cancel_requested"] is (case != "no_signal")
+        assert metrics["cancelled"] is (case not in {"before_signal", "no_signal"})
+        assert metrics["cleanup_complete"] is (case in {"late_stop", "before_signal"})
+        if case == "late_stop":
+            assert result["success"] is True
+            assert result["status"] == "measured"
+            assert metrics["cancel_to_stop_ms"] == 200.0
+        else:
+            assert result["success"] is False
+            assert result["status"] == "unmeasured"
+            assert result["missing_fields"] == ["cancel_to_stop_ms"]
+            assert "cancel_to_stop_ms" not in metrics
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(5)
+            assert not worker.is_alive()
+            assert worker_result == [{"success": False, "preempted": True}]
+    if case != "late_stop":
+        # A later stop cannot retroactively turn this receipt into a measurement.
+        assert "cancel_to_stop_ms" not in metrics
+
+
 def test_t12_cancel_timer_starts_after_scheduler_dispatch(monkeypatch) -> None:
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {}

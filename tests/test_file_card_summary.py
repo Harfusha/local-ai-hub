@@ -104,3 +104,75 @@ def test_file_card_summary_keyword_limit_applies_across_all_fact_groups():
     result = build_file_card("fixture.py", "python", False, {"route": ["/api/extra"]}, symbols, dependencies, {})
     assert result["card"]["keywords"] == symbols + dependencies[:6]
     assert result["card"]["symbols"] == symbols and result["card"]["dependencies"] == dependencies
+
+
+def test_file_card_from_dense_facts_deduplicates_without_growing_list_scans(monkeypatch):
+    from collections import defaultdict
+    from types import SimpleNamespace
+
+    from local_ai_hub import deterministic_analysis
+    from local_ai_hub.source_facts import extract_source_facts
+
+    def fact(kind, name, value, line, **extra):
+        return {"kind": kind, "name": name, "value": value, "line": line, "extra_json": ""}
+
+    # Generated stylesheets can have thousands of distinct facts of one kind.
+    source = "".join(f".item-{i} {{ color: red; }}\n" for i in range(2048))
+    dense = extract_source_facts(
+        "generated.css", source,
+        language=lambda _path: "css", fact=fact, flatten_config=lambda _value: [],
+        extract_python_ast=lambda _text: [], extract_infra_facts=lambda *_args: [],
+        is_test=lambda _path: False,
+    )
+    assert sum(row["kind"] == "css_class" for row in dense) == 2048
+    rows = [
+        fact("class", "First", "", 1), fact("function", "Last", "", 2),
+        fact("class", "", "First", 3), fact("function", "First", "", 4),
+        fact("route", "/api/one", "GET", 5), fact("route", "/api/one", "POST", 6),
+        fact("env", "APP_MODE", "", 7), fact("config", "", "", 8),
+        *[fact("import", f"module_{i}", "", i + 9) for i in range(20)],
+        fact("container_base", "module_0", "", 30),
+        fact("container_base", "base", "", 31), fact("ci_action", "build", "", 32),
+        fact("terraform_provider", "infra", "", 33), fact("container_image", "image", "", 34),
+        *dense, *dense[::3],
+    ]
+    expected_kinds = defaultdict(list)
+    for row in rows:
+        value = str(row.get("name") or row.get("value") or "")
+        if value and value not in expected_kinds[str(row.get("kind"))]:
+            expected_kinds[str(row.get("kind"))].append(value)
+    dependencies = [f"module_{i}" for i in range(20)] + ["base", "image", "build", "infra"]
+    expected = build_file_card(
+        "generated.css", "css", False, expected_kinds,
+        ["First", "Last", "First"], dependencies, {},
+    )
+
+    comparisons = 0
+
+    class CountedList(list):
+        def __contains__(self, value):
+            nonlocal comparisons
+            for item in self:
+                comparisons += 1
+                if item == value:
+                    return True
+            return False
+
+    def tracked_defaultdict(factory):
+        return defaultdict(CountedList if factory is list else factory)
+
+    captured = []
+    def capture_card(path, language, is_test, kinds, symbols, deps, ci):
+        captured.append(dict(kinds))
+        return build_file_card(path, language, is_test, kinds, symbols, deps, ci)
+
+    monkeypatch.setattr(deterministic_analysis, "defaultdict", tracked_defaultdict)
+    monkeypatch.setattr(deterministic_analysis, "build_file_card", capture_card)
+    card = deterministic_analysis.DeterministicAnalysisMixin._file_card_from_rows(
+        SimpleNamespace(code_index=None), "/virtual", "generated.css", "a" * 64,
+        {"language": "css", "is_test": False}, rows,
+    )
+    assert captured == [dict(expected_kinds)]
+    assert card == expected
+    assert comparisons == 0
+
