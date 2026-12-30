@@ -63,7 +63,9 @@ def test_vector_scan_reports_batch_timings(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-def test_stopped_scan_keeps_partial_timing_without_partial_results(tmp_path, monkeypatch, cancelled):
+@pytest.mark.parametrize("file_scan", [False, True])
+def test_stopped_scan_keeps_partial_timing_without_partial_results(tmp_path, monkeypatch, cancelled, file_scan):
+    monkeypatch.setattr(rag_retrieval, "_FILE_DRIVEN_SCAN_MIN_CHUNKS", 1 if file_scan else 8192)
     store, workspace = make_store(tmp_path, monkeypatch)
     stop = threading.Event()
     score = rag_retrieval._fine_cosine_scores
@@ -90,3 +92,37 @@ def test_stopped_scan_keeps_partial_timing_without_partial_results(tmp_path, mon
     assert timing["rows_fetched"] == 32
     assert timing["fetch_batches"] == 1
     assert timing["decode_score_seconds"] >= 0
+
+
+def test_file_driven_scan_matches_rowid_scan_and_uses_indexed_seeks(tmp_path, monkeypatch):
+    store, workspace = make_store(tmp_path, monkeypatch)
+    with closing(store._connect()) as con, con:
+        con.execute("UPDATE files SET route_id='unqualified' WHERE path='file_003.py'")
+        con.execute("UPDATE chunks SET embedding_space='other' WHERE path='file_004.py'")
+    monkeypatch.setattr(rag_retrieval, "_FILE_DRIVEN_SCAN_MIN_CHUNKS", 8192)
+    baseline = store._search_uncached("synthetic query", workspace, top_k=16,
+                                     semantic_only=True, embedding_language="en")
+    queries = []
+    connect = store._connect
+
+    def traced_connect(*args, **kwargs):
+        con = connect(*args, **kwargs)
+        con.set_trace_callback(queries.append)
+        return con
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+    monkeypatch.setattr(rag_retrieval, "_FILE_DRIVEN_SCAN_MIN_CHUNKS", 1)
+    result = store._search_uncached("synthetic query", workspace, top_k=16,
+                                   semantic_only=True, embedding_language="en")
+    assert result["success"] and baseline["success"]
+    assert result["results"] == baseline["results"]
+    assert result["vector_scan_timing"]["rows_fetched"] == 63
+    scans = [sql for sql in queries if "CROSS JOIN chunks AS chunks" in sql]
+    assert len(scans) == 3  # Two populated batches and the final empty batch.
+    assert "f.path >=" in scans[1]
+    with closing(connect()) as con:
+        con.execute("CREATE TEMP TABLE rag_qualified_document_routes "
+                    "(language TEXT, route_id TEXT, PRIMARY KEY(language,route_id)) WITHOUT ROWID")
+        plan = list(con.execute("EXPLAIN QUERY PLAN " + scans[1]))
+    assert any("idx_chunks_embedding_space" in row[3] for row in plan)
+    assert not any("TEMP B-TREE FOR ORDER BY" in row[3] for row in plan)

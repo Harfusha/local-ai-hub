@@ -726,7 +726,8 @@ def test_search_uses_larger_bounded_vector_batches_when_configured(
 
         def execute(self, sql, *args):
             cursor = self._connection.execute(sql, *args)
-            if "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash FROM chunks AS chunks" in sql:
+            if ("SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" in sql
+                    and " FROM chunks AS chunks" in sql):
                 return _Cursor(cursor)
             return cursor
 
@@ -843,7 +844,8 @@ def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypa
 
         def execute(self, sql, *args):
             cursor = self._connection.execute(sql, *args)
-            if "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash FROM chunks AS chunks" in sql:
+            if ("SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" in sql
+                    and " FROM chunks AS chunks" in sql):
                 return _Cursor(cursor)
             return cursor
 
@@ -998,8 +1000,8 @@ def test_hybrid_fts_uses_same_bounded_candidate_budget(tmp_path, monkeypatch):
                 "VALUES(?,?,?,?,?,?,?)",
                 (workspace, path, 0, f"hash-{i}", text, sqlite3.Binary(vector.tobytes()), "quality-space"),
             )
-            con.execute("INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-                        (workspace, path, 0, text))
+            # Maintain the FTS rowid map just as the index publisher does.
+            store._insert_chunk_fts_rows(con, [(workspace, path, 0, text)])
         con.commit()
     _register_files(store, workspace, paths)
     actual_fts = store._search_fts_candidates

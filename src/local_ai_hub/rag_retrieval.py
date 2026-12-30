@@ -40,6 +40,9 @@ from .sqlite_support import connect_sqlite, sqlite_batches, write_transaction
 
 RAGStore = None
 
+# File-first traversal qualifies each document route once for large scans.
+_FILE_DRIVEN_SCAN_MIN_CHUNKS = 8192
+
 def rank_lexical_candidates(query: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Refine a bounded lexical window using recognized technical source anchors."""
     from .rag_search_helpers import technical_query_aliases
@@ -881,10 +884,16 @@ class RAGRetrievalMixin(RAGIndexMixin):
             last_path: str | None = None
             last_chunk_no: int | None = None
             last_rowid: int | None = None
-            # The workspace index also orders its entries by rowid. Restrict
-            # this scan to ordinary unscoped queries. Scoped and managed paths
-            # retain their existing keyset and identity contracts.
-            rowid_scan = not managed and not scope_path and not uncertain_paths and not centroid_active
+            # Large ordinary scans qualify routes per file before loading chunks.
+            # Keep scoped, uncertain, centroid and managed scans on their existing
+            # identity-preserving paths. Probe only a bounded covering index.
+            ordinary_scan = not managed and not scope_path and not uncertain_paths and not centroid_active
+            file_scan = ordinary_scan and con.execute(
+                "SELECT 1 FROM chunks INDEXED BY idx_chunks_workspace "
+                "WHERE workspace=? LIMIT 1 OFFSET ?",
+                (workspace, _FILE_DRIVEN_SCAN_MIN_CHUNKS - 1),
+            ).fetchone() is not None
+            rowid_scan = ordinary_scan and not file_scan
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result("vector_setup")
             try:
@@ -933,16 +942,48 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 )
                 scan_rowid = ", chunks.rowid" if rowid_scan else ""
                 scan_order = "chunks.rowid DESC" if rowid_scan else "path, chunk_no"
-                cursor = con.execute(
-                    "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" + scan_rowid
-                    + " FROM " + scan_source + " WHERE " + " AND ".join(predicates)
-                    + " ORDER BY " + scan_order + " LIMIT ?",
-                    (*params, batch_size),
-                )
+                if file_scan:
+                    # CROSS JOIN fixes the loop order. Seek files by path and
+                    # chunks by (workspace, space, path), avoiding per-chunk
+                    # file/route lookups. Keep the same read transaction.
+                    file_predicates = [
+                        "f.workspace=?", "chunks.workspace=f.workspace",
+                        "chunks.embedding_space=?", "chunks.embedding_space<>''",
+                        "chunks.path=f.path", "(" + route_sql + ")",
+                    ]
+                    file_params: list[Any] = [workspace, embedding_space]
+                    if last_path is not None:
+                        file_predicates.extend(("f.path >= ?", "(f.path, chunks.chunk_no) > (?, ?)"))
+                        file_params.extend((last_path, last_path, last_chunk_no))
+                    sql = (
+                        "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash "
+                        "FROM files AS f CROSS JOIN chunks AS chunks INDEXED BY idx_chunks_embedding_space "
+                        "WHERE " + " AND ".join(file_predicates) +
+                        " ORDER BY f.path, chunks.chunk_no LIMIT ?"
+                    )
+                    bindings = (*file_params, batch_size)
+                else:
+                    sql = (
+                        "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" + scan_rowid
+                        + " FROM " + scan_source + " WHERE " + " AND ".join(predicates)
+                        + " ORDER BY " + scan_order + " LIMIT ?"
+                    )
+                    bindings = (*params, batch_size)
                 try:
-                    batch = cursor.fetchmany(batch_size)
+                    if file_scan:
+                        con.set_progress_handler(lambda: int(_search_limit_reached(deadline, cancel_event)), 1000)
+                    cursor = con.execute(sql, bindings)
+                    try:
+                        batch = cursor.fetchmany(batch_size)
+                    finally:
+                        cursor.close()
+                except sqlite3.OperationalError:
+                    if _search_limit_reached(deadline, cancel_event):
+                        return deadline_result("vector_scan")
+                    raise
                 finally:
-                    cursor.close()
+                    if file_scan:
+                        con.set_progress_handler(None, 0)
                 vector_timing["sql_fetch_seconds"] += time.perf_counter() - fetch_started
                 vector_timing["fetch_batches"] += 1
                 vector_timing["rows_fetched"] += len(batch)
