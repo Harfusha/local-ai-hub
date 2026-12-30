@@ -1226,10 +1226,38 @@ impl Desktop {
         }
         let page_count = group_count.saturating_sub(1) / PROJECT_PAGE_SIZE + 1;
         self.project_page = self.project_page.min(page_count - 1);
-        let page_range =
-            records::project_page_range(group_count, self.project_page, PROJECT_PAGE_SIZE);
-        if project_count != projects.len() || page_count > 1 {
+        // Render both navigation controls before resolving the range. The
+        // caption and rows must follow the same page in the click frame.
+        let page_range = if project_count != projects.len() || page_count > 1 {
             ui.horizontal_wrapped(|ui| {
+                if page_count > 1 {
+                    if ui
+                        .add_enabled(
+                            self.project_page > 0,
+                            egui::Button::new(translations::text(locale, "Previous page")),
+                        )
+                        .clicked()
+                    {
+                        self.project_page -= 1;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.project_page + 1 < page_count,
+                            egui::Button::new(translations::text(locale, "Next page")),
+                        )
+                        .clicked()
+                    {
+                        self.project_page += 1;
+                    }
+                    ui.small(format!(
+                        "{} {} {} {page_count}",
+                        translations::text(locale, "Page"),
+                        self.project_page + 1,
+                        translations::text(locale, "of")
+                    ));
+                }
+                let page_range =
+                    records::project_page_range(group_count, self.project_page, PROJECT_PAGE_SIZE);
                 ui.small(
                     translations::text(
                         locale,
@@ -1243,34 +1271,12 @@ impl Desktop {
                     .replace("{end}", &page_range.end.to_string())
                     .replace("{count}", &group_count.to_string()),
                 );
-                if page_count > 1 {
-                    if ui
-                        .add_enabled(
-                            self.project_page > 0,
-                            egui::Button::new(translations::text(locale, "Previous page")),
-                        )
-                        .clicked()
-                    {
-                        self.project_page -= 1;
-                    }
-                    ui.small(format!(
-                        "{} {} {} {page_count}",
-                        translations::text(locale, "Page"),
-                        self.project_page + 1,
-                        translations::text(locale, "of")
-                    ));
-                    if ui
-                        .add_enabled(
-                            self.project_page + 1 < page_count,
-                            egui::Button::new(translations::text(locale, "Next page")),
-                        )
-                        .clicked()
-                    {
-                        self.project_page += 1;
-                    }
-                }
-            });
-        }
+                page_range
+            })
+            .inner
+        } else {
+            records::project_page_range(group_count, self.project_page, PROJECT_PAGE_SIZE)
+        };
         let previews = project_path_previews(projects);
         let page_groups = matching[page_range].to_vec();
         let page_projects = page_groups.into_iter().flatten().collect::<Vec<_>>();
@@ -3694,9 +3700,17 @@ mod project_context_tests {
         theme::install(&ctx);
         ctx.enable_accesskit();
         let size = egui::vec2(1000.0, 900.0);
-        click_project_button(&mut app, &ctx, size, "Next page");
+        // Assert the release frame itself, before any subsequent repaint.
+        let output = click_project_button_output(&mut app, &ctx, size, "Next page");
         assert_eq!(app.project_page, 1);
-        let output = frame(&mut app, &ctx, size, false, vec![]);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Page 2 of 2"
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Showing 101–121 of 121 matching projects"
+        )));
         let tree = output.platform_output.accesskit_update.unwrap();
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.role() == egui::accesskit::Role::Button
@@ -3707,9 +3721,16 @@ mod project_context_tests {
                 && node.label() == Some("Open project: Project 000 — /repo/project-000")
         }));
 
-        click_project_button(&mut app, &ctx, size, "Previous page");
+        let output = click_project_button_output(&mut app, &ctx, size, "Previous page");
         assert_eq!(app.project_page, 0);
-        let output = frame(&mut app, &ctx, size, false, vec![]);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Page 1 of 2"
+        )));
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Showing 1–100 of 121 matching projects"
+        )));
         let tree = output.platform_output.accesskit_update.unwrap();
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.role() == egui::accesskit::Role::Button
@@ -4116,6 +4137,12 @@ mod project_context_tests {
     }
 
     fn click_project_button(app: &mut Desktop, ctx: &egui::Context, size: egui::Vec2, label: &str) {
+        let _ = click_project_button_output(app, ctx, size, label);
+    }
+
+    fn click_project_button_output(
+        app: &mut Desktop, ctx: &egui::Context, size: egui::Vec2, label: &str,
+    ) -> egui::FullOutput {
         let _ = frame(app, ctx, size, false, vec![]);
         let output = frame(app, ctx, size, false, vec![]);
         let bounds = output
@@ -4133,23 +4160,17 @@ mod project_context_tests {
             ((bounds.x0 + bounds.x1) / 2.0) as f32,
             ((bounds.y0 + bounds.y1) / 2.0) as f32,
         );
-        for pressed in [true, false] {
-            let _ = frame(
-                app,
-                ctx,
-                size,
-                false,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        let pointer_events = |pressed| vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = frame(app, ctx, size, false, pointer_events(true));
+        frame(app, ctx, size, false, pointer_events(false))
     }
 
     #[test]
