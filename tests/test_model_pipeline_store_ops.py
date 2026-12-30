@@ -63,3 +63,25 @@ def test_delete_removes_exact_record_and_events_and_is_idempotent(tmp_path):
     assert store.get_record(first["record_id"], retrieval_authorized=True) is None
     assert store.get_record(second["record_id"], retrieval_authorized=True) is not None
     assert store.summary()["example_count"] == 1
+
+
+def test_list_records_is_authorized_metadata_only_and_filters_before_paging(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    first = store.record(_sample(6, "retrieval"), capture_authorized=True)
+    store.record(_sample(7, "decision"), capture_authorized=True)
+    third = store.record(_sample(8, "decision", "retrieval"), capture_authorized=True)
+    with pytest.raises(PermissionError, match="authorized local retrieval"):
+        store.list_records(retrieval_authorized=False)
+
+    all_rows = store.list_records(retrieval_authorized=True, task_type="retrieval", limit=10)
+    rows = store.list_records(retrieval_authorized=True, task_type="retrieval", limit=1, offset=1)
+    assert {row["record_id"] for row in all_rows} == {first["record_id"], third["record_id"]}
+    assert len(rows) == 1 and rows[0]["record_id"] == all_rows[1]["record_id"]
+    assert set(rows[0]) == {"record_id", "group_id", "task_types", "stage", "created_at", "updated_at"}
+
+
+@pytest.mark.parametrize("limit", [0, 501, True])
+def test_list_records_rejects_unbounded_or_ambiguous_paging(tmp_path, limit):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    with pytest.raises(ValueError, match="limit"):
+        store.list_records(retrieval_authorized=True, limit=limit)

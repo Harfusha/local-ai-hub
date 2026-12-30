@@ -212,6 +212,48 @@ class ModelPipelineStore:
             ],
         }
 
+    def list_records(self, *, retrieval_authorized: bool, stage: str | None = None,
+                     task_type: str | None = None, limit: int = 100,
+                     offset: int = 0) -> list[dict[str, Any]]:
+        """List review metadata only; callers fetch one exact sample separately."""
+        if retrieval_authorized is not True:
+            raise PermissionError("explicit authorized local retrieval is required")
+        if stage is not None and stage not in _STAGE_EDGES:
+            raise ValueError("unsupported dataset stage")
+        if task_type is not None and (not isinstance(task_type, str) or not _ID.fullmatch(task_type)):
+            raise ValueError("task_type must be a valid task identifier")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("limit must be an integer from 1 through 500")
+        if type(offset) is not int or not 0 <= offset <= 1_000_000:
+            raise ValueError("offset must be an integer from 0 through 1000000")
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if stage is not None:
+            clauses.append("stage=?")
+            parameters.append(stage)
+        if task_type is not None:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(examples.task_types) WHERE value=?)")
+            parameters.append(task_type)
+        query = "SELECT record_id, group_id, task_types, stage, created_at, updated_at FROM examples"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at, record_id LIMIT ? OFFSET ?"
+        parameters.extend((limit, offset))
+        with self._connect() as db:
+            rows = db.execute(query, parameters).fetchall()
+        result = []
+        for row in rows:
+            task_types = json.loads(row["task_types"])
+            result.append({
+                "record_id": row["record_id"],
+                "group_id": row["group_id"],
+                "task_types": task_types,
+                "stage": row["stage"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            })
+        return result
+
     def delete_record(self, record_id: str, *, deletion_authorized: bool) -> bool:
         """Delete one exact sample and all linked events after caller authorization."""
         if deletion_authorized is not True:
