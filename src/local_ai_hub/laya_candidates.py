@@ -1320,10 +1320,13 @@ class LayaCandidateStore:
                     raise
                 try:
                     now = time.time()
-                    # Evidence and scoped memory can change while the export file is
-                    # being written. Recheck those external provenance stores after
-                    # I/O and before committing the snapshot as exported.
+                    # Task sessions, evidence and scoped memory can change while
+                    # the export file is being written. Recheck external bindings
+                    # before committing the snapshot as exported.
                     for row in assignments:
+                        task = self._find_task(task_store, canonical_root, str(row["task_id"]))
+                        if self._session_for_task(task) != row["session_id"]:
+                            raise ValueError("candidate session identity changed during export")
                         candidate = json.loads(row["candidate_json"])
                         if candidate.get("evidence_ids"):
                             self._revalidate_context_source_candidate(
@@ -1709,6 +1712,9 @@ class LayaCandidateStore:
             if len(payload) > 16 * 1024 * 1024:
                 raise ValueError("candidate export exceeds byte limit")
             for row in assignments:
+                task = self._find_task(task_store, canonical_root, str(row["task_id"]))
+                if self._session_for_task(task) != row["session_id"]:
+                    raise ValueError("candidate session identity changed during export")
                 candidate = json.loads(row["candidate_json"])
                 if candidate.get("evidence_ids"):
                     self._revalidate_context_source_candidate(

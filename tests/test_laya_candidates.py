@@ -1819,6 +1819,48 @@ def test_candidate_delete_can_retry_export_cleanup_after_database_commit(candida
     assert not output_path.exists()
 
 
+@pytest.mark.parametrize("export_kind", ["file", "bytes"])
+def test_candidate_export_rechecks_session_without_evidence(candidate_env, monkeypatch, export_kind):
+    repo, state, task_store, store = candidate_env
+    task = task_store.get("task-1")
+    operation = _capture()
+    operation["candidate"]["evidence_ids"] = []
+    captured = store.handle(operation, root=str(repo), task_store=task_store)
+    cid = captured["candidate_id"]
+    store.handle({"action": "label", "candidate_id": cid, "target": "fast"},
+                 root=str(repo), task_store=task_store)
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "train")
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    output_path = state / "experiments" / "model-training" / "data" / f"laya-{snapshot['snapshot_id']}.train.jsonl"
+    if export_kind == "file":
+        original_replace = candidates_module.os.replace
+
+        def replace_and_rebind(source, destination):
+            original_replace(source, destination)
+            task.context.session_id = "session-2"
+
+        monkeypatch.setattr(candidates_module.os, "replace", replace_and_rebind)
+    else:
+        original_require = candidates_module._require_bound_label
+
+        def require_and_rebind(*args, **kwargs):
+            result = original_require(*args, **kwargs)
+            task.context.session_id = "session-2"
+            return result
+
+        monkeypatch.setattr(candidates_module, "_require_bound_label", require_and_rebind)
+    with pytest.raises(ValueError, match="session identity changed during export"):
+        if export_kind == "file":
+            store.handle({"action": "export", "snapshot_id": snapshot["snapshot_id"]},
+                         root=str(repo), task_store=task_store)
+        else:
+            store.export_train_payload({"snapshot_id": snapshot["snapshot_id"]},
+                                       root=str(repo), task_store=task_store)
+    assert not output_path.exists()
+    with closing(store._connect(task_store)) as con:
+        assert con.execute("SELECT status FROM laya_candidates WHERE candidate_id=?", (cid,)).fetchone()["status"] == "verified"
+
+
 def test_candidate_export_removes_output_when_final_database_transition_fails(candidate_env, monkeypatch):
     repo, _state, task_store, store = candidate_env
     monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "train")

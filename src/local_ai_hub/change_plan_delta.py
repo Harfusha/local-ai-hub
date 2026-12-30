@@ -197,7 +197,12 @@ def change_delta(
     unchanged = len(current) - len(content_changed)
     delta = dict(result)
     updated = changed | review_verification_changed
-    delta["clusters"] = [g for g in result["clusters"] if g["group_key"] in updated]
+    # Continuations fingerprint group content independently of input order.
+    # Use the same canonical order on every page of that observation.
+    delta["clusters"] = sorted(
+        (g for g in result["clusters"] if g["group_key"] in updated),
+        key=lambda group: group["group_key"],
+    )
     delta["cluster_count"] = len(delta["clusters"])
     # Task and verification metadata can change independently. A dependency
     # context match is not a review or verification receipt.

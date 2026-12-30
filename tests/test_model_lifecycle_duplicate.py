@@ -33,3 +33,47 @@ def test_owned_process_cannot_be_replaced_before_release():
     finally:
         release_model(owner, used_cuda=True)
     assert process.closed
+
+
+def test_owned_process_retains_owner_until_confirmed_release():
+    import gc
+    import weakref
+
+    class Owner:
+        pass
+
+    class Process:
+        owned_process = True
+
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    owner = Owner()
+    reference = weakref.ref(owner)
+    process = Process()
+    load_model(owner, uses_cuda=True, factory=lambda: process)
+    del owner
+    gc.collect()
+    assert reference() is not None
+    assert release_model(reference(), used_cuda=True)
+    assert process.closed
+    gc.collect()
+    assert reference() is None
+
+
+def test_nonprocess_cuda_owner_is_not_retained():
+    import gc
+    import weakref
+
+    class Owner:
+        pass
+
+    owner = Owner()
+    reference = weakref.ref(owner)
+    load_model(owner, uses_cuda=True, factory=object)
+    del owner
+    gc.collect()
+    assert reference() is None
