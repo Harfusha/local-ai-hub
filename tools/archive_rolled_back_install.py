@@ -156,7 +156,8 @@ def _installed_identity(install: Path, state: Path):
     if not Path(identity.__file__).absolute().is_relative_to(install / ".venv"):
         raise ValueError("run with the installed virtual environment")
     owner = identity.read_install_identity(install)
-    if identity.read_state_owner_identity(state) != owner:
+    state_owner = identity.read_state_owner_identity(state)
+    if state_owner is not None and state_owner != owner:
         raise ValueError("state ownership mismatch")
     return owner, identity
 
