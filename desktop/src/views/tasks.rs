@@ -774,6 +774,12 @@ fn task_inventory_tab_direction(ui: &egui::Ui) -> Option<bool> {
     })
 }
 
+// A missing row identity is read-only, not a match for the absence of a
+// keyboard or return-focus target.
+fn task_inventory_target_matches(target: Option<&str>, row_id: Option<&str>) -> bool {
+    matches!((target, row_id), (Some(target), Some(row_id)) if target == row_id)
+}
+
 fn task_inventory_return_target<'a>(
     pending: &'a TaskInventoryFocusReturn,
     visible_task_ids: &[String],
@@ -2456,10 +2462,10 @@ impl Desktop {
                 })
                 .inner;
             let task_id = records::selection_id("Tasks", task);
-            if tab_direction.is_some() && keyboard_focus.as_deref() == task_id {
+            if tab_direction.is_some() && task_inventory_target_matches(keyboard_focus.as_deref(), task_id) {
                 response.request_focus();
             }
-            let keyboard_activated = keyboard_focus.as_deref() == task_id
+            let keyboard_activated = task_inventory_target_matches(keyboard_focus.as_deref(), task_id)
                 && (task_inventory_key_pressed(ui, egui::Key::Enter)
                     || task_inventory_key_pressed(ui, egui::Key::Space));
             if response.clicked() || keyboard_activated {
@@ -2477,7 +2483,7 @@ impl Desktop {
                 }
                 selected = Some((*task).clone());
             }
-            if focus_target.as_deref() == records::selection_id("Tasks", task) {
+            if task_inventory_target_matches(focus_target.as_deref(), task_id) {
                 response.request_focus();
                 ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
                 ui.ctx().data_mut(|data| {
@@ -6074,6 +6080,64 @@ mod tests {
             );
             assert_eq!(app.task_contract_revision, "1");
             assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn unidentified_inventory_rows_never_receive_keyboard_or_return_focus() {
+        use eframe::egui;
+        assert!(!super::task_inventory_target_matches(None, None));
+        assert!(!super::task_inventory_target_matches(None, Some("task-a")));
+        assert!(!super::task_inventory_target_matches(Some("task-a"), None));
+        assert!(!super::task_inventory_target_matches(Some("task-a"), Some("task-b")));
+        assert!(super::task_inventory_target_matches(Some("task-a"), Some("task-a")));
+
+        let values = [
+            json!({"goal":"Missing task identity", "status":"planned"}),
+            json!({"task_id":null, "goal":"Null task identity", "status":"planned"}),
+            json!({"task_id":" ", "goal":"Blank task identity", "status":"planned"}),
+        ];
+        let records = values.iter().collect::<Vec<_>>();
+        for can_select in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let frame = |events| {
+                let mut selected = None;
+                let _ = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(520.0, 600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        selected = Desktop::task_inventory_cards(
+                            ui,
+                            crate::settings::Locale::English,
+                            &records,
+                            can_select,
+                        );
+                    },
+                );
+                selected
+            };
+            assert!(frame(vec![]).is_none());
+            for key in [egui::Key::Enter, egui::Key::Space, egui::Key::Tab, egui::Key::Enter,
+                        egui::Key::Space] {
+                assert!(frame(vec![
+                    egui::Event::Key {
+                        key, physical_key: None, pressed: true, repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Key {
+                        key, physical_key: None, pressed: false, repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]).is_none(), "Unidentified row must not activate on {key:?}");
+            }
         }
     }
 
