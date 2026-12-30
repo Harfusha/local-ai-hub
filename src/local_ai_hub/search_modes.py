@@ -189,8 +189,13 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
         success = isinstance(result, dict) and result.get("success") is True
         items = result.get("results") if isinstance(result, dict) else None
         elapsed = (time.perf_counter() - started) * 1000
-        emit_detail(telemetry, backend, "used" if success else "failed",
-                    "none" if success else "fallback_failed" if backend == "lexical" else "error",
+        deadline_exceeded = (
+            backend == "rag" and isinstance(result, dict)
+            and result.get("fallback") == "deadline_exceeded"
+        )
+        state = "timeout" if deadline_exceeded else "used" if success else "failed"
+        reason = "deadline" if deadline_exceeded else "none" if success else "error"
+        emit_detail(telemetry, backend, state, reason,
                     duration_ms=elapsed, fallback_ms=elapsed if backend == "lexical" else None,
                     evidence_count=len(items) if isinstance(items, list) else None)
         return result
@@ -265,7 +270,7 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
     record_retrieval_fallback(telemetry, "semantic_to_lexical", code)
     # A semantic miss cannot clear a stale source detected by lexical search.
     preserved = (() if lexical.get("reindex_required") is True else ("reindex_required",)) + (
-                 "embedding_retrieval_available",
+                 "vector_scan_timing", "embedding_retrieval_available",
                  "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
     return {**with_execution(lexical), "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
                          if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,

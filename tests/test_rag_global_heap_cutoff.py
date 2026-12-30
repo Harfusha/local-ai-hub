@@ -52,7 +52,7 @@ def _setup(tmp_path, monkeypatch, vectors, *, batch_size=32, dimension=3):
     store = RAGStore(
         {"server": {"state_dir": str(tmp_path / "state")},
          "models": {"embedding": "fixture-model", "embedding_dimension": dimension},
-         "rag": {"rerank_candidates": 16, "search_batch_size": batch_size,
+         "rag": {"hybrid_candidates": 16, "search_batch_size": batch_size,
                  "dedup_near_duplicates": False}},
         services=embedding,
     )

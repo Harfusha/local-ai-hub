@@ -29,7 +29,10 @@ def _fine_cosine_scores(matrix: Any, query_vector: Any, owned_row_norms: Any = N
     norms = np.linalg.norm(matrix, axis=1) if owned_row_norms is None else owned_row_norms
     valid = np.isfinite(norms) & (norms > 1e-9)
     if valid.any():
-        dot_scores = np.dot(matrix, query_vector)
+        # A row-wise reduction avoids per-batch BLAS thread dispatch. Float32
+        # accumulation can differ slightly from BLAS; identical rows still
+        # receive identical scores for deterministic tie selection.
+        dot_scores = np.einsum("ij,j->i", matrix, query_vector, optimize=False)
         np.divide(dot_scores, norms, out=norms, where=valid)
     norms[~valid] = 0.0
     norms[~np.isfinite(norms)] = 0.0

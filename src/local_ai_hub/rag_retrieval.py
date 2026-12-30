@@ -515,6 +515,21 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     break
             return selected
 
+        vector_timing: dict[str, Any] | None = None
+        vector_score_started: float | None = None
+
+        def vector_timing_metadata() -> dict[str, Any]:
+            if vector_timing is None:
+                return {}
+            scoring_seconds = vector_timing["decode_score_seconds"]
+            if vector_score_started is not None:
+                scoring_seconds += time.perf_counter() - vector_score_started
+            return {"vector_scan_timing": {
+                **vector_timing,
+                "sql_fetch_seconds": round(vector_timing["sql_fetch_seconds"], 6),
+                "decode_score_seconds": round(scoring_seconds, 6),
+            }}
+
         def deadline_result(stage: str) -> dict[str, Any]:
             cancelled = cancel_event is not None and cancel_event.is_set()
             code = "cancelled" if cancelled else "deadline_exceeded"
@@ -524,6 +539,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 "degraded": True, "fallback": code, "error_code": code, "fallbacks": [code],
                 "reason": "search was cancelled" if cancelled else "search deadline was exceeded",
                 "component_status": {"stopped_at": stage},
+                **vector_timing_metadata(),
             }
 
         remaining = deadline - time.perf_counter() if deadline is not None else None
@@ -873,7 +889,12 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 )
             except TimeoutError:
                 return deadline_result("document_routes")
+            vector_timing = {"sql_fetch_seconds": 0.0, "decode_score_seconds": 0.0,
+                             "rows_fetched": 0, "fetch_batches": 0}
             while True:
+                if vector_score_started is not None:
+                    vector_timing["decode_score_seconds"] += time.perf_counter() - vector_score_started
+                    vector_score_started = None
                 if _search_limit_reached(deadline, cancel_event):
                     return deadline_result("vector_scan")
                 predicates = ["workspace=?", "embedding_space=?", "embedding_space<>''"]
@@ -898,6 +919,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     # all preceding chunks again on each page in SQLite.
                     predicates.append("(path, chunk_no) > (?, ?)")
                     params.extend((last_path, last_chunk_no))
+                fetch_started = time.perf_counter()
                 cursor = con.execute(
                     "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash FROM chunks AS chunks WHERE "
                     + " AND ".join(predicates)
@@ -908,10 +930,14 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     batch = cursor.fetchmany(batch_size)
                 finally:
                     cursor.close()
+                vector_timing["sql_fetch_seconds"] += time.perf_counter() - fetch_started
+                vector_timing["fetch_batches"] += 1
+                vector_timing["rows_fetched"] += len(batch)
                 if _search_limit_reached(deadline, cancel_event):
                     return deadline_result("vector_scan")
                 if not batch:
                     break
+                vector_score_started = time.perf_counter()
                 rows_seen += len(batch)
                 last_path, last_chunk_no = str(batch[-1][0]), int(batch[-1][1])
 
@@ -1087,22 +1113,24 @@ class RAGRetrievalMixin(RAGIndexMixin):
                         resp["reindex_required"] = True
                         if embedding_space_resolved:
                             resp["embedding_space_id"] = embedding_space
-                    return resp
+                    return {**resp, **vector_timing_metadata()}
             if uncertain_paths:
                 return {
+                    **vector_timing_metadata(),
                     "success": True, "workspace": workspace, "results": [],
                     "degraded": True, "fallback": "source_read_uncertain",
                     "reason": "source files could not be read during indexing",
                 }
             if has_stale_embedding_rows:
                 return {
+                    **vector_timing_metadata(),
                     "success": True, "workspace": workspace, "results": [], "degraded": True,
                     "fallback": "embedding_space_mismatch",
                     "reason": "indexed vectors do not match the query embedding space",
                     "reindex_required": True,
                     **({"embedding_space_id": embedding_space} if embedding_space_resolved else {}),
                 }
-            return {"success": True, "workspace": workspace, "results": [], "warning": "workspace has no matching indexed chunks"}
+            return {"success": True, "workspace": workspace, "results": [], "warning": "workspace has no matching indexed chunks", **vector_timing_metadata()}
 
         candidates = [
             entry[4]
@@ -1269,6 +1297,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
             "fallback_used": bool(fallbacks) or fts_failed,
             "reindex_required": has_stale_embedding_rows,
             **({"embedding_space_id": embedding_space} if has_stale_embedding_rows and embedding_space_resolved else {}),
+            **vector_timing_metadata(),
             **({"vector_rows_scored":rows_seen,"vector_scan_complete":not bool(uncertain_paths) and not has_stale_embedding_rows} if managed else {}),
             **({"semantic_query_variant_count": 2, "semantic_variant_protocol": variant_protocol}
                if alternate_vec is not None else {}),
