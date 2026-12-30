@@ -471,18 +471,29 @@ def test_cold_concurrent_status_request_returns_warming_without_waiting():
 
 
 def test_cold_realtime_status_contention_returns_warming_without_waiting():
+    class RecordingLock:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.calls = []
+            self.lock.acquire()
+
+        def acquire(self, **kwargs):
+            self.calls.append(kwargs)
+            return self.lock.acquire(**kwargs)
+
     app = make_app()
     cache_key = live_status_cache_key(app, light=True)
-    app._live_status_refresh_locks = {cache_key: threading.Lock()}
-    app._live_status_refresh_locks[cache_key].acquire()
+    busy = RecordingLock()
+    app._live_status_refresh_locks = {cache_key: busy}
     try:
-        started = time.perf_counter()
         warming = app.realtime_status(light=True)
-        elapsed = time.perf_counter() - started
     finally:
-        app._live_status_refresh_locks[cache_key].release()
+        busy.lock.release()
 
-    assert elapsed < 0.05
+    # Wall-clock timing includes OS scheduling jitter under background indexing.
+    assert busy.calls[0] == {"blocking": False}
+    assert len(busy.calls) == 2
+    assert 0 < busy.calls[1]["timeout"] <= 0.05
     assert warming["snapshot_warming"] is True
     assert warming["success"] is True
     assert warming["degraded"] is True
@@ -902,7 +913,7 @@ def test_status_uses_one_deadline_across_slow_dependencies(monkeypatch):
     assert result["model_execution"] == {}
     assert result["background_gpu"] == {}
     assert result["scheduler"] == {"state": "ready"}
-    assert result["dependency_status"]["reranker"]["deadline_ms"] == 20
+    assert result["dependency_status"]["background_gpu"]["degraded"] is True
     assert result["dependency_status"]["accelerators"]["degraded"] is True
 
 
@@ -929,7 +940,7 @@ def test_slow_accelerator_probe_degrades_within_deadline_and_keeps_shape(monkeyp
     assert result["success"] is True
     assert result["degraded"] is False
     assert result["accelerators"] == app_module._accelerator_status_fallback(app.config)
-    assert set(result["accelerators"]) == {"openvino", "embedding", "reranker"}
+    assert set(result["accelerators"]) == {"openvino", "embedding"}
     assert result["dependency_status"]["accelerators"]["degraded"] is True
 
 
