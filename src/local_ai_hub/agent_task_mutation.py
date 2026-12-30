@@ -861,7 +861,18 @@ class TaskMutationMixin(TaskStoreContract):
         if not current:
             raise KeyError(f"Task {task_id} not found")
 
-        ttl = float(ttl_seconds) if ttl_seconds is not None and float(ttl_seconds) > 0 else self.default_heartbeat_ttl
+        if ttl_seconds is not None:
+            if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)):
+                raise ValueError("heartbeat TTL must be a finite number")
+            try:
+                requested_ttl = float(ttl_seconds)
+            except OverflowError as exc:
+                raise ValueError("heartbeat TTL must be a finite number") from exc
+            if not math.isfinite(requested_ttl):
+                raise ValueError("heartbeat TTL must be finite")
+        else:
+            requested_ttl = 0.0
+        ttl = requested_ttl if requested_ttl > 0 else self.default_heartbeat_ttl
         if not math.isfinite(ttl):
             raise ValueError("heartbeat TTL must be finite")
 

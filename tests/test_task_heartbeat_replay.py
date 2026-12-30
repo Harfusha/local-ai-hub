@@ -20,6 +20,16 @@ def _store_and_task(tmp_path):
     return store, task
 
 
+@pytest.mark.parametrize("ttl", [float("nan"), float("inf"), float("-inf"), True, False, "30", 10 ** 400])
+def test_heartbeat_rejects_invalid_ttl_without_mutating(tmp_path, ttl):
+    store, task = _store_and_task(tmp_path)
+    with pytest.raises(ValueError, match="heartbeat TTL"):
+        store.heartbeat(task.task_id, ttl, actor=task.owner)
+    assert store.get(task.task_id) == task
+    assert not any(event.kind == "task.heartbeat" for event in
+                   store.state_store.events(stream_id=f"task:{task.task_id}", limit=20))
+
+
 def test_heartbeat_without_key_does_not_collide_within_second(tmp_path, monkeypatch):
     store, task = _store_and_task(tmp_path)
     times = iter((1_800_000_000.1, 1_800_000_000.2))

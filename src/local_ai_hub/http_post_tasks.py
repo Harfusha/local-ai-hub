@@ -1244,11 +1244,10 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
     if action == "heartbeat":
         t_id = str(payload.get("task_id", "")).strip()
         ttl_val = payload.get("ttl_seconds", payload.get("ttl"))
-        ttl_sec = float(ttl_val) if ttl_val is not None and float(ttl_val) > 0 else None
         try:
             task = services_module.APP.agent_tasks.heartbeat(
                 t_id,
-                ttl_seconds=ttl_sec,
+                ttl_seconds=ttl_val,
                 actor=actor,
                 idempotency_key=idempotency_key,
                 response_budget_tokens=payload.get("response_budget_tokens"),
