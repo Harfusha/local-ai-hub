@@ -2,6 +2,36 @@
 
 ## Focused verification after P1 synchronization
 
+- Voice/vision contract suites: 216 passed, 1 skipped because the synthetic symlink was unavailable. Corrected managed-vision test fixture to supply its model-directory resolver. No live multimodal inference was performed.
+
+- Seven business-logic graph language analyzer suites passed 69 tests. These are isolated fixtures, not a complete live repository index.
+
+- Codegraph package policy, architecture graph, compaction cursor and declared knowledge graph: 16 passed. Documentation validation and Git diff whitespace checks passed. Artifact skip is consistent with a POSIX-only ctime test on Windows.
+
+- Artifact paging, identity, retention and bounded reads: 84 passed, 1 skipped across eight isolated suites. A Hub search timed out; exact source slices remained available.
+
+- Endpoint statistics integration: 4 passed in an isolated test run.
+
+- Native UI inspection could not start: the Computer Use Node kernel failed to write its assets with Windows error 3, including after a kernel reset. No UI interaction occurred. Desktop process identity was verified separately; visible graph behavior remains unverified.
+
+- Async delivery, cancellation, recovery, budgets and admission: 298 passed across 13 isolated suites. Production job recovery was not exercised.
+
+- Automation and incident/negative-knowledge contracts: 87 passed, including isolated MCP/HTTP fixtures. Live automation was not executed.
+
+- Security audit truthfulness and redaction suite: 19 passed. This is isolated source-level evidence.
+
+- Agent OS explicit task fencing, state reliability and completion waiver: 59 passed using process-local Git test identity. User Git identity was not changed or verified.
+
+- Model capability, benchmark, identity, admission, generation and native transport contracts: 541 passed in serial isolated tests. Real model inference and performance remain unverified.
+
+- Isolated real RAG index and lexical search over two temporary roots verified UTF-16LE/UTF-32BE Unicode retrieval and cross-root isolation. Embedding was stubbed; no production index or model inference was used. Related encoding and workspace suites passed 26 tests.
+- Live paginated preprocessing inventory returned 75 unique registrations over 10 pages with a consistent revision. A missing page summary now returns a structured error; 2 regression tests passed.
+
+- HTTP route registry and preprocessing pause lifecycle: 511 passed, one unknown-marker warning. Documentation check: 144 maintained Markdown files, zero errors. Preserve-current-state install contracts: 20 passed without installing.
+
+- Installed project inventory: 74 registrations, 6 unavailable roots at observation. Missing roots do not establish deleted worktrees. Three historical configuration errors lacked a code. Fixed safe `ProjectConfigError.code` projection; 18/18 focused tests passed.
+- Integrated RAG, Nomic, resident projection and Windows watcher checks passed 17/17 and 17/17 respectively. Resident inventory was observed partial; direct Ollama and later Hub probes reported online. Historical transient cause remains unknown.
+
 - HTTP registry 509 passed. Scheduler admission and fencing 111 passed. Browser privacy 34 passed using synthetic transport. Diagnostics 77 passed, 1 skipped. Laya provenance 6 passed.
 - RAG Unicode tokenization dropped Czech words. Preserve Unicode tokens alongside identifier splits. Audit regression and HTTP lifecycle checks rerun successfully after source and fixture corrections.
 - Nomic guarded transport and HTTP lifecycle fixtures corrected. Real model inference and installed deployment remain unverified.
