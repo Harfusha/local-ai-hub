@@ -20,8 +20,8 @@ def _snapshot(result: dict[str, Any]) -> dict[str, dict[str, str]] | None:
         or result.get("comparison") is not None or result.get("inventory_scope") != "git_visible_changes"
     ):
         return None
-    groups = result.get("clusters", [])
-    if not isinstance(groups, list) or len(groups) > _MAX_GROUPS:
+    groups = result.get("clusters")
+    if not isinstance(groups, list) or len(groups) > _MAX_GROUPS or any(not isinstance(group, dict) for group in groups):
         return None
     output = {}
     for group in groups:
