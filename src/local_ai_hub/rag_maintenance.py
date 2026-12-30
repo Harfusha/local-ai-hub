@@ -183,7 +183,9 @@ class RAGMaintenanceMixin(RAGIndexMixin):
         """Delete indexed paths only when this exact root owns their provenance."""
         owner_root = str(Path(root).resolve())
         preserve = {str(path).replace("\\", "/") for path in (preserve_paths or set())}
-        with self._get_workspace_lock(workspace,), closing(self._connect()) as con:
+        with self._get_workspace_lock(workspace,), closing(self._connect()) as con, write_transaction(
+            con, max_duration_seconds=None, rollback_label="RAG project removal"
+        ):
             paths = [str(row[0]) for row in con.execute(
                 "SELECT path FROM project_file_owners WHERE workspace=? AND root=?",
                 (workspace, owner_root),
@@ -205,7 +207,6 @@ class RAGMaintenanceMixin(RAGIndexMixin):
             if removed:
                 self._bump_workspace_index_generation(con, workspace)
                 self._finish_file_chunker_migration(con, workspace)
-            con.commit()
         return removed
 
     def remove_paths(self, *, workspace: str, paths: list[str]) -> int:
