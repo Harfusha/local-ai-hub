@@ -3996,6 +3996,64 @@ def codex_hub_plugin_enabled(path: Path) -> bool:
     return isinstance(plugin, dict) and plugin.get("enabled") is True
 
 
+def _codex_cache_unowned_content_error(path: Path, source: Path) -> str | None:
+    """Refuse CLI replacement when the cache contains unverified user content."""
+    import stat
+    from tools.verify_agent_handshake import verified_plugin_generation
+
+    try:
+        root_info = path.lstat()
+        if (not stat.S_ISDIR(root_info.st_mode)
+                or getattr(root_info, "st_file_attributes", 0) & 0x400 or path.is_symlink()):
+            return "cache directory is linked or unavailable"
+        marker, reason = verified_plugin_generation(path)
+        if marker is None:
+            return f"cache generation is unverified: {reason}"
+        owned = set(marker["files"])
+        directories = {parent.as_posix() for name in owned for parent in Path(name).parents}
+        python_dirs = {Path(name).parent.as_posix() for name in owned if name.endswith(".py")}
+        pending = [path]
+        count = 0
+        while pending:
+            directory = pending.pop()
+            for item in directory.iterdir():
+                count += 1
+                relative = item.relative_to(path).as_posix()
+                if count > 4096 or len(item.relative_to(path).parts) > 16:
+                    return "cache inventory exceeds the safe inspection limit"
+                info = item.lstat()
+                if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                    return f"linked cache entry: {relative}"
+                if stat.S_ISDIR(info.st_mode):
+                    if relative not in directories and not (
+                        item.name == "__pycache__" and item.parent.relative_to(path).as_posix() in python_dirs
+                    ):
+                        return f"unowned cache directory: {relative}"
+                    pending.append(item)
+                elif not stat.S_ISREG(info.st_mode):
+                    return f"unsupported cache entry: {relative}"
+                elif relative in owned or relative == "capability-generation.json":
+                    continue
+                elif relative in {"README.md", "config.toml"}:
+                    counterpart = source / relative
+                    if (info.st_size > 1024 * 1024 or not counterpart.is_file()
+                            or counterpart.stat().st_size > 1024 * 1024
+                            or item.read_bytes() != counterpart.read_bytes()):
+                        return f"unverified cache file: {relative}"
+                elif item.parent.name == "__pycache__" and item.suffix == ".pyc":
+                    try:
+                        original = Path(importlib.util.source_from_cache(str(item))).relative_to(path).as_posix()
+                    except (ValueError, NotImplementedError):
+                        return f"unowned cache file: {relative}"
+                    if original not in owned:
+                        return f"unowned cache file: {relative}"
+                else:
+                    return f"unowned cache file: {relative}"
+    except (OSError, ValueError, TypeError) as exc:
+        return f"cache inventory unavailable: {type(exc).__name__}"
+    return None
+
+
 def _codex_cache_delete_access_error(path: Path) -> str | None:
     """Check Windows directory sharing without deleting or changing the cache."""
     if os.name != "nt":
@@ -4117,11 +4175,12 @@ def refresh_codex_hub_plugin_cache(
     # Check every existing version before allowing the CLI to touch any cache.
     for entries in cached_versions.values():
         for cached_path, _identity in entries:
-            access_error = _codex_cache_delete_access_error(cached_path)
+            access_error = (_codex_cache_delete_access_error(cached_path)
+                            or _codex_cache_unowned_content_error(cached_path, source_plugin))
             if access_error is not None:
                 return False, (
-                    f"Codex plugin cache is in use or cannot be replaced ({access_error}); "
-                    "close the affected Codex sessions and retry. Cache was not changed"
+                    f"Codex plugin cache cannot be safely replaced ({access_error}); "
+                    "close affected sessions or preserve unowned files before retrying. Cache was not changed"
                 )
 
     try:
