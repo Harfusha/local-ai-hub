@@ -56,7 +56,10 @@ def _compare_route(control: Any, prompt: str, tier: str) -> dict[str, Any]:
     elif result.get("request_not_sent") is True:
         state = "not_sent"
     elif result.get("success") is True:
-        state = "succeeded"
+        # A completed inference can lose part of its delivered output when
+        # artifact storage fails. Retain the producer result, but don't call
+        # the response complete.
+        state = "incomplete" if result.get("output_truncated") is True else "succeeded"
     elif result.get("success") is False:
         state = "failed"
     else:
@@ -159,11 +162,13 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
         results = {tier: _compare_route(control, prompt, tier) for tier in ("auto", "high")}
         successes = sum(arm["state"] == "succeeded" for arm in results.values())
         unknown = any(arm["state"] == "unknown" for arm in results.values())
+        incomplete = any(arm["state"] == "incomplete" for arm in results.values())
         return {
             "kind": "model_comparison", "prompt": prompt,
             "success": successes == 2, "partial": successes == 1,
             "outcome_unknown": unknown, "retryable": False,
-            "state": "unknown" if unknown else "completed" if successes == 2 else "partial" if successes else "failed",
+            "state": ("unknown" if unknown else "completed" if successes == 2 else "partial" if successes
+                      else "incomplete" if incomplete else "failed"),
             **results,
         }
 

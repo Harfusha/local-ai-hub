@@ -114,3 +114,41 @@ def test_invalid_or_unconfirmed_comparison_never_opens_a_client(args):
     with pytest.raises(ValueError):
         desktop.dispatch(control, {"op": "compare", "args": args})
     control._client.assert_not_called()
+
+
+@pytest.mark.parametrize("other,state,partial,other_state", [
+    ({"success": True, "text": "Stored preview", "artifact": {"id": "full"}}, "partial", True, "succeeded"),
+    ({"success": True, "text": "Another prefix", "output_truncated": True, "artifact_unavailable": True}, "incomplete", False, "incomplete"),
+    ({"success": False, "outcome_unknown": True}, "unknown", False, "unknown"),
+    ({"success": False, "error": "Provider unavailable"}, "incomplete", False, "failed"),
+])
+def test_comparison_never_calls_truncated_delivery_a_complete_response(other, state, partial, other_state):
+    truncated = {
+        "success": True, "model": "fixture-model", "text": "Retained prefix",
+        "final_response_produced": True, "final_response_status": "produced",
+        "artifact": None, "artifact_unavailable": True, "output_truncated": True,
+        "cache_hit": False, "eval_count": 40, "eval_duration_ns": 2_000_000_000,
+    }
+    for tier in ("auto", "high"):
+        ends = (truncated, other) if tier == "auto" else (other, truncated)
+        report, clients = compare(*ends)
+        peer = "high" if tier == "auto" else "auto"
+        assert report["success"] is False
+        assert report["state"] == state and report["partial"] is partial
+        assert report["outcome_unknown"] is (state == "unknown")
+        assert report[tier]["state"] == "incomplete"
+        assert report[tier]["result"] == truncated and report[tier]["result"]["success"] is True
+        assert report[peer]["state"] == other_state and report[peer]["result"] == other
+        for client in clients:
+            assert client.post.call_count == 1
+            client.close.assert_called_once()
+
+
+def test_comparison_keeps_artifact_backed_preview_a_successful_response():
+    preview = {"success": True, "text": "Stored preview", "artifact": {"id": "full", "full_chars": 8192}}
+    report, clients = compare(preview, {**preview, "output_truncated": False})
+    assert report["success"] is True and report["state"] == "completed"
+    assert report["auto"]["state"] == report["high"]["state"] == "succeeded"
+    for client in clients:
+        assert client.post.call_count == 1
+        client.close.assert_called_once()

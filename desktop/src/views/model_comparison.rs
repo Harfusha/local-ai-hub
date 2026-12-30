@@ -16,7 +16,11 @@ fn state(arm: &Value) -> &'static str {
     } else if result["request_not_sent"] == true {
         "not_sent"
     } else if result["success"] == true {
-        "succeeded"
+        if result["output_truncated"] == true {
+            "incomplete"
+        } else {
+            "succeeded"
+        }
     } else if result["success"] == false {
         "failed"
     } else {
@@ -29,6 +33,7 @@ fn state_label(locale: crate::settings::Locale, arm: &Value) -> &'static str {
         "succeeded" => translations::text(locale, "Response returned"),
         "failed" => translations::text(locale, "Failed"),
         "not_sent" => translations::text(locale, "Not sent"),
+        "incomplete" => translations::text(locale, "Output incomplete"),
         _ => translations::text(locale, "Outcome unknown"),
     }
 }
@@ -39,6 +44,11 @@ fn overall_label(locale: crate::settings::Locale, snapshot: &Value) -> &'static 
         translations::text(
             locale,
             "An outcome is unknown · retained responses are shown below",
+        )
+    } else if states.contains(&"incomplete") {
+        translations::text(
+            locale,
+            "Some output is incomplete · retained responses are shown below",
         )
     } else {
         match states.iter().filter(|state| **state == "succeeded").count() {
@@ -216,6 +226,11 @@ fn route_card(
             ui.small(translations::text(
                 locale,
                 "Inspect the recorded request before deciding whether another run is needed.",
+            ));
+        } else if state(arm) == "incomplete" {
+            ui.small(translations::text(
+                locale,
+                "The complete output is unavailable; only the retained text is shown below.",
             ));
         }
         ui.columns(2, |columns| {
@@ -423,6 +438,30 @@ mod tests {
         assert_eq!(state(&json!({"result":{}})), "unknown");
         assert!(overall_label(crate::settings::Locale::English, &fixture())
             .contains("One response is ready"));
+    }
+
+    #[test]
+    fn successful_inference_with_unavailable_truncated_output_is_not_ready() {
+        let mut snapshot = fixture();
+        snapshot["auto"]["result"]["output_truncated"] = json!(true);
+        snapshot["auto"]["result"]["artifact_unavailable"] = json!(true);
+        let english = crate::settings::Locale::English;
+        let czech = crate::settings::Locale::Czech;
+        assert_eq!(state(&snapshot["auto"]), "incomplete");
+        assert_eq!(state_label(english, &snapshot["auto"]), "Output incomplete");
+        assert_eq!(state_label(czech, &snapshot["auto"]), "Výstup není úplný");
+        assert!(overall_label(english, &snapshot).contains("Some output is incomplete"));
+        assert!(overall_label(czech, &snapshot).contains("Některé výstupy nejsou úplné"));
+        assert_eq!(generation_speed(&snapshot["auto"]["result"]), Some(20.0));
+
+        snapshot["auto"]["result"]["outcome_unknown"] = json!(true);
+        assert_eq!(state(&snapshot["auto"]), "unknown");
+        snapshot["auto"]["result"]["outcome_unknown"] = json!(false);
+        snapshot["auto"]["result"]["output_truncated"] = json!(false);
+        snapshot["auto"]["result"]["artifact"] = json!({"id":"artifact-preview","full_chars":8192});
+        assert_eq!(state(&snapshot["auto"]), "succeeded");
+        snapshot["high"] = snapshot["auto"].clone();
+        assert_eq!(overall_label(english, &snapshot), "Both responses are ready");
     }
 
     #[test]

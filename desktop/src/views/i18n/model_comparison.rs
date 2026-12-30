@@ -4,12 +4,21 @@ const CATALOG: &[(&str, &str)] = &[
     ("Response returned", "Odpověď vrácena"),
     ("Failed", "Selhalo"),
     ("Not sent", "Neodesláno"),
+    ("Output incomplete", "Výstup není úplný"),
     ("Outcome unknown", "Výsledek neznámý"),
     (
         "An outcome is unknown · retained responses are shown below",
         "Výsledek není známý · zachované odpovědi jsou níže",
     ),
     ("Both responses are ready", "Obě odpovědi jsou připravené"),
+    (
+        "Some output is incomplete · retained responses are shown below",
+        "Některé výstupy nejsou úplné · zachované odpovědi jsou níže",
+    ),
+    (
+        "The complete output is unavailable; only the retained text is shown below.",
+        "Úplný výstup není dostupný; níže je jen zachovaný text.",
+    ),
     (
         "One response is ready · the other route did not complete",
         "Jedna odpověď je připravená · druhá cesta nebyla dokončena",
