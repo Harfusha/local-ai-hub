@@ -1442,6 +1442,9 @@ impl Desktop {
             if snapshot.is_none() {
                 global::current_work_not_reported(ui, self.locale);
             } else {
+                let restore_target = global::take_overview_restore_target(
+                    ctx, self.scope_id, !self.current_read_is_pending() && snapshot.is_some(),
+                );
                 if let Some(action) = global::current_work(
                     ui,
                     self.locale,
@@ -1450,9 +1453,9 @@ impl Desktop {
                     scheduler,
                     measured,
                     self.can_navigate(),
-                    None,
+                    restore_target.as_ref(),
                     Some(ctx),
-                    None,
+                    Some((ctx, self.scope_id)),
                 ) {
                     match action {
                         global::Action::Trace(id) => trace_request = Some(id),
@@ -1499,7 +1502,6 @@ impl Desktop {
         summary::render_recent_patterns(ui, snapshot.unwrap_or(&Value::Null), self.locale,
             reported_online != Some(true));
         if let Some(id) = trace_request {
-            global::clear_overview_restore_target(ctx, self.scope_id);
             self.open_request_trace_search(ctx, id);
             return None;
         }

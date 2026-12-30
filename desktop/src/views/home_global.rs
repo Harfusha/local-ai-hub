@@ -109,6 +109,66 @@ fn overview_restore_interrupted(ctx: &egui::Context) -> bool {
     })
 }
 
+pub(super) fn take_overview_restore_target(
+    ctx: &egui::Context,
+    scope_id: u64,
+    ready: bool,
+) -> Option<OverviewRestoreTarget> {
+    let restore_flag_id = egui::Id::unique(("restore_overview_row", scope_id));
+    let restore_input_grace_id =
+        egui::Id::unique(("restore_overview_row_input_grace", scope_id));
+    let mut restore_pending =
+        ctx.data(|data| data.get_temp::<bool>(restore_flag_id).unwrap_or(false));
+    let restore_input_grace =
+        ctx.data(|data| data.get_temp::<bool>(restore_input_grace_id).unwrap_or(false));
+    if restore_input_grace {
+        ctx.data_mut(|data| data.remove_temp::<bool>(restore_input_grace_id));
+    }
+    if restore_pending && !restore_input_grace && overview_restore_interrupted(ctx) {
+        clear_overview_restore_target(ctx, scope_id);
+        ctx.data_mut(|data| data.remove_temp::<bool>(restore_flag_id));
+        restore_pending = false;
+    }
+    let restore_interaction_safe = !overview_text_edit_focused(ctx)
+        && !ctx.input(|input| input.pointer.any_pressed())
+        && !ctx.input(|input| input.pointer.any_down());
+    let restore_ready = restore_interaction_safe && ready;
+    if restore_pending && restore_ready {
+        ctx.data_mut(|data| {
+            data.remove_temp::<bool>(restore_flag_id);
+            let target_id = overview_restore_target_id(scope_id);
+            let target = data.get_temp::<OverviewRestoreTarget>(target_id);
+            data.remove::<OverviewRestoreTarget>(target_id);
+            target
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod overview_restore_tests {
+    use super::*;
+
+    #[test]
+    fn scoped_overview_restores_unique_request_only_after_ready() {
+        let ctx = egui::Context::default();
+        let scope_id = 42;
+        save_overview_restore_target(
+            &ctx, scope_id, HomePanel::Live,
+            OverviewRowTarget::CurrentWorkRequest("request-42".into()),
+        );
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique(("restore_overview_row", scope_id)), true);
+            data.insert_temp(egui::Id::unique(("restore_overview_row_input_grace", scope_id)), true);
+        });
+        assert!(take_overview_restore_target(&ctx, scope_id, false).is_none());
+        let target = take_overview_restore_target(&ctx, scope_id, true);
+        assert!(current_work_restore_matches(target.as_ref(), Some("request-42")));
+        assert!(take_overview_restore_target(&ctx, scope_id, true).is_none());
+    }
+}
+
 fn restore_overview_button(
     response: &egui::Response,
     matches_target: bool,
@@ -3517,38 +3577,9 @@ impl Desktop {
         let can_navigate = self.can_navigate();
         let panel_id = egui::Id::unique(("home_panel", self.scope_id));
         let mut panel = ctx.data(|data| data.get_temp::<HomePanel>(panel_id)).unwrap_or_default();
-        let restore_flag_id = egui::Id::unique(("restore_overview_row", self.scope_id));
-        let restore_input_grace_id =
-            egui::Id::unique(("restore_overview_row_input_grace", self.scope_id));
-        let mut restore_pending =
-            ctx.data(|data| data.get_temp::<bool>(restore_flag_id).unwrap_or(false));
-        let restore_input_grace =
-            ctx.data(|data| data.get_temp::<bool>(restore_input_grace_id).unwrap_or(false));
-        if restore_input_grace {
-            ctx.data_mut(|data| data.remove_temp::<bool>(restore_input_grace_id));
-        }
-        if restore_pending && !restore_input_grace && overview_restore_interrupted(ctx) {
-            clear_overview_restore_target(ctx, self.scope_id);
-            ctx.data_mut(|data| data.remove_temp::<bool>(restore_flag_id));
-            restore_pending = false;
-        }
-        let restore_interaction_safe = !overview_text_edit_focused(ctx)
-            && !ctx.input(|input| input.pointer.any_pressed())
-            && !ctx.input(|input| input.pointer.any_down());
-        let restore_ready = restore_interaction_safe
-            && !read_pending
-            && (snapshot.is_some() || self.response_error.is_some());
-        let restore_target = if restore_pending && restore_ready {
-            ctx.data_mut(|data| {
-                data.remove_temp::<bool>(restore_flag_id);
-                let target_id = overview_restore_target_id(self.scope_id);
-                let target = data.get_temp::<OverviewRestoreTarget>(target_id);
-                data.remove::<OverviewRestoreTarget>(target_id);
-                target
-            })
-        } else {
-            None
-        };
+        let restore_target = take_overview_restore_target(
+            ctx, self.scope_id, !read_pending && (snapshot.is_some() || self.response_error.is_some()),
+        );
         if let Some(target) = &restore_target {
             panel = target.panel;
         }
