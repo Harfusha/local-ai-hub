@@ -68,15 +68,15 @@ def laya_request(request, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("models", "expected"),
+    "models",
     [
-        ({"allow_hf_downloads": True}, False),
-        ({"allow_hf_downloads": True, "allow_laya_downloads": False}, False),
-        ({"allow_hf_downloads": False, "allow_laya_downloads": True}, True),
+        {"allow_hf_downloads": True},
+        {"allow_hf_downloads": True, "allow_laya_downloads": False},
+        {"allow_hf_downloads": False, "allow_laya_downloads": True},
     ],
-    ids=["general-only", "laya-disabled", "laya-opt-in"],
+    ids=["general-only", "legacy-laya-download-disabled", "legacy-laya-download-opt-in"],
 )
-def test_typed_decision_never_downloads_a_neural_checkpoint(laya_request, monkeypatch, models, expected):
+def test_typed_decision_never_downloads_a_neural_checkpoint(laya_request, monkeypatch, models):
     app, evaluate = laya_request
     app.config["models"] = models
     download_permissions = []
@@ -89,8 +89,9 @@ def test_typed_decision_never_downloads_a_neural_checkpoint(laya_request, monkey
     result = evaluate()
 
     assert download_permissions == []
-    assert result["decision"]["status"] == "skipped"
+    assert result["decision"]["status"] == "success"
     assert result["decision"]["reason_codes"] == ["MODEL_UNAVAILABLE"]
+    assert result["decision"]["suggestion"] == result["baseline"]["suggestion"]
     assert result["model_artifact_revision"] is None
 
 

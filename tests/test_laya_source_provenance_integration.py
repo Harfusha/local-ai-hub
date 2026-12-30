@@ -51,33 +51,17 @@ def test_laya_runtime_adapter_is_cached_once_across_concurrent_requests(monkeypa
     assert len(constructed) == 1
 
 
-def test_laya_runtime_api_needs_no_per_example_consent_before_runtime_setup():
+def test_typed_laya_entrypoint_respects_explicit_disable_without_checkpoint_lookup():
     app = LocalAIApp.__new__(LocalAIApp)
-    app.laya_candidates = SimpleNamespace()
+    app.config = {"laya": {"enabled": False}}
     operation = {
         "action": "evaluate_context_source",
         "task_id": "task-1",
         "session_id": "session-1",
-        "evidence": {},
+        "evidence": {"gap_code": "unresolved_evidence_gap"},
     }
 
-    app.config = {"laya": {"runtime": {"enabled": False}}}
-    with pytest.raises(RuntimeError, match="pinned Laya checkpoint is unavailable locally or could not be verified"):
-        app.evaluate_laya_context_source(operation, root="")
-
-
-def test_laya_runtime_api_accepts_the_session_id_it_validates():
-    app = LocalAIApp.__new__(LocalAIApp)
-    app.laya_candidates = SimpleNamespace()
-    app.config = {"laya": {"runtime": {"enabled": False}}}
-    operation = {
-        "action": "evaluate_context_source",
-        "task_id": "task-1",
-        "session_id": "session-1",
-        "evidence": {},
-    }
-
-    with pytest.raises(RuntimeError, match="pinned Laya checkpoint is unavailable locally or could not be verified"):
+    with pytest.raises(RuntimeError, match="typed decision inference is disabled"):
         app.evaluate_laya_context_source(operation, root="")
 
 
@@ -340,7 +324,7 @@ def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, mon
     assert result["baseline"]["method"] == "hybrid_context_default"
     assert result["decision"]["suggestion"] == "hybrid"
     assert result["capture_status"] == "not_eligible"
-    assert "candidate_id" not in result["candidate"]
+    assert "candidate" not in result
 
 
 def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capture(tmp_path, monkeypatch, pinned_test_checkpoint):
@@ -410,7 +394,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
         "method": "retrieval_rank_order", "suggestion": "indexed", "evidence_id": evidence_ids[0],
     }
     assert result["capture_status"] == "not_eligible"
-    assert "candidate_id" not in result["candidate"]
+    assert "candidate" not in result
     assert observed == [(None, None)]
 
 
@@ -498,146 +482,54 @@ def test_repo_search_and_evidence_get_bind_routes_in_real_evidence_store(tmp_pat
     assert evidence.get(evidence_ids[0], root=str(tmp_path))["success"] is False
 
 
-@pytest.mark.parametrize("capture_fails", [True, False])
-@pytest.mark.parametrize("session_id", ["session-1", None])
-@pytest.mark.parametrize("personal_scope", [True, False])
-def test_typed_laya_decision_reports_and_records_capture_status(
-    monkeypatch, tmp_path, capture_fails, session_id, personal_scope, pinned_test_checkpoint,
-):
+def test_typed_laya_decision_keeps_deterministic_baseline_and_skips_unverified_capture(monkeypatch, tmp_path):
     app = LocalAIApp.__new__(LocalAIApp)
-    app._laya_runtime_adapter_lock = threading.Lock()
-    observations = []
     eligibility = []
     decisions = []
     app.config = {
         "server": {"state_dir": str(tmp_path)},
-        "laya": {"runtime": pinned_test_checkpoint},
+        "laya": {"enabled": True},
     }
     app.telemetry = SimpleNamespace(
         record_laya_eligibility=lambda **event: eligibility.append(event) or True,
         record_laya_decision=lambda metadata, **identity: decisions.append((metadata, identity)) or True,
-        record_stage=lambda **event: observations.append(event),
     )
     app.logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
-    metadata = []
-    app.training_collector = SimpleNamespace(
-        typed_content_allowed=lambda root: personal_scope and root == str(tmp_path.resolve()),
-        observe_metadata=metadata.append,
-    )
-
-    evidence_id = "E" + "a" * 20
-    task = SimpleNamespace(
-        task_id="task-1",
-        context=SimpleNamespace(session_id=session_id),
-        checkpoint=SimpleNamespace(evidence_ids=(evidence_id,)),
-    )
-
-    class CandidateStore:
-        @staticmethod
-        def _find_task(*_args):
-            return task
-
-        @staticmethod
-        def _session_for_task(_task):
-            return session_id
-
-        @staticmethod
-        def _candidate_input(candidate):
-            return candidate
-
-        @staticmethod
-        def _validate_context_source_evidence(*_args, **_kwargs):
-            return None
-
-        @staticmethod
-        def capture_runtime_outcome(*_args, **_kwargs):
-            assert personal_scope and session_id is not None
-            if capture_fails:
-                raise OSError("candidate store unavailable")
-            return {
-                "candidate_id": "laya-1",
-                "duplicate": False,
-                "status": "pending",
-                "runtime_output_recorded": True,
-            }
-
-    app.laya_candidates = CandidateStore()
-    app.agent_tasks = SimpleNamespace(validate_completion=lambda _task_id: None)
+    app.agent_tasks = SimpleNamespace()
     app.evidence = object()
-    app.laya_lifecycle = object()
+    app.laya_candidates = SimpleNamespace(
+        _candidate_input=lambda value: value,
+        _validate_context_source_evidence=lambda *_args, **_kwargs: None,
+    )
+    evidence_id = "E" + "a" * 20
     monkeypatch.setattr(
         "local_ai_hub.project_config.resolve_project_context",
         lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-1"),
     )
-
-    class Adapter:
-        @staticmethod
-        def evaluate_decision(request, decision_input, **kwargs):
-            decision = SimpleNamespace(
-                success=True,
-                status=SimpleNamespace(value="success"),
-                suggestion="missing_verification",
-                reason_codes=("EVIDENCE_SUFFICIENT",),
-                metadata=lambda: {"success": True},
-            )
-            runtime = SimpleNamespace(
-                provider="torch", revision="revision-1", latency_ms=18.0,
-                inference_latency_ms=15.0, adapter_queue_wait_ms=3.0,
-                fallback_reason=None,
-            )
-            outcome = SimpleNamespace(decision=decision, runtime=runtime)
-            try:
-                kwargs["outcome_recorder"](request, decision_input, outcome)
-            except Exception:
-                return SimpleNamespace(decision=decision, runtime=runtime, capture_status="failed")
-            return SimpleNamespace(decision=decision, runtime=runtime, capture_status="captured")
-
-    app._get_laya_runtime_adapter = lambda *_args, **_kwargs: Adapter()
     result = app.evaluate_laya_decision(
         {
             "action": "evaluate_decision",
-            "task_id": "task-1",
             "decision": {
-                "category": "completion_gap",
+                "category": "context_budget",
                 "evidence_ids": [evidence_id],
-                "options": ["missing_verification", "resolve_blocker"],
-                "state": {"complete": "false"},
+                "options": ["compact", "standard"],
+                "state": {"current_tokens": "1200"},
                 "training_content": {},
             },
         },
         root=str(tmp_path),
     )
 
-    assert result["decision"]["suggestion"] == "missing_verification"
-    assert result["baseline"] == {
-        "method": "agent_os_completion_gate",
-        "suggestion": "ready",
-        "evidence_id": evidence_id,
-    }
-    eligible = personal_scope and session_id is not None
-    expected_capture = "not_eligible" if not eligible else ("failed" if capture_fails else "captured")
-    assert result["capture_status"] == expected_capture
-    assert result["capture_error_type"] == ("OSError" if capture_fails and eligible else None)
+    assert result["decision"]["status"] == "success"
+    assert result["decision"]["suggestion"] == "standard"
+    assert result["decision"]["reason_codes"] == ["MODEL_UNAVAILABLE"]
+    assert result["baseline"]["method"] == "repo_context_token_budget"
+    assert result["baseline"]["suggestion"] == "standard"
+    assert result["capture_status"] == "not_eligible"
+    assert result["model_artifact_revision"] is None
     assert len(eligibility) == 1
     assert eligibility[0]["mode"] == "advisory"
-    assert eligibility[0]["category"] == "completion_gap"
+    assert eligibility[0]["category"] == "context_budget"
     assert len(decisions) == 1
-    assert decisions[0][0]["runtime_latency_ms"] == 18.0
-    assert decisions[0][0]["inference_latency_ms"] == 15.0
-    assert decisions[0][0]["queue_wait_ms"] == 3.0
-    assert decisions[0][0]["backend"] == "torch"
-    assert decisions[0][0]["fallback_used"] is False
-    if not capture_fails and eligible:
-        assert result["candidate"]["candidate_id"] == "laya-1"
-    if not eligible:
-        assert observations == [] and metadata == ["laya"] and result["candidate"] == {}
-    else:
-        expected_event = {
-            "action": "laya_capture",
-            "stage": "failed" if capture_fails else "captured",
-            "bypass_reason": "capture_exception" if capture_fails else "runtime_outcome",
-            "success": not capture_fails,
-        }
-        if capture_fails:
-            expected_event["error_type"] = "OSError"
-        assert observations == [expected_event]
+    assert decisions[0][0]["backend"] is None
+    assert decisions[0][0]["fallback_used"] is True

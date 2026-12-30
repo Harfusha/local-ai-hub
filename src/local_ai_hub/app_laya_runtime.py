@@ -44,8 +44,10 @@ def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
     return str(runtime_cfg.get("hf_revision") or "")
 
 
-def _classical_decision_result(app: Any, request: Any, features: Mapping[str, Any]) -> tuple[Any, str | None]:
-    """Use a locally qualified CPU artifact, or abstain for the server baseline."""
+def _classical_decision_result(
+    app: Any, request: Any, features: Mapping[str, Any], fallback_suggestion: str,
+) -> tuple[Any, str | None]:
+    """Use qualified CPU artifact and retain the validated server baseline on abstention."""
     from .laya_decisions import DecisionResult, DecisionStatus
 
     try:
@@ -63,19 +65,31 @@ def _classical_decision_result(app: Any, request: Any, features: Mapping[str, An
         if callable(getattr(logger, "debug", None)):
             logger.debug("Classical decision artifact unavailable: %s", type(exc).__name__)
         resolved = None
+    fallback_is_legal = fallback_suggestion in request.options
     if resolved is None:
+        if not fallback_is_legal:
+            return DecisionResult.from_mapping(request, {
+                "success": False, "status": DecisionStatus.SKIPPED.value,
+                "suggestion": None, "reason_codes": ["MODEL_UNAVAILABLE"],
+            }), None
         return DecisionResult.from_mapping(request, {
-            "success": False, "status": DecisionStatus.SKIPPED.value,
-            "suggestion": None, "reason_codes": ["MODEL_UNAVAILABLE"],
+            "success": True, "status": DecisionStatus.SUCCESS.value,
+            "suggestion": fallback_suggestion, "reason_codes": ["MODEL_UNAVAILABLE"],
         }), None
 
     model, revision = resolved
     prediction = model.predict(features, request.options)
     if prediction.suggestion is None:
-        reason = "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT"
+        if not fallback_is_legal:
+            return DecisionResult.from_mapping(request, {
+                "success": True, "status": DecisionStatus.ABSTAIN.value,
+                "suggestion": None, "reason_codes": [
+                    "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT",
+                ],
+            }), revision
         return DecisionResult.from_mapping(request, {
-            "success": True, "status": DecisionStatus.ABSTAIN.value,
-            "suggestion": None, "reason_codes": [reason],
+            "success": True, "status": DecisionStatus.SUCCESS.value,
+            "suggestion": fallback_suggestion, "reason_codes": ["LOW_SIGNAL"],
         }), revision
     return DecisionResult.from_mapping(request, {
         "success": True, "status": DecisionStatus.SUCCESS.value,
@@ -525,7 +539,9 @@ class AppLayaRuntimeMixin:
             features[f"source_{index}_type"] = source
             features[f"source_{index}_freshness"] = freshness.value
             features[f"source_{index}_coverage"] = coverage.value
-        decision, model_revision = _classical_decision_result(self, request, features)
+        decision, model_revision = _classical_decision_result(
+            self, request, features, str(baseline["suggestion"]),
+        )
         self._record_laya_runtime_decision(request, decision, None, baseline, evidence)
         return {
             "success": decision.success,
@@ -653,7 +669,9 @@ class AppLayaRuntimeMixin:
 
         self._record_laya_decision_eligibility(request)
         features = {"decision_category": request.category.value, **dict(decision_input.state)}
-        decision, model_revision = _classical_decision_result(self, request, features)
+        decision, model_revision = _classical_decision_result(
+            self, request, features, str(baseline["suggestion"]),
+        )
         self._record_laya_runtime_decision(request, decision, None, baseline, decision_input)
         return {
             "success": decision.success,

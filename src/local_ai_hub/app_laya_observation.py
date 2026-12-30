@@ -201,9 +201,18 @@ class AppLayaObservationMixin:
                 "backend": getattr(runtime, "provider", None),
                 "fallback_used": (
                     getattr(runtime, "fallback_reason", None) is not None
-                    if runtime is not None else None
+                    if runtime is not None else any(
+                        code in {"MODEL_UNAVAILABLE", "LOW_SIGNAL"}
+                        for code in getattr(decision, "reason_codes", ())
+                    )
                 ),
-                "fallback_reason": getattr(runtime, "fallback_reason", None),
+                "fallback_reason": (
+                    getattr(runtime, "fallback_reason", None)
+                    if runtime is not None else next((
+                        code.lower() for code in getattr(decision, "reason_codes", ())
+                        if code in {"MODEL_UNAVAILABLE", "LOW_SIGNAL"}
+                    ), None)
+                ),
             })
             recorded = recorder(
                 metadata,
