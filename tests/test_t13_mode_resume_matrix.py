@@ -25,6 +25,7 @@ def test_persisted_pause_blocks_jobs_and_active_resume_dispatches_again(tmp_path
             {
                 "server": {"state_dir": str(state_dir)},
                 "async_jobs": {"wait_max_seconds": 5},
+                "models": {"heavy_code": "fake-model"},
             },
             _Scheduler(),
             _Artifacts(),

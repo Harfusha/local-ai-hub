@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Lock
 
 from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
 
@@ -8,6 +9,11 @@ class Registry(PreprocessRegistryMixin):
 
     def __init__(self, install_root: Path):
         self.install_root = install_root
+        self._step_locks_guard = Lock()
+        self._registration_locks = {}
+
+    def _project_row(self, root):
+        return None  # Fresh isolated registry has no existing projects.
 
     def _root(self, root):
         return str(Path(root).resolve())

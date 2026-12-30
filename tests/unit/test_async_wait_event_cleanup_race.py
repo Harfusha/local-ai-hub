@@ -25,7 +25,7 @@ class _Artifacts:
 
 def test_wait_rechecks_terminal_state_after_tick_removes_event(tmp_path, monkeypatch):
     manager = AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}},
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"wait_max_seconds": 90}, "models": {"heavy_code": "test-model"}},
         _Scheduler(),
         _Artifacts(),
         lambda action, payload: {"success": True, "action": action, "task": payload.get("task")},

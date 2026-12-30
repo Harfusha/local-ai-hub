@@ -15,8 +15,9 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
     config = tmp_path / "isolated.toml"
     config.write_text(
         "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
-        + "\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
+        + "\n[ollama]\nenabled = true\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
+        + "\n[hardware]\nprofile = \"balanced\"\n[models]\nprimary = \"fixture-text\""
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
         + json.dumps(str(root)) + "]\n", encoding="utf-8",
     )

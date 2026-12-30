@@ -129,7 +129,7 @@ def test_token_economy_policy_generation(generated_policies: Path):
     policy = generate_token_economy_policy()
     assert "<!-- BEGIN TOKEN ECONOMY POLICY -->" in policy
     assert "<!-- END TOKEN ECONOMY POLICY -->" in policy
-    trigger = next(line for line in policy.splitlines() if line.startswith("- Before repository work"))
+    trigger = next(line for line in policy.splitlines() if line.startswith("- Before repo work"))
     detailed_skill = (generated_policies.parent / "skills" / "token-economizer" / "SKILL.md").read_text(encoding="utf-8")
     assert "bounded source slice" in detailed_skill
     assert "tokcount" not in detailed_skill
@@ -157,11 +157,6 @@ def test_agent_instructions_keep_safe_fallback_without_token_telemetry(generated
 
     global_instructions = (generate_global_policy({}),)
     assert all("(MCP_AND_AGENTS.md)" in prompt for prompt in (instructions[3], instructions[4]))
-    compact_fallback = (
-        "Use authorized native tools when the schema has no matching Hub action; after an advertised action fails, "
-        "fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure. Full routing and scope rules are in `local-ai-orchestrator`."
-    )
-    detailed_fallback = "After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure."
 
     for text in (instructions[0], instructions[1], instructions[2], instructions[5], instructions[6], instructions[7]):
         assert "token_savings_delta_est" not in text
@@ -171,9 +166,20 @@ def test_agent_instructions_keep_safe_fallback_without_token_telemetry(generated
         assert "response_budget.returned_tokens" in text
         assert "Reject `max_response_tokens` below 128; never raise the request silently." in text
         assert "For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice" in text
-    assert all(compact_fallback in text for text in global_instructions)
-    assert detailed_fallback in instructions[6]
-    assert "use the matching advertised, enabled, available and authorized Hub action first" in instructions[5]
+    for text in global_instructions:
+        fallback = next(line for line in text.splitlines() if "**Native fallback**" in line)
+        for clause in ("no matching Hub action", "terminal=true", "retryable=false",
+                       "read-only transport failure", "operation_not_started=true",
+                       "outcome_unknown=false", "local-ai-orchestrator"):
+            assert clause in fallback
+    fallback = next(line for line in instructions[6].splitlines() if line.startswith("- After calling an advertised Hub action"))
+    for clause in ("terminal=true", "retryable=false", "bounded native read after read-only transport failure",
+                   "operation_not_started=true", "outcome_unknown=false"):
+        assert clause in fallback
+    for clause in ("Hub first for matching advertised, enabled, available, authorized actions",
+                   "terminal=true", "retryable=false", "read-only transport failure",
+                   "operation_not_started=true", "outcome_unknown=false", "Never repeat uncertain writes"):
+        assert clause in instructions[5]
     assert "If the live schema has no action for an operation, use the authorized native tool directly." in instructions[6]
     assert "A transport failure without those fields permits only a bounded authorized native read for a positively read-only operation" in instructions[6]
     assert "Apply terminal/retryable fallback gates after calling an advertised Hub action except bounded native reads after a positively read-only transport failure" in instructions[7]

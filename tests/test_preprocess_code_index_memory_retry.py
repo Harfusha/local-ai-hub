@@ -22,7 +22,7 @@ def test_memory_error_preserves_code_index_retry(indexed_project, monkeypatch):
     pre._run_project_step(dict(pre._project_row(str(root))))
     waiting = pre._project_row(str(root))
     assert waiting["phase"] == "code_index"
-    assert waiting["status"] == "waiting"
+    assert waiting["status"] == "queued"  # Retry remains queued until its deadline.
     assert waiting["last_error"] == "code_index_batch_failed:MemoryError"
     assert waiting["retry_after"] > 0
 

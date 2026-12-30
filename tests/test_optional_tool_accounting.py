@@ -18,6 +18,6 @@ def test_tool_accounting_does_not_claim_mutation_journal(monkeypatch):
     assert HTTPAdminMixin._handle_telemetry_post(handler, "/api/telemetry/tool-accounting", {
         "events": [{"tool": "local_ai_repo"}],
     }) is True
-    assert recorded == [{"tool": "local_ai_repo"}]
+    assert recorded == [{"tool": "local_ai_repo", "operation": "default"}]
     assert responses[0][0] == 200
     assert responses[0][1]["accepted"] == 1

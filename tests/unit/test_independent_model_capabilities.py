@@ -12,7 +12,8 @@ def test_auxiliary_capabilities_do_not_require_text_generation():
     }
     features = FeatureSet(config)
     assert features.tasks is False
-    assert all(features.model_task_available(kind) for kind in ("embedding", "reranking", "transcription", "laya_advice"))
+    assert all(features.model_task_available(kind) for kind in ("embedding", "transcription", "laya_advice"))
+    assert features.model_task_available("reranking") is False  # Neural reranking retired.
     assert features.model_task_available("vision") is False
 
     config["features"].update(rag=False)
