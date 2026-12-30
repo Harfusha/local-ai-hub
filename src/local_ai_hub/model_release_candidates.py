@@ -194,7 +194,11 @@ def _embedding(raw: Any, *, runtime: CandidateRuntime, target: BundleMember,
 
 
 def load_release_candidate(raw: bytes, *, expected_sha256: str) -> CandidateRelease:
-    """Parse exact owner-pinned canonical bytes; never inspect local files."""
+    """Read immutable metadata, including historical prohibited candidates.
+
+    Parsing preserves the original digest and receipt references for evidence
+    readback. Only select_release_candidate may produce a provisioning selection.
+    """
     _check(_sha(expected_sha256), "bundle_digest_required")
     _check(type(raw) is bytes and 0 < len(raw) <= MAX_MANIFEST_BYTES, "bundle_size_invalid")
     _check(hashlib.sha256(raw).hexdigest() == expected_sha256, "bundle_digest_mismatch")
@@ -306,8 +310,39 @@ def select_release_candidate(raw: bytes, *, expected_sha256: str, preset_id: str
     preset = next((p for p in release.presets if p.preset_id == preset_id), None)
     _check(preset is not None, "bundle_preset_missing")
     _check(preset.hardware_fingerprint == hardware_fingerprint, "bundle_hardware_mismatch")
+    # Preserve historical manifest bytes for evidence readback, but do not
+    # produce a provisioning selection for a prohibited backend or an explicit
+    # fallback to it. Unrelated compatible profiles in the same manifest remain
+    # selectable; no fallback is automatically selected here.
+    fallback = next((p for p in release.presets if p.preset_id == preset.fallback_preset_id), None)
+    _check(preset.runtime.accelerator != "vulkan"
+           and (fallback is None or fallback.runtime.accelerator != "vulkan"),
+           "candidate_vulkan_forbidden")
     selected = tuple(m for m in release.artifacts
                      if m.filename in (preset.model_filename, preset.draft_filename))
+    target = next(member for member in selected if member.kind == "model")
+    if any(p.embedding is not None and p.embedding.execution_protocol == NOMIC_DIRECT_PROTOCOL
+           for p in release.presets):
+        # The direct managed protocol is the exact stock Q5 owner contract.
+        # All hardware profiles in this one-target release reuse those bytes.
+        from .nomic_managed_preset import NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256
+        _check((target.filename, target.sha256) == (NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256),
+               "candidate_nomic_stock_artifact_mismatch")
+    if preset.role == "preprocessing":
+        from .preprocessing_speculative_presets import short_speculation_parameters
+        try:
+            expected = short_speculation_parameters(preset.model)
+        except ValueError:
+            expected = None  # Generic/new logical models are separate candidates.
+        if expected is not None:
+            _check((target.filename, target.sha256) ==
+                   (expected["model_filename"], expected["model_sha256"]),
+                   "candidate_stock_target_mismatch")
+            if preset.speculation != "none":
+                draft = next(member for member in selected if member.kind == "draft")
+                _check((preset.speculation, draft.filename, draft.sha256) ==
+                       (expected["spec_type"], expected["spec_draft_model_filename"],
+                        expected["spec_draft_model_sha256"]), "candidate_stock_draft_mismatch")
     return CandidateSelection(release.manifest_sha256, preset, selected)
 
 

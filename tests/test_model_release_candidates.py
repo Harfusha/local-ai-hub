@@ -128,7 +128,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         value = nomic_doc()
         self.assertEqual(select(value).members[0].sha256, NOMIC)
         self.assert_held(select(value))
-        for accelerator in ("cpu", "sycl", "vulkan"):
+        for accelerator in ("cpu", "sycl"):
             other = deepcopy(value)
             other["presets"][0]["runtime"] = runtime(accelerator)
             with self.assertRaises(BundleError):
@@ -138,6 +138,123 @@ class ReleaseCandidateTests(unittest.TestCase):
         doc = deepcopy(value)
         doc["presets"][0]["scope"]["purpose"] = "embedding_retrieval.document.v1"
         self.assert_held(select(doc))
+
+    def test_vulkan_historical_readback_never_produces_a_selection(self):
+        value = nomic_doc()
+        value["presets"][0]["runtime"] = runtime("vulkan")
+        with self.assertRaises(BundleError):
+            load(value)
+        value["presets"][0]["embedding"]["execution_protocol"] = None
+        original = load(value).presets[0]
+        self.assertEqual(original.runtime.accelerator, "vulkan")
+        # A reference to historical evidence remains content-bound, but cannot
+        # confer authority or change the explicit backend selection policy.
+        value["presets"][0]["native_receipt"] = {
+            "receipt_sha256": "7" * 64, "preset_sha256": original.preset_sha256,
+            "host_fingerprint": "8" * 64,
+        }
+        historical = load(value).presets[0]
+        self.assertEqual(historical.preset_sha256, original.preset_sha256)
+        self.assertEqual(historical.native_receipt.preset_sha256, original.preset_sha256)
+        with self.assertRaisesRegex(BundleError, "^candidate_vulkan_forbidden$"):
+            select(value)
+
+        for gemma in (False, True):
+            with self.subTest(gemma=gemma):
+                historical = text_doc(gemma)
+                historical["presets"][1]["runtime"] = runtime("vulkan")
+                release = load(historical)
+                self.assertEqual(release.presets[1].runtime.accelerator, "vulkan")
+                # The primary CUDA preset has an explicit prohibited fallback.
+                # Neither that selection nor the fallback itself is deployable.
+                for preset in ("cuda", "cuda-target-only"):
+                    with self.assertRaisesRegex(BundleError, "^candidate_vulkan_forbidden$"):
+                        select(historical, preset=preset)
+                # The existing unrelated CPU candidate retains its own digest,
+                # shared target identity and candidate-only semantics.
+                cpu = select(historical, preset="cpu", hardware=OTHER_HW)
+                before = select(text_doc(gemma), preset="cpu", hardware=OTHER_HW)
+                self.assertEqual(cpu.preset, before.preset)
+                self.assertEqual(cpu.members, before.members)
+                self.assert_held(cpu)
+
+                # Valid CUDA without the prohibited fallback remains a
+                # candidate under the exact existing target/draft contract.
+                historical["presets"][0]["fallback_preset_id"] = None
+                self.assert_held(select(historical))
+
+    def test_direct_nomic_release_reuses_stock_artifact_or_denies_selection(self):
+        value = nomic_doc()
+        cpu = deepcopy(value["presets"][0])
+        cpu.update(preset_id="cpu", hardware_fingerprint=OTHER_HW, runtime=runtime("cpu"))
+        cpu["embedding"]["execution_protocol"] = None
+        value["presets"].append(cpu)
+        self.assertEqual(select(value).members, select(value, preset="cpu", hardware=OTHER_HW).members)
+        for key, wrong in (("sha256", "9" * 64), ("filename", "nomic-embed-text-v2-moe-other.Q5_K_M.gguf")):
+            changed = deepcopy(value)
+            changed["artifacts"][0][key] = wrong
+            if key == "filename":
+                for p in changed["presets"]:
+                    p["model_filename"] = wrong
+            # Readable historical metadata, not a selectable fixed owner.
+            load(changed)
+            for preset, hardware in (("cuda", HW), ("cpu", OTHER_HW)):
+                with self.assertRaisesRegex(BundleError, "^candidate_nomic_stock_artifact_mismatch$"):
+                    select(changed, preset=preset, hardware=hardware)
+            # A different future Nomic export is still a metadata candidate
+            # if it does not claim the exact stock direct protocol.
+            changed["presets"][0]["embedding"]["execution_protocol"] = None
+            self.assert_held(select(changed))
+
+    def test_named_stock_preprocessing_pair_uses_exact_existing_artifacts(self):
+        from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
+
+        for model in ("qwen3.5:4b-q4_K_M", "gemma4:e2b-it-qat-q4_0"):
+            with self.subTest(model=model):
+                value = text_doc(model.startswith("gemma"))
+                expected = short_speculation_parameters(model)
+                target, draft = value["artifacts"]
+                target["filename"] = expected["model_filename"]
+                draft["filename"] = expected["spec_draft_model_filename"]
+                for p in value["presets"]:
+                    p.update(model=model, model_filename=target["filename"])
+                    if p["draft_filename"] is not None:
+                        p["draft_filename"] = draft["filename"]
+                self.assertEqual(tuple(m.sha256 for m in select(value).members),
+                                 (expected["model_sha256"], expected["spec_draft_model_sha256"]))
+                self.assert_held(select(value))
+                self.assertEqual(select(value, preset="cuda-target-only").members,
+                                 select(value, preset="cpu", hardware=OTHER_HW).members)
+                for key, wrong in (("sha256", "9" * 64), ("filename", "other-target.gguf")):
+                    changed = deepcopy(value)
+                    changed["artifacts"][0][key] = wrong
+                    if key == "filename":
+                        for p in changed["presets"]:
+                            p["model_filename"] = wrong
+                    load(changed)
+                    for preset, hardware in (("cuda", HW), ("cuda-target-only", HW), ("cpu", OTHER_HW)):
+                        with self.assertRaisesRegex(BundleError, "^candidate_stock_target_mismatch$"):
+                            select(changed, preset=preset, hardware=hardware)
+                for key, wrong in (("sha256", "9" * 64), ("filename", "other-draft.gguf")):
+                    changed = deepcopy(value)
+                    changed["artifacts"][1][key] = wrong
+                    if key == "filename":
+                        changed["presets"][0]["draft_filename"] = wrong
+                    load(changed)
+                    with self.assertRaisesRegex(BundleError, "^candidate_stock_draft_mismatch$"):
+                        select(changed)
+                    self.assert_held(select(changed, preset="cuda-target-only"))
+                changed = deepcopy(value)
+                changed["presets"][0]["speculation"] = (
+                    "draft-dflash2" if model.startswith("gemma") else "draft-mtp")
+                load(changed)
+                with self.assertRaisesRegex(BundleError, "^candidate_stock_draft_mismatch$"):
+                    select(changed)
+                # Independent future trained logical models may still refer to
+                # their own different candidate bytes. No stock pin is imposed.
+                for p in changed["presets"]:
+                    p["model"] = "fixture:new-trained-model"
+                self.assert_held(select(changed))
 
     def test_digest_and_strict_schema(self):
         raw, sha = encoded(text_doc())
@@ -363,9 +480,16 @@ class ReleaseCandidateDeclarationTests(unittest.TestCase):
             if mutate == "digest":
                 preset["route_settings_sha256"] = "9" * 64
             with self.subTest(mutate=mutate):
-                # Before the new consumer these are all syntactically valid
-                # candidate metadata and select successfully.
-                self.assert_held_metadata(value)
+                # Stock target and draft provenance are now checked by the
+                # selection boundary itself, before config inspection.
+                if mutate == "target":
+                    with self.assertRaisesRegex(BundleError, "^candidate_stock_target_mismatch$"):
+                        self.assert_held_metadata(value)
+                elif mutate == "draft":
+                    with self.assertRaisesRegex(BundleError, "^candidate_stock_draft_mismatch$"):
+                        self.assert_held_metadata(value)
+                else:
+                    self.assert_held_metadata(value)
                 with self.assertRaises(BundleError):
                     self.inspect(value, config)
 
@@ -400,7 +524,11 @@ class ReleaseCandidateDeclarationTests(unittest.TestCase):
             elif mutate == "hardware":config["_hardware"]["gpus"][0]["integrated"] = True
             self.repin(value, config, route)
             with self.subTest(mutate=mutate):
-                self.assert_held_metadata(value)
+                if mutate == "artifact":
+                    with self.assertRaisesRegex(BundleError, "^candidate_nomic_stock_artifact_mismatch$"):
+                        self.assert_held_metadata(value)
+                else:
+                    self.assert_held_metadata(value)
                 with self.assertRaises(BundleError):
                     self.inspect(value, config)
 
