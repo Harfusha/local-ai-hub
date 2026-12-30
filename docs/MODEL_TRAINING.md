@@ -17,6 +17,21 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Generic decision-model manifests use Transformers LoRA. The Laya native typed-decision trainer is legacy and its checkpoint format is not a current Hub decision artifact.
 4. Review `benchmark-before.json`, `training_run.json`, `benchmark-after.json`, and every output row before considering a candidate. The report marks manual source review as required.
 
+## Compact Decision candidate training
+
+`ModelPipelineStore.build_manifest(task_type=...)` includes only human-approved examples and keeps each `group_id` inside one deterministic train/dev/test split. The standalone CPU trainer checks the manifest hash, exact role/option contract, provenance and final human approval event before fitting. Example invocation:
+
+```powershell
+python -m tools.model_training.train_decision_classical `
+  --manifest "$approvedManifest" `
+  --role context_budget `
+  --output "$stateDir\model-training\context-budget.candidate.json" `
+  --report-output "$stateDir\model-training\context-budget.training-report.json" `
+  --seed 17
+```
+
+The report includes development tuning and a one-time untouched test evaluation. Both outputs are no-overwrite artifacts; the JSON model is size-limited for CPU runtime. The report says `training_only_not_qualified` and cannot activate a model. Baseline-paired qualification, shadow evaluation, distribution and operator activation remain separate gates. Do not run this command on synthetic data as evidence of production quality.
+
 ## Personal retrieval review queue
 
 Automatic capture stays off by default. Metadata-only mode collects counts, never example content. Explicit personal mode requires the exact canonical owned repository AND narrower code directories. Do not select employer, third-party, imported data or media, secrets or generated content; a work notebook remains metadata-only unless its independently authorized personal directories are selected. Recognized sensitive or long/pasted queries and excerpts are discarded, not redacted into mislabeled training targets. Detection is not an exhaustive secret/third-party classifier; the selected source scope and human review still matter.
