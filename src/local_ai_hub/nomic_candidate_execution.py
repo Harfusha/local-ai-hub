@@ -335,8 +335,8 @@ def run_nomic_embedding_provider(
     gives the verified request a deterministic vector-space identity so RAG
     can keep Nomic vectors separate from every prior embedding space.
     """
-    from .nomic_managed_preset import managed_nomic_embedding_space, managed_nomic_preset
-    from .nomic_managed_owner import NOMIC_CUDA_BUILD, NOMIC_CUDA_ENGINE_SHA256
+    from .nomic_managed_preset import NOMIC_Q5_SHA256, managed_nomic_preset
+    from .nomic_managed_retrieval import qualified_nomic_retrieval_route
 
     try:
         config = embedder.config
@@ -345,11 +345,18 @@ def run_nomic_embedding_provider(
         preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, entry, settings)
         if preset is None:
             raise ValueError("Nomic managed preset unavailable")
-        space = managed_nomic_embedding_space(config, preset)
+        retrieval_route = qualified_nomic_retrieval_route(
+            config, operation="query" if query else "document", language=language)
+        if (not isinstance(retrieval_route, dict)
+                or any(not isinstance(retrieval_route.get(key), str) or not retrieval_route[key].strip()
+                       for key in ("qualification_id", "paired_qualification_id", "embedding_space_id",
+                                   "runtime_fingerprint", "host_fingerprint"))):
+            raise ValueError("Nomic query/document retrieval qualification unavailable")
     except (AttributeError, KeyError, TypeError, ValueError):
         return {"success": False, "error_code": "nomic_provider_route_unavailable",
                 "operation_not_started": True, "request_not_sent": True,
-                "terminal": True, "retryable": False, "fallback": False}
+                "terminal": True, "retryable": False, "fallback": False,
+                "candidate_only": False, "production_authorized": False}
 
     if wait_timeout_seconds is not None and (
             type(wait_timeout_seconds) not in (int, float)
@@ -358,11 +365,11 @@ def run_nomic_embedding_provider(
                 "operation_not_started": True, "request_not_sent": True,
                 "terminal": True, "retryable": False, "fallback": False}
     timeout = 30.0 if wait_timeout_seconds is None else min(30.0, float(wait_timeout_seconds))
-    result = run_nomic_runtime_candidate(
+    result = _run_owned_nomic(
         embedder, texts, expected_model_digest=NOMIC_Q5_SHA256,
         expected_backend="llama_cpp", expected_device="cuda:0", query=query,
         priority=priority, wait_timeout_seconds=timeout, cancel_event=cancel_event,
-        language=language,
+        language=language, retrieval_route=retrieval_route,
     )
     if not isinstance(result, dict) or result.get("success") is not True:
         failure = dict(result) if isinstance(result, dict) else {
@@ -377,19 +384,26 @@ def run_nomic_embedding_provider(
         return failure
 
     vectors = result.get("embeddings")
-    if (result.get("model_digest") != NOMIC_Q5_SHA256
-            or result.get("engine_sha256") != NOMIC_CUDA_ENGINE_SHA256
-            or NOMIC_CUDA_BUILD not in str(result.get("build_info", ""))
-            or result.get("embedding_backend") != "llama_cpp"
-            or result.get("embedding_device") != "cuda:0"
+    if (result.get("success") is not True
+            or result.get("model_digest") != NOMIC_Q5_SHA256
+            or result.get("backend") != "llama_cpp"
+            or result.get("device") != "cuda:0"
             or result.get("cleanup_confirmed") is not True
+            or result.get("qualification_id") != retrieval_route["qualification_id"]
+            or result.get("paired_qualification_id") != retrieval_route["paired_qualification_id"]
+            or result.get("host_fingerprint") != retrieval_route["host_fingerprint"]
+            or result.get("runtime_fingerprint") != retrieval_route["runtime_fingerprint"]
+            or result.get("embedding_space_id") != retrieval_route["embedding_space_id"]
             or type(vectors) is not list or len(vectors) != len(texts)
-            or any(type(vector) is not list or len(vector) != 256 for vector in vectors)):
+            or any(type(vector) is not list or len(vector) != 256
+                   or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)
+                   or abs(math.fsum(value * value for value in vector) - 1.0) > 1e-5
+                   for vector in vectors)):
         return {"success": False, "error_code": "nomic_provider_receipt_mismatch",
                 "operation_not_started": False, "outcome_unknown": False,
-                "terminal": True, "retryable": False, "fallback": False}
+                "terminal": True, "retryable": False, "fallback": False,
+                "candidate_only": False, "production_authorized": False}
 
-    result.update(space)
     result.update({
         "model": NOMIC_V2_MOE_MODEL,
         "backend": "llama_cpp",
@@ -399,7 +413,7 @@ def run_nomic_embedding_provider(
         "embedding_dimension": 256,
         "embedding_normalized": True,
         "normalized": True,
-        "embedding_space_id": space["embedding_space_id"],
+        "embedding_space_id": retrieval_route["embedding_space_id"],
         "candidate_only": False,
         "production_authorized": True,
         "fallback": False,
@@ -407,5 +421,4 @@ def run_nomic_embedding_provider(
         "cache_hits": 0,
         "computed": len(texts),
     })
-    result.pop("qualification", None)
     return result

@@ -1801,7 +1801,7 @@ class RAGIndexMixin(RAGState):
                 if prepared.get("success") is not True:
                     return {**prepared, "workspace": workspace, "processed_paths": []}
                 nomic_parts = dict(zip(positions, prepared["chunks"]))
-            if nomic_parts is not None or (
+            cold_prepare = (
                 not native_nomic and runtime is not None
                 and getattr(runtime, "_model", None) is None
                 and callable(prepare_contract)
@@ -1809,7 +1809,8 @@ class RAGIndexMixin(RAGState):
                 and isinstance(runtime_model, str)
                 and route_models == {runtime_model.casefold()}
                 and not cold_known_bge
-            ):
+            )
+            if cold_prepare:
                 route_gate = getattr(type(self.services), "_run_embedding_route", None)
                 prepared = (self.services._run_embedding_route(runtime, prepare_contract)
                             if self.services is not None and callable(route_gate) else prepare_contract())

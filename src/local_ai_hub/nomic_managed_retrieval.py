@@ -98,6 +98,8 @@ def production_embedding_result(route: dict[str, Any], receipt: dict[str, Any],
             "runtime_fingerprint": route["runtime_fingerprint"],
             "embedding_space_id": route["embedding_space_id"],
             "qualification_id": route["qualification_id"],
+            "paired_qualification_id": route["paired_qualification_id"],
+            "host_fingerprint": route["host_fingerprint"],
             "embeddings": vectors, "computed": len(vectors), "cache_hits": 0}
 
 

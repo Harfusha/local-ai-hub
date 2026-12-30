@@ -257,18 +257,16 @@ class CandidateTests(unittest.TestCase):
         service.embeddings=owner
         service._run_embedding_route=lambda active_owner, dispatch, **kwargs: dispatch()
         method=getattr(sr.ServiceRepositoryMixin.embed,"__wrapped__",sr.ServiceRepositoryMixin.embed)
-        receipt={"success":True,"model_digest":native.NOMIC_Q5_SHA256,
-                 "engine_sha256":native.NOMIC_CUDA_ENGINE_SHA256,"build_info":native.NOMIC_CUDA_BUILD,
-                 "embedding_backend":"llama_cpp","embedding_device":"cuda:0",
-                 "cleanup_confirmed":True,"embeddings":[[0.0]*256]}
-        with patch.object(c,"run_nomic_runtime_candidate",return_value=receipt):
+        from local_ai_hub import nomic_managed_retrieval
+        calls=[]
+        with (patch.object(nomic_managed_retrieval,"qualified_nomic_retrieval_route",return_value=None),
+              patch.object(c,"_run_owned_nomic",side_effect=lambda *a,**k:calls.append((a,k)))):
             result=method(service,["fiction"],query=False)
-        self.assertTrue(result["success"],result)
-        self.assertRegex(result["embedding_space_id"], r"^[a-f0-9]{64}$")
-        self.assertEqual(result["backend"],"llama_cpp")
-        self.assertEqual(result["device"],"cuda:0")
+        self.assertFalse(result["success"],result)
+        self.assertFalse(result["production_authorized"])
         self.assertFalse(result["fallback"])
-        self.assertEqual(len(result["embeddings"][0]), 256)
+        self.assertTrue(result["request_not_sent"])
+        self.assertEqual(calls,[])
     def test_explicit_candidate_route_no_handoff_and_real_service_hook(self):
         case=Case()
         service=object.__new__(svc.LocalAIServices)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from local_ai_hub import nomic_candidate_execution as candidate
+from local_ai_hub import nomic_managed_retrieval
 from local_ai_hub.model_capability_matrix import current_embedding_retrieval_route
 from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from local_ai_hub.nomic_managed_owner import NOMIC_CUDA_BUILD, NOMIC_CUDA_ENGINE_SHA256
@@ -67,14 +68,54 @@ def _receipt(vectors: list[list[float]]) -> dict:
     }
 
 
+def _route() -> dict:
+    return {
+        "operation": "document",
+        "language": "cs",
+        "model": NOMIC_V2_MOE_MODEL,
+        "backend": "llama_cpp",
+        "device": "cuda:0",
+        "model_digest": NOMIC_Q5_SHA256,
+        "runtime_fingerprint": "a" * 64,
+        "embedding_space_id": "b" * 64,
+        "qualification_id": "c" * 64,
+        "paired_qualification_id": "d" * 64,
+        "host_fingerprint": "e" * 64,
+    }
+
+
+def _production(vectors: list[list[float]], route: dict | None = None) -> dict:
+    route = route or _route()
+    return {
+        "success": True,
+        "model": NOMIC_V2_MOE_MODEL,
+        "backend": "llama_cpp",
+        "device": "cuda:0",
+        "model_digest": NOMIC_Q5_SHA256,
+        "embedding_input_protocol": nomic_input_protocol_id(256),
+        "embedding_dimension": 256,
+        "normalized": True,
+        "degraded": False,
+        "runtime_fingerprint": route["runtime_fingerprint"],
+        "embedding_space_id": route["embedding_space_id"],
+        "qualification_id": route["qualification_id"],
+        "paired_qualification_id": route["paired_qualification_id"],
+        "host_fingerprint": route["host_fingerprint"],
+        "cleanup_confirmed": True,
+        "embeddings": vectors,
+    }
+
+
 def test_provider_adapter_issues_nomic_space_only_after_exact_owner_result(monkeypatch):
     calls = []
 
     def run(embedder, texts, **kwargs):
         calls.append((embedder, texts, kwargs))
-        return _receipt([[0.0] * 256 for _ in texts])
+        return _production([[1.0] + [0.0] * 255 for _ in texts], kwargs["retrieval_route"])
 
-    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", run)
+    route = _route()
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: route)
+    monkeypatch.setattr(candidate, "_run_owned_nomic", run)
     embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
                                backend="llama_cpp", device="cuda:0")
     result = candidate.run_nomic_embedding_provider(
@@ -93,13 +134,15 @@ def test_provider_adapter_issues_nomic_space_only_after_exact_owner_result(monke
     assert calls[0][2]["expected_model_digest"] == NOMIC_Q5_SHA256
     assert calls[0][2]["expected_backend"] == "llama_cpp"
     assert calls[0][2]["expected_device"] == "cuda:0"
+    assert calls[0][2]["retrieval_route"] == route
     assert calls[0][2]["wait_timeout_seconds"] == 30.0
 
 
 def test_provider_adapter_rejects_wrong_runtime_receipt_without_vectors(monkeypatch):
     invalid = _receipt([[0.0] * 256])
     invalid["model_digest"] = "0" * 64
-    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", lambda *a, **k: invalid)
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: _route())
+    monkeypatch.setattr(candidate, "_run_owned_nomic", lambda *a, **k: invalid)
     embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
                                backend="llama_cpp", device="cuda:0")
 
@@ -118,9 +161,10 @@ def test_service_embedding_path_dispatches_exact_nomic_provider(monkeypatch):
 
     def run(embedder, texts, **kwargs):
         calls.append((texts, kwargs))
-        return _receipt([[0.0] * 256 for _ in texts])
+        return _production([[1.0] + [0.0] * 255 for _ in texts], kwargs["retrieval_route"])
 
-    monkeypatch.setattr(candidate, "run_nomic_runtime_candidate", run)
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: _route())
+    monkeypatch.setattr(candidate, "_run_owned_nomic", run)
     embedder = object.__new__(EmbeddingModel)
     embedder.config = _config()
     embedder.model_name = NOMIC_V2_MOE_MODEL
@@ -135,6 +179,90 @@ def test_service_embedding_path_dispatches_exact_nomic_provider(monkeypatch):
     assert result["success"] is True
     assert result["embedding_space_id"]
     assert calls and calls[0][1]["expected_device"] == "cuda:0"
+
+
+def test_provider_refuses_missing_paired_qualification_before_native_work(monkeypatch):
+    calls = []
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: None)
+    monkeypatch.setattr(candidate, "_run_owned_nomic", lambda *a, **k: calls.append((a, k)))
+    embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
+                               backend="llama_cpp", device="cuda:0")
+
+    result = candidate.run_nomic_embedding_provider(embedder, ["document text"], query=False)
+
+    assert result["success"] is False
+    assert result["production_authorized"] is False
+    assert result["fallback"] is False
+    assert result["request_not_sent"] is True
+    assert calls == []
+
+
+def test_provider_rejects_all_zero_vectors_even_with_qualification(monkeypatch):
+    route = _route()
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: route)
+    monkeypatch.setattr(candidate, "_run_owned_nomic", lambda *a, **k: _production([[0.0] * 256], route))
+    embedder = SimpleNamespace(config=_config(), model_name=NOMIC_V2_MOE_MODEL,
+                               backend="llama_cpp", device="cuda:0")
+
+    result = candidate.run_nomic_embedding_provider(embedder, ["document text"], query=False)
+
+    assert result["success"] is False
+    assert result["production_authorized"] is False
+    assert result["error_code"] == "nomic_provider_receipt_mismatch"
+
+
+def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_path):
+    from local_ai_hub.rag import RAGStore
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "example.py").write_text("def example():\n    return 'nomic'\n", encoding="utf-8")
+    route = _route()
+    route["language"] = "und"
+    prepare_calls = []
+
+    class Services:
+        def __init__(self):
+            self.embeddings = SimpleNamespace(
+                backend="sentence-transformers", model_name="example/model", _model=None,
+                prepare_document_chunking=lambda: prepare_calls.append("cold") or {
+                    "success": True, "loaded": True, "model": "example/model", "max_seq_length": 512,
+                },
+            )
+
+        def prepare_nomic_document_chunks(self, texts, **_kwargs):
+            return {
+                "success": True, "chunks": [[text] for text in texts], "cleanup_confirmed": True,
+                **{key: route[key] for key in ("runtime_fingerprint", "embedding_space_id", "qualification_id",
+                                                "paired_qualification_id", "host_fingerprint")},
+            }
+
+        def embed(self, texts, *, query=False, **_kwargs):
+            return {
+                "success": True, "embeddings": [[1.0] + [0.0] * 255 for _ in texts],
+                "model": route["model"], "backend": route["backend"], "device": route["device"],
+                "model_digest": route["model_digest"], "runtime_fingerprint": route["runtime_fingerprint"],
+                "embedding_space_id": route["embedding_space_id"],
+                "qualification_id": route["qualification_id"],
+                "paired_qualification_id": route["paired_qualification_id"],
+                "host_fingerprint": route["host_fingerprint"], "normalized": True, "degraded": False,
+            }
+
+    config = _config()
+    config["server"] = {"state_dir": str(tmp_path / "state")}
+    config["models"]["allow_hf_downloads"] = False
+    config["models"]["embedding_url"] = "http://127.0.0.1:19991"
+    config["nomic_retrieval"] = {"enabled": True, "model_dir": r"C:\AI\models\nomic",
+                                 "url": "http://127.0.0.1:19991"}
+    config["rag"] = {"extensions": [".py"]}
+    store = RAGStore(config, Services())
+    store._embedding_retrieval_route = lambda operation, *, language=None: {**route, "operation": operation,
+                                                                            "language": language}
+
+    result = store.index(str(root), workspace="nomic-cold-prepare")
+
+    assert result["success"] is True, result
+    assert prepare_calls == []
 
 
 def test_service_embedding_path_fails_closed_for_nomic_auto_backend():
@@ -159,8 +287,7 @@ def test_nomic_and_bge_routes_have_disjoint_vector_space_ids():
     config = _config()
     query = current_embedding_retrieval_route(config, operation="query", language="en")
     document = current_embedding_retrieval_route(config, operation="document", language="cs")
-    assert query is not None and document is not None
-    assert query["embedding_space_id"] == document["embedding_space_id"]
+    assert query is None and document is None
 
     bge_config = {
         "features": {"rag": True, "local_models": True},
@@ -170,12 +297,12 @@ def test_nomic_and_bge_routes_have_disjoint_vector_space_ids():
     bge = current_embedding_retrieval_route(bge_config, operation="document")
     assert bge is not None
     assert "embedding_space_id" not in bge
-    assert RAGIndexMixin._document_route_id(document) != RAGIndexMixin._document_route_id(bge)
-    assert RAGIndexMixin._document_vector_identity(document) != RAGIndexMixin._document_vector_identity(bge)
-
-    actual = {**document, "success": True, "model": NOMIC_V2_MOE_MODEL,
+    route = _route()
+    actual = {**route, "success": True, "model": NOMIC_V2_MOE_MODEL,
               "backend": "llama_cpp", "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
-              "embedding_space_id": document["embedding_space_id"]}
-    assert RAGIndexMixin._embedding_route_matches(document, actual)
+              "embedding_space_id": route["embedding_space_id"]}
+    assert RAGIndexMixin._document_route_id(route) != RAGIndexMixin._document_route_id(bge)
+    assert RAGIndexMixin._document_vector_identity(route) != RAGIndexMixin._document_vector_identity(bge)
+    assert RAGIndexMixin._embedding_route_matches(route, actual)
     actual["embedding_space_id"] = "f" * 64
-    assert not RAGIndexMixin._embedding_route_matches(document, actual)
+    assert not RAGIndexMixin._embedding_route_matches(route, actual)
