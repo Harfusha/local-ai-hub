@@ -138,7 +138,7 @@ def preprocessing_projects_page(preprocessor: Any, *, config: dict, offset: int,
     read_deadline = now + max(0.0, deadline - now) * 0.75
     try:
         status = _derive_preprocess_status(preprocessor, selected_roots=selected, read_deadline=read_deadline,
-                                           include_global_metrics=False)
+                                           include_global_metrics=False, light_status=shared)
     except (sqlite3.Error, TimeoutError) as exc:
         if not isinstance(exc, TimeoutError) and getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_INTERRUPT:
             return 503, _inventory_unavailable("status_read", exc)

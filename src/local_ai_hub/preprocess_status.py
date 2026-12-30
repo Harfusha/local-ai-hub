@@ -1123,6 +1123,7 @@ def _derive_preprocess_status(
     root: str | None = None,
     *, include_vector_coverage: bool = False, selected_roots: tuple[str, ...] | None = None,
     read_deadline: float | None = None, include_global_metrics: bool = True,
+    light_status: bool = False,
 ) -> dict[str, Any]:
     """Calculate and return live preprocessing status snapshot for all or a specific project."""
     now_mono = time.monotonic()
@@ -1283,7 +1284,8 @@ def _derive_preprocess_status(
         for row in rows:
             if read_deadline is not None and time.monotonic() >= read_deadline:
                 raise TimeoutError("preprocessing status read deadline")
-            git_common_dir, is_worktree = _project_git_identity(str(row["root"]))
+            git_common_dir, is_worktree = ((None, None) if light_status else
+                                           _project_git_identity(str(row["root"])))
             status_str = str(row["status"] or "queued")
             phase_str = "complete" if status_str == "complete" else str(row["phase"] or "inventory")
             try:
@@ -1597,8 +1599,14 @@ def _derive_preprocess_status(
                 error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 
-            root_available = project_directory_available(row["root"])
-            metadata_only = (
+            recorded_progress = ({
+                "recorded_status": row["status"], "recorded_phase": phase_str,
+                "recorded_overall_progress_pct": overall_progress,
+                "recorded_phase_progress_pct": phase_pct,
+                "recorded_phase_progress_counts": observed_progress,
+            } if light_status else {})
+            root_available = None if light_status else project_directory_available(row["root"])
+            metadata_only = (None if light_status else
                 _metadata_only_worktree_alias(str(row["root"]))
                 if root_available is True and not is_worktree else False
             )
@@ -1691,6 +1699,7 @@ def _derive_preprocess_status(
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
                 "root_available": root_available,
+                **({"filesystem_identity_state": "deferred", **recorded_progress} if light_status else {}),
                 "content_state": content_state, "content_ready": content_state == "indexed",
                 "content_coverage": content_coverage,
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,

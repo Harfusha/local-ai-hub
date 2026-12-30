@@ -414,6 +414,8 @@ class AppStatusMixin:
                     # project stats or lists of paths, in the frequent response.
                     for key in (
                         "status", "phase", "overall_progress_pct",
+                        "filesystem_identity_state", "recorded_status", "recorded_phase",
+                        "recorded_overall_progress_pct", "recorded_phase_progress_pct", "recorded_phase_progress_counts",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
                         "error_class", "error_code", "error_age_seconds", "recovery_action", "waiting_reason", "active_detail",
                         "preprocessing_route_error",

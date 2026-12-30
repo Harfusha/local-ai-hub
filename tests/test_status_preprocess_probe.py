@@ -42,3 +42,21 @@ def test_light_status_does_not_query_global_preprocessing_stats(monkeypatch, sec
     assert "stats" not in calls
     assert "bounded" in calls
     assert ("counters" in calls) is ("allowed_roots" not in security)
+
+
+def test_light_status_preserves_unverified_recorded_progress(monkeypatch, status_executor):
+    app = status_tests.make_live_app(monkeypatch)
+    app.config["security"] = {}
+    app.preprocessor = SimpleNamespace(live_counters=lambda: {})
+    item = {"root": "C:/example", "status": "unavailable", "root_available": None,
+            "content_ready": False, "filesystem_identity_state": "deferred",
+            "recorded_status": "running", "recorded_phase": "modules",
+            "recorded_overall_progress_pct": 42, "recorded_phase_progress_pct": 60,
+            "recorded_phase_progress_counts": {"done": 3, "total": 5}}
+    monkeypatch.setattr(preprocess_project_page, "bounded_live_preprocessing_status",
+                        lambda *args, **kwargs: (200, {"success": True, "projects": [item], "scope_complete": True}))
+    row = app.realtime_status(light=True)["preprocessing"]["projects"][0]
+    for key in ("filesystem_identity_state", "recorded_status", "recorded_phase",
+                "recorded_overall_progress_pct", "recorded_phase_progress_pct", "recorded_phase_progress_counts"):
+        assert row[key] == item[key]
+    assert row["root_available"] is None and row["content_ready"] is False
