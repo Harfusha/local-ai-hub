@@ -171,7 +171,8 @@ def test_revision_change_same_count_and_eviction_rebuild_exact_plan(tmp_path,mon
         con.execute('UPDATE file_refs SET content_hash=? WHERE root=? AND path=?',('new-digest',row['root'],path(1199)))
     pre._step_code_index(row)
     second = cursor(pre,row)
-    assert second[2] == 256 and second[1][0] == (path(1199),'new-digest')
+    assert second[2] == 511 and second[1][-1] == (path(1199),'new-digest')
+    assert second[1][:255] == initial[1:256]
     assert len(second[1]) == len(initial) and second[1] != initial
     assert state.path_checks == 2400
     # Cache eviction/reconstitution is not the previous allowlist instance even
@@ -179,10 +180,10 @@ def test_revision_change_same_count_and_eviction_rebuild_exact_plan(tmp_path,mon
     pre._code_index_allowed_cache.clear()
     pre._step_code_index(row)
     third = cursor(pre,row)
-    assert third[1] == second[1] and third[1] is not second[1] and third[2] == 512
+    assert third[1] == second[1] and third[1] is not second[1] and third[2] == 767
     assert state.path_checks == 3600
     pre._step_code_index(row)
-    assert cursor(pre,row)[1] is third[1] and cursor(pre,row)[2] == 768
+    assert cursor(pre,row)[1] is third[1] and cursor(pre,row)[2] == 1023
 
 
 def test_unknown_revision_never_reuses_full_plan_and_checks_changed_paths(tmp_path,monkeypatch):
@@ -196,7 +197,7 @@ def test_unknown_revision_never_reuses_full_plan_and_checks_changed_paths(tmp_pa
     with closing(sqlite3.connect(db)) as con, con:
         con.execute('UPDATE file_refs SET content_hash=? WHERE root=? AND path=?',('new-digest',row['root'],path(1199)))
     pre._step_code_index(row)
-    assert cursor(pre,row)[2] == 256 and cursor(pre,row)[1][0] == (path(1199),'new-digest')
+    assert cursor(pre,row)[2] == 767 and cursor(pre,row)[1][-1] == (path(1199),'new-digest')
     assert state.path_checks == 3600 and state.expand_reads == 3
 
 

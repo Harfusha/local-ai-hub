@@ -232,27 +232,40 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 cursor_state = cursors.get(root)
         if not (
             isinstance(cursor_state, tuple) and len(cursor_state) == 6
-            and cursor_state[0] == scan_key
+            and isinstance(cursor_state[0], tuple) and len(cursor_state[0]) == 4
+            and cursor_state[0][0] == scan_key[0]
+            and cursor_state[0][2] == scan_key[2]
+            and isinstance(cursor_state[1], tuple)
             and isinstance(cursor_state[2], int)
+            and 0 <= cursor_state[2] <= len(cursor_state[1])
             and isinstance(cursor_state[3], tuple)
         ):
             cursor_state = None
-        if (cursor_state is not None and allowed_identity is not None
-                and cursor_state[4] is allowed_identity):
-            # Demand affects the initial order only. Keep the revision-fenced
-            # plan through a pass so changing usage cannot reset its cursor.
+        if (cursor_state is not None and cursor_state[0] == scan_key
+                and allowed_identity is not None and cursor_state[4] is allowed_identity):
+            # Demand affects the initial order only. The cached allowlist is
+            # immutable and revision-fenced, so the complete plan remains valid.
             ordered_refs = cursor_state[1]
-        elif (cursor_state is not None and len(cursor_state[1]) == len(allowed)
-              and all(allowed.get(path) == digest for path, digest in cursor_state[1])):
-            # Cache eviction or missing revision tracking: verify the complete
-            # allowlist, including content hashes, and rebuild its frozen order.
-            ordered_refs = tuple((path, allowed[path]) for path, _ in cursor_state[1])
-        else:
-            ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
-        if cursor_state is not None and (cursor_state[1] is ordered_refs or cursor_state[1] == ordered_refs):
             scan_offset = cursor_state[2]
             deferred_paths = set(cursor_state[3])
+        elif cursor_state is not None:
+            # Inventory may change while a scan is in progress. Keep only the
+            # unchanged prefix as completed, then finish the unchanged suffix.
+            # Changed and new paths go last so they are scanned with new hashes.
+            previous_refs = cursor_state[1]
+            previous_offset = cursor_state[2]
+            stable = {path for path, digest in previous_refs if allowed.get(path) == digest}
+            prefix = tuple((path, digest) for path, digest in previous_refs[:previous_offset]
+                           if path in stable)
+            suffix = tuple((path, digest) for path, digest in previous_refs[previous_offset:]
+                           if path in stable)
+            additions = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed])
+                              if path not in stable)
+            ordered_refs = prefix + suffix + additions
+            scan_offset = len(prefix)
+            deferred_paths = set(cursor_state[3]) & stable
         else:
+            ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
             scan_offset = 0
             deferred_paths = set()
         cursor_identity = (allowed_identity, priority_paths if allowed_identity is not None else ())

@@ -73,12 +73,23 @@ def test_changing_demand_does_not_restart_scan(tmp_path, monkeypatch, tracking):
     assert pages[-1] == first[4:6]
     assert len({path for page in pages for path, _ in page}) == 6
 
-    # A content change must invalidate the frozen plan even without a revision table.
+    # A changed completed file must be revisited; additions join the tail,
+    # deletions disappear, and only unchanged deferred paths survive.
+    state = pre._code_index_scan_cursors[root]
+    pre._code_index_scan_cursors[root] = (
+        state[0], state[1], state[2], (paths[0], paths[1], paths[2]), state[4], state[5])
     with closing(sqlite3.connect(database)) as con:
         con.execute("UPDATE file_refs SET content_hash='changed' WHERE root=? AND path=?",
                     (root, paths[0]))
+        con.execute("DELETE FROM file_refs WHERE root=? AND path=?", (root, paths[1]))
+        con.execute("INSERT INTO file_refs VALUES(?,?,?,?,?,0)", (root, "pkg/new.py", "new", 32, 1))
         con.commit()
     assert pre._step_code_index(row)
-    new_plan = pre._code_index_scan_cursors[root][1]
-    assert ("pkg/p0.py", "changed") in new_plan
-    assert new_plan is not first
+    state = pre._code_index_scan_cursors[root]
+    assert state[2] == 6  # Four stable completed files, then two remaining files.
+    assert state[3] == (paths[2],)
+    assert paths[1] not in dict(state[1])
+    assert set(state[1][-2:]) == {(paths[0], "changed"), ("pkg/new.py", "new")}
+    assert pre._step_code_index(row)
+    assert pages[-1] == state[1][-2:]
+    assert pre._code_index_scan_cursors[root][2:4] == (0, ())
