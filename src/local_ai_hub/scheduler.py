@@ -157,6 +157,11 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
         if (not math.isfinite(total) or not math.isfinite(available) or total <= 0 or available < 0
                 or (not shared_pool and available > total)):
             return None
+        if resource.get("policy_measurement_basis") == "dedicated_observed":
+            headroom = resource.get("policy_headroom_mb")
+            if not _finite_resource_number(headroom) or not 0 <= headroom <= total:
+                return None
+            available = min(available, float(headroom))
         total_bytes = round(total * 1024 * 1024)
         free_bytes = round(min(total, available) * 1024 * 1024)
     except (OverflowError, ValueError):
