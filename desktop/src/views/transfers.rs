@@ -206,6 +206,7 @@ fn render_export_project_action(
     } else {
         translations::text(locale, "Use")
     };
+    let accessible_name = format!("{} · {root}", translations::text(locale, accessible_label));
     let response = ui.add_enabled_ui(can_select && !selected, |ui| {
         ui.add_sized(
             egui::vec2(96.0, ui.spacing().interact_size.y),
@@ -213,12 +214,12 @@ fn render_export_project_action(
         )
     })
     .inner
-    .on_hover_text(format!("{} · {root}", translations::text(locale, accessible_label)));
+    .on_hover_text(accessible_name.as_str());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             can_select && !selected,
-            translations::text(locale, accessible_label),
+            accessible_name.as_str(),
         )
     });
     response.clicked()
