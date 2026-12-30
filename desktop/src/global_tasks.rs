@@ -3864,6 +3864,65 @@ mod tests {
     }
 
     #[test]
+    fn global_tasks_controls_submit_stop_continue_and_open_exact_project() {
+        let mut app = Desktop::ready_for_test();
+        app.repo.clear();
+        app.service = Some(true);
+        (app.page, app.view) = view_destination("Tasks").unwrap();
+        let key = app.global_tasks_key();
+        app.global_tasks.sync(key);
+        app.global_tasks.attempted = true;
+        app.global_tasks.inventory_loaded = true;
+        let root = std::env::temp_dir().join("global-ui-tasks").to_string_lossy().into_owned();
+        let mut project = Project::new(root.clone());
+        project.adopt(page(&task_page(&root, "same-task", 0, true, false), &root, 0).unwrap(), 0);
+        app.global_tasks.projects.insert(root.clone(), project);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+            crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 1100.0))),
+                events, ..Default::default()
+            }, |ui| app.render_ui(ui)).platform_output.accesskit_update.unwrap()
+        };
+        let click = |app: &mut Desktop, label: &str| {
+            let tree = frame(app, vec![]);
+            let bounds = tree.nodes.iter().find(|(_, node)| node.label() == Some(label) && !node.is_disabled())
+                .and_then(|(_, node)| node.bounds()).expect("visible enabled control");
+            let pos = egui::pos2((bounds.x0 + bounds.x1) as f32 * 0.5, (bounds.y0 + bounds.y1) as f32 * 0.5);
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+        for _ in 0..3 { frame(&mut app, vec![]); }
+        click(&mut app, "Load more");
+        assert!(app.global_tasks.busy());
+        assert!(matches!(app.global_tasks.queue.front(), Some(Job::Page { root: selected, offset: 1 }) if selected == &root));
+        click(&mut app, "Stop loading");
+        assert!(app.global_tasks.cancelled);
+        click(&mut app, "Search tasks");
+        frame(&mut app, vec![egui::Event::Text("needle".into())]);
+        assert_eq!(app.global_tasks.query, "needle");
+        click(&mut app, "All statuses");
+        click(&mut app, "Active");
+        assert_eq!(app.global_tasks.status, "active");
+        click(&mut app, "Search all projects");
+        assert!(app.global_tasks.busy());
+        assert_eq!(app.global_tasks.applied_query, "needle");
+        assert_eq!(app.global_tasks.applied_status, "active");
+        click(&mut app, "Stop loading");
+        assert!(app.global_tasks.cancelled);
+        assert!(app.global_tasks.queue.is_empty());
+        click(&mut app, "Open project tasks");
+        assert_eq!(app.repo, root);
+        assert_eq!(app.current(), "Tasks");
+    }
+
+    #[test]
     fn global_inventory_keeps_every_available_project() {
         let projects: Vec<_> = (0..91).map(|i| json!({
             "root": format!("project-{i}"), "project": format!("Project {i}"),
