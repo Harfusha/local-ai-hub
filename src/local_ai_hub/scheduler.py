@@ -3511,7 +3511,7 @@ class AffinityScheduler:
         self._cond.notify_all()
         return True
 
-    def acquire_background_gpu(self, min_idle_seconds: float) -> bool:
+    def acquire_background_gpu(self, min_idle_seconds: float, *, require_new: bool = False) -> bool:
         """Atomically lend the single GPU to Local AI's disposable background runtime.
 
         Foreground intent always wins. The active foreground runner is unloaded before
@@ -3523,7 +3523,10 @@ class AffinityScheduler:
             if self._external_gpu_reserved() or self._capacity_sharing_active():
                 return False
             if self._background_gpu_lease:
-                return True
+                return not require_new
+            if require_new and (not self._running or self._foreground_preempting
+                    or self._external_gpu_path is None or self._external_gpu_store is None):
+                return False
             if self._switching or self._inflight or self._pending or getattr(self, '_native_resize_owner', None) is not None:
                 return False
             if now - self._last_foreground_activity < max(0.0, float(min_idle_seconds)):
@@ -3588,6 +3591,8 @@ class AffinityScheduler:
                     inventory_safe and not self._external_gpu_reserved() and not self._capacity_sharing_active()
                     and not self._pending and self._inflight == 0
                     and now - self._last_foreground_activity >= max(0.0, float(min_idle_seconds))
+                    and (not require_new or (self._running and not self._foreground_preempting
+                        and not self._internal_gpu_uncertain and self._owned_internal_gpu_digest() is not None))
                 )
                 if clean:
                     self._active_model = None
@@ -3950,8 +3955,19 @@ class AffinityScheduler:
                 self._cond.notify_all()
         return released
 
-    def release_background_gpu(self) -> bool:
+    def exclusive_background_gpu_generation(self) -> str | None:
+        """Current real durable exclusive lease; never expose it externally."""
         with self._cond:
+            if (not self._running or not self._background_gpu_lease or self._internal_gpu_uncertain):
+                return None
+            return self._owned_internal_gpu_digest()
+
+    def release_background_gpu(self, *, expected_internal_digest: str | None = None) -> bool:
+        with self._cond:
+            if expected_internal_digest is not None and (
+                    not self._background_gpu_lease or self._internal_gpu_uncertain
+                    or self._owned_internal_gpu_digest() != expected_internal_digest):
+                return False
             self._background_gpu_lease = False
             released = self._release_internal_gpu()
             if not released:

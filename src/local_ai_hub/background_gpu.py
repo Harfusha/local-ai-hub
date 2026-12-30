@@ -1663,7 +1663,17 @@ class IdleGPUWorker:
             self._lease = False
         return True
 
+    def run_exclusive_qwen4_pair_screen(self, *, run_id: str, confirmed: bool,
+                                        cancel_event: threading.Event) -> dict[str, Any]:
+        """One explicit native qualification on this registered owner only."""
+        from .paired_preprocessing_exclusive import run_owned_screen
+        return run_owned_screen(self, run_id=run_id, confirmed=confirmed, cancel_event=cancel_event)
+
     def _stop_and_release_gpu(self) -> bool:
+        if getattr(self, "_exclusive_pair_cleanup_hold", False):
+            # The direct probe is not this worker's ordinary managed runtime.
+            # Its uncertain Job/marker cannot be cleared by unloading that runtime.
+            return False
         try:
             stopped = self.runtime.stop_managed_server() is True
         except Exception:

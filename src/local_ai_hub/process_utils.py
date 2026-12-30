@@ -1414,9 +1414,12 @@ def _reap_owned_process_when_exited(process: subprocess.Popen[Any]) -> None:
 
 def popen_managed(
     argv: Sequence[str], *, job_name: str | None = None,
-    share_console: bool = False, **kwargs: Any,
+    share_console: bool = False, job_memory_limit_mb: int | None = None, **kwargs: Any,
 ) -> subprocess.Popen[Any]:
     """Start a hidden child with owned process-tree cleanup on Windows."""
+    if job_memory_limit_mb is not None and (os.name != "nt" or type(job_memory_limit_mb) is not int
+            or not 1 <= job_memory_limit_mb <= 1024 * 1024):
+        raise ValueError("Windows Job memory limit must be a positive bounded integer")
     _collect_finished_owned_processes()
     opts = dict(kwargs)
     text = bool(opts.get("text", False))
@@ -1429,8 +1432,9 @@ def popen_managed(
     if os.name == "nt":
         required_flags = windows_creationflags(new_group=True, share_console=share_console)
         job_handle = (
-            create_sandboxed_job_object(job_name=job_name)
-            if job_name else create_job_object_kill_on_close()
+            create_sandboxed_job_object(memory_limit_mb=job_memory_limit_mb, job_name=job_name)
+            if job_memory_limit_mb is not None else
+            (create_sandboxed_job_object(job_name=job_name) if job_name else create_job_object_kill_on_close())
         )
         if not job_handle:
             raise OSError("Unable to create a kill-on-close Windows Job Object")
