@@ -9,6 +9,7 @@ class RecordingClient(HubClient):
 
     def request(self, path, payload=None, *, operational_action=None,
                 requires_heavy_work=None, **kwargs):
+        self.cancel_event = kwargs.get("cancel_event")
         self.calls.append((path, operational_action, requires_heavy_work))
         return {"success": True}
 
@@ -33,3 +34,21 @@ def test_adapter_policy_does_not_modify_shared_client():
         ("/api/search", "explicit", True),
         ("/api/status", None, None),
     ]
+
+
+def test_adapter_post_propagates_request_cancellation():
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    client = RecordingClient()
+    adapter = _MCPHubClientAdapter(client)
+    cancellation = threading.Event()
+    explicit = threading.Event()
+    token = CURRENT_REQUEST_CANCEL_EVENT.set(cancellation)
+    try:
+        adapter.post("/api/search", {"query": "example"})
+        assert client.cancel_event is cancellation
+        adapter.post("/api/search", {"query": "example"}, cancel_event=explicit)
+        assert client.cancel_event is explicit
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)

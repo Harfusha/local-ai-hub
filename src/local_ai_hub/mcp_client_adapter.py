@@ -19,6 +19,31 @@ class _MCPHubClientPostProxy:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
 
+class _MCPHubClientPolicyProxy:
+    """Forward post internals to the client without modifying its request method."""
+
+    def __init__(self, client: HubClient) -> None:
+        self._client = client
+
+    def request(self, *args: Any, **kwargs: Any) -> Any:
+        from . import mcp_server as services_module
+
+        action, requires_heavy_work = services_module._CURRENT_OPERATIONAL_CONTEXT.get()
+        kwargs.setdefault("operational_action", action or None)
+        kwargs.setdefault("requires_heavy_work", requires_heavy_work)
+        cancel_event = services_module.CURRENT_REQUEST_CANCEL_EVENT.get()
+        if cancel_event is not None and kwargs.get("cancel_event") is None:
+            parameters = services_module.inspect.signature(self._client.request).parameters
+            if "cancel_event" in parameters or any(
+                p.kind == services_module.inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+            ):
+                kwargs["cancel_event"] = cancel_event
+        return self._client.request(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
 class _MCPHubClientAdapter:
     """Pass MCP action policy metadata through HubClient without changing wire payloads."""
 
@@ -54,10 +79,8 @@ class _MCPHubClientAdapter:
 
     def post(self, *args: Any, **kwargs: Any) -> Any:
         if self._supports_operational_metadata:
-            from . import mcp_server as services_module
-            action, requires_heavy_work = services_module._CURRENT_OPERATIONAL_CONTEXT.get()
-            kwargs.setdefault("operational_action", action or None)
-            kwargs.setdefault("requires_heavy_work", requires_heavy_work)
+            proxy = _MCPHubClientPolicyProxy(self._client)
+            return type(self._client).post(proxy, *args, **kwargs)
         return self._client.post(*args, **kwargs)
 
     def coord(self, action: str, **kwargs: Any) -> dict[str, Any]:
