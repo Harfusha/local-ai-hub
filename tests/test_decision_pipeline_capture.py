@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub.app import LocalAIApp
+from local_ai_hub.model_pipeline import ModelPipelineStore
+
+
+def _app(tmp_path: Path, monkeypatch, *, enabled: bool, personal: bool = True, store=None,
+         session_id: str | None = "session-1"):
+    root = tmp_path / "repo"
+    root.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    task = SimpleNamespace(task_id="task-1")
+    app = LocalAIApp.__new__(LocalAIApp)
+    app.config = {
+        "server": {"state_dir": str(state_dir)},
+        "laya": {"enabled": True},
+        "training_capture": {"enabled": enabled, "mode": "personal" if personal else "metadata"},
+    }
+    app.agent_tasks = object()
+    app.evidence = object()
+    app.model_pipeline = store
+    observed = []
+    app.training_collector = SimpleNamespace(
+        personal_roots=frozenset({str(root.resolve())}) if personal else frozenset(),
+        observe_metadata=observed.append,
+    )
+    app.laya_candidates = SimpleNamespace(
+        _find_task=lambda *_args: task,
+        _session_for_task=lambda _task: session_id,
+        _candidate_input=lambda value: value,
+        _validate_context_source_evidence=lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "local_ai_hub.project_config.resolve_project_context",
+        lambda *_args, **_kwargs: SimpleNamespace(coordination_id="repo-1"),
+    )
+    return app, root, observed
+
+
+def _evaluate(app, root: Path):
+    return app.evaluate_laya_decision(
+        {
+            "action": "evaluate_decision",
+            "task_id": "task-1",
+            "decision": {
+                "category": "context_budget",
+                "evidence_ids": ["E" + "a" * 20],
+                "options": ["compact", "standard"],
+                "state": {"current_tokens": "1200", "request_class": "code"},
+                "training_content": {"task_input": "private text must never persist"},
+            },
+        },
+        root=str(root),
+        _server_baseline={
+            "method": "repo_context_token_budget",
+            "suggestion": "standard",
+            "evidence_id": "E" + "a" * 20,
+        },
+    )
+
+
+def test_authorized_personal_capture_stores_only_typed_features_and_provenance(tmp_path, monkeypatch):
+    captured = []
+
+    def record(sample, *, capture_authorized):
+        captured.append((sample, capture_authorized))
+        return {"record_id": "a" * 32, "duplicate": False, "stage": "raw"}
+
+    app, root, _observed = _app(
+        tmp_path, monkeypatch, enabled=True,
+        store=SimpleNamespace(record=record),
+    )
+    result = _evaluate(app, root)
+
+    assert result["capture_status"] == "captured"
+    assert result["capture_record_id"] == "a" * 32
+    assert len(captured) == 1 and captured[0][1] is True
+    sample = captured[0][0]
+    assert sample["task_types"] == ["context_budget"]
+    assert sample["role"] == "context_budget"
+    assert sample["allowed_options"] == ["compact", "standard"]
+    assert sample["contract_version"] == "laya-decision-v1"
+    assert sample["provenance"] == {
+        "source": "typed_decision_runtime",
+        "repository_id": "repo-1",
+        "task_id": "task-1",
+        "session_id": "session-1",
+        "evidence_ids": ["E" + "a" * 20],
+    }
+    assert sample["quality"] == {"status": "unreviewed"}
+    serialized = repr(sample)
+    assert "private text must never persist" not in serialized
+    assert "training_content" not in serialized
+
+
+def test_capture_persists_unreviewed_example_in_shared_store(tmp_path, monkeypatch):
+    store = ModelPipelineStore(tmp_path / "model-training" / "pipeline.sqlite3")
+    app, root, _observed = _app(tmp_path, monkeypatch, enabled=True, store=store)
+    result = _evaluate(app, root)
+    record = store.get_record(result["capture_record_id"], retrieval_authorized=True)
+    assert result["capture_status"] == "captured"
+    assert record is not None and record["stage"] == "raw"
+    assert record["sample"]["quality"] == {"status": "unreviewed"}
+    assert "private text must never persist" not in repr(record["sample"])
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"enabled": False, "personal": True, "session_id": "session-1"},
+        {"enabled": True, "personal": False, "session_id": "session-1"},
+        {"enabled": True, "personal": True, "session_id": None},
+    ],
+)
+def test_capture_stays_off_without_all_explicit_scope_gates(tmp_path, monkeypatch, kwargs):
+    writes = []
+    app, root, observed = _app(
+        tmp_path, monkeypatch, store=SimpleNamespace(
+            record=lambda *args, **kw: writes.append((args, kw)),
+        ), **kwargs,
+    )
+    result = _evaluate(app, root)
+    assert result["capture_status"] == "not_eligible"
+    assert writes == []
+    assert observed == ["laya"]
+
+
+def test_capture_storage_failure_does_not_change_decision_and_logs_only_error_type(tmp_path, monkeypatch):
+    warnings = []
+    app, root, observed = _app(
+        tmp_path, monkeypatch, enabled=True,
+        store=SimpleNamespace(record=lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("private data"))),
+    )
+    app.logger = SimpleNamespace(warning=lambda *args: warnings.append(args))
+    result = _evaluate(app, root)
+    assert result["decision"]["suggestion"] == "standard"
+    assert result["capture_status"] == "failed"
+    assert observed == ["laya"]
+    assert warnings == [("Decision training capture failed: %s", "OSError")]
+
+
+def test_missing_pipeline_store_is_reported_without_claiming_capture(tmp_path, monkeypatch):
+    app, root, observed = _app(tmp_path, monkeypatch, enabled=True, store=None)
+    result = _evaluate(app, root)
+    assert result["decision"]["suggestion"] == "standard"
+    assert result["capture_status"] == "unavailable"
+    assert observed == ["laya"]

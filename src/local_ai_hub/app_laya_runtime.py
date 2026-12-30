@@ -97,6 +97,84 @@ def _classical_decision_result(
     }), revision
 
 
+def _capture_typed_decision_example(
+    app: Any,
+    *,
+    request: Any,
+    task: Any,
+    root: str,
+    features: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+    decision: Any,
+    model_revision: int | None,
+) -> tuple[str, str | None]:
+    """Append feature-only, unlabeled decision data under explicit personal scope."""
+    collector = getattr(app, "training_collector", None)
+
+    def observe_skip() -> None:
+        observe = getattr(collector, "observe_metadata", None)
+        if callable(observe):
+            try:
+                observe("laya")
+            except Exception:
+                pass
+
+    config = getattr(app, "config", {})
+    capture_cfg = config.get("training_capture", {}) if isinstance(config, Mapping) else {}
+    roots = getattr(collector, "personal_roots", ())
+    session_id = getattr(request, "session_id", None)
+    if (not isinstance(capture_cfg, Mapping) or capture_cfg.get("enabled") is not True
+            or capture_cfg.get("mode") != "personal" or not isinstance(roots, (set, frozenset, tuple, list))
+            or root not in roots or task is None or not isinstance(request.task_id, str)
+            or not request.task_id or not isinstance(session_id, str) or not session_id):
+        observe_skip()
+        return "not_eligible", None
+
+    store = getattr(app, "model_pipeline", None)
+    record = getattr(store, "record", None)
+    if not callable(record):
+        observe_skip()
+        return "unavailable", None
+
+    sample = {
+        "task_types": [request.category.value],
+        "role": request.category.value,
+        "input": {
+            "features": dict(features),
+            "baseline": dict(baseline),
+        },
+        "allowed_options": list(request.options),
+        "contract_version": "laya-decision-v1",
+        "model_version": f"decision-manifest-{model_revision}" if model_revision is not None else "deterministic-baseline",
+        "group_id": f"{request.repository_id}:{request.task_id}",
+        "provenance": {
+            "source": "typed_decision_runtime",
+            "repository_id": request.repository_id,
+            "task_id": request.task_id,
+            "session_id": session_id,
+            "evidence_ids": list(request.evidence_ids),
+        },
+        "result": {
+            "status": decision.status.value,
+            "suggestion": decision.suggestion,
+            "reason_codes": list(decision.reason_codes),
+        },
+        "quality": {"status": "unreviewed"},
+    }
+    try:
+        saved = record(sample, capture_authorized=True)
+        record_id = saved.get("record_id") if isinstance(saved, Mapping) else None
+        if not isinstance(record_id, str) or not record_id:
+            raise ValueError("pipeline store returned no record identifier")
+        return ("duplicate" if saved.get("duplicate") is True else "captured"), record_id
+    except Exception as exc:
+        observe_skip()
+        warning = getattr(getattr(app, "logger", None), "warning", None)
+        if callable(warning):
+            warning("Decision training capture failed: %s", type(exc).__name__)
+        return "failed", None
+
+
 class AppLayaRuntimeMixin:
     def __enter__(self) -> "LocalAIApp":
         return self
@@ -543,6 +621,10 @@ class AppLayaRuntimeMixin:
             self, request, features, str(baseline["suggestion"]),
         )
         self._record_laya_runtime_decision(request, decision, None, baseline, evidence)
+        capture_status, capture_record_id = _capture_typed_decision_example(
+            self, request=request, task=task, root=canonical_root, features=features,
+            baseline=baseline, decision=decision, model_revision=model_revision,
+        )
         return {
             "success": decision.success,
             "decision": {
@@ -556,7 +638,8 @@ class AppLayaRuntimeMixin:
             "baseline": baseline,
             "runtime": None,
             "model_artifact_revision": model_revision,
-            "capture_status": "not_eligible",
+            "capture_status": capture_status,
+            **({"capture_record_id": capture_record_id} if capture_record_id is not None else {}),
         }
 
     @request_budgeted
@@ -673,6 +756,10 @@ class AppLayaRuntimeMixin:
             self, request, features, str(baseline["suggestion"]),
         )
         self._record_laya_runtime_decision(request, decision, None, baseline, decision_input)
+        capture_status, capture_record_id = _capture_typed_decision_example(
+            self, request=request, task=task, root=canonical_root, features=features,
+            baseline=baseline, decision=decision, model_revision=model_revision,
+        )
         return {
             "success": decision.success,
             "decision": {
@@ -687,6 +774,7 @@ class AppLayaRuntimeMixin:
             "baseline": baseline,
             "runtime": None,
             "model_artifact_revision": model_revision,
-            "capture_status": "not_eligible",
+            "capture_status": capture_status,
+            **({"capture_record_id": capture_record_id} if capture_record_id is not None else {}),
         }
 
