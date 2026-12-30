@@ -202,6 +202,60 @@ def test_preprocessing_does_not_accept_old_ollama_ownership(tmp_path, monkeypatc
     assert runtime.managed_profile_status()["pid"] is None
 
 
+@pytest.mark.parametrize("profile", ["short-q4", "long-q4"])
+def test_pinned_qwen_q4_prompt_cache_matches_measurement(tmp_path, monkeypatch, profile):
+    from local_ai_hub.preprocessing_speculative_presets import (
+        RUNNER_CAPABILITY, short_speculation_options, short_speculation_parameters,
+    )
+
+    logical = "qwen3.5:4b-q4_K_M"
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    entry = short_speculation_parameters(logical, profile=profile)
+    for key in ("model_filename", "spec_draft_model_filename"):
+        (model_dir / entry[key]).write_bytes(b"synthetic asset")
+    options = frozenset({
+        RUNNER_CAPABILITY, "spec-type:draft-dflash2",
+        "--spec-type", "--model-draft", "--spec-draft-n-max",
+        "--cache-type-k", "--cache-type-v", "--flash-attn", "--parallel",
+        "--no-models-autoload", "--ctx-size", "--n-gpu-layers", "--threads",
+        "--threads-batch", "--batch-size", "--ubatch-size", "--load-mode",
+        "--lazy-mode", "--fit", "--context-shift", "--no-context-shift", "--cache-ram",
+        *("--" + key for key in short_speculation_options(logical, entry)),
+    })
+
+    def runtime(cache, named=True):
+        route = entry if named else short_speculation_parameters(logical)
+        config = {
+            "server": {"state_dir": str(tmp_path / "state")},
+            "_preprocessing_cuda": {"model_dir": str(model_dir)},
+            "llama_cpp": {"backend": "cuda", "mode": "on", "parallel": 1,
+                          "managed_model_logicals": [logical], "models": {logical: {
+                              **route, "url": "http://127.0.0.1:12441",
+                              "served_model": "hub-prep-test"}}},
+        }
+        if cache is not None:
+            config["background_gpu"] = {"prompt_cache_mib": cache}
+        result = LlamaCppManagedRuntime(config)
+        # This is a preset rendering test, not a model identity qualification.
+        monkeypatch.setattr(result, "_verify_model_asset_once", lambda *a, **k: True)
+        return result
+
+    for require_capabilities in (False, True):
+        for cache in (None, 1, 512, 8192):
+            with pytest.raises(ValueError, match="prompt_cache_mib=0"):
+                runtime(cache)._write_preset(device="CUDA0", supported_options=options,
+                                             require_capabilities=require_capabilities)
+        good = runtime(0)
+        good._write_preset(device="CUDA0", supported_options=options,
+                           require_capabilities=require_capabilities)
+        assert "cache-ram = 0\n" in (good.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+        legacy = runtime(None, named=False)
+        legacy._write_preset(device="CUDA0", supported_options=options,
+                             require_capabilities=require_capabilities)
+        assert "cache-ram = 512\n" in (legacy.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("first_role,device", [("cuda", "CUDA0"), ("cpu", "none")])
 def test_managed_preprocessing_asset_hashes_once_per_process_across_presets_and_roles(tmp_path, monkeypatch, first_role, device):
     from local_ai_hub import llama_cpp_runtime as module

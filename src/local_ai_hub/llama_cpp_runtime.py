@@ -1052,6 +1052,10 @@ class LlamaCppManagedRuntime:
                                and str(other_entry.get("served_model", other)).strip() == alias
                                for other, other_entry in configured.items())):
                     raise ValueError("Pinned short preprocessing speculation requires an isolated, unshared CUDA0 route")
+                if (logical == "qwen3.5:4b-q4_K_M"
+                        and entry.get("preprocessing_speculative_profile") in ("short-q4", "long-q4")
+                        and cache_ram != 0):
+                    raise ValueError("Pinned Qwen Q4 preprocessing profiles require background_gpu.prompt_cache_mib=0")
                 if require_capabilities:
                     require_short_speculation_capabilities(entry, short_speculation, supported_options)
             entry = catalog_pinned_model_entry(logical, entry)
