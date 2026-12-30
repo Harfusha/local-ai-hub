@@ -182,20 +182,33 @@ def _dependency_units(edges: dict[str, set[str]]) -> list[list[str]]:
             members.append(key)
             pending.extend(reverse[key] - membership.keys())
         components.append(sorted(members))
-    remaining: dict[int, set[int]] = {i: set() for i in range(len(components))}
+    # Build the reverse condensation graph once. Counts track only unique
+    # prerequisite components, not individual edges between their members.
+    consumers: dict[int, set[int]] = {i: set() for i in range(len(components))}
     for key, deps in edges.items():
         own = membership[key]
-        remaining[own].update(membership[dep] for dep in deps if membership[dep] != own)
+        for dep in deps:
+            prerequisite = membership[dep]
+            if prerequisite != own:
+                consumers[prerequisite].add(own)
+    remaining = [0] * len(components)
+    for targets in consumers.values():
+        for target in targets:
+            remaining[target] += 1
     units: list[list[str]] = []
-    while remaining:
-        ready = sorted((i for i, deps in remaining.items() if not deps), key=components.__getitem__)
-        if not ready:
-            raise ValueError("Invalid component graph")
+    ready = sorted((i for i, count in enumerate(remaining) if count == 0), key=components.__getitem__)
+    while ready:
         units.extend(components[i] for i in ready)
+        next_ready = []
         for i in ready:
-            del remaining[i]
-        for pending_components in remaining.values():
-            pending_components.difference_update(ready)
+            for target in consumers[i]:
+                remaining[target] -= 1
+                if remaining[target] == 0:
+                    next_ready.append(target)
+        # Preserve the original sorted waves, not interleaved priority order.
+        ready = sorted(next_ready, key=components.__getitem__)
+    if len(units) != len(components):
+        raise ValueError("Invalid component graph")
     return units
 
 
