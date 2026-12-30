@@ -81,6 +81,8 @@ def split_identifier_tokens(text: str, *, include_original: bool = True, min_len
 
 def classify_query_intent(query: str) -> dict[str, float]:
     """Determine dynamic source weights based on lexical code density vs natural language."""
+    from .rag_search_helpers import technical_query_aliases
+
     lowered = query.lower()
     matches = len(_CODE_PATTERN.findall(query))
     words = query.strip().split()
@@ -94,6 +96,9 @@ def classify_query_intent(query: str) -> dict[str, float]:
     if code_ratio > 0.3 or has_code_ext:
         # Code-heavy query: prioritize exact lexical and AST symbol graph
         return {"lexical": 1.4, "ast": 1.5, "dense": 0.6}
+    if len(technical_query_aliases(query)) >= 4:
+        # Cross-language technical queries need lexical source anchors.
+        return {"lexical": 1.6, "ast": 1.0, "dense": 0.9}
     if has_conceptual and not has_code_kw:
         # Conceptual query: prioritize dense embedding semantics
         return {"lexical": 0.7, "ast": 0.8, "dense": 1.6}
@@ -106,7 +111,10 @@ def classify_query_intent(query: str) -> dict[str, float]:
 
 def prepare_deterministic_boost(query: str) -> Callable[[str, str], float]:
     """Prepare immutable query features once for one candidate ranking."""
-    raw_terms = split_identifier_tokens(query, include_original=True, min_len=2)
+    from .rag_search_helpers import technical_query_aliases
+
+    aliases = technical_query_aliases(query)
+    raw_terms = aliases + split_identifier_tokens(query, include_original=True, min_len=2)
     if not raw_terms:
         return lambda _path, _text: 1.0
     query_terms = tuple(t.casefold() for t in raw_terms[:16])

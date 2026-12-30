@@ -7,6 +7,40 @@ from local_ai_hub import hybrid_fusion
 from local_ai_hub.hybrid_fusion import compute_deterministic_boost, prepare_deterministic_boost
 
 
+class CzechTechnicalRetrievalTests(unittest.TestCase):
+    def test_watcher_recovery_terms_reach_english_source(self):
+        from local_ai_hub.rag_search_helpers import fts_expanded_query_terms
+
+        query = "Jak se obnoví indexace po ztrátě událostí Windows watcheru?"
+        terms = fts_expanded_query_terms(query)
+        self.assertIn("watcher", terms)
+        self.assertIn("indexing", terms)
+        self.assertIn("events", terms)
+        self.assertLessEqual(len(terms), 16)
+
+        boost = prepare_deterministic_boost(query)
+        source = boost(
+            "src/local_ai_hub/iocp_file_watcher.py",
+            "# Windows watcher: lost events require a full subtree rescan",
+        )
+        unrelated = boost("docs/DESKTOP_PARITY.md", "# Desktop parity\nWindows desktop UI")
+        self.assertGreater(source, unrelated)
+
+        weights = hybrid_fusion.classify_query_intent(query)
+        results = hybrid_fusion.reciprocal_rank_fusion(
+            ["watcher"], ["desktop"], [], weights=weights,
+        )
+        self.assertEqual(results[0].doc_id, "watcher")
+        self.assertGreater(weights["lexical"], weights["dense"])
+
+    def test_english_identifiers_and_term_budget_preserved(self):
+        from local_ai_hub.rag_search_helpers import fts_expanded_query_terms, technical_query_aliases
+
+        self.assertEqual(technical_query_aliases("parseNotifications watcher"), [])
+        self.assertIn("parseNotifications", fts_expanded_query_terms("parseNotifications"))
+        self.assertEqual(len(fts_expanded_query_terms("watcheru indexace událostí", max_terms=2)), 2)
+
+
 class PreparedDeterministicBoostTests(unittest.TestCase):
     def test_prepared_query_matches_single_candidate_api_and_isolated_queries(self):
         candidates = [

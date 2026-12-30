@@ -51,6 +51,26 @@ def fts_query_terms(query: str) -> list[str]:
     return (useful or [word for word in words if len(word) > 1])[:8]
 
 
+# Common Czech technical inflections used against English source and documentation.
+# Match whole words so unrelated identifiers and English queries remain unchanged.
+_CZECH_TECHNICAL_TERMS = (
+    (re.compile(r"watcher(?:u|em|y|ů|ech|ům)", re.IGNORECASE), ("watcher",)),
+    (re.compile(r"indexac(?:e|i|í|ím|ích)", re.IGNORECASE), ("indexing", "index")),
+    (re.compile(r"událost(?:i|í|em|ech|mi)", re.IGNORECASE), ("events", "notifications")),
+    (re.compile(r"(?:ztrátě|ztráty|ztrátu|ztrátou)", re.IGNORECASE), ("lost", "loss")),
+    (re.compile(r"(?:obnoví|obnovit|obnova|obnovy|obnovuje)", re.IGNORECASE), ("recovery", "recover")),
+)
+
+
+def technical_query_aliases(query: str) -> list[str]:
+    """Return bounded English source terms for recognized Czech technical words."""
+    words = re.findall(r"[^\W_]+", query, flags=re.UNICODE)
+    return list(dict.fromkeys(
+        alias for word in words for pattern, aliases in _CZECH_TECHNICAL_TERMS
+        if pattern.fullmatch(word) for alias in aliases
+    ))[:12]
+
+
 def fts_expanded_query_terms(query: str, *, max_terms: int = 16) -> list[str]:
     """Return exact identifiers plus split camelCase/snake_case sub-tokens for FTS5."""
     from .hybrid_fusion import split_identifier_tokens
@@ -58,7 +78,7 @@ def fts_expanded_query_terms(query: str, *, max_terms: int = 16) -> list[str]:
     cap = max(1, min(32, int(max_terms)))
     raw = split_identifier_tokens(query, include_original=True, min_len=2)
     # Preserve Unicode words that the ASCII identifier splitter drops.
-    raw = [word for word in re.findall(r"\w+", query) if not word.isascii()] + raw
+    raw = technical_query_aliases(query) + [word for word in re.findall(r"\w+", query) if not word.isascii()] + raw
     useful = [
         word for word in raw
         if word.casefold() not in _FTS_STOP_WORDS and re.fullmatch(r"\w+", word) is not None
