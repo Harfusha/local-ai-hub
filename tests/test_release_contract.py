@@ -57,6 +57,10 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         forbidden.extend((f"Version {major}.", f"version {major}.", f"/v{major}/"))
     for path in files:
         text = path.read_text(encoding="utf-8")
+        relative = path.relative_to(ROOT)
+        if (relative.parts[0] == "docs" and len(relative.parts) == 2
+                and text.splitlines()[:1] == ["<!-- historical-document -->"]):
+            continue  # Preserve dated evidence without treating it as the active Hub contract.
         assert not retired_field.search(text), f"retired bundle metadata field in {path.relative_to(ROOT)}"
         if path == ROOT / "tools" / "release_inventory.py":
             # OSV versions its external API independently of the Hub contract.
@@ -67,9 +71,37 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         if path == ROOT / "tools" / "benchmark_semantic_consistency.py":
             # Seeded historical routes are benchmark inputs, not Hub runtime aliases.
             text = re.sub(r"/v[1-3]/", "/benchmark-route/", text)
+        if path == ROOT / "tools" / "benchmark_embedding_hybrid.py":
+            # The benchmark calls provider embedding APIs, not versioned Hub routes.
+            text = text.replace('/' + 'v1' + '/', 'EXTERNAL_PROVIDER_ROUTE/')
         if path in {ROOT / "tests" / "unit" / "test_search_endpoint_precision.py",
-                    ROOT / "tests" / "test_mixed_scheduler_integration.py"}:
-            # The OpenAI-compatible upstream protocol is not the retired Hub API.
+                    ROOT / "tests" / "test_mixed_scheduler_integration.py",
+                    ROOT / "tests" / "acceptance" / "test_magnitude_native_metadata.py",
+                    ROOT / "tests" / "test_basalt_reasoning_control.py",
+                    ROOT / "tests" / "test_basalt_resource_acquisition_bounds.py",
+                    ROOT / "tests" / "test_basalt_runtime.py",
+                    ROOT / "tests" / "test_basalt_tool_result_scope.py",
+                    ROOT / "tests" / "test_llama_dispatch_http_fixture.py",
+                    ROOT / "tests" / "test_magnitude_generation_role_gate.py",
+                    ROOT / "tests" / "test_magnitude_proxy_predispatch.py",
+                    ROOT / "tests" / "test_magnitude_runtime_integration.py",
+                    ROOT / "tests" / "test_magnitude_service.py",
+                    ROOT / "tests" / "test_magnitude_thinking_policy.py",
+                    ROOT / "tests" / "test_magnitude_transport.py",
+                    ROOT / "tests" / "test_native_elastic_idle.py",
+                    ROOT / "tests" / "test_native_tool_dialect.py",
+                    ROOT / "tests" / "test_native_transport_admission.py",
+                    ROOT / "tests" / "test_nomic_managed_owner.py",
+                    ROOT / "tests" / "test_shared_native_stream_provider_contract.py",
+                    ROOT / "tests" / "test_supervisor_vision_attestation.py",
+                    ROOT / "src" / "local_ai_hub" / "basalt_provider.py",
+                    ROOT / "src" / "local_ai_hub" / "basalt_runtime.py",
+                    ROOT / "src" / "local_ai_hub" / "embeddings.py",
+                    ROOT / "src" / "local_ai_hub" / "magnitude_service.py",
+                    ROOT / "src" / "local_ai_hub" / "magnitude_transport.py",
+                    ROOT / "src" / "local_ai_hub" / "nomic_candidate_execution.py",
+                    ROOT / "src" / "local_ai_hub" / "nomic_managed_owner.py"}:
+            # These provider and backend protocols are not the retired Hub API.
             text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
         if path in {ROOT / "tests" / "test_llama_cpp_runtime.py",
                     ROOT / "tests" / "test_llama_cpp_routing.py"}:
@@ -105,6 +137,10 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         if (path.parent == ROOT / "tests" / "fixtures"
                 and path.name.startswith("embedding_retrieval_") and path.suffix == ".json"):
             continue  # Fixture schema version, independent of the Hub release.
+        if path.relative_to(ROOT) == Path("docs/EMBEDDING_TRAINING_V2.md"):
+            continue  # Training-spec revision, independent of the Hub release.
+        if path.relative_to(ROOT) == Path("tools/model_training/train_nomic_v2_moe.py"):
+            continue  # Nomic model family version, independent of the Hub release.
         if re.match(r"t\d{2}[-_].*(?:-|_)v\d+", path.name, re.IGNORECASE):
             continue  # task/test artifact version, not a Local AI Hub product release
         relative = path.relative_to(ROOT)
@@ -262,8 +298,9 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "(docs/MODEL_CAPABILITIES.md)" in readme
     capabilities = (ROOT / "docs/MODEL_CAPABILITIES.md").read_text(encoding="utf-8")
-    for role in ("embedding", "reranker"):
-        assert f'`{defaults["models"][role]}`' in capabilities
+    assert f'`{defaults["models"]["embedding"]}`' in capabilities
+    assert "reranker" not in defaults["models"]
+    assert "Neural reranking has been completely retired" in capabilities
     assert "## Placement and fallback" in capabilities
     assert "before claiming GPU/NPU use" in capabilities
     assert "### Shared-memory iGPU and Intel NPU" in configuration

@@ -1,3 +1,5 @@
+<!-- historical-document -->
+
 # Notebook E2B preprocessing: CPU and native SYCL
 
 Measured 2026-12-25 on Intel Core Ultra 7 155H (Meteor Lake / Intel family 6, model 170), Intel Arc integrated graphics, 31.47 GiB physical RAM, AC connected. These are isolated synthetic preprocessing measurements, not evidence that the installed Hub worker has already been updated or that the GPU owns all layers in the managed runtime.

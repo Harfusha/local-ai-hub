@@ -1,3 +1,5 @@
+<!-- historical-document -->
+
 # Local AI Hub: repo-wide end-to-end completeness audit
 
 ## CI collection and native fixture evidence — 27 December

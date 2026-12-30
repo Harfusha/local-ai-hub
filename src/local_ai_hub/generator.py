@@ -732,7 +732,7 @@ Routine authorized local commits can use native Git after inspecting the selecte
 
 ## READ-ONLY AUDIT CONTRACT
 
-- Read-only means no Git writes, worktree changes, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
+- Read-only means no Git writes, no `git worktree add` or removal, dependency installation, builds, generated artifacts, or other workspace side effects. Run needed side-effecting validation within the user's authorized scope and identify it separately.
 - Use matching bounded Hub reads and checks first; inherently native or unavailable operations use authorized host tools. For formal audits, retain relevant Hub action, root, status and evidence IDs. If the live schema has no action for an operation, use the authorized native tool directly. After an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`, except a bounded native read after read-only transport failure or an explicit mode rejection with `operation_not_started=true` and `outcome_unknown=false`.
 {audit_fallback}
 - Respect explicit policy denials and native-tool permissions. An unrecognized command is not itself a denial; apply the fallback rule above only after a Hub action was called.

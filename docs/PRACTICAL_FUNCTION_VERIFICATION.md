@@ -1,3 +1,5 @@
+<!-- historical-document -->
+
 # Practical Local AI Hub verification
 
 ## Focused verification after P1 synchronization
