@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any

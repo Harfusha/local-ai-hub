@@ -13,7 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import stat
-from typing import Any, Mapping
+from typing import Mapping
 
 from .model_release_bundle import (
     BundleError, BundleMember, MAX_MANIFEST_BYTES, _bounded_int, _canonical,

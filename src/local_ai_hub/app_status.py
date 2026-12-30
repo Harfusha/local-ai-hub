@@ -437,7 +437,7 @@ class AppStatusMixin:
                     row = dict(item)
                     row["project"] = proj_name
                     projects.append(row)
-            from .features import FeatureSet, project_runtime_capabilities
+            from .features import FeatureSet
             from .execution_admission import capability_snapshot
             manifest, assist, capability_source = _status_capability_projections(self, light=light)
             fs = FeatureSet.from_config({**self.config, "_assist_manifest": assist}, execution_manifest=manifest)

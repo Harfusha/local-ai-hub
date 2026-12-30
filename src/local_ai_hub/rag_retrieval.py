@@ -9,8 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from threading import Event
-from typing import Any, TypedDict
+from typing import Any
 
 from .auxiliary_execution import AuxiliaryAdmissionError
 from .cache import stable_hash
@@ -406,23 +405,8 @@ class RAGRetrievalMixin(RAGIndexMixin):
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
             query_route = self._embedding_retrieval_route("query", **route_options)
-        collector = None
-        capture_root = None
         with closing(self._connect()) as con:
             con.execute("BEGIN")
-            # Use the same DB snapshot as the returned candidate rows; no raw client
-            # root or workspace alias grants authority to capture content.
-            if collector and collector.retrieval_capture_enabled and collector.capture_query_allowed(query):
-                try:
-                    binding = con.execute(
-                        "SELECT value FROM rag_meta WHERE key=?",
-                        (self._workspace_root_identity_key(workspace),),
-                    ).fetchone()
-                    if binding is not None:
-                        capture_root = next((root for root in collector.personal_roots
-                                             if self._project_root_identity(root) == binding[0]), None)
-                except (OSError, sqlite3.Error, ValueError):
-                    capture_root = None
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
             has_chunks = con.execute(
                 "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)

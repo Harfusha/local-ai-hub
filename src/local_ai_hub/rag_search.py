@@ -32,7 +32,6 @@ from .rag_search_helpers import (
     _search_limit_reached,
     _semantic_embedding_query,
     fts_expanded_query_terms,
-    fts_query_terms,
 )
 from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
