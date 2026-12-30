@@ -233,7 +233,9 @@ class PreprocessSchedulerMixin(PreprocessState):
                 con.execute(
                     """UPDATE projects SET
                            status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
-                           phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                           phase=CASE WHEN status='waiting' AND inventory_completed_generation>0
+                                          AND phase IN ('hash','code_index','deterministic','lexical','rag') THEN phase
+                                      WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                            next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                            retry_after=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE retry_after END
                        WHERE paused=0
@@ -247,7 +249,9 @@ class PreprocessSchedulerMixin(PreprocessState):
                                inventory_content_recheck_generation=CASE WHEN ? THEN inventory_request_generation+? ELSE inventory_content_recheck_generation END,
                                inventory_request_generation=inventory_request_generation+?,
                                status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
-                               phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                               phase=CASE WHEN status='waiting' AND inventory_completed_generation>0
+                                              AND phase IN ('hash','code_index','deterministic','lexical','rag') THEN phase
+                                          WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                                next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                                retry_after=0,
                                updated_at=?
@@ -1354,7 +1358,9 @@ class PreprocessSchedulerMixin(PreprocessState):
             return False
         request_generation = int(request["inventory_request_generation"] or 0)
         completed_generation = int(request["inventory_completed_generation"] or 0)
-        if request_generation > completed_generation and phase != "inventory":
+        # Publish the scanned snapshot through RAG before consuming a newer request.
+        publishing = completed_generation > 0 and phase in {"hash", "code_index", "deterministic", "lexical", "rag"}
+        if request_generation > completed_generation and phase != "inventory" and not publishing:
             self._set_project(root, phase="inventory", status="queued", next_check_at=0)
             return True
         # A regular file event can arrive while a non-inventory phase is

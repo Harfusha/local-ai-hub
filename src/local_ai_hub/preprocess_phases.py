@@ -73,15 +73,16 @@ class PreprocessPhaseMixin(PreprocessState):
         project = selected[0]
         if (row.get("registered_at") is not None and row["registered_at"] != project["registered_at"]
                 or row.get("phase") == "hash" and project["project_phase"] != "hash"
-                or project["inventory_request_generation"] > project["inventory_completed_generation"]):
+                or project["inventory_completed_generation"] <= 0
+                and project["inventory_request_generation"] > project["inventory_completed_generation"]):
             return False
         project_guard = (
             "root=? AND registered_at=? AND workspace=? AND generation=? AND phase=? "
-            "AND inventory_request_generation=? AND inventory_completed_generation=?"
+            "AND inventory_completed_generation=?"
         )
         project_identity = (root, project["registered_at"], project["workspace"],
                             project["project_generation"], project["project_phase"],
-                            project["inventory_request_generation"], project["inventory_completed_generation"])
+                            project["inventory_completed_generation"])
         hash_key = (root, int(project["project_generation"]))
         pending = selected if project["path"] is not None else []
         if not pending:

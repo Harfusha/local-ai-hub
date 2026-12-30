@@ -907,7 +907,9 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                        inventory_request_generation=inventory_request_generation+1,
                        inventory_content_recheck_generation=CASE WHEN ? THEN inventory_request_generation+1 ELSE inventory_content_recheck_generation END,
                        status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
-                       phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                       phase=CASE WHEN status='waiting' AND inventory_completed_generation>0
+                                      AND phase IN ('hash','code_index','deterministic','lexical','rag') THEN phase
+                                  WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
                        next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
                        retry_after=0,
                        updated_at=?
