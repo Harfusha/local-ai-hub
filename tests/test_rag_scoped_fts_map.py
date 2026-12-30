@@ -110,3 +110,62 @@ def test_scoped_fts_map_preserves_results_and_avoids_global_scan(tmp_path, other
         "src/a%.py", "SRC/a%.py/child", "src/a%.py/child",
     }
     assert mapped_steps < search.steps
+
+
+def test_unscoped_fts_bounds_preserve_interleaved_results_and_snapshot(tmp_path):
+    database = tmp_path / "rag.sqlite3"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.executescript("""
+            CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO rag_meta VALUES('chunk_fts_path_rows_version','1');
+            CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER,text TEXT,content_hash TEXT,
+                embedding_space TEXT, PRIMARY KEY(workspace,path,chunk_no));
+            CREATE VIRTUAL TABLE chunk_fts USING fts5(workspace UNINDEXED,path UNINDEXED,chunk_no UNINDEXED,text);
+            CREATE TABLE chunk_fts_path_rows(fts_rowid INTEGER PRIMARY KEY,workspace TEXT,path TEXT);
+            CREATE INDEX idx_map ON chunk_fts_path_rows(workspace,path,fts_rowid);
+        """)
+
+        def insert(workspace, path, text):
+            writer.execute("INSERT INTO chunks VALUES(?,?,?,?,?,?)",
+                           (workspace, path, 0, text, path, "space"))
+            row = writer.execute("INSERT INTO chunk_fts VALUES(?,?,?,?)", (workspace, path, 0, text))
+            writer.execute("INSERT INTO chunk_fts_path_rows VALUES(?,?,?)",
+                           (row.lastrowid, workspace, path))
+
+        for workspace, path, text in [
+            ("target", "a", "GraphRAG repository tenant"),
+            ("foreign", "foreign", "GraphRAG repository tenant"),
+            ("target", "b", "repository tenant extra words"),
+            ("foreign", "foreign2", "tenant"),
+            ("target", "c", "tenant extra words here"),
+        ]:
+            insert(workspace, path, text)
+        writer.commit()
+        published = []
+
+        class Search(RAGSearchMixin):
+            def _connect(self):
+                con = sqlite3.connect(database)
+
+                def trace(sql):
+                    if "chunk_fts.rowid BETWEEN" in sql and not published:
+                        insert("target", "new", "GraphRAG repository tenant new")
+                        writer.commit()
+                        published.append(True)
+
+                con.set_trace_callback(trace)
+                return con
+
+        search = Search()
+        mapped = search._search_fts_candidates("GraphRAG repository_id tenant", "target", embedding_space="space")
+        assert published == [True]
+        assert {row["path"] for row in mapped["candidates"]} == {"a", "b", "c"}
+        writer.execute("DELETE FROM rag_meta")
+        writer.commit()
+        legacy = search._search_fts_candidates("GraphRAG repository_id tenant", "target", embedding_space="space")
+        assert {row["path"] for row in legacy["candidates"]} == {"a", "b", "c", "new"}
+        writer.execute("INSERT INTO rag_meta VALUES('chunk_fts_path_rows_version','1')")
+        writer.commit()
+        current = search._search_fts_candidates("GraphRAG repository_id tenant", "target", embedding_space="space")
+        assert current == legacy

@@ -41,6 +41,10 @@ from .sqlite_support import sqlite_batches
 RAGStore: type[RAGSearchMixin] | None = None
 
 
+class RAGFTSDeadlineExceeded(TimeoutError):
+    """FTS execution was interrupted by the caller's deadline or cancellation."""
+
+
 class _RetrievalOptions(TypedDict, total=False):
     lexical_only: bool
     semantic_only: bool
@@ -422,9 +426,20 @@ class RAGSearchMixin(RAGIndexMixin):
             if deadline is not None or cancel_event is not None:
                 options["deadline"] = deadline
                 options["cancel_event"] = cancel_event
-            return self._search_uncached(
-                clean_query, workspace, top_k, priority, scope_path, **options,
-            )
+            try:
+                return self._search_uncached(
+                    clean_query, workspace, top_k, priority, scope_path, **options,
+                )
+            except RAGFTSDeadlineExceeded:
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                code = "cancelled" if cancelled else "deadline_exceeded"
+                return {
+                    "success": False, "workspace": workspace, "results": [],
+                    "degraded": True, "fully_indexed": False, "terminal": True,
+                    "retryable": False, "cancelled": cancelled, "timed_out": not cancelled,
+                    "error_code": code, "fallback": code,
+                    "component_status": {"stopped_at": "fts5"},
+                }
 
         def compute_search() -> dict[str, Any]:
             raw_result = uncached_search()
@@ -792,13 +807,36 @@ class RAGSearchMixin(RAGIndexMixin):
                             (workspace, *scope_params, *space_params, fts_expr, limit),
                         ).fetchall()
                 else:
+                    # The FTS workspace column is UNINDEXED. Bound MATCH by the
+                    # workspace's mapped rowids while retaining the workspace
+                    # predicate for interleaved rows. Bounds and MATCH must use
+                    # one read snapshot as index publications can run concurrently.
+                    con.execute("BEGIN")
+                    bounds = None
+                    try:
+                        version = con.execute(
+                            "SELECT value FROM rag_meta WHERE key='chunk_fts_path_rows_version'"
+                        ).fetchone()
+                        if version and version[0] == "1":
+                            bounds = con.execute(
+                                "SELECT min(fts_rowid),max(fts_rowid) FROM chunk_fts_path_rows WHERE workspace=?",
+                                (workspace,),
+                            ).fetchone()
+                    except sqlite3.Error:
+                        if _search_limit_reached(deadline, cancel_event):
+                            raise
+                        # Legacy index without the optional map uses the original query.
+                    if bounds is not None and bounds[0] is None:
+                        return {"status": "MATCHES_EMPTY", "candidates": []}
+                    rowid_filter = " AND chunk_fts.rowid BETWEEN ? AND ?" if bounds is not None else ""
+                    rowid_params = tuple(bounds) if bounds is not None else ()
                     fts_rows = con.execute(
                         f"""SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)
                            FROM chunk_fts
                            JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
-                           WHERE chunk_fts.workspace=?{space_filter}{path_filter} AND chunk_fts MATCH ?
+                           WHERE chunk_fts.workspace=?{space_filter}{path_filter} AND chunk_fts MATCH ?{rowid_filter}
                            ORDER BY chunk_fts.rank LIMIT ?""",
-                        (workspace, *space_params, fts_expr, limit),
+                        (workspace, *space_params, fts_expr, *rowid_params, limit),
                     ).fetchall()
                 candidates = [
                     {
@@ -810,7 +848,7 @@ class RAGSearchMixin(RAGIndexMixin):
                 return {"status": "MATCHES_FOUND" if candidates else "MATCHES_EMPTY", "candidates": candidates}
         except sqlite3.Error as exc:
             if _search_limit_reached(deadline, cancel_event):
-                raise TimeoutError("RAG FTS5 search exceeded its budget") from exc
+                raise RAGFTSDeadlineExceeded("RAG FTS5 search exceeded its budget") from exc
             return {"status": self._fts_error_status(exc), "candidates": []}
 
     def _search_token_overlap(
