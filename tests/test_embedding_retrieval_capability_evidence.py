@@ -127,6 +127,18 @@ def test_embedding_route_order_is_independent_of_evidence_order():
     assert forward == backward
 
 
+def test_conflicting_fresh_embedding_measurements_do_not_qualify():
+    cfg = config()
+    cfg["models"] = {"embedding": "embed-v1"}
+    qualifications, hosts = _route_evidence(cfg)
+    # Both measurements refer to the same qualification and host.
+    hosts.append({**hosts[0], "p95_total_ms": 2000})
+    for records in (hosts, hosts[::-1]):
+        result = _embedding_retrieval_cell(cfg, qualifications[:1], records)
+        assert result["state"] == "red"
+        assert result["reason"] == "latency_budget_exceeded"
+
+
 def _existing_trained_bge_pin():
     return {
         "embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",

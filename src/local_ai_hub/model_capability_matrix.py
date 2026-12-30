@@ -663,7 +663,16 @@ def _embedding_retrieval_cell(
                       and host.get("dataset_hash") == record.get("dataset_hash")
                       and host.get("host_fingerprint") == current_host]
         statuses = {_embedding_host_status(item) for item in candidates}
-        host = next((item for item in candidates if _embedding_host_status(item) == "eligible"), None)
+        # Conflicting fresh measurements cannot establish a safe route.
+        if "latency_over_budget" in statuses or "memory_over_budget" in statuses:
+            latency_rejected |= "latency_over_budget" in statuses
+            memory_rejected |= "memory_over_budget" in statuses
+            continue
+        eligible_hosts = [item for item in candidates if _embedding_host_status(item) == "eligible"]
+        host = max(eligible_hosts, key=lambda item: (
+            _retrieval_latency_total(item) / item["latency_budget_ms"],
+            item["peak_memory_bytes"] / item["memory_budget_bytes"], _digest(item),
+        ), default=None)
         if host is None:
             incomplete |= not statuses or "incomplete" in statuses
             latency_rejected |= "latency_over_budget" in statuses

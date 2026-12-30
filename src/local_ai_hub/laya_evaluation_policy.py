@@ -74,6 +74,20 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
                                                 "baseline_only_correct", "neither_correct"}
                             and all(type(value) is int and value >= 0 for value in counts.values())
                             and sum(counts.values()) == observed)
+            # Bind reported counts to the actual paired predictions and labels.
+            if counts_valid:
+                actual = dict.fromkeys(("both_correct", "laya_only_correct", "baseline_only_correct", "neither_correct"), 0)
+                for row in rows:
+                    if any(type(row.get(field)) is not str or not row[field] for field in ("target", "laya", "baseline")):
+                        counts_valid = False
+                        break
+                    laya_correct = row["laya"] == row["target"]
+                    baseline_correct = row["baseline"] == row["target"]
+                    key = ("both_correct" if laya_correct and baseline_correct else
+                           "laya_only_correct" if laya_correct else
+                           "baseline_only_correct" if baseline_correct else "neither_correct")
+                    actual[key] += 1
+                counts_valid = counts_valid and actual == counts
             if not counts_valid:
                 reasons.append("paired_count_mismatch")
             if (type(total) is not int or total <= 0 or observed > total
