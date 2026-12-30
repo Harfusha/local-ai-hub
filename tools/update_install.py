@@ -311,7 +311,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
     def stop() -> tuple[bool, str]:
         nonlocal service_touched
         service_touched = True
-        return stop_existing_runtime(install, python, service, run)
+        return stop_existing_runtime(install, python, service, run, leave_managed_ollama_running=True)
 
     def stop_before_swap() -> tuple[bool, str]:
         nonlocal payload_unchanged_or_restored

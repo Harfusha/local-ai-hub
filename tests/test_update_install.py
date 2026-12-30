@@ -247,7 +247,7 @@ def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is
 
     assert result["success"] is False
     assert "managed runtime stop was not confirmed" in result["message"]
-    assert runner_calls and runner_calls[0][0][-1] == "stop"
+    assert runner_calls and runner_calls[0][0][-2:] == ["stop", "--leave-managed-ollama-running"]
     assert snapshot(state) == original_state
     assert snapshot(install) == original_install
 
@@ -674,7 +674,7 @@ def test_v8_activation_failure_only_confirms_rollback_when_vectors_are_restored(
     monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
     monkeypatch.setattr(update_install, "run", prepare_venv)
     monkeypatch.setattr(update_install, "start_service", start)
-    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "stopped"))
 
     result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", candidate, previous)
 
@@ -1016,7 +1016,7 @@ def test_update_uses_persisted_backup_preference_for_runtime_and_state(tmp_path,
         "run_state_migrations",
         lambda *_args, **kwargs: (migration_options.append(kwargs) or {"status": "current", "version": 3, "backups": []}),
     )
-    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "stopped"))
 
     def reset(_state):
         events.append("reset")
@@ -1171,7 +1171,7 @@ def test_update_restarts_selected_payload_over_loopback(tmp_path, monkeypatch, f
                 process.join(1)
                 pytest.fail(f"probe {process.pid} exited before readiness (exit code {process.exitcode})")
 
-    def stop(*_args):
+    def stop(*_args, **_kwargs):
         process = processes[-1]
         process.terminate()
         process.join(5)
@@ -1709,7 +1709,7 @@ def test_standard_update_retires_dashboard_once_and_preserves_operator_files(tmp
         path.write_bytes(content)
     monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
     monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
-    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "offline"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "offline"))
 
     for previous, candidate in (("8.2.1", "8.2.2"), ("8.2.2", "8.2.3")):
         source = tmp_path / candidate
