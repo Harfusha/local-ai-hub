@@ -20,7 +20,7 @@ def local_ai_status(
         return services_module.contract_error("detail supports only brief")
     if not services_module.FEATURES.status:
         return {**services_module.contract_error("local_ai_status is disabled in configuration", status_code=403), "unsupported": True}
-    status = services_module.CLIENT.get("/api/live/status?light=1")
+    status = services_module.CLIENT.get("/api/live/status?light=1&health_only=true")
     if not isinstance(status, dict):
         return services_module.contract_error("live status endpoint returned an invalid payload", status_code=502)
     scheduler = status.get("scheduler")
@@ -87,7 +87,8 @@ def local_ai_status(
         "active_model_source": "scheduler",
         "active_model_is_residency_proof": False,
         "gpu_admission_state": gpu_admission_state,
-        "degraded": status.get("degraded") is True or observation_unavailable or len(valid_capabilities) != len(raw_capabilities),
+        "degraded": (status.get("degraded") is True or status.get("snapshot_stale") is True
+                     or observation_unavailable or len(valid_capabilities) != len(raw_capabilities)),
         "hardware_profile": hardware_profile,
         "capabilities": capabilities,
     }
@@ -158,8 +159,20 @@ def local_ai_status(
             raw_endpoint_stats = None
         result["endpoint_stats"] = services_module._compact_endpoint_stats(raw_endpoint_stats)
     if isinstance(extra_fields, list) and "scheduler" in extra_fields:
-        result["scheduler"] = services_module._compact_scheduler_status(scheduler)
+        compact_scheduler = services_module._compact_scheduler_status(scheduler)
+        if scheduler_activity_stale(status):
+            # Preserve historical counts with explicit provenance. Admission
+            # from a stale probe cannot establish current GPU availability.
+            compact_scheduler["stale"] = True
+            compact_scheduler["gpu_admission_state"] = "unknown"
+            compact_scheduler.pop("background_allowed", None)
+            compact_scheduler.pop("visible_background_blockers", None)
+            compact_scheduler.pop("background_block_reason_incomplete", None)
+        result["scheduler"] = compact_scheduler
     projected = services_module._preserve_contract_state(status, result)
+    # The upstream health flag may predate the cached snapshot becoming stale.
+    if isinstance(projected, dict) and status.get("snapshot_stale") is True:
+        projected["degraded"] = True
     if (
         isinstance(projected, dict)
         and "status_code" not in projected

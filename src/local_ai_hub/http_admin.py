@@ -445,6 +445,13 @@ class HTTPAdminMixin:
     def _handle_get_live_status(self, query: Mapping[str, list[str]]) -> None:
         from . import http_server as services_module
         light = str((query.get("light") or ["0"])[0]).lower() in {"1", "true", "yes"}
+        health_values = query.get("health_only", ["false"])
+        if len(health_values) != 1 or str(health_values[0]).lower() not in {"0", "1", "false", "true"}:
+            self._send(400, {"success": False, "error": "Invalid health_only", "terminal": True, "retryable": False})
+            return
+        health_only = str(health_values[0]).lower() in {"1", "true"}
+        if health_only:
+            light = True
         if not services_module.detailed_diagnostics_enabled(getattr(services_module.APP, "config", {}), store=getattr(services_module.APP, "debug_traces", None)):
             light = True
         scopes = query.get("scope", ["process"])
@@ -467,7 +474,11 @@ class HTTPAdminMixin:
             except (TypeError, ValueError):
                 self._send(400, {"success": False, "error": "Invalid active request page", "terminal": True, "retryable": False})
                 return
-        status = services_module.APP.realtime_status(light=light, scope=scope)
+        if health_only and page_offset is not None:
+            self._send(400, {"success": False, "error": "Active request pages are unavailable in health_only view", "terminal": True, "retryable": False})
+            return
+        status = (services_module.APP.realtime_status(light=True, scope=scope, health_only=True)
+                  if health_only else services_module.APP.realtime_status(light=light, scope=scope))
         if page_offset is not None:
             source = status.get("dependency_status", {}).get("telemetry.summary", {})
             observability = status.get("observability")

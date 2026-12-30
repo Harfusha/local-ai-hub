@@ -197,14 +197,16 @@ class AppStatusMixin:
             "retention_days": int(self.config.get("agent_state", {}).get("retention_days", 30)),
         }
 
-    def realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
+    def realtime_status(self, *, light: bool = False, scope: str = "process", health_only: bool = False) -> dict[str, Any]:
         from .trace_references import filter_recent_http_trace_refs
 
         return filter_recent_http_trace_refs(
-            self._realtime_status(light=light, scope=scope), getattr(self, "debug_traces", None),
+            self._realtime_status(light=light, scope=scope, health_only=health_only), getattr(self, "debug_traces", None),
         )
 
-    def _realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
+    def _realtime_status(self, *, light: bool = False, scope: str = "process", health_only: bool = False) -> dict[str, Any]:
+        if health_only and not light:
+            raise ValueError("health_only requires light status")
         if type(scope) is not str or scope not in {"process", "window"}:
             raise ValueError("scope must be 'process' or 'window'")
         import hashlib
@@ -212,7 +214,8 @@ class AppStatusMixin:
         now = time.monotonic()
         scope_config = {"security": deepcopy(self.config.get("security", {}))}
         scope_identity = hashlib.sha256(repr(scope_config["security"]).encode("utf-8")).hexdigest()
-        cache_key = f"{'light' if light else 'full'}:{scope}:{scope_identity}"
+        projection = "health" if health_only else "light" if light else "full"
+        cache_key = f"{projection}:{scope}:{scope_identity}"
         probe_scope = f"{scope}:{scope_identity}"
         cache_ttl = 5.0 if light else 1.5
 
@@ -338,7 +341,9 @@ class AppStatusMixin:
             scoped_preprocessing = has_repository_scope(scope_config)
             # Light polling uses only the existing process-local counters,
             # never full SQLite summary counts that it does not display.
-            if light:
+            if health_only:
+                prep_stats_reader = lambda: {}
+            elif light:
                 live_counters_reader = getattr(self.preprocessor, "live_counters", None)
                 prep_stats_reader = live_counters_reader if callable(live_counters_reader) else lambda: {}
             else:
@@ -361,9 +366,12 @@ class AppStatusMixin:
             core_probes = [
                 ("headless", self._headless_status, {}),
                 ("scheduler", self.scheduler.status, {}),
-                ("preprocessing.stats", prep_stats_reader, {}),
-                ("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []}),
             ]
+            if not health_only:
+                core_probes.extend([
+                    ("preprocessing.stats", prep_stats_reader, {}),
+                    ("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []}),
+                ])
             recovery_obj = getattr(self, "recovery", None)
             if recovery_obj is not None:
                 core_probes.append(("recovery", lambda: recovery_obj.status(limit=8), {}))
@@ -403,8 +411,12 @@ class AppStatusMixin:
                 ollama_profile = {}
             ollama_status = _online_probe_status(ollama, runtime_healthy)
             scheduler, scheduler_healthy = read("scheduler", self.scheduler.status, {})
-            prep_stats, prep_stats_healthy = read("preprocessing.stats", prep_stats_reader, {})
-            prep_status, prep_status_healthy = read("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []})
+            if health_only:
+                prep_stats, prep_stats_healthy = {}, True
+                prep_status, prep_status_healthy = {}, True
+            else:
+                prep_stats, prep_stats_healthy = read("preprocessing.stats", prep_stats_reader, {})
+                prep_status, prep_status_healthy = read("preprocessing.status", public_preprocessing_status, {"success": False, "projects": []})
             prep_live_counters = _preprocessing_live_counters(prep_stats) if light and not scoped_preprocessing else None
             # Keep optional reporting probes off the scarce worker slots until
             # runtime, scheduler, and preprocessing readiness have resolved.
@@ -523,6 +535,7 @@ class AppStatusMixin:
             result = {
                 "success": not core_degraded, "hub_online": True, "version": __version__,
                 "snapshot_cached": False, "snapshot_stale": False, "status_age_ms": 0, "degraded": core_degraded,
+                **({"health_only": True} if health_only else {}),
                 "dependency_status": dependency_status,
                 "uptime_seconds": max(0, int(time.time() - self.started_at)),
                 "features": {
@@ -592,7 +605,7 @@ class AppStatusMixin:
                     "device_fallback": None,
                 },
                 "observability": observability,
-                "preprocessing": {
+                "preprocessing": {"inventory_included": False, "scope_complete": False} if health_only else {
                     **({
                         "success": bool(prep_status.get("success", True)),
                         "enabled": bool(prep_status.get("enabled", True)),

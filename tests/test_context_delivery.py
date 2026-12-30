@@ -1128,7 +1128,7 @@ def test_shipped_mcp_entrypoint_defaults_context_to_adaptive_and_telemetry_to_pr
 def test_shipped_mcp_status_uses_lightweight_live_endpoint_by_default():
     source = (ROOT / "src/local_ai_hub/mcp_tools_status.py").read_text(encoding="utf-8")
 
-    assert 'CLIENT.get("/api/live/status?light=1")' in source
+    assert 'CLIENT.get("/api/live/status?light=1&health_only=true")' in source
     assert 'CLIENT.get(f"/api/live/status?light=1&scope={scope}")' not in source
     assert '"token_saving": status.get("observability")' not in source
 

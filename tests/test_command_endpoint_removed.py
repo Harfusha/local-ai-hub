@@ -76,7 +76,7 @@ def test_retired_command_http_paths_reject_before_auth_body_or_execution(monkeyp
 def test_status_returns_compact_readiness_only(monkeypatch) -> None:
     class FakeClient:
         def get(self, path: str) -> dict:
-            assert path == "/api/live/status?light=1"
+            assert path == "/api/live/status?light=1&health_only=true"
             return {
                 "success": True,
                 "hub_online": True,
