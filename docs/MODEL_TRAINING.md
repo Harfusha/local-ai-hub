@@ -1,6 +1,6 @@
 # Local Model Fine-Tuning
 
-Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing-model fine-tuning is retired; the preprocessing pipeline uses ordinary selected inference models. Embedding and reranker fine-tuning, Laya's native decision-model training, and the generic decision-model scaffold remain supported.
+Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing-model fine-tuning is retired; the preprocessing pipeline uses ordinary selected inference models. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime now accepts only qualified compact CPU artifacts; legacy Laya checkpoints produced by its trainer are no longer used for those requests. The shared store and trainer foundations do not yet provide a connected end-to-end job path.
 
 ## Fine-tuning default and selection rule
 
@@ -14,7 +14,7 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 
 1. `list-existing-card-candidates` returns IDs and metadata only. `export-existing-cards` reads eligible card text already stored in the Hub index for embedding/retrieval inputs, limited to authorized registered roots. It skips deterministic-generated cards when provenance identifies them. It makes no model calls and generates no new cards.
 2. `split` creates deterministic group-held-out data. Projects stay intact; exact duplicate source rows stay on one side, and the embedding corpus removes duplicate card text before splitting. `validate` rejects group, ID, and source-hash leakage before loading model weights.
-3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Generic decision-model manifests use Transformers LoRA; Laya uses its native typed-decision trainer and checkpoint format.
+3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Generic decision-model manifests use Transformers LoRA. The Laya native typed-decision trainer is legacy and its checkpoint format is not a current Hub decision artifact.
 4. Review `benchmark-before.json`, `training_run.json`, `benchmark-after.json`, and every output row before considering a candidate. The report marks manual source review as required.
 
 ## Personal retrieval review queue
@@ -46,9 +46,9 @@ Only human-reviewed documents with an actual relevant and an actual nonrelevant 
 
 Existing-card candidates are listed without returning any content. Embedding-corpus export uses current already-indexed card text, skips deterministic placeholder cards, confines output to `state_dir`, and does not export raw source text, generate cards, or call a model.
 
-Laya training candidates come only from actual scoped runtime outcomes and export as `provenance.data_class=local_scoped`, with candidate identity/hash, repository/task/session and evidence scope, and verified label provenance. Per-example consent receipts are not required or persisted. Synthetic non-private fixtures instead require a fixture ID. Candidate rows need `label_provenance.status=verified` and `target_sha256`, the SHA-256 of canonical target JSON. The single local operator may confirm a target under the versioned rubric; a capable configured local model may add a separately attributed review. Model review never becomes a human label or satisfies verified-label export. This workflow requires no SSH keys, second annotator, reviewer quorum, adjudicator, or independent verifier. Deterministic labels need evidence IDs. Fixture-oracle labels are accepted only for synthetic non-private rows. The validator checks structure and target binding; it does not authenticate reviewer identities. The scoped `curate_dataset` Laya operation `delete` invalidates affected snapshots and removes associated local train JSONL exports and candidate/runtime event payloads. It cannot recall copies already exported outside `server.state_dir`.
+Historical Laya training candidates and exports retain their provenance and review rules. Current compact Decision inference does not append new candidate rows; no verified feedback-to-label capture path is connected. Existing Laya review/export interfaces do not yet promote examples into the shared model pipeline.
 
-The generic decision-model manifest uses the same Transformers LoRA pipeline. Supply its real base model, task-specific JSONL, output schema, LoRA target modules, and task-specific scoring facts. No decision-model behavior or routing is inferred by this scaffold. For Laya, use the dedicated Laya backend below.
+The generic decision-model manifest uses the Transformers LoRA pipeline and is separate from the compact CPU Decision artifact contract. Supply its real base model, task-specific JSONL, output schema, LoRA target modules, and task-specific scoring facts. No decision behavior or routing is inferred by this scaffold. The compact CPU trainer and its approved grouped dataset remain separate work; do not activate a checkpoint from this generic scaffold.
 
 Training rows use one system/user/assistant conversation and provenance. Evaluation rows omit the assistant answer and provide `expected`, `required_facts`, or `forbidden_claims` for scoring. `group_id` must identify the project, repository, conversation, or other leakage boundary:
 

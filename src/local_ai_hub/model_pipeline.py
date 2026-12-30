@@ -27,6 +27,7 @@ _STAGE_EDGES = {
 }
 _JOB_STATES = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_RECORD_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
 def _json(value: Any) -> str:
@@ -166,6 +167,65 @@ class ModelPipelineStore:
             db.execute("UPDATE examples SET stage=?, updated_at=? WHERE record_id=?", (stage, now, record_id))
             db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, ?, ?, ?)",
                        (record_id, stage, _json(event), now))
+
+    def summary(self) -> dict[str, Any]:
+        """Return aggregate stage and role counts without exposing example content."""
+        stages = {stage: 0 for stage in _STAGE_EDGES}
+        task_counts: dict[str, int] = {}
+        with self._connect() as db:
+            for row in db.execute("SELECT stage, task_types FROM examples ORDER BY record_id"):
+                stages[row["stage"]] += 1
+                for task in json.loads(row["task_types"]):
+                    task_counts[task] = task_counts.get(task, 0) + 1
+        return {
+            "example_count": sum(stages.values()),
+            "by_stage": stages,
+            "by_task_type": dict(sorted(task_counts.items())),
+        }
+
+    def get_record(self, record_id: str, *, retrieval_authorized: bool) -> dict[str, Any] | None:
+        """Read one exact record and event history after caller authorization."""
+        if retrieval_authorized is not True:
+            raise PermissionError("explicit authorized local retrieval is required")
+        if not isinstance(record_id, str) or _RECORD_ID.fullmatch(record_id) is None:
+            raise ValueError("record_id must be an exact pipeline record identifier")
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM examples WHERE record_id=?", (record_id,)).fetchone()
+            if row is None:
+                return None
+            events = db.execute(
+                "SELECT stage, event_json, created_at FROM example_events WHERE record_id=? ORDER BY seq",
+                (record_id,),
+            ).fetchall()
+        return {
+            "record_id": row["record_id"],
+            "exact_sha256": row["exact_sha256"],
+            "group_id": row["group_id"],
+            "task_types": json.loads(row["task_types"]),
+            "sample": json.loads(row["sample_json"]),
+            "stage": row["stage"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "events": [
+                {"stage": item["stage"], **json.loads(item["event_json"]), "created_at": item["created_at"]}
+                for item in events
+            ],
+        }
+
+    def delete_record(self, record_id: str, *, deletion_authorized: bool) -> bool:
+        """Delete one exact sample and all linked events after caller authorization."""
+        if deletion_authorized is not True:
+            raise PermissionError("explicit authorized local deletion is required")
+        if not isinstance(record_id, str) or _RECORD_ID.fullmatch(record_id) is None:
+            raise ValueError("record_id must be an exact pipeline record identifier")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            found = db.execute("SELECT 1 FROM examples WHERE record_id=?", (record_id,)).fetchone()
+            if found is None:
+                return False
+            db.execute("DELETE FROM example_events WHERE record_id=?", (record_id,))
+            db.execute("DELETE FROM examples WHERE record_id=?", (record_id,))
+            return True
 
     def build_manifest(self, *, task_type: str, dev_fraction: float = 0.1,
                        test_fraction: float = 0.1) -> dict[str, Any]:
