@@ -49,6 +49,8 @@ Verified via `python tools/model_training/train_nomic_v2_moe.py --dry-run`:
   - `integrated` (Intel NPU/iGPU): **ONNX → OpenVINO IR** with static sequence shapes (**CUDA GGUF is NOT an NPU format**).
   - `integrated`/`low` (DirectML/VitisAI): verified **ONNX** graph export.
 
+**Policy update (2026-12-30; historical benchmark measurements above are unchanged):** the 12-29 export plan's former CPU/Vulkan target (`cpu_vulkan_gguf_q5_k_m`) and Intel NPU/iGPU target (`intel_npu_igpu_openvino_ir`) are historical IDs. Future plans use CPU-only Q5 GGUF fallback (`cpu_gguf_q5_k_m`, including integrated profiles) and a separate, **unqualified NPU-only** derived IR candidate (`intel_npu_openvino_ir`). Vulkan is no longer a model-runtime option. On the Intel notebook, reserve iGPU for Gemma; do not substitute a different embedding model or route. Native Nomic v2 Q5 NPU qualification remains blocked, and an export derived from the same weights requires its own identity, parity and retrieval evidence before any index switch. The validated CPU Q5 path is the fallback until that evidence exists.
+
 ## 4. Safe Reindex Migration Plan (BGE 384d → Nomic 256d)
 
 `build_embedding_space_migration_plan()` in `src/local_ai_hub/nomic_contract.py` defines a non-destructive shadow-workspace rebuild:

@@ -105,8 +105,18 @@ def test_export_matrix_never_marks_cuda_gguf_as_npu_format():
     targets = per_hardware_export_matrix(256)
     assert all(not target.gguf_npu_supported for target in targets)
     npu = [t for t in targets if t.backend == "openvino"][0]
+    assert npu.target_id == "intel_npu_openvino_ir"
     assert npu.artifact_format == "openvino_ir"
-    assert "NPU" in npu.notes
+    assert "Unqualified NPU-only" in npu.notes
+    assert "source_gguf_sha256" in npu.verification_requirements
+    assert "derived_graph_sha256" in npu.verification_requirements
+    assert "npu_cosine_parity_vs_q5_cpu>=0.99" in npu.verification_requirements
+    assert "same_space_retrieval_parity" in npu.verification_requirements
+    cpu = next(target for target in targets if target.target_id == "cpu_gguf_q5_k_m")
+    assert cpu.artifact_format == "gguf" and cpu.quantization == "Q5_K_M"
+    assert "integrated" in cpu.hardware_profiles and "CPU-only" in cpu.notes
+    assert not any("vulkan" in target.target_id.lower() or "CPU/Vulkan" in target.notes for target in targets)
+    assert all(target.matryoshka_dim == 256 for target in targets)
 
 
 def test_safe_migration_plan_preserves_existing_index_on_space_change():
