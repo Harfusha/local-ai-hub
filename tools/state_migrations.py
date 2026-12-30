@@ -2788,32 +2788,98 @@ def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
 
 
-def _reject_links(root: Path, *, inspect_external_models: bool = False) -> bool:
+def _state_entries(root: Path, *, external_models: bool = False):
+    """Walk local state only. Approved external model directories are opaque."""
     if _is_link(root):
         raise ValueError(f"state migration path is a symlink or junction: {root}")
-    opaque_models = False
     model_link = root / "models"
     model_parent = (model_link.resolve(strict=True).parent
-                    if inspect_external_models and _is_link(model_link) else None)
+                    if external_models and _is_link(model_link) else None)
     for base, dirs, files in os.walk(root, followlinks=False):
         parent = Path(base)
         for name in (*dirs, *files):
             item = parent / name
             if _is_link(item):
-                # Read-only inspection may ignore the external model store. Never
-                # traverse it or allow it into a migration or backup.
                 is_model_store = parent == root and name == "models"
-                is_model_experiment = (parent == root / "experiments" / "embedding-retrieval"
-                                       and model_parent is not None)
-                if inspect_external_models and name in dirs and (is_model_store or is_model_experiment):
+                is_experiment = (parent == root / "experiments" / "embedding-retrieval"
+                                 and model_parent is not None)
+                if external_models and name in dirs and (is_model_store or is_experiment):
                     target = item.resolve(strict=True)
                     if (target.is_dir() and not target.is_relative_to(root.resolve())
+                            and not root.resolve().is_relative_to(target)
                             and (is_model_store or target.is_relative_to(model_parent))):
                         dirs.remove(name)
-                        opaque_models = True
+                        yield item, target
                         continue
                 raise ValueError(f"state migration refuses symlink or junction: {item}")
-    return opaque_models
+            yield item, None
+
+
+def _reject_links(root: Path, *, inspect_external_models: bool = False) -> bool:
+    opaque = False
+    for _, target in _state_entries(root, external_models=inspect_external_models):
+        opaque |= target is not None
+    return opaque
+
+
+def _external_model_links(root: Path) -> dict[str, str]:
+    return {item.relative_to(root).as_posix(): str(target)
+            for item, target in _state_entries(root, external_models=True) if target is not None}
+
+
+def _external_model_links_digest(links: Mapping[str, str]) -> str:
+    payload = json.dumps(links, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _validate_external_model_links(root: Path, links: Any) -> dict[str, Path]:
+    """Validate descriptors without walking external model directories."""
+    if not isinstance(links, dict):
+        raise ValueError("invalid external model link inventory")
+    targets: dict[str, Path] = {}
+    seen: set[str] = set()
+    for relative, value in links.items():
+        if not isinstance(relative, str) or not isinstance(value, str):
+            raise ValueError("invalid external model link descriptor")
+        path = PurePosixPath(relative)
+        if (path.as_posix() != relative or path.is_absolute() or "\\" in relative or ":" in relative
+                or any(part in (".", "..") for part in path.parts)
+                or not (relative == "models" or
+                        (len(path.parts) == 3 and path.parts[:2] == ("experiments", "embedding-retrieval")))):
+            raise ValueError("invalid external model link path")
+        if relative.casefold() in seen:
+            raise ValueError("duplicate external model link path")
+        seen.add(relative.casefold())
+        target = Path(value)
+        if target.is_absolute():
+            _reject_link_components(target)
+        if (not target.is_absolute() or str(target.resolve(strict=True)) != value
+                or not target.is_dir() or target.is_relative_to(root.resolve())
+                or root.resolve().is_relative_to(target)):
+            raise ValueError("invalid external model link target")
+        targets[relative] = target
+    if targets:
+        model = targets.get("models")
+        if model is None or any(not target.is_relative_to(model.parent)
+                                for target in targets.values()):
+            raise ValueError("external model link targets must share the model store parent")
+    return targets
+
+
+def _restore_external_model_links(root: Path, links: Mapping[str, str]) -> None:
+    targets = _validate_external_model_links(root, links)
+    _reject_links(root)
+    for relative, target in targets.items():
+        link = root / relative
+        if not link.parent.is_dir() or link.exists() or _is_link(link):
+            raise ValueError(f"external model link destination is unavailable: {link}")
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    if _external_model_links(root) != dict(links):
+        raise ValueError("restored external model links differ from inventory")
 
 
 def _reject_link_components(path: Path) -> None:
@@ -3035,9 +3101,19 @@ def _verify_backup_manifest(backup: Path) -> dict[str, Any]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise OSError(f"state backup verification failed: unreadable manifest in {backup}") from exc
-    if (not isinstance(manifest, dict) or manifest.get("format") != 1
+    if (not isinstance(manifest, dict) or manifest.get("format") not in (1, 2)
             or manifest.get("kind") != "state_migration_backup"):
         raise OSError(f"state backup verification failed: unsupported manifest in {backup}")
+    try:
+        links = manifest.get("external_model_links", {})
+        _validate_external_model_links(backup, links)
+        if manifest.get("format") == 2 and (
+            "external_model_links" not in manifest or
+            manifest.get("external_model_links_sha256") != _external_model_links_digest(links)
+        ):
+            raise ValueError("external model link inventory digest differs")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise OSError(f"state backup verification failed: invalid external model links in {backup}") from exc
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         raise OSError(f"state backup verification failed: empty file inventory in {backup}")
@@ -3066,14 +3142,13 @@ def _verify_backup_manifest(backup: Path) -> dict[str, Any]:
 def _estimate_required_space(source: Path) -> int:
     total = 0
     if source.is_dir():
-        for item in source.rglob("*"):
-            if item.is_file() and not _is_link(item):
+        for item, target in _state_entries(source, external_models=True):
+            if target is None and item.is_file():
                 try:
                     total += item.stat().st_size
                 except OSError:
                     pass
     return max(10 * 1024 * 1024, int(total * 2.5))
-
 
 def _check_disk_space(path: Path, required_bytes: int) -> None:
     usage = None
@@ -3180,16 +3255,19 @@ def discard_stale_migration_artifacts(
     return removed
 
 
-def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
+def _tree_digest(root: Path, *, exclude_names: set[str] | None = None,
+                 external_models: bool = False) -> str:
     digest = hashlib.sha256()
     exclude = (exclude_names or set()) | {STATE_GUARD_NAME}
-    for item in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()):
-        if _is_link(item):
-            raise ValueError(f"state migration refuses symlink or junction: {item}")
+    entries = sorted(_state_entries(root, external_models=external_models),
+                     key=lambda entry: entry[0].relative_to(root).as_posix())
+    for item, target in entries:
         if item.name in exclude or item.name.endswith("-shm"):
             continue
         relative = item.relative_to(root).as_posix().encode("utf-8")
-        if item.is_dir():
+        if target is not None:
+            digest.update(b"L\0" + relative + b"\0" + str(target).encode("utf-8") + b"\0")
+        elif item.is_dir():
             digest.update(b"D\0" + relative + b"\0")
         elif item.is_file():
             digest.update(b"F\0" + relative + b"\0")
@@ -3200,7 +3278,6 @@ def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
         else:
             raise ValueError(f"unsupported state entry: {item}")
     return digest.hexdigest()
-
 
 def _backup_sqlite_file(source: Path, destination: Path) -> None:
     def check_progress(status: int, remaining: int, total: int) -> None:
@@ -3226,48 +3303,42 @@ def _backup_sqlite_file(source: Path, destination: Path) -> None:
 
 def _make_backup(source: Path, version: int) -> Path:
     _reject_link_components(source)
-    _reject_links(source)
+    links = _external_model_links(source)
+    _validate_external_model_links(source, links)
     if (source / "manifest.json").exists():
         raise OSError("state root contains reserved backup manifest.json; original state is unchanged")
     _check_disk_space(source.parent, _estimate_required_space(source))
-    source_digest = _tree_digest(source)
+    source_digest = _tree_digest(source, external_models=True)
 
     timestamp_ns = time.time_ns()
     backup = source.with_name(f"{source.name}.backup-v{version}-{timestamp_ns}")
     backup.mkdir(parents=False, exist_ok=False)
 
     try:
-        # Copy files: use SQLite backup API for databases to produce clean, consistent snapshots
-        for root_dir, dirnames, filenames in os.walk(source, followlinks=False):
-            rel_dir = Path(root_dir).relative_to(source)
-            target_dir = backup / rel_dir
-            target_dir.mkdir(parents=True, exist_ok=True)
-
-            for fn in filenames:
-                src_file = Path(root_dir) / fn
-                dst_file = target_dir / fn
-
-                # The supervisor guard is an ephemeral OS lock file, not state.
-                # In particular, never copy a caller-held lease's open handle.
-                if fn == STATE_GUARD_NAME:
+        # Copy only entries enumerated by the no-follow state walker.
+        for src_file, target in _state_entries(source, external_models=True):
+            if target is not None:
+                continue
+            dst_file = backup / src_file.relative_to(source)
+            if src_file.is_dir():
+                dst_file.mkdir(parents=True, exist_ok=True)
+                continue
+            fn = src_file.name
+            if fn == STATE_GUARD_NAME:
+                continue
+            if ".corrupt-" in fn.casefold():
+                shutil.copy2(src_file, dst_file)
+                continue
+            if fn.endswith(("-wal", "-shm")):
+                base_db = src_file.with_name(fn[:-4])
+                if base_db.is_file() and _is_sqlite_database(base_db):
                     continue
+            if _is_sqlite_database(src_file):
+                _backup_sqlite_file(src_file, dst_file)
+            else:
+                shutil.copy2(src_file, dst_file)
 
-                # Quarantined databases are copied as evidence, so their
-                # sidecars have not been folded into a SQLite snapshot.
-                if ".corrupt-" in fn.casefold():
-                    shutil.copy2(src_file, dst_file)
-                    continue
-                if fn.endswith(("-wal", "-shm")):
-                    base_db = Path(root_dir) / fn[:-4]
-                    if base_db.is_file() and _is_sqlite_database(base_db):
-                        continue
-
-                if _is_sqlite_database(src_file):
-                    _backup_sqlite_file(src_file, dst_file)
-                else:
-                    shutil.copy2(src_file, dst_file)
-
-        if _tree_digest(source) != source_digest:
+        if _tree_digest(source, external_models=True) != source_digest:
             raise OSError("state changed while creating backup; stop all state writers before retrying")
 
         # Record verified file manifest
@@ -3286,12 +3357,14 @@ def _make_backup(source: Path, version: int) -> Path:
 
         import datetime as dt
         manifest = {
-            "format": 1,
+            "format": 2,
             "kind": "state_migration_backup",
             "source_version": version,
             "timestamp_ns": timestamp_ns,
             "created_at_iso": dt.datetime.now(dt.timezone.utc).isoformat(),
             "files": manifest_files,
+            "external_model_links": links,
+            "external_model_links_sha256": _external_model_links_digest(links),
         }
         (backup / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         _verify_backup_manifest(backup)
@@ -3335,7 +3408,7 @@ def _apply_staged_state_change(
     """Keep all offline conversion writes behind a verified original backup."""
     # A safe replay can start one step before the stored marker. The backup
     # describes the actual original marker, not the step about to be retried.
-    source_digest = _tree_digest(state_dir)
+    source_digest = _tree_digest(state_dir, external_models=True)
     backup = _make_backup(state_dir, read_state_version(state_dir) or current)
     stage: Path | None = None
     retain_stage = False
@@ -3369,11 +3442,11 @@ def _apply_staged_state_change(
         )
         stage_work = stage / "work"
         shutil.copytree(backup, stage_work, symlinks=False)
-        _verify_backup_manifest(stage_work)
+        manifest = _verify_backup_manifest(stage_work)
         (stage_work / "manifest.json").unlink(missing_ok=True)
         result = apply(stage_work)
 
-        if _tree_digest(state_dir) != source_digest:
+        if _tree_digest(state_dir, external_models=True) != source_digest:
             raise OSError(
                 f"state changed after verified backup {backup}; "
                 "refusing to replace the original state"
@@ -3385,7 +3458,7 @@ def _apply_staged_state_change(
                     os.replace(state_dir, swap)
                     # Close the final-check-to-rename race before installing the new
                     # tree. Installer ownership must still keep all writers stopped.
-                    if _tree_digest(swap) != source_digest:
+                    if _tree_digest(swap, external_models=True) != source_digest:
                         raise OSError("state changed during activation; retaining the newer original state")
                     os.replace(stage_work, state_dir)
                     state_published = True
@@ -3395,6 +3468,9 @@ def _apply_staged_state_change(
                         # The original remains at swap until ACL verification succeeds.
                         # Any failure follows the rollback path below.
                         restore_windows_state_acl(swap, state_dir)
+                    # ACL verification must see a link-free destination. Recreate
+                    # opaque junctions only after it has finished.
+                    _restore_external_model_links(state_dir, manifest.get("external_model_links", {}))
                 except (Exception, KeyboardInterrupt) as install_error:
                     try:
                         if swap.exists():
@@ -3572,17 +3648,24 @@ def require_state_backup_compatible_plan(
     """Refuse known backup-incompatible state before an update stops its service.
 
     The caller must reuse the read-only migration plan for this exact state root.
-    An opaque external store is valid to inspect, but the verified backup format
-    cannot represent its links. The existing strict backup and lease checks
-    remain mandatory later; this observation does not authorize migration.
+    External model directories are recorded as opaque link descriptors.
+    Revalidate their current locations before stopping the service. Backup
+    verification and lease checks remain mandatory during migration.
     """
     if plan.get("opaque_external_model_links") is True:
-        raise StateMigrationPreflightError(
-            "state_backup_opaque_links_unsupported",
-            "Verified state backup cannot preserve opaque external model links; "
-            "preserve the state and use the supported installer recovery guide.",
-            state_owner_status=state_owner_status,
-        )
+        try:
+            root = Path(state_dir)
+            _reject_link_components(root)
+            links = _external_model_links(root)
+            if not links:
+                raise ValueError("external model links changed since inspection")
+            _validate_external_model_links(root, links)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise StateMigrationPreflightError(
+                "state_backup_opaque_links_invalid",
+                "External model links cannot be safely preserved; state is unchanged.",
+                state_owner_status=state_owner_status,
+            ) from exc
     if (Path(state_dir) / "manifest.json").exists():
         raise StateMigrationPreflightError(
             "state_backup_reserved_manifest_present",
@@ -3711,7 +3794,7 @@ def restore_state_backup(
     """Restore a copy of the verified backup, retaining failed candidate state."""
     _reject_link_components(state_dir)
     _reject_link_components(backup)
-    _verify_backup_manifest(backup)
+    manifest = _verify_backup_manifest(backup)
     _validate_state_directory_lease(state_dir, lease)
     if require_empty_target and lease is None:
         raise ValueError("empty-target recovery requires an active state lease")
@@ -3724,6 +3807,7 @@ def restore_state_backup(
         (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")
+        _restore_external_model_links(restored, manifest.get("external_model_links", {}))
         candidate_identity = restored.stat()
         with state_activation_lock(state_dir):
             if require_empty_target:
