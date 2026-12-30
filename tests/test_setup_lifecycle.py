@@ -450,6 +450,26 @@ def test_existing_service_restarts_only_after_its_original_payload_and_runtime_a
     assert [command[-1] for command in lifecycle.commands if Path(command[-2]).name == "service.py"] == ["stop", "start"]
 
 
+@pytest.mark.parametrize(
+    ("leave_ollama", "expected_action"),
+    [(False, "restart"), (True, "start")],
+)
+def test_candidate_activation_preserves_ollama_stop_policy(lifecycle, monkeypatch, leave_ollama, expected_action):
+    monkeypatch.setattr(setup, "install_persistent_service", lambda *_args: True)
+    stops = []
+
+    def stop_runtime(*_args, **kwargs):
+        stops.append(kwargs["leave_managed_ollama_running"])
+        return True, "stopped"
+
+    monkeypatch.setattr(setup, "stop_existing_runtime", stop_runtime)
+    flags = ["--leave-managed-ollama-running"] if leave_ollama else []
+    assert lifecycle.invoke(*flags, omit=("--skip-service",)) == 0
+    assert stops == [leave_ollama]
+    actions = [command[-1] for command in lifecycle.commands if len(command) >= 2 and Path(command[-2]).name == "hubctl.py"]
+    assert actions == [expected_action]
+
+
 def test_failed_new_service_registration_is_removed_even_without_state_backup(lifecycle, monkeypatch):
     monkeypatch.setattr(setup, "install_persistent_service", lambda *_args: False)
 

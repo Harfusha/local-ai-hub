@@ -6975,7 +6975,8 @@ def install_managed_runtime(
             return False, "persistent service registration failed"
         try:
             run(
-                [str(hub_python), str(install_dir / "tools" / "hubctl.py"), "restart"],
+                [str(hub_python), str(install_dir / "tools" / "hubctl.py"),
+                 "start" if args.leave_managed_ollama_running else "restart"],
                 check=True,
                 timeout=420,
             )
