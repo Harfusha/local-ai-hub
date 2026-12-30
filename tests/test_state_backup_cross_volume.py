@@ -88,7 +88,7 @@ def test_cross_volume_requires_active_lease(tmp_path, alternate_parent):
     assert not list(tmp_path.glob("state.backup-*"))
 
 
-def test_wal_snapshot_keeps_committed_rows_without_touching_live(tmp_path, alternate_parent):
+def test_wal_snapshot_can_be_migrated_without_touching_live(tmp_path, alternate_parent):
     state = tmp_path / "state"
     state.mkdir()
     write_state_version(state, version=6)
@@ -113,6 +113,15 @@ def test_wal_snapshot_keeps_committed_rows_without_touching_live(tmp_path, alter
             assert _read_value(staged / "sample.sqlite3") == "committed in WAL"
             assert not (staged / "sample.sqlite3-wal").exists()
             assert not (staged / "sample.sqlite3-shm").exists()
+            with closing(sqlite3.connect(staged / "sample.sqlite3")) as staged_connection:
+                staged_connection.execute("UPDATE sample SET value = 'migrated'")
+                staged_connection.commit()
+            work = tmp_path / "linked-work"
+            transaction.build_linked_state_stage(
+                state, staged, work, backup, lease=lease, expected_live_digest=digest)
+            assert _read_value(work / "sample.sqlite3") == "migrated"
+            assert not (work / "sample.sqlite3-wal").exists()
+            assert not (work / "sample.sqlite3-shm").exists()
             assert transaction.state_inventory_digest(state) == digest
         assert database.read_bytes() == original_db
         assert wal.read_bytes() == original_wal

@@ -155,8 +155,8 @@ def build_linked_state_stage(
                     if stream.read(16) != b"SQLite format 3\x00":
                         raise RuntimeError(f"non-SQLite backup differs from live state: {name}")
     candidate, candidate_dirs, candidate_links = _inventory(staged, backup_root=staged == backup)
-    if any(candidate.get(name) != originals[name] for name in normalized):
-        raise RuntimeError("staged SQLite sidecar database differs from verified backup")
+    if not normalized <= candidate.keys():
+        raise RuntimeError("staged SQLite sidecar database is missing")
     if candidate_links and candidate_links != live_links:
         raise RuntimeError("staged model links differ from live state")
     if (not restore_from_backup and not live_dirs <= candidate_dirs
