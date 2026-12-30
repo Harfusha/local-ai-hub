@@ -16,9 +16,11 @@ from typing import Any, Sequence
 
 try:
     from local_ai_hub.model_pipeline import ModelPipelineStore
+    from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
 except ImportError:  # Running the module from a source checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from local_ai_hub.model_pipeline import ModelPipelineStore
+    from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
 
 
 def _state_dir(raw: str) -> Path:
@@ -133,6 +135,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = sub.add_parser("build-manifest")
     manifest.add_argument("--task-type", required=True)
     manifest.add_argument("--output")
+    activate = sub.add_parser("activate")
+    activate.add_argument("--role", required=True)
+    activate.add_argument("--artifact", required=True)
+    activate.add_argument("--qualification", required=True)
+    activate.add_argument("--contract-version", required=True)
+    activate.add_argument("--expected-revision", type=int, required=True)
+    activate.add_argument("--reason", required=True)
+    activate.add_argument("--confirm-role", required=True)
+    rollback = sub.add_parser("rollback")
+    rollback.add_argument("--role", required=True)
+    rollback.add_argument("--target-revision", type=int, required=True)
+    rollback.add_argument("--expected-revision", type=int, required=True)
+    rollback.add_argument("--reason", required=True)
+    rollback.add_argument("--confirm-role", required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -164,6 +180,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             byte_digest = store.write_manifest(target, value)
             result = {"output": str(target), "manifest_sha256": value["sha256"],
                       "file_sha256": byte_digest, "examples": len(value["examples"])}
+        elif args.command == "activate":
+            if args.confirm_role != args.role:
+                raise ValueError("--confirm-role must exactly match role")
+            result = activate_candidate(
+                state_dir, role=args.role, artifact_path=args.artifact,
+                qualification_path=args.qualification, contract_version=args.contract_version,
+                operator_reason=args.reason, operator_approved=True,
+                expected_revision=args.expected_revision,
+            )
+        elif args.command == "rollback":
+            if args.confirm_role != args.role:
+                raise ValueError("--confirm-role must exactly match role")
+            result = rollback_role(
+                state_dir, role=args.role, target_revision=args.target_revision,
+                expected_revision=args.expected_revision, operator_reason=args.reason,
+            )
         else:  # pragma: no cover - argparse enforces command choices.
             raise ValueError("unsupported command")
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False))

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from tools.model_training import pipeline_cli
 from tools.model_training.pipeline_cli import _manifest_target, main
 
 
@@ -106,6 +107,47 @@ def test_cli_confines_manifest_output_to_state_dir(tmp_path, capsys):
 def test_cli_requires_absolute_state_dir(tmp_path, capsys):
     code, error = main(["--state-dir", "relative", "summary"]), json.loads(capsys.readouterr().out)
     assert code == 2 and "absolute" in error["error"]
+
+
+def test_cli_activation_requires_exact_role_confirmation_and_forwards_cas(tmp_path, capsys, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline_cli, "activate_candidate", lambda *args, **kwargs: calls.append((args, kwargs)) or {"revision": 4})
+    command = [
+        "activate", "--role", "context_budget", "--artifact", "candidate.json",
+        "--qualification", "qualified.json", "--contract-version", "laya-decision-v1",
+        "--expected-revision", "3", "--reason", "paired qualification passed",
+    ]
+    code, error = _run(tmp_path, capsys, *command, "--confirm-role", "routing")
+    assert code == 2 and "exactly match role" in error["error"]
+    assert not calls
+
+    code, result = _run(tmp_path, capsys, *command, "--confirm-role", "context_budget")
+    assert code == 0 and result["revision"] == 4
+    assert calls[0][1] == {
+        "role": "context_budget", "artifact_path": "candidate.json",
+        "qualification_path": "qualified.json", "contract_version": "laya-decision-v1",
+        "operator_reason": "paired qualification passed", "operator_approved": True,
+        "expected_revision": 3,
+    }
+
+
+def test_cli_rollback_requires_exact_role_confirmation_and_forwards_cas(tmp_path, capsys, monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline_cli, "rollback_role", lambda *args, **kwargs: calls.append((args, kwargs)) or {"revision": 5})
+    command = [
+        "rollback", "--role", "context_budget", "--target-revision", "2",
+        "--expected-revision", "4", "--reason", "restore prior qualified model",
+    ]
+    code, error = _run(tmp_path, capsys, *command, "--confirm-role", "routing")
+    assert code == 2 and "exactly match role" in error["error"]
+    assert not calls
+
+    code, result = _run(tmp_path, capsys, *command, "--confirm-role", "context_budget")
+    assert code == 0 and result["revision"] == 5
+    assert calls[0][1] == {
+        "role": "context_budget", "target_revision": 2,
+        "expected_revision": 4, "operator_reason": "restore prior qualified model",
+    }
 
 
 def test_manifest_target_rejects_symlink_even_when_it_points_inside(tmp_path):

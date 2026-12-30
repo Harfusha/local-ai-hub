@@ -36,7 +36,7 @@ Decision capture is also opt-in: set `training_capture.enabled=true`, `training_
 
 ## Shared pipeline operator CLI
 
-The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute existing installation state directory; it does not start a teacher, infer labels, or train/activate a model. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
+The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher, infer labels, or train a model. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
 
 ```powershell
 python -m tools.model_training.pipeline_cli --state-dir $stateDir summary
@@ -46,9 +46,11 @@ python -m tools.model_training.pipeline_cli --state-dir $stateDir approve RECORD
 python -m tools.model_training.pipeline_cli --state-dir $stateDir reject RECORD_ID --reason "Insufficient evidence"
 python -m tools.model_training.pipeline_cli --state-dir $stateDir build-manifest --task-type context_budget
 python -m tools.model_training.pipeline_cli --state-dir $stateDir delete RECORD_ID --confirm-record-id RECORD_ID
+python -m tools.model_training.pipeline_cli --state-dir $stateDir activate --role context_budget --artifact candidate.json --qualification qualification.json --contract-version laya-decision-v1 --expected-revision 0 --reason "Paired qualification passed" --confirm-role context_budget
+python -m tools.model_training.pipeline_cli --state-dir $stateDir rollback --role context_budget --target-revision 1 --expected-revision 2 --reason "Restore prior qualified artifact" --confirm-role context_budget
 ```
 
-The CLI is a local operator control, not an authenticated remote API. Do not copy private records or manifests outside the authorized state scope. Training still requires the separate classical trainer command and its held-out evaluation; manifest creation alone is not model qualification.
+Activation rechecks the paired qualification report, artifact digest and role contract in the artifact registry, and requires exact operator role confirmation plus the current manifest revision. Rollback names an earlier retained revision and also creates a new revision. Both commands mutate local active artifact state; run them only with a passing report and after reviewing the target files. The CLI is a local operator control, not an authenticated remote API. Do not copy private records or manifests outside the authorized state scope. Training still requires the separate classical trainer command and its held-out evaluation; manifest creation alone is not model qualification.
 
 ## Personal retrieval review queue
 
