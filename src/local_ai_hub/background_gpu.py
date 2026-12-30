@@ -1935,7 +1935,7 @@ class IdleGPUWorker:
                 return {"success": False, "preempted": True, "error_code": "operational_mode_paused", "error": "background inference start blocked by operational mode"}
         except Exception:
             return {"success": False, "preempted": True, "error_code": "operational_mode_unavailable", "error": "background inference start blocked because operational mode is unavailable"}
-        from .execution_admission import generation_boundary, measured_usage
+        from .execution_admission import generation_boundary, measured_usage, model_input_tokens
         generation_source = str(task.get("source", "preprocess:file-card"))
         generation_route = {**preprocessing_generation_route(generation_source),
                             "device_kind": "gpu" if preemptible else "cpu",
@@ -1973,7 +1973,17 @@ class IdleGPUWorker:
                 return self._native_context_deferred()
         from .request_budget import BudgetExceededError, current_execution_budget
         budget = current_execution_budget()
-        ticket = budget.reserve(model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None
+        ticket = None
+        if budget is not None:
+            reserved_input = prepared.estimated_tokens + fixed_input_tokens + 32
+            if preprocessing and any(config.get(key) for key in (
+                "_preprocessing_cpu", "_preprocessing_igpu", "_preprocessing_cuda",
+            )):
+                # The final native transport checks the canonical payload
+                # estimate, which also includes whitespace in structured schemas.
+                # Preserve the existing conservative bound if it is larger.
+                reserved_input = max(reserved_input, model_input_tokens(payload))
+            ticket = budget.reserve(model, reserved_input, max_tokens)
         attempt_callback = inference_attempt_callback(
             runtime, getattr(self, "telemetry", None), action=generation_source, model=model,
         )
