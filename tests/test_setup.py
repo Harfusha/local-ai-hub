@@ -260,6 +260,9 @@ def _write_capability_generation(plugin_root, generation):
     asset = plugin_root / "capability.txt"
     asset.write_text(generation, encoding="utf-8")
     files = {"capability.txt": hashlib.sha256(generation.encode()).hexdigest()}
+    plugin_manifest = plugin_root / "plugin.json"
+    if plugin_manifest.is_file():
+        files["plugin.json"] = hashlib.sha256(plugin_manifest.read_bytes()).hexdigest()
     marker = {
         "schema_version": 1,
         "capability_generation": generation * 64,
@@ -2633,7 +2636,7 @@ def test_codex_same_version_stale_capability_generation_refreshes_and_reads_back
 
     success, detail = setup.refresh_codex_hub_plugin_cache(config, tmp_path)
 
-    assert success is readback
+    assert success is readback, detail
     assert ("refreshed" in detail.lower()) is readback
     assert calls[1][1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
 
