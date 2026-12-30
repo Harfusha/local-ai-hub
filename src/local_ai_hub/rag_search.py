@@ -294,6 +294,9 @@ class RAGSearchMixin(RAGIndexMixin):
         managed = getattr(self, "_managed_structural_identity", None) is not None
         execution_lock = threading.Lock()
         uncached_computations = 0
+        verified_source_paths: set[str] = set()
+        changed_source = False
+        source_check_complete = False
 
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             if (semantic_only and result.get("degraded") is True and not result.get("results")
@@ -301,6 +304,17 @@ class RAGSearchMixin(RAGIndexMixin):
                 result["success"] = False
                 result.setdefault("error_code", result["fallback"])
             result = self._postprocess_search_payload(result, top_k)
+            if source_check_complete and not managed and result.get("success") is True:
+                # Publication coverage cannot certify the whole checkout.
+                # Count only final returned paths, using existing verification.
+                returned_paths = {item["path"] for item in result.get("results", [])
+                                  if isinstance(item, dict) and isinstance(item.get("path"), str)}
+                verified_returned = returned_paths & verified_source_paths
+                result["source_freshness"] = {
+                    "workspace_state": "stale" if changed_source else "unknown",
+                    "verified_returned_paths": len(verified_returned),
+                    "unverified_returned_paths": len(returned_paths - verified_returned),
+                }
             with execution_lock:
                 count = uncached_computations
             result["retrieval_execution"] = {
@@ -695,6 +709,8 @@ class RAGSearchMixin(RAGIndexMixin):
                         stale.add(rel)
                         changed.add(rel)
                         content_changed = True
+                    else:
+                        verified_source_paths.add(rel)
                 except OSError:
                     stale.add(rel)
             if stale:
@@ -705,6 +721,8 @@ class RAGSearchMixin(RAGIndexMixin):
                 reason = ("source_content_changed" if content_changed else
                           "source_metadata_changed" if changed else "source_verification_unavailable")
                 result.setdefault("stale_reason", reason)
+            changed_source = bool(changed)
+        source_check_complete = True
         return finish(result) if isinstance(result, dict) else result
 
     @staticmethod

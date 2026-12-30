@@ -58,15 +58,20 @@ class PreprocessPhaseMixin(PreprocessState):
         from . import preprocess as services_module
         root = str(row["root"])
         limit = max(1, int(self.cfg.get("hash_files_per_step", 256)))
+        with self._hash_git_maps_lock:
+            if not hasattr(self, "_hash_scan_cursors"):
+                self._hash_scan_cursors = {}
+            cursor = self._hash_scan_cursors.get(root)
         with self._db_lock, services_module.closing(self._connect()) as con:
             selected = con.execute(
-                """SELECT f.path,f.content_hash,f.size,f.mtime_ns,f.rag_hash,f.card_key,
+                f"""SELECT f.path,f.content_hash,f.size,f.mtime_ns,f.rag_hash,f.card_key,
                           f.generation,f.updated_at,p.registered_at,p.workspace,
                           p.generation AS project_generation,p.phase AS project_phase,
                           p.inventory_request_generation,p.inventory_completed_generation
                    FROM projects p LEFT JOIN file_refs f ON f.root=p.root AND f.needs_hash=1
+                     {"AND f.path>?" if cursor is not None else ""}
                    WHERE p.root=? ORDER BY f.path LIMIT ?""",
-                (root, limit),
+                ((cursor, root, limit) if cursor is not None else (root, limit)),
             ).fetchall()
         if not selected:
             return False
@@ -86,6 +91,11 @@ class PreprocessPhaseMixin(PreprocessState):
         hash_key = (root, int(project["project_generation"]))
         pending = selected if project["path"] is not None else []
         if not pending:
+            if cursor is not None:
+                # Wrap once before deciding whether the hash phase is complete.
+                with self._hash_git_maps_lock:
+                    self._hash_scan_cursors.pop(root, None)
+                return True
             # The last hash checkpoint cannot advance a newer registration or
             # skip work queued by an editor between selection and publication.
             advanced = self._write_retry(lambda con: con.execute(
@@ -137,13 +147,41 @@ class PreprocessPhaseMixin(PreprocessState):
             same = bool(digest and digest == old_hash)
             return rel, digest, same
 
+        def _hash_safely(item: sqlite3.Row) -> tuple[str, str, bool] | Exception:
+            try:
+                return _hash_one(item)
+            except services_module._RetryablePreprocessingError as exc:
+                return exc
+
         # A CPU-only index admission reserves one worker for this micro-step.
         index_step = getattr(self, "_cpu_index_step", None)
         try:
             if getattr(index_step, "owner", None):
-                hashed_results = list(map(_hash_one, pending))
+                results = list(map(_hash_safely, pending))
             else:
-                hashed_results = list(self._hash_pool().map(_hash_one, pending))
+                results = list(self._hash_pool().map(_hash_safely, pending))
+            # Publish readable files even when another file in the batch fails.
+            # Once no readable files remain, use the existing retry/reinventory path.
+            pairs = [(item, result) for item, result in zip(pending, results, strict=True)
+                     if not isinstance(result, Exception)]
+            last_path = str(pending[-1]["path"])
+            if not pairs:
+                # Skip a wholly unreadable batch only when later pending paths
+                # exist. At the end, surface the error and use normal backoff.
+                with self._db_lock, services_module.closing(self._connect()) as con:
+                    later = con.execute(
+                        "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 AND path>? LIMIT 1",
+                        (root, last_path),
+                    ).fetchone()
+                with self._hash_git_maps_lock:
+                    if later is not None:
+                        self._hash_scan_cursors[root] = last_path
+                    else:
+                        self._hash_scan_cursors.pop(root, None)
+                if later is not None:
+                    return True
+                raise next(result for result in results if isinstance(result, Exception))
+            pending, hashed_results = map(list, zip(*pairs, strict=True))
         except services_module._RetryablePreprocessingError as exc:
             if isinstance(exc.__cause__, FileNotFoundError):
                 # A rename or deletion changes inventory membership. Requeue a
@@ -223,6 +261,9 @@ class PreprocessPhaseMixin(PreprocessState):
             # separate path namespace, so it still needs its own chunk rows. The
             # RAG step reuses global content-hash embeddings without re-embedding.
             con.commit()
+        if cursor is not None or len(pairs) != len(results):
+            with self._hash_git_maps_lock:
+                self._hash_scan_cursors[root] = last_path
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
             for rel, digest, same in accepted:
                 if not same:
