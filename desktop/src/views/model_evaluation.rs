@@ -266,19 +266,30 @@ fn measured_rate_for(
         (None, _) => translations::text(locale, "Measured sample count not reported").into(),
     };
     let invalid_count = matches!((samples, total), (Some(samples), Some(total)) if samples > total);
-    let value = samples
+    let measured = samples
         .filter(|samples| *samples > 0 && !invalid_count)
         .and_then(|_| nonnegative(&cohort[rate_key]))
-        .filter(|rate| *rate <= 1.0)
-        .map(|rate| rate as f32);
+        .filter(|rate| *rate <= 1.0);
+    let value = measured.map(|rate| rate as f32);
     let label = if invalid_count {
         translations::text(locale, "Invalid sample count").into()
     } else if samples == Some(0) {
         translations::text(locale, "Not evaluated").into()
     } else {
-        value.map_or_else(
+        measured.map_or_else(
             || translations::text(locale, "Not reported").into(),
-            |rate| format!("{:.1}%", rate * 100.0),
+            |rate| {
+                // Keep the existing meter and ordinary rounded labels, but do
+                // not turn a nonterminal reported rate into a displayed endpoint.
+                let rounded = format!("{:.1}%", (rate as f32) * 100.0);
+                if rate > 0.0 && rounded == "0.0%" {
+                    "<0.1%".into()
+                } else if rate < 1.0 && rounded == "100.0%" {
+                    ">99.9%".into()
+                } else {
+                    rounded
+                }
+            },
         )
     };
     MeasuredRate {

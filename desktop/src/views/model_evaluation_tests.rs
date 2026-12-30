@@ -81,6 +81,34 @@ fn pass_rates_require_a_valid_measured_denominator_and_preserve_zero() {
 }
 
 #[test]
+fn measured_pass_rates_do_not_round_partial_results_to_endpoints() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let cases = [
+            (0.0, "0.0%"),
+            (0.0004, "<0.1%"),
+            (0.0006, "0.1%"),
+            (0.5, "50.0%"),
+            (0.9994, "99.9%"),
+            (0.9996, ">99.9%"),
+            (1.0, "100.0%"),
+            (f64::MIN_POSITIVE, "<0.1%"),
+            (1.0 - f64::EPSILON, ">99.9%"),
+        ];
+        for (rate, expected) in cases {
+            let cohort = json!({
+                "records":2500,
+                "quality_evaluated":2500,
+                "quality_pass_rate":rate,
+            });
+            let measured = measured_rate_for(locale, &cohort, "quality_pass_rate", "quality_evaluated");
+            assert_eq!(measured.label, expected, "reported rate {rate}");
+            assert_eq!(measured.value, Some(rate as f32));
+        }
+    }
+}
+
+#[test]
 fn duration_and_window_use_reported_samples_and_server_scope() {
     assert_eq!(mean_duration(&cohort()), "875.0 ms");
     assert_eq!(
