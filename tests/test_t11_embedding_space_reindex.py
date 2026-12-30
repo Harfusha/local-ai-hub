@@ -11,9 +11,41 @@ from types import SimpleNamespace
 import pytest
 
 import local_ai_hub.rag as rag_module
+import local_ai_hub.rag_storage as rag_storage
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+def test_fingerprint_omits_unspecified_embedding_protocol():
+    config = {
+        "models": {"embedding": "bge", "embedding_backend": "sentence-transformers",
+                   "embedding_device": "cpu", "embedding_digest": "digest",
+                   "embedding_revision": "revision", "embedding_dimension": 1024,
+                   "embedding_normalized": True},
+        "cpu_retrieval": {"embedding_max_seq_length": 4096},
+        "rag": {"chunk_chars": 3000, "chunk_overlap_chars": 300},
+    }
+    canonical = {
+        "app_version": rag_storage.RAG_INDEX_COMPAT_VERSION,
+        "embedding": "bge", "backend": "sentence-transformers", "device": "cpu",
+        "digest": "digest", "revision": "revision", "dimension": 1024, "normalized": True,
+        "max_seq": 4096, "chunk_chars": 3000, "chunk_overlap": 300,
+    }
+    expected = rag_storage.stable_hash(canonical)
+    assert rag_storage.rag_index_fingerprint(config) == expected
+    config["models"]["embedding_input_protocol"] = None
+    assert rag_storage.rag_index_fingerprint(config) == expected
+    config["models"]["embedding_input_protocol"] = "nomic"
+    assert rag_storage.rag_index_fingerprint(config) == rag_storage.stable_hash(
+        {**canonical, "embedding_input_protocol": "nomic"})
+    assert rag_storage.rag_index_fingerprint(config) != expected
+    config["models"]["embedding_input_protocol"] = None
+    config["models"]["embedding_dimension"] = 768
+    assert rag_storage.rag_index_fingerprint(config) != expected
+    config["models"]["embedding_dimension"] = 1024
+    config["rag"]["chunk_overlap_chars"] = 301
+    assert rag_storage.rag_index_fingerprint(config) != expected
 
 
 class SpaceEmbedder:
@@ -217,10 +249,11 @@ def test_due_preprocessor_reindexes_unchanged_project(tmp_path: Path, monkeypatc
     (root / "stable.py").write_bytes(source)
     digest = hashlib.sha256(source).hexdigest()
     config = _config(tmp_path / "state")
-    config["preprocessing"] = {"enabled": False}
+    config["preprocessing"] = {"enabled": False, "hot_queries_enabled": False}
     rag = RAGStore(config, services=SpaceEmbedder("space-a"))
     scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False, status=lambda: {})
-    preprocessor = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda _root, _limit: {})
+    preprocessor = ProjectPreprocessor(config, services, rag, scheduler, None, RepositoryTools(config))
     try:
         monkeypatch.setattr(preprocessor, "enabled", True)
         monkeypatch.setattr(preprocessor, "_watcher_active", watcher_active)
@@ -241,7 +274,7 @@ def test_due_preprocessor_reindexes_unchanged_project(tmp_path: Path, monkeypatc
         rag._request_workspace_reindex(workspace, "space-b")
         rag.services = SpaceEmbedder("space-b")
 
-        for _ in range(1 if watcher_active else 3):
+        for _ in range(1 if watcher_active else len(preprocessor.PHASES) + 2):
             project = preprocessor._next_cpu_project()
             if project is None:
                 break

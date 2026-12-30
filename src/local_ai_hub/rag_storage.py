@@ -39,7 +39,8 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
         "revision": model_cfg.get("embedding_revision"),
         "dimension": model_cfg.get("embedding_dimension", cpu_cfg.get("embedding_dimension")),
         "normalized": model_cfg.get("embedding_normalized"),
-        "embedding_input_protocol": model_cfg.get("embedding_input_protocol"),
+        **({"embedding_input_protocol": model_cfg["embedding_input_protocol"]}
+           if model_cfg.get("embedding_input_protocol") is not None else {}),
         "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
         "chunk_chars": rag_cfg.get("chunk_chars", 4500),
         "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
