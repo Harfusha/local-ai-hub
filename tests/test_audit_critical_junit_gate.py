@@ -1,7 +1,7 @@
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from tools.check_critical_junit import WINDOWS_EXPECTED_SKIPS, check_junit
+from tools.check_critical_junit import WINDOWS_EXPECTED_SKIPS, check_junit, critical_cohort_modules
 
 
 def _report(path: Path, cases: list[tuple[str, str, str | None, str]]) -> Path:
@@ -54,6 +54,21 @@ def test_critical_junit_rejects_inconsistent_counts(tmp_path):
     tree.find(".//testsuite").set("tests", "2")
     tree.write(report, encoding="utf-8")
     assert "counts" in check_junit(report)[0]
+
+
+def test_critical_junit_requires_each_ci_module_and_unique_cases(tmp_path):
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+    modules = critical_cohort_modules(workflow)
+    assert "tests.test_audit_critical_junit_gate" in modules
+    assert "tests.unit.test_rollback_exchange_identity" in modules
+    cases = [(module.split("::")[0], module.split("::")[1] if "::" in module else "test_ok", None, "")
+             for module in modules]
+    report = tmp_path / "report.xml"
+    assert check_junit(_report(report, cases), required_modules=modules) == []
+    missing = check_junit(_report(report, cases[:-1]), required_modules=modules)
+    assert any("Missing critical module" in issue for issue in missing)
+    duplicate = check_junit(_report(report, cases + [cases[0]]), required_modules=modules)
+    assert any("Duplicate" in issue for issue in duplicate)
 
 
 def test_critical_workflow_enforces_junit_gate_after_cohort():

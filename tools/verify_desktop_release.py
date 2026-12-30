@@ -40,12 +40,12 @@ def release_version(tag: str) -> str:
 _MAX_PORTABLE_ARCHIVE = 64 * 1024 * 1024
 
 
-def _read_stage_archive(path: Path) -> tuple[bytes, os.stat_result]:
+def _read_stage_archive(path: Path, limit: int = _MAX_PORTABLE_ARCHIVE) -> tuple[bytes, os.stat_result]:
     # Bound one descriptor read to its observed size, also during growth.
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= _MAX_PORTABLE_ARCHIVE:
+        if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit:
             raise ValueError(f"Missing, duplicate or oversized CI desktop asset: {path.name}")
         raw = stream.read(before.st_size + 1)
         after = os.fstat(stream.fileno())
@@ -106,7 +106,9 @@ def _stage_into(source: Path, destination: Path, version: str, revision: str) ->
         if len(sboms) != 1 or sboms[0].stat().st_size > 32 * 1024 * 1024:
             raise ValueError(f"Missing, duplicate or oversized desktop SBOM: {sbom_name}")
         staged_sbom = destination / sbom_name
-        shutil.copyfile(sboms[0], staged_sbom)
+        sbom_bytes, _ = _read_stage_archive(sboms[0], 32 * 1024 * 1024)
+        staged_sbom.write_bytes(sbom_bytes)
+        del sbom_bytes
         verify_sbom(staged_sbom, binary=_binary, cargo_lock=ROOT / "desktop" / "Cargo.lock",
                     revision=revision, target=RUST_TARGETS[(system, arch)])
         if system == "Windows":
@@ -117,7 +119,8 @@ def _stage_into(source: Path, destination: Path, version: str, revision: str) ->
             if attestations[0].stat().st_size > 8192:
                 raise ValueError(f"Oversized Windows Authenticode evidence: {attestation_name}")
             staged_attestation = destination / attestation_name
-            shutil.copyfile(attestations[0], staged_attestation)
+            attestation_bytes, _ = _read_stage_archive(attestations[0], 8192)
+            staged_attestation.write_bytes(attestation_bytes)
             if staged_attestation.stat().st_size > 8192:
                 raise ValueError(f"Oversized Windows Authenticode evidence: {attestation_name}")
             evidence = json.loads(staged_attestation.read_text(encoding="utf-8-sig"))
@@ -128,7 +131,9 @@ def _stage_into(source: Path, destination: Path, version: str, revision: str) ->
             if len(app_files) != 1 or app_files[0].stat().st_size > 64 * 1024 * 1024:
                 raise ValueError(f"Missing, duplicate or oversized notarized macOS app: {app_name}")
             staged_app = destination / app_name
-            shutil.copyfile(app_files[0], staged_app)
+            app_bytes, _ = _read_stage_archive(app_files[0], _MAX_PORTABLE_ARCHIVE)
+            staged_app.write_bytes(app_bytes)
+            del app_bytes
             _verify_mac_app(staged_app, version=version, binary=_binary)
 
 
