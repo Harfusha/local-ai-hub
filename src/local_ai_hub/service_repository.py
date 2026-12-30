@@ -493,7 +493,7 @@ class ServiceRepositoryMixin:
         self, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
         run_id: str, valid_until: str, priority: int = 3, wait_timeout: float,
         cancel_event: threading.Event | None = None, measurement_model_dir: str | None = None,
-        measurement_url: str | None = None,
+        measurement_url: str | None = None, measurement_encoding_format: str | None = None,
     ) -> dict[str, Any]:
         """Private local diagnostic on the current owner, with optional isolated Nomic projection."""
         from .embeddings import EmbeddingModel
@@ -517,6 +517,8 @@ class ServiceRepositoryMixin:
                 valid_until=valid_until, priority=priority,
                 wait_timeout_seconds=wait_timeout, cancel_event=linked,
                 measurement_model_dir=measurement_model_dir, measurement_url=measurement_url,
+                **({"measurement_encoding_format": measurement_encoding_format}
+                   if measurement_encoding_format is not None else {}),
             )
         return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 

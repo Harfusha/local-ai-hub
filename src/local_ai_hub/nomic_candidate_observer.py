@@ -82,7 +82,12 @@ def candidate_input_digest(preset: Any, texts: list[str], *, query: bool) -> str
 class RetainedCandidateMeasurement:
     """One explicit measured owner session. Other owner sessions stay unchanged."""
 
-    def __init__(self, owner: Any):
+    def __init__(self, owner: Any, *, wire_encoding: str | None = None):
+        if wire_encoding is not None and (type(wire_encoding) is not str or wire_encoding not in ("float", "base64")):
+            raise MeasurementHold("candidate_wire_format_invalid")
+        self._wire_encoding = wire_encoding
+        self._wire_pending = self._wire_body_bytes = None
+        self._wire_rows: list[dict[str, Any]] = []
         self._owner = owner
         self._thread = threading.get_ident()
         self._cold = time.monotonic_ns()
@@ -96,6 +101,28 @@ class RetainedCandidateMeasurement:
         self._request_ids: set[str] = set()
         self._armed = None
         self._in_call = False
+
+    @property
+    def wire_encoding(self) -> str | None:
+        return self._wire_encoding
+
+    def observe_wire_response(self, encoding: str, body_bytes: int) -> None:
+        self._need(self._bound() and self._in_call and self._armed is None
+                   and self._wire_encoding is not None and encoding == self._wire_encoding
+                   and self._wire_body_bytes is None and type(body_bytes) is int
+                   and 0 < body_bytes <= 8 * 1024 * 1024, "candidate_wire_response_unconfirmed")
+        self._wire_body_bytes = body_bytes
+
+    def capture_wire_vectors(self, item_count: int, raw_sha: str, normalized_sha: str) -> None:
+        self._need(self._bound() and self._in_call and self._armed is None
+                   and self._wire_encoding is not None and self._wire_pending is None
+                   and type(self._wire_body_bytes) is int and type(item_count) is int
+                   and 1 <= item_count <= 64
+                   and all(type(value) is str and len(value) == 64
+                           and all(c in "0123456789abcdef" for c in value) for value in (raw_sha, normalized_sha)),
+                   "candidate_wire_vector_digest_unconfirmed")
+        self._wire_pending = {"item_count": item_count, "response_body_bytes": self._wire_body_bytes,
+                              "raw768_f32le_sha256": raw_sha, "normalized256_f32le_sha256": normalized_sha}
 
     def invalidate(self, reason: str) -> None:
         if self._failure is None:
@@ -155,12 +182,19 @@ class RetainedCandidateMeasurement:
             self._need(_ns(begin) and begin >= self._ready
                        and (not self._rows or begin >= self._rows[-1]["completed_ns"]),
                        "candidate_measurement_clock")
+            self._wire_pending = self._wire_body_bytes = None
             self._in_call, self._armed = True, (snapshot, query)
             result = self._owner.embed(snapshot, query=query, deadline=deadline, should_stop=should_stop)
             self._need(self._armed is None, "candidate_measurement_dispatch_missing")
             result_sha = observed_request_identity(plan, result, self._receipt, query=query, language=language)
             end = time.monotonic_ns()
             self._need(_ns(end) and begin < end, "candidate_measurement_clock")
+            if self._wire_encoding is not None:
+                self._need(type(self._wire_pending) is dict
+                           and self._wire_pending["item_count"] == plan["item_count"],
+                           "candidate_wire_measurement_missing")
+                self._wire_rows.append({"request_id": plan["request_id"], "input_sha256": plan["input_sha256"],
+                                        **self._wire_pending})
             self._rows.append({**plan, "query": query, "load_state": "warm", "started_ns": begin,
                                "completed_ns": end, "owner_result_identity_sha256": result_sha,
                                "result_verified": True})
@@ -171,6 +205,7 @@ class RetainedCandidateMeasurement:
             raise
         finally:
             self._armed, self._in_call = None, False
+            self._wire_pending = self._wire_body_bytes = None
 
     def require_durable_terminal_row(self) -> None:
         """Explicit outer measurement producer needs the actual pre-release row."""
@@ -272,6 +307,13 @@ class RetainedCandidateMeasurement:
                    and self._owner is None and type(self._durable_terminal) is dict,
                    "candidate_measurement_terminal_row_missing")
         return dict(self._durable_terminal)
+
+    def wire_comparison_fields(self) -> dict[str, Any]:
+        self._need(self._terminal is not None and self._owner is None and self._wire_encoding is not None
+                   and len(self._wire_rows) == len(self._rows) and bool(self._rows),
+                   "candidate_wire_measurement_missing")
+        return {"encoding_format": self._wire_encoding,
+                "requests": [dict(row) for row in self._wire_rows]}
 
     def observation_fields(self) -> dict[str, Any]:
         """Actual owner fragment for the existing measurement export adapter.

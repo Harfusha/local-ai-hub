@@ -867,8 +867,12 @@ class HTTPAdminMixin:
                 or any(headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return hold("nomic_measurement_local_operator_required", 403)
-        if (type(payload) is not dict or set(payload) != {"action", "model", "confirm",
-                "approved_manifest_sha256", "runtime_manifest_b64", "run_id", "valid_until"}
+        required = {"action", "model", "confirm", "approved_manifest_sha256",
+                    "runtime_manifest_b64", "run_id", "valid_until"}
+        if (type(payload) is not dict or set(payload) not in (required, required | {"measurement_encoding_format"})
+                or ("measurement_encoding_format" in payload and (
+                    type(payload["measurement_encoding_format"]) is not str
+                    or payload["measurement_encoding_format"] not in ("float", "base64")))
                 or payload.get("action") != "measure_nomic_cuda_candidate"
                 or payload.get("model") != NOMIC_V2_MOE_MODEL or payload.get("confirm") is not True
                 or payload.get("approved_manifest_sha256") != SYNTHETIC_MANIFEST_SHA):
@@ -947,7 +951,9 @@ class HTTPAdminMixin:
                         approved_manifest_sha256=SYNTHETIC_MANIFEST_SHA, runtime_manifest_raw=raw,
                         run_id=run_id, valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
                         cancel_event=cancel_event, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
-                        measurement_url="http://127.0.0.1:12675")
+                        measurement_url="http://127.0.0.1:12675",
+                        **({"measurement_encoding_format": payload["measurement_encoding_format"]}
+                           if "measurement_encoding_format" in payload else {}))
                     after = effective.snapshot()["usage"]
                 if type(result) is not dict:
                     return hold("nomic_measurement_result_unconfirmed", 503, uncertain=True)
@@ -958,7 +964,12 @@ class HTTPAdminMixin:
                         or result.get("candidate_only") is not True or result.get("synthetic_only") is not True
                         or result.get("production_authorized") is not False or result.get("cleanup_confirmed") is not True
                         or result.get("qualification_receipt_issued") is not False
-                        or result.get("activation_allowed") is not False or "embeddings" in result):
+                        or result.get("activation_allowed") is not False or "embeddings" in result
+                         or ("measurement_encoding_format" in payload and (
+                             type(result.get("wire_comparison")) is not dict
+                             or result["wire_comparison"].get("encoding_format") != payload["measurement_encoding_format"]
+                             or type(result["wire_comparison"].get("requests")) is not list
+                             or len(result["wire_comparison"]["requests"]) != 80))):
                     return hold("nomic_measurement_result_unconfirmed", 503, uncertain=True)
                 return {**result, "measurement_budget_usage": usage}
             return services_module._invoke_cancellable_request(

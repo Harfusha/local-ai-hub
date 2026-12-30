@@ -1229,6 +1229,9 @@ class NomicMeasurementAdminTests(unittest.TestCase):
         if mode=="manifest": payload["runtime_manifest_b64"]=base64.b64encode(b"y"*5149).decode("ascii")
         if mode=="expiry": payload["valid_until"]=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
         if mode=="model": payload["model"]="another model"
+        if mode in ("wire_float","wire_base64","wire_missing"):
+            payload["measurement_encoding_format"] = "float" if mode == "wire_float" else "base64"
+        if mode=="wire_invalid": payload["measurement_encoding_format"] = None
         events=[]
         class Jobs:
             def try_begin_exclusive_resource_release(self):
@@ -1257,9 +1260,13 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             for i in range(80 if mode!="bad_usage" else 79):
                 with auxiliary_call(model=MODEL,kind="embedding",input_tokens=512 if i<40 else 2048):
                     pass
+            expected_wire = payload.get("measurement_encoding_format")
+            case.assertEqual(kw.get("measurement_encoding_format"), expected_wire)
             return {"success":True,"candidate_only":True,"synthetic_only":True,
                     "production_authorized":False,"qualification_receipt_issued":False,
-                    "activation_allowed":False,"cleanup_confirmed":True}
+                    "activation_allowed":False,"cleanup_confirmed":True,
+                    **({"wire_comparison":{"encoding_format":expected_wire,"requests":[{} for _ in range(80)]}}
+                       if expected_wire is not None and mode != "wire_missing" else {})}
         app = SimpleNamespace(recovery=object(),async_jobs=Jobs(),scheduler=SimpleNamespace(status=status),
                               services=SimpleNamespace(probe_nomic_embedding_measurement_workload=measure))
         registry=SimpleNamespace(active_count=lambda:1 if mode=="delegate" else 0)
@@ -1289,6 +1296,17 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                 self.assertFalse(result["success"])
                 self.assertNotIn("measure",events)
                 if "begin" in events: self.assertEqual(events[-1],"end")
+        for mode in ("wire_float", "wire_base64"):
+            result, events = self.admin_case(mode)
+            self.assertTrue(result["success"], result)
+            self.assertEqual(events, ["begin","measure","end"])
+        result,events=self.admin_case("wire_invalid")
+        self.assertFalse(result["success"])
+        self.assertNotIn("measure", events)
+        result,events=self.admin_case("wire_missing")
+        self.assertFalse(result["success"])
+        self.assertTrue(result["outcome_unknown"])
+        self.assertEqual(events, ["begin","measure","end"])
         result,events=self.admin_case("bad_usage")
         self.assertFalse(result["success"])
         self.assertTrue(result["outcome_unknown"])

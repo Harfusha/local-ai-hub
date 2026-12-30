@@ -63,13 +63,15 @@ def run_nomic_measurement_candidate(
     embedder: Any, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
     run_id: str, valid_until: str, priority: int, wait_timeout_seconds: float,
     cancel_event: Any, measurement_model_dir: str | None = None, measurement_url: str | None = None,
+    measurement_encoding_format: str | None = None,
 ) -> dict[str, Any]:
     """Internal synthetic-only workload, never exposed by the ordinary candidate action."""
     from .nomic_candidate_workload import NomicMeasuredWorkload
     try:
         workload = NomicMeasuredWorkload(approved_manifest_sha256=approved_manifest_sha256,
                                          runtime_manifest_raw=runtime_manifest_raw,
-                                         run_id=run_id, valid_until=valid_until)
+                                         run_id=run_id, valid_until=valid_until,
+                                         wire_encoding=measurement_encoding_format)
     except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
         return _rejection("nomic_candidate_measurement_manifest_invalid")
     target = None
@@ -286,7 +288,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                     # Native startup may now occur; never claim an unsent operation.
                                     inference_attempted = True
                                 session = owner.measured_candidate_session if measured else owner.admitted_session
-                                with session(deadline, stop) as session_scope:
+                                wire_options = ({"wire_encoding": measurement_workload.wire_encoding}
+                                                if measured and measurement_workload.wire_encoding is not None else {})
+                                with session(deadline, stop, **wire_options) as session_scope:
                                     receipt = owner._receipt
                                     if (type(receipt) is not dict or receipt.get("model_digest") != NOMIC_Q5_SHA256
                                             or receipt.get("engine_sha256") != NOMIC_CUDA_ENGINE_SHA256

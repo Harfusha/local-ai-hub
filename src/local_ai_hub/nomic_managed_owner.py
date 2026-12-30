@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import base64
+import binascii
+import hashlib
 import json
 import math
 import os
@@ -16,6 +19,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import struct
 import subprocess
 import socket
 import threading
@@ -58,6 +62,23 @@ def _finite_number(value: Any) -> bool:
 
 class NomicOwnerError(RuntimeError):
     """No unverified vector may leave the owner."""
+
+
+def _decode_nomic_base64_vector(value: Any) -> list[float]:
+    """Strict canonical standard Base64 of 768 little-endian float32."""
+    size = 4 * NOMIC_V2_MOE_BASE_DIMENSION
+    if type(value) is not str or len(value) != 4 * ((size + 2) // 3):
+        raise NomicOwnerError("Invalid Nomic Base64 vector")
+    try:
+        raw = base64.b64decode(value, validate=True)
+        if len(raw) != size or base64.b64encode(raw).decode("ascii") != value:
+            raise ValueError("wire format")
+        values = list(struct.unpack(f"<{NOMIC_V2_MOE_BASE_DIMENSION}f", raw))
+    except (ValueError, UnicodeError, binascii.Error, struct.error):
+        raise NomicOwnerError("Invalid Nomic Base64 vector") from None
+    if not all(_finite_number(v) for v in values):
+        raise NomicOwnerError("Invalid Nomic Base64 vector")
+    return values
 
 
 def _ordinary(path: Path, *, directory: bool = False) -> os.stat_result:
@@ -392,6 +413,9 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         if budget is not None:
             budget.check("Nomic native operation")
         self._active(deadline, should_stop)
+        measurement = getattr(self, "_candidate_measurement", None)
+        if path == "/v1/embeddings" and measurement is not None and measurement.wire_encoding is not None:
+            measurement.observe_wire_response(payload["encoding_format"], len(body))
         return data
 
     def _verify_loaded(self, deadline: float, should_stop: Any) -> dict[str, Any]:
@@ -604,7 +628,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                                       "Nomic direct startup cleanup unconfirmed") from None
 
     @contextmanager
-    def admitted_session(self, deadline: float, should_stop: Any = None, *, _measure_candidate: bool = False):
+    def admitted_session(self, deadline: float, should_stop: Any = None, *, _measure_candidate: bool = False,
+                         _measurement_encoding_format: str | None = None):
         """One load across all caller tokenization/embedding batches.
 
         Enter only under the caller's existing reservation keepalive. The
@@ -612,6 +637,10 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         A caller must not publish before the owned Job, marker, and store CAS
         have all completed; unknown outcomes keep the capacity fenced.
         """
+        if _measurement_encoding_format is not None and (not _measure_candidate
+                or type(_measurement_encoding_format) is not str
+                or _measurement_encoding_format not in ("float", "base64")):
+            raise NomicOwnerError("Invalid Nomic comparison wire format")
         from .file_locks import exclusive_file_update
 
         deadline, should_stop, _budget = self._bound_operation(deadline, should_stop)
@@ -630,7 +659,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 if _measure_candidate:
                     from .nomic_candidate_observer import RetainedCandidateMeasurement
 
-                    measurement = RetainedCandidateMeasurement(self)
+                    measurement = RetainedCandidateMeasurement(self, wire_encoding=_measurement_encoding_format)
                     self._candidate_measurement = measurement
                 self.start(deadline, should_stop)
                 try:
@@ -659,9 +688,11 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 self._session_deadline = None
                 self._session_should_stop = None
 
-    def measured_candidate_session(self, deadline: float, should_stop: Any = None):
+    def measured_candidate_session(self, deadline: float, should_stop: Any = None, *,
+                                   wire_encoding: str | None = None):
         """One explicitly measured candidate; never an ordinary retrieval route."""
-        return self.admitted_session(deadline, should_stop, _measure_candidate=True)
+        return self.admitted_session(deadline, should_stop, _measure_candidate=True,
+                                     _measurement_encoding_format=wire_encoding)
 
     def document_token_count(self, text: str, *, route: dict[str, Any]) -> int:
         """RAG's exact document-token ABI; no cold load or fallback."""
@@ -695,6 +726,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 raise NomicOwnerError("Nomic loaded owner or input unavailable")
             deadline, should_stop, budget = self._bound_operation(deadline, should_stop)
             vectors = []
+            wire = measurement.wire_encoding if measurement is not None else None
+            raw_digest = hashlib.sha256() if wire is not None else None
             for start in range(0, len(texts), NOMIC_HTTP_BATCH_SIZE):
                 batch = texts[start:start + NOMIC_HTTP_BATCH_SIZE]
                 tokenized = []
@@ -706,6 +739,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                             raise NomicOwnerError("Nomic input exceeds 512 tokens; do not truncate")
                         tokenized.append((request, observation))
                     payload = nomic_embedding_payload(self.preset, batch, query=query, tokenized=tokenized)
+                    if wire is not None:
+                        payload["encoding_format"] = wire
                 except (ValueError, OverflowError) as exc:
                     raise NomicOwnerError("Invalid Nomic tokenizer receipt") from exc
                 data = self._request("/v1/embeddings", payload, deadline, should_stop)
@@ -714,22 +749,36 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                         or not isinstance(rows, list) or len(rows) != len(batch)):
                     raise NomicOwnerError("Nomic native response envelope mismatch")
                 ordered = {}
+                raw_ordered = {}
                 for row in rows:
                     index = row.get("index") if isinstance(row, dict) else None
                     values = row.get("embedding") if isinstance(row, dict) else None
                     if (type(index) is not int or not 0 <= index < len(batch) or index in ordered
-                            or row.get("object") != "embedding" or not isinstance(values, list)
-                            or len(values) != NOMIC_V2_MOE_BASE_DIMENSION or any(
-                                not _finite_number(value) for value in values)):
+                            or row.get("object") != "embedding"):
+                        raise NomicOwnerError("Invalid Nomic native vector row")
+                    if wire == "base64":
+                        values = _decode_nomic_base64_vector(values)
+                    if (not isinstance(values, list) or len(values) != NOMIC_V2_MOE_BASE_DIMENSION
+                            or any(not _finite_number(value) for value in values)):
                         raise NomicOwnerError("Invalid Nomic native vector row")
                     try:
                         ordered[index] = truncate_and_normalize_vector(values, NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM)
-                    except (ValueError, OverflowError) as exc:
+                        if raw_digest is not None:
+                            raw_ordered[index] = struct.pack(f"<{NOMIC_V2_MOE_BASE_DIMENSION}f", *values)
+                    except (ValueError, OverflowError, struct.error) as exc:
                         raise NomicOwnerError("Invalid Nomic native vector normalization") from exc
                 vectors.extend(ordered[index] for index in range(len(batch)))
+                if raw_digest is not None:
+                    for index in range(len(batch)):
+                        raw_digest.update(raw_ordered[index])
             self._current(deadline, should_stop)
             if budget is not None:
                 budget.check("Nomic embedding result")
+            if raw_digest is not None:
+                normalized_digest = hashlib.sha256()
+                for row in vectors:
+                    normalized_digest.update(struct.pack(f"<{NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM}f", *row))
+                measurement.capture_wire_vectors(len(vectors), raw_digest.hexdigest(), normalized_digest.hexdigest())
             return {"success": True, **self._receipt, "embeddings": vectors,
                     "embedding_backend": "llama_cpp", "embedding_device": "cuda:0"}
 

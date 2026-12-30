@@ -312,7 +312,11 @@ class NomicMeasuredWorkload:
     """One explicitly pinned synthetic suite; actual authority stays in _run_owned_nomic."""
 
     def __init__(self, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
-                 run_id: str, valid_until: str):
+                 run_id: str, valid_until: str, wire_encoding: str | None = None):
+        _need(wire_encoding is None or (type(wire_encoding) is str and wire_encoding in ("float", "base64")),
+              "candidate_wire_format_invalid")
+        self.wire_encoding = wire_encoding
+        self.wire_comparison = None
         manifest = synthetic_manifest()
         _need(approved_manifest_sha256 == SYNTHETIC_MANIFEST_SHA
               and canonical_digest(manifest) == SYNTHETIC_MANIFEST_SHA
@@ -391,6 +395,7 @@ class NomicMeasuredWorkload:
         from .auxiliary_execution import auxiliary_identity, auxiliary_call, admit_auxiliary
 
         self._manifest_current()
+        _need(getattr(measured, "wire_encoding", None) == self.wire_encoding, "candidate_wire_format_changed")
         identity = owner_identity(receipt)
         _need(identity["gpu_identity"] == self.resources[0]["gpu_identity"]
               and len(self.plans) == len(self.requests) == 80, "candidate_measurement_owner_binding")
@@ -405,7 +410,7 @@ class NomicMeasuredWorkload:
             texts = list(request["texts"])
             payload = {"model": preset.alias,
                        "input": [nomic_tokenize_payload(preset, text, query=query)["content"] for text in texts],
-                       "encoding_format": "float", "embd_normalize": 2}
+                       "encoding_format": self.wire_encoding or "float", "embd_normalize": 2}
             upper = 512 * len(texts)
             execution = auxiliary_identity(model_digest=receipt["model_digest"], provider="llama_cpp", device="cuda:0",
                                            payload=payload, contract=NOMIC_OWNED_EXECUTION_PROTOCOL,
@@ -427,6 +432,15 @@ class NomicMeasuredWorkload:
               "candidate_measurement_owner_cleanup")
         self.fragment = measured.observation_fields()
         self.durable = measured.durable_terminal_fields()
+        if self.wire_encoding is not None:
+            wire = measured.wire_comparison_fields()
+            _need(wire["encoding_format"] == self.wire_encoding and len(wire["requests"]) == len(self.plans)
+                  and all(row["request_id"] == plan["request_id"]
+                          and row["input_sha256"] == plan["input_sha256"]
+                          and row["item_count"] == plan["item_count"]
+                          for row, plan in zip(wire["requests"], self.plans)),
+                  "candidate_wire_measurement_binding")
+            self.wire_comparison = wire
         _need(len(self.fragment["owner_observation_fields"]["requests"]) == len(self.plans) == 80
               and self.durable["job_active_processes"] == 0 and len(self.loaded) == 2 and len(self.resources) == 3
               and type(self.placement) is dict and self.placement.get("offloaded_layers") == 13
@@ -468,6 +482,19 @@ class NomicMeasuredWorkload:
                  "durable_terminal": self.durable, "peak_observed_ns": self.fragment["peak_observed_ns"],
                  "owner_observation_sha256": canonical_digest(fields),
                  "parent_generation": generation, "parent_release_confirmed": True}
+        runtime = nomic_cuda_runtime_fingerprint()
+        if self.wire_encoding == "base64":
+            runtime = canonical_digest({"schema": "nomic_owned_candidate_wire_runtime.v1",
+                        "base_runtime_fingerprint": runtime, "encoding_format": "base64",
+                        "decoder": "canonical-f32le-768"})
+        wire_report = None
+        if self.wire_encoding is not None:
+            _need(type(self.wire_comparison) is dict, "candidate_wire_measurement_missing")
+            wire_report = {"schema": "nomic_owned_candidate_wire_comparison.v1",
+                           "owner_identity_sha256": fields["owner_identity_sha256"],
+                           "dataset_sha256": SYNTHETIC_MANIFEST_SHA, "runtime_fingerprint": runtime,
+                           **self.wire_comparison}
+            trace["wire_comparison_sha256"] = canonical_digest(wire_report)
         terminal = {"schema": "nomic_wide_stock_cuda_terminal_v1",
                     "owner_identity_sha256": fields["owner_identity_sha256"],
                     "runtime_manifest_sha256": RUNTIME_ROSTER_SHA,
@@ -479,7 +506,7 @@ class NomicMeasuredWorkload:
                     "capacity_cas_released": True, "parent_released": True, "cleanup_verified": True, "guard": []}
         observation = {"schema": "nomic_owned_candidate_measurement.v1", "run_id": self.run_id,
                        "dataset_sha256": SYNTHETIC_MANIFEST_SHA, "host_fingerprint": self.host_fingerprint,
-                       "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
+                       "runtime_fingerprint": runtime,
                        "terminal_sha256": canonical_digest(terminal),
                        "resource_receipt_sha256": terminal["resource_receipt_sha256"], **fields}
         _need(datetime.now(timezone.utc) < datetime.fromisoformat(self.valid_until),
@@ -493,4 +520,6 @@ class NomicMeasuredWorkload:
                 "observation": observation, "terminal": terminal,
                 "owner_trace": trace, "resource_receipt": resource, "runtime_closure_receipt": closure,
                 "observation_sha256": canonical_digest(observation), "terminal_sha256": canonical_digest(terminal),
-                "started_at": self.started_at, "valid_until": self.valid_until}
+                "started_at": self.started_at, "valid_until": self.valid_until,
+                **({"wire_comparison": wire_report,
+                    "wire_comparison_sha256": trace["wire_comparison_sha256"]} if wire_report is not None else {})}
