@@ -123,7 +123,7 @@ def test_unchanged_plan_reused_without_extra_queries_or_demand_reads(tmp_path, m
     assert pre.code_index.pages[1] == first[1][256:512]
 
 
-def test_new_git_and_demand_priority_resets_scan_and_preserves_order(tmp_path, monkeypatch):
+def test_new_git_and_demand_priority_applies_on_next_scan(tmp_path, monkeypatch):
     pre, row, state, db, path = make_pre(tmp_path, monkeypatch)
     pre._step_code_index(row)
     first = cursor(pre,row)[1]
@@ -131,18 +131,22 @@ def test_new_git_and_demand_priority_resets_scan_and_preserves_order(tmp_path, m
     state.neighbors[:] = [path(999)]
     pre._step_code_index(row)
     second = cursor(pre,row)
-    assert second[2] == 256 and second[1] is not first
-    assert tuple(p for p,_ in second[1][:2]) == (path(1000),path(999))
+    assert second[2] == 512 and second[1] is first
     state.demand[:] = [path(700),path(701),path(700)]
     state.neighbors[:] = [path(702)]
     pre._step_code_index(row)
     third = cursor(pre,row)
-    assert third[2] == 256
-    assert tuple(p for p,_ in third[1][:3]) == (path(700),path(701),path(702))
+    assert third[2] == 768 and third[1] is first
     assert state.evidence_reads == 3 and state.git_reads == 2
     assert pre.code_index.usage[-1][1] == tuple(state.demand)
     pre._step_code_index(row)
-    assert cursor(pre,row)[2] == 512 and cursor(pre,row)[1] is third[1]
+    assert cursor(pre,row)[2] == 1024 and cursor(pre,row)[1] is first
+    pre._step_code_index(row)
+    assert row['root'] not in pre._code_index_scan_cursors
+    pre._step_code_index(row)
+    next_plan = cursor(pre,row)
+    assert next_plan[2] == 256
+    assert tuple(p for p,_ in next_plan[1][:3]) == (path(700),path(701),path(702))
 
 
 def test_same_order_after_priority_change_retains_offset(tmp_path, monkeypatch):

@@ -238,10 +238,15 @@ class PreprocessCodeIndexMixin(PreprocessState):
         ):
             cursor_state = None
         if (cursor_state is not None and allowed_identity is not None
-                and cursor_state[4] is allowed_identity and cursor_state[5] == priority_paths):
-            # Both the revision-fenced immutable allowlist and current priority
-            # order are unchanged. Reuse the complete plan, not just its offset.
+                and cursor_state[4] is allowed_identity):
+            # Demand affects the initial order only. Keep the revision-fenced
+            # plan through a pass so changing usage cannot reset its cursor.
             ordered_refs = cursor_state[1]
+        elif (cursor_state is not None and len(cursor_state[1]) == len(allowed)
+              and all(allowed.get(path) == digest for path, digest in cursor_state[1])):
+            # Cache eviction or missing revision tracking: verify the complete
+            # allowlist, including content hashes, and rebuild its frozen order.
+            ordered_refs = tuple((path, allowed[path]) for path, _ in cursor_state[1])
         else:
             ordered_refs = tuple((path, allowed[path]) for path in dict.fromkeys([*priority_paths, *allowed]))
         if cursor_state is not None and (cursor_state[1] is ordered_refs or cursor_state[1] == ordered_refs):
