@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+import hashlib
+
+import pytest
+
+from tools.model_training.qualification import (
+    measure_cpu_inference,
+    qualify_candidate,
+    validate_splits,
+    write_manifest,
+)
+
+
+def _splits(tmp_path):
+    paths = {}
+    for name in ("train", "dev", "test"):
+        path = tmp_path / f"{name}.jsonl"
+        row = {"id": f"{name}-1", "group_id": f"{name}-group", "source_sha256": hashlib.sha256(name.encode()).hexdigest()}
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        paths[name] = path
+    return paths
+
+
+def _report(digest, *, candidate=False, case_id="test-1"):
+    return {
+        "model": {"name": "candidate" if candidate else "baseline", "revision": "rev-1", "artifact_sha256": ("b" if candidate else "a") * 64},
+        "dataset_sha256": digest,
+        "cases": [{"id": case_id, "expected": "yes", "prediction": "yes" if candidate else "no",
+                   "confidence": .9 if candidate else .6, "latency_ms": 1.0, "abstained": False}],
+    }
+
+
+def test_qualification_requires_same_heldout_cases_and_recommends_shadow(tmp_path):
+    splits = _splits(tmp_path)
+    digest = validate_splits(splits)["sha256"]
+    result = qualify_candidate(
+        role="intent", splits=splits,
+        baseline_report=_report(digest), candidate_report=_report(digest, candidate=True),
+        thresholds={"accuracy_delta_min": .5, "coverage": 1.0, "false_accepts": 0},
+    )
+    assert result["recommendation"] == "shadow_candidate"
+    assert result["activation"] == "not_performed"
+    assert result["candidate"]["metrics"]["macro_f1"] == 1.0
+
+
+def test_qualification_rejects_split_group_leakage(tmp_path):
+    splits = _splits(tmp_path)
+    rows = json.loads((tmp_path / "dev.jsonl").read_text(encoding="utf-8"))
+    rows["group_id"] = "train-group"
+    (tmp_path / "dev.jsonl").write_text(json.dumps(rows) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="group_id leakage"):
+        validate_splits(splits)
+
+
+def test_qualification_rejects_nonpaired_case_ids(tmp_path):
+    splits = _splits(tmp_path)
+    digest = validate_splits(splits)["sha256"]
+    with pytest.raises(ValueError, match="identical test case IDs"):
+        qualify_candidate(role="intent", splits=splits, baseline_report=_report(digest),
+                          candidate_report=_report(digest, candidate=True, case_id="other"),
+                          thresholds={"accuracy": .5})
+
+
+def test_threshold_failure_keeps_baseline(tmp_path):
+    splits = _splits(tmp_path)
+    digest = validate_splits(splits)["sha256"]
+    result = qualify_candidate(role="intent", splits=splits, baseline_report=_report(digest),
+                               candidate_report=_report(digest, candidate=True),
+                               thresholds={"p95_latency_ms": .5})
+    assert result["recommendation"] == "retain_baseline"
+
+
+def test_cpu_measurement_reports_latency_and_optional_memory():
+    report = measure_cpu_inference(lambda number: number + 1, range(4), warmups=1)
+    assert report["device"] == "cpu"
+    assert report["samples"] == 4
+    assert report["p50_latency_ms"] >= 0
+    assert isinstance(report["memory"]["available"], bool)
+
+
+def test_manifest_write_is_atomic_and_refuses_overwrite(tmp_path):
+    target = tmp_path / "qualification.json"
+    write_manifest(target, {"recommendation": "retain_baseline"})
+    assert json.loads(target.read_text(encoding="utf-8"))["recommendation"] == "retain_baseline"
+    with pytest.raises(FileExistsError):
+        write_manifest(target, {})

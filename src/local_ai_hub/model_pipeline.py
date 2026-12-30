@@ -1,0 +1,262 @@
+"""Local, append-only training evidence shared by Hub model roles.
+
+Capture authorization and source sanitization remain the responsibility of the
+calling production path. This store preserves that provenance and never sends
+examples outside the local state directory.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+import time
+from contextlib import contextmanager
+from typing import Any, Mapping
+
+
+_STAGE_EDGES = {
+    "raw": frozenset({"normalized", "rejected"}),
+    "normalized": frozenset({"candidate", "rejected"}),
+    "candidate": frozenset({"approved", "rejected"}),
+    "approved": frozenset(),
+    "rejected": frozenset(),
+}
+_JOB_STATES = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _sha256(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+class ModelPipelineStore:
+    """SQLite event store for shared role examples and resumable job receipts."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_symlink() or (hasattr(self.path, "is_junction") and self.path.is_junction()):
+            raise ValueError("pipeline database cannot be a symlink or junction")
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS examples (
+                    record_id TEXT PRIMARY KEY,
+                    exact_sha256 TEXT NOT NULL UNIQUE,
+                    group_id TEXT NOT NULL,
+                    task_types TEXT NOT NULL,
+                    sample_json TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS example_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id TEXT NOT NULL REFERENCES examples(record_id),
+                    stage TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    recipe TEXT NOT NULL,
+                    manifest_sha256 TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    checkpoint_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS job_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+                    revision INTEGER NOT NULL,
+                    event_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+            """)
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
+
+    @contextmanager
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level="IMMEDIATE")
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def _validate_example(sample: Mapping[str, Any]) -> tuple[str, str, list[str]]:
+        required = ("input", "contract_version", "provenance", "group_id")
+        if any(key not in sample for key in required):
+            raise ValueError("example needs input, contract_version, provenance, and group_id")
+        provenance = sample["provenance"]
+        if not isinstance(provenance, Mapping) or not provenance:
+            raise ValueError("example provenance must be a non-empty object")
+        if not isinstance(sample["contract_version"], str) or not sample["contract_version"].strip():
+            raise ValueError("contract_version must be non-empty")
+        group_id = sample["group_id"]
+        if not isinstance(group_id, str) or not group_id.strip():
+            raise ValueError("group_id must be non-empty")
+        tasks = sample.get("task_types")
+        if isinstance(tasks, str):
+            tasks = [tasks]
+        if not isinstance(tasks, list) or not tasks or any(not isinstance(t, str) or not _ID.fullmatch(t) for t in tasks):
+            raise ValueError("task_types must contain valid task identifiers")
+        if len(set(tasks)) != len(tasks):
+            raise ValueError("task_types must be unique")
+        return _json(sample["input"]), group_id, sorted(tasks)
+
+    def record(self, sample: Mapping[str, Any], *, capture_authorized: bool) -> dict[str, Any]:
+        """Insert a raw example or merge a role onto an exact duplicate."""
+        if capture_authorized is not True:
+            raise PermissionError("explicit authorized local capture is required")
+        _, group_id, tasks = self._validate_example(sample)
+        encoded = _json(dict(sample))
+        identity = {
+            "input": sample["input"],
+            "allowed_options": sample.get("allowed_options"),
+            "contract_version": sample["contract_version"],
+            "group_id": group_id,
+            "provenance": sample["provenance"],
+        }
+        digest = _sha256(_json(identity).encode("utf-8"))
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT record_id, task_types, stage FROM examples WHERE exact_sha256=?", (digest,)).fetchone()
+            if row:
+                merged = sorted(set(json.loads(row["task_types"])) | set(tasks))
+                db.execute("UPDATE examples SET task_types=?, updated_at=? WHERE record_id=?", (_json(merged), now, row["record_id"]))
+                return {"record_id": row["record_id"], "duplicate": True, "stage": row["stage"]}
+            record_id = digest[:32]
+            db.execute("INSERT INTO examples VALUES (?, ?, ?, ?, ?, 'raw', ?, ?)",
+                       (record_id, digest, group_id, _json(tasks), encoded, now, now))
+            db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, 'raw', ?, ?)",
+                       (record_id, _json({"event": "captured", "schema_version": 1}), now))
+            return {"record_id": record_id, "duplicate": False, "stage": "raw"}
+
+    def transition(self, record_id: str, stage: str, details: Mapping[str, Any] | None = None) -> None:
+        if stage not in _STAGE_EDGES:
+            raise ValueError("unsupported dataset stage")
+        event = dict(details or {})
+        if stage in {"candidate", "rejected"} and not event:
+            raise ValueError(f"{stage} transition needs evidence details")
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT stage FROM examples WHERE record_id=?", (record_id,)).fetchone()
+            if row is None:
+                raise KeyError(record_id)
+            if stage not in _STAGE_EDGES[row["stage"]]:
+                raise ValueError(f"invalid stage transition: {row['stage']} -> {stage}")
+            if stage == "approved" and any(not isinstance(event.get(key), str) or not event[key].strip()
+                                            for key in ("reviewer", "reason", "label")):
+                raise ValueError("approved transition needs human reviewer, reason, and label")
+            db.execute("UPDATE examples SET stage=?, updated_at=? WHERE record_id=?", (stage, now, record_id))
+            db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (record_id, stage, _json(event), now))
+
+    def build_manifest(self, *, task_type: str, dev_fraction: float = 0.1,
+                       test_fraction: float = 0.1) -> dict[str, Any]:
+        if not isinstance(task_type, str) or not _ID.fullmatch(task_type):
+            raise ValueError("task_type must be a valid task identifier")
+        if any(not isinstance(value, (int, float)) or not 0 < value < 0.5
+               for value in (dev_fraction, test_fraction)) or dev_fraction + test_fraction >= 0.5:
+            raise ValueError("dev_fraction and test_fraction must be positive and sum below 0.5")
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM examples WHERE stage='approved' ORDER BY record_id").fetchall()
+        selected = [row for row in rows if task_type in json.loads(row["task_types"])]
+        if not selected:
+            raise ValueError("no approved examples for task_type")
+        group_ids = sorted({row["group_id"] for row in selected},
+                           key=lambda group: _sha256(group.encode("utf-8")))
+        if len(group_ids) < 3:
+            raise ValueError("at least three independent groups are required for train/dev/test")
+        test_count = max(1, round(len(group_ids) * test_fraction))
+        dev_count = max(1, round(len(group_ids) * dev_fraction))
+        if test_count + dev_count >= len(group_ids):
+            raise ValueError("too few independent groups for non-empty train/dev/test")
+        split_by_group = {group: "test" for group in group_ids[:test_count]}
+        split_by_group.update({group: "dev" for group in group_ids[test_count:test_count + dev_count]})
+        split_by_group.update({group: "train" for group in group_ids[test_count + dev_count:]})
+        examples = []
+        with self._connect() as db:
+            event_rows = db.execute("SELECT record_id, stage, event_json FROM example_events ORDER BY seq").fetchall()
+        events_by_record: dict[str, list[dict[str, Any]]] = {}
+        for item in event_rows:
+            events_by_record.setdefault(item["record_id"], []).append({"stage": item["stage"], **json.loads(item["event_json"])})
+        for row in selected:
+            sample = json.loads(row["sample_json"])
+            group = row["group_id"]
+            split = split_by_group[group]
+            examples.append({"record_id": row["record_id"], "group_id": group, "split": split,
+                             "task_types": json.loads(row["task_types"]), "sample": sample,
+                             "events": events_by_record[row["record_id"]]})
+        body = {"schema_version": 1, "task_type": task_type, "examples": examples}
+        body["sha256"] = _sha256(_json(body).encode("utf-8"))
+        return body
+
+    @staticmethod
+    def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> str:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+        raw = (_json(dict(manifest)) + "\n").encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary, target)
+            os.unlink(temporary)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
+        return _sha256(raw)
+
+    def save_job(self, job_id: str, recipe: Mapping[str, Any], manifest_sha256: str, state: str,
+                 checkpoint: Mapping[str, Any] | None = None, *, expected_revision: int | None = None) -> int:
+        if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
+            raise ValueError("job_id must be a valid identifier")
+        if state not in _JOB_STATES or not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
+            raise ValueError("invalid job state or manifest sha256")
+        if not isinstance(recipe, Mapping) or not recipe:
+            raise ValueError("recipe must be a non-empty object")
+        now, checkpoint_json, recipe_json = time.time(), _json(dict(checkpoint or {})), _json(dict(recipe))
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT revision FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            revision = (current["revision"] if current else 0)
+            if expected_revision is not None and revision != expected_revision:
+                raise ValueError("job revision changed; reload before resuming")
+            revision += 1
+            db.execute("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET recipe=excluded.recipe, manifest_sha256=excluded.manifest_sha256, state=excluded.state, revision=excluded.revision, checkpoint_json=excluded.checkpoint_json, updated_at=excluded.updated_at",
+                       (job_id, recipe_json, manifest_sha256, state, revision, checkpoint_json, now))
+            event = {"state": state, "recipe": dict(recipe), "manifest_sha256": manifest_sha256, "checkpoint": dict(checkpoint or {})}
+            db.execute("INSERT INTO job_events(job_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)", (job_id, revision, _json(event), now))
+        return revision
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+        if row is None:
+            return None
+        return {"job_id": row["job_id"], "recipe": json.loads(row["recipe"]),
+                "manifest_sha256": row["manifest_sha256"], "state": row["state"],
+                "revision": row["revision"], "checkpoint": json.loads(row["checkpoint_json"])}
