@@ -290,7 +290,8 @@ class StateDirectoryLease:
             raise RuntimeError("state directory lease is already active")
         state_root = _directory(self._requested_state_dir, create=True)
         try:
-            initially_empty = next(state_root.iterdir(), None) is None
+            # The persistent guard is not user state. Recheck under the lock below.
+            initially_empty = all(entry.name == STATE_GUARD_NAME for entry in state_root.iterdir())
         except OSError as exc:
             raise InstallIdentityError("state directory contents are unavailable") from exc
         lock_path = state_root / STATE_GUARD_NAME

@@ -6573,7 +6573,7 @@ def inspect_setup_state_ownership(state_dir: Path, expected_identity: Any) -> st
         return "not_initialized"
     try:
         owner = read_state_owner_identity(state_dir)
-        nonempty = next(state_dir.iterdir(), None) is not None
+        nonempty = any(entry.name != STATE_GUARD_NAME for entry in state_dir.iterdir())
     except (OSError, ValueError) as exc:
         raise StateMigrationPreflightError(
             "state_owner_unverified", "Existing state ownership could not be verified.",
