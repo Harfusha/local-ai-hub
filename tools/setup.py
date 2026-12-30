@@ -852,6 +852,7 @@ class UnverifiedSetupStateRollbackError(RuntimeError):
 def migrate_release_state(
     state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
     migrate_project_state: bool = True, lease: StateDirectoryLease | None = None,
+    backup_parent: Path | None = None,
 ) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
     if create_backup is None:
@@ -873,6 +874,7 @@ def migrate_release_state(
         state_dir, create_backup=create_backup, backup_current=create_backup,
         before_migrate=migrate_project if has_project else None,
         lease=lease,
+        **({"backup_parent": backup_parent} if backup_parent is not None else {}),
     )
     if project_migration is not None:
         result["project_state_migration"] = project_migration
@@ -6321,6 +6323,10 @@ def main() -> int:
             "Rollback of existing state is not guaranteed if migration fails."
         ),
     )
+    parser.add_argument(
+        "--state-backup-parent", type=Path,
+        help="Existing absolute directory for verified state backups; live state and atomic staging stay in place.",
+    )
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
     parser.add_argument(
         "--allow-dirty-source",
@@ -6340,6 +6346,8 @@ def main() -> int:
     parser.add_argument("--superpowers-entrypoint", type=Path, help="Absolute Gemini CLI JavaScript entrypoint for a native Node launcher.")
     parser.add_argument("--superpowers-consent", action="store_true", help="Explicitly acknowledge third-party Gemini extension installation risks.")
     args = parser.parse_args()
+    if args.state_backup_parent is not None and args.no_backup_existing_state:
+        parser.error("--state-backup-parent cannot be combined with --no-backup-existing-state")
     try:
         basalt_setup_paths(args)
     except (OSError, ValueError) as exc:
@@ -6548,14 +6556,17 @@ def inspect_setup_state_ownership(state_dir: Path, expected_identity: Any) -> st
     return "legacy_unclaimed"
 
 
-def verify_previous_service_owner(install_dir: Path, state_dir: Path, expected_identity: Any) -> None:
+def verify_previous_service_owner(
+    install_dir: Path, state_dir: Path, expected_identity: Any, *, initial_state_owner_status: str | None = None,
+) -> None:
     """Require matching restored install and state ownership before restarting a service."""
     if expected_identity is None:
         raise InstallIdentityError("previous service installation identity is unverified")
     with state_directory_lease(state_dir):
         if read_install_identity(install_dir) != expected_identity:
             raise InstallIdentityError("restored service installation identity changed")
-        if read_state_owner_identity(state_dir) != expected_identity:
+        owner = read_state_owner_identity(state_dir)
+        if owner != expected_identity and not (owner is None and initial_state_owner_status == "legacy_unclaimed"):
             raise InstallIdentityError("restored service state ownership is unverified")
 
 
@@ -6622,6 +6633,11 @@ def install_managed_runtime(
             raise InstallIdentityError("configured state path changed; owner transfer is refused")
     state_backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
     try:
+        backup_parent = getattr(args, "state_backup_parent", None)
+        if backup_parent is not None:
+            if not state_backup_enabled:
+                raise ValueError("state backup parent requires enabled state backups")
+            backup_parent = _state_migrations_module._validate_backup_parent(state_dir, backup_parent)
         migration_preflight = inspect_state_migration_path(state_dir)
         owner_status = inspect_setup_state_ownership(state_dir, previous_install_identity)
         if state_backup_enabled:
@@ -6638,6 +6654,7 @@ def install_managed_runtime(
         log(f"Recovery guide: {SOURCE_ROOT / 'docs' / 'INSTALLER_RECOVERY.md'}")
         return 1
 
+    initial_state_owner_status: str | None = None
     migration_result: dict[str, Any] = {}
     migration_error: BaseException | None = None
     core_runtime_error: BaseException | None = None
@@ -6741,7 +6758,7 @@ def install_managed_runtime(
     def migrate_state_after_swap() -> tuple[bool, str]:
         nonlocal migration_result, migration_error, embedding_reset_backup, core_runtime_error, hub_python
         nonlocal state_owner_transfer, state_was_empty, state_migration_attempted, install_manifest_touched
-        nonlocal resume_previous_service, main_reused
+        nonlocal resume_previous_service, main_reused, initial_state_owner_status
         install_phase(args, "Installing the Hub runtime")
         try:
             hub_python = prepare_setup_runtime(install_dir, runtime_transaction, repair_groups=repair_groups)
@@ -6777,6 +6794,7 @@ def install_managed_runtime(
                 ))
                 if installed_state_dir != state_dir:
                     raise InstallIdentityError("configured state path changed before state migration")
+                initial_state_owner_status = inspect_setup_state_ownership(state_dir, previous_install_identity)
                 previous_owner = read_state_owner_identity(state_dir)
                 if previous_owner is not None and (
                     previous_install_identity is None or previous_owner != previous_install_identity
@@ -6804,6 +6822,7 @@ def install_managed_runtime(
                     create_backup=state_backup_enabled if not state_was_empty else False,
                     migrate_project_state=migrate_project_state,
                     lease=lease,
+                    **({"backup_parent": backup_parent} if backup_parent is not None else {}),
                 )
                 embedding_reset_backup = migration_result.get("embedding_reset_backup")
                 if not state_was_empty and state_backup_enabled:
@@ -6986,7 +7005,10 @@ def install_managed_runtime(
     def finish_rollback() -> None:
         nonlocal rollback_confirmed
         if resume_previous_service:
-            verify_previous_service_owner(install_dir, state_dir, previous_install_identity)
+            verify_previous_service_owner(
+                install_dir, state_dir, previous_install_identity,
+                initial_state_owner_status=initial_state_owner_status,
+            )
             result = run(
                 [str(old_python), str(old_service), "start"],
                 check=False,

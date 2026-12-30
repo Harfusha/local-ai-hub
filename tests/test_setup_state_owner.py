@@ -184,8 +184,8 @@ def test_install_managed_runtime_claims_state_owner_under_lease_after_verified_s
     assert stop_verified is True
     assert legacy_owner == setup.read_install_identity(outcome["install"])
     assert setup.read_state_owner_identity(outcome["state"]) is None
-    assert outcome["rollback_finish_errors"] == ["restored service state ownership is unverified"]
-    assert not any(command[-1:] == ["start"] for command in outcome["starts"])
+    assert outcome["rollback_finish_errors"] == []
+    assert any(command[-1:] == ["start"] for command in outcome["starts"])
 
 
 def test_install_managed_runtime_rollback_restores_manifest_owner_and_state(tmp_path, monkeypatch):
@@ -199,8 +199,8 @@ def test_install_managed_runtime_rollback_restores_manifest_owner_and_state(tmp_
     assert setup.read_state_owner_identity(outcome["state"]) == outcome["previous_owner"] is None
     assert (outcome["state"] / "previous-data.txt").read_text(encoding="utf-8") == "before\n"
     assert (outcome["state"] / "service.managed").read_text(encoding="utf-8") == "enabled\n"
-    assert outcome["rollback_finish_errors"] == ["restored service state ownership is unverified"]
-    assert not any(command[-1:] == ["start"] for command in outcome["starts"])
+    assert outcome["rollback_finish_errors"] == []
+    assert any(command[-1:] == ["start"] for command in outcome["starts"])
 
 
 def test_install_managed_runtime_rollback_restarts_matching_claimed_owner(tmp_path, monkeypatch):
@@ -257,7 +257,7 @@ def test_legacy_unclaimed_opaque_backup_refuses_before_service_stop(tmp_path, mo
     assert outcome["transfer_observations"] == []
     report, = outcome["migration_reports"]
     assert report["stage"] == "preflight"
-    assert report["error"].reason_code == "state_backup_opaque_links_unsupported"
+    assert report["error"].reason_code == "state_backup_opaque_links_invalid"
     assert report["error"].state_owner_status == "legacy_unclaimed"
     assert setup.read_state_owner_identity(outcome["state"]) is None
     assert (outcome["install"] / setup.INSTALL_MANIFEST_NAME).read_bytes() == outcome["previous_manifest"]

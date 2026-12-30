@@ -7,6 +7,8 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$Config,
     [ValidateNotNullOrEmpty()]
+    [string]$StateBackupParent,
+    [ValidateNotNullOrEmpty()]
     [string]$SetupChoices,
     [ValidateNotNullOrEmpty()]
     [string[]]$OllamaModel,
@@ -128,6 +130,7 @@ if ($LASTEXITCODE -ne 0) { throw "The selected Python build does not provide the
 $argsList = @($PythonPrefix) + @((Join-Path $Root 'tools\setup.py'), '--expected-revision', $ExpectedRevision)
 if ($Profile) { $argsList += @('--profile', $Profile) }
 if ($Config) { $argsList += @('--config', $Config) }
+if ($StateBackupParent) { $argsList += @('--state-backup-parent', $StateBackupParent) }
 if ($SetupChoices) { $argsList += @('--setup-choices', $SetupChoices) }
 foreach ($model in $OllamaModel) { $argsList += @('--ollama-model', $model) }
 if ($ExpectedInstallConfig) { $argsList += @('--expected-install-config', $ExpectedInstallConfig) }

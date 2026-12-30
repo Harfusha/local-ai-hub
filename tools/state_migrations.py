@@ -3146,16 +3146,17 @@ def _estimate_required_space(source: Path) -> int:
             if target is None and item.is_file():
                 try:
                     total += item.stat().st_size
-                except OSError:
-                    pass
+                except OSError as exc:
+                    raise OSError(f"cannot estimate state size for {item}") from exc
     return max(10 * 1024 * 1024, int(total * 2.5))
 
-def _check_disk_space(path: Path, required_bytes: int) -> None:
+def _check_disk_space(path: Path, required_bytes: int, *, strict: bool = False) -> None:
     usage = None
     try:
         usage = shutil.disk_usage(path)
-    except Exception:
-        pass
+    except Exception as exc:
+        if strict:
+            raise OSError(f"cannot verify available disk space at {path}") from exc
     if usage is not None and usage.free < required_bytes:
         raise OSError(
             f"insufficient disk space at {path}: {usage.free} bytes free, "
@@ -3301,17 +3302,33 @@ def _backup_sqlite_file(source: Path, destination: Path) -> None:
         raise OSError(f"SQLite backup failed: {source} ({exc})") from exc
 
 
-def _make_backup(source: Path, version: int) -> Path:
+def _validate_backup_parent(source: Path, backup_parent: Path) -> Path:
+    """Require an existing absolute, unlinked directory outside the live state."""
+    parent = Path(backup_parent)
+    if not parent.is_absolute() or ".." in parent.parts:
+        raise OSError("state backup parent must be an absolute path without '..'")
+    _reject_link_components(parent)
+    if not parent.is_dir():
+        raise OSError("state backup parent must be an existing directory")
+    resolved = parent.resolve(strict=True)
+    state = source.resolve()
+    if resolved == state or state in resolved.parents:
+        raise OSError("state backup parent must be outside the live state directory")
+    return resolved
+
+
+def _make_backup(source: Path, version: int, *, backup_parent: Path | None = None) -> Path:
     _reject_link_components(source)
     links = _external_model_links(source)
     _validate_external_model_links(source, links)
     if (source / "manifest.json").exists():
         raise OSError("state root contains reserved backup manifest.json; original state is unchanged")
-    _check_disk_space(source.parent, _estimate_required_space(source))
+    parent = source.parent if backup_parent is None else _validate_backup_parent(source, backup_parent)
+    _check_disk_space(parent, _estimate_required_space(source), **({"strict": True} if backup_parent is not None else {}))
     source_digest = _tree_digest(source, external_models=True)
 
     timestamp_ns = time.time_ns()
-    backup = source.with_name(f"{source.name}.backup-v{version}-{timestamp_ns}")
+    backup = parent / f"{source.name}.backup-v{version}-{timestamp_ns}"
     backup.mkdir(parents=False, exist_ok=False)
 
     try:
@@ -3380,6 +3397,7 @@ def _apply_chain(
     current: int,
     *,
     lease: StateDirectoryLease | None = None,
+    backup_parent: Path | None = None,
 ) -> tuple[Path, list[str]]:
     def apply(stage_work: Path) -> None:
         prepare_canonical_agent_state_database(stage_work)
@@ -3397,20 +3415,73 @@ def _apply_chain(
                 raise ValueError(f"state migration post-marker verification failed for {step_version}->{step_version + 1}")
             step_version += 1
 
-    backup, warnings, _ = _apply_staged_state_change(state_dir, current, apply, lease=lease)
+    backup, warnings, _ = _apply_staged_state_change(
+        state_dir, current, apply, lease=lease, backup_parent=backup_parent,
+    )
     return backup, warnings
+
+
+def _copy_offline_state_for_external_stage(
+    state: Path, destination: Path, *, lease: StateDirectoryLease, expected_digest: str,
+) -> None:
+    """Copy the stopped state independently; never follow model links or share inodes."""
+    from tools.state_file_transaction import state_inventory_digest
+
+    lease.require_active(state)
+    if state_inventory_digest(state) != expected_digest:
+        raise OSError("live state changed before external staging")
+    destination.mkdir()
+    for item, target in _state_entries(state, external_models=True):
+        if target is not None or item.name == STATE_GUARD_NAME:
+            continue
+        relative = item.relative_to(state)
+        output = destination / relative
+        if item.is_dir():
+            output.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with item.open("rb") as source, output.open("xb") as target_file:
+                shutil.copyfileobj(source, target_file, 1024 * 1024)
+                target_file.flush()
+                os.fsync(target_file.fileno())
+            shutil.copystat(item, output, follow_symlinks=False)
+            if _sha256_file(item) != _sha256_file(output):
+                raise OSError(f"external state stage verification failed: {relative}")
+        else:
+            raise OSError(f"unsupported state entry: {relative}")
+    lease.require_active(state)
+    if state_inventory_digest(state) != expected_digest:
+        raise OSError("live state changed during external staging")
 
 
 def _apply_staged_state_change(
     state_dir: Path, current: int, apply: Callable[[Path], Any], *,
     lease: StateDirectoryLease | None = None,
+    backup_parent: Path | None = None,
 ) -> tuple[Path, list[str], Any]:
     """Keep all offline conversion writes behind a verified original backup."""
     # A safe replay can start one step before the stored marker. The backup
     # describes the actual original marker, not the step about to be retried.
     source_digest = _tree_digest(state_dir, external_models=True)
-    backup = _make_backup(state_dir, read_state_version(state_dir) or current)
+    external_stage = (
+        backup_parent is not None
+        and backup_parent.stat().st_dev != state_dir.parent.stat().st_dev
+    )
+    live_digest: str | None = None
+    if external_stage:
+        if lease is None:
+            raise ValueError("alternate-volume staging requires an active state lease")
+        from tools.state_file_transaction import state_inventory_digest
+        lease.require_active(state_dir)
+        live_digest = state_inventory_digest(state_dir)
+    elif backup_parent is not None:
+        _check_disk_space(state_dir.parent, _estimate_required_space(state_dir), strict=True)
+    backup = _make_backup(
+        state_dir, read_state_version(state_dir) or current,
+        **({"backup_parent": backup_parent} if backup_parent is not None else {}),
+    )
     stage: Path | None = None
+    atomic_stage: Path | None = None
     retain_stage = False
     state_published = False
 
@@ -3435,16 +3506,36 @@ def _apply_staged_state_change(
             raise failure from interruption
 
     try:
-        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
+        stage_parent = backup.parent if external_stage else state_dir.parent
+        stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=stage_parent))
         (stage / ".migration_lock.json").write_text(
             json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
             encoding="utf-8",
         )
         stage_work = stage / "work"
-        shutil.copytree(backup, stage_work, symlinks=False)
-        manifest = _verify_backup_manifest(stage_work)
-        (stage_work / "manifest.json").unlink(missing_ok=True)
+        if external_stage:
+            if lease is None or live_digest is None:
+                raise ValueError("alternate-volume staging requires an active state lease")
+            _check_disk_space(stage_parent, _estimate_required_space(state_dir), strict=True)
+            manifest = _verify_backup_manifest(backup)
+            _copy_offline_state_for_external_stage(state_dir, stage_work, lease=lease, expected_digest=live_digest)
+        else:
+            shutil.copytree(backup, stage_work, symlinks=False)
+            manifest = _verify_backup_manifest(stage_work)
+            (stage_work / "manifest.json").unlink(missing_ok=True)
         result = apply(stage_work)
+        if external_stage:
+            from tools.state_file_transaction import build_linked_state_stage
+            atomic_stage = Path(tempfile.mkdtemp(prefix=f".{state_dir.name}.migration-", dir=state_dir.parent))
+            (atomic_stage / ".migration_lock.json").write_text(
+                json.dumps({"pid": os.getpid(), "timestamp_ns": time.time_ns(), "state": str(state_dir)}),
+                encoding="utf-8",
+            )
+            atomic_work = atomic_stage / "work"
+            build_linked_state_stage(
+                state_dir, stage_work, atomic_work, backup, lease=lease, expected_live_digest=live_digest,
+            )
+            stage_work = atomic_work
 
         if _tree_digest(state_dir, external_models=True) != source_digest:
             raise OSError(
@@ -3509,9 +3600,12 @@ def _apply_staged_state_change(
             retain_stage = True
         raise failure from exc
     finally:
-        if not retain_stage and stage is not None and stage.exists():
+        if not retain_stage:
             try:
-                shutil.rmtree(stage, ignore_errors=True)
+                for temporary_stage in (atomic_stage, stage):
+                    if temporary_stage is not None and temporary_stage.exists():
+                        # Unlink only. Never chmod or truncate files shared with live state.
+                        shutil.rmtree(temporary_stage, ignore_errors=True)
             except KeyboardInterrupt as exc:
                 restore_published_on_interrupt(exc)
                 raise
@@ -3683,6 +3777,7 @@ def run_state_migrations(
     create_backup: bool = True,
     before_migrate: Callable[[Path], None] | None = None,
     lease: StateDirectoryLease | None = None,
+    backup_parent: Path | None = None,
 ) -> dict[str, object]:
     root = Path(state_dir)
     _validate_state_directory_lease(root, lease)
@@ -3703,7 +3798,7 @@ def run_state_migrations(
                 )
 
             backup, warnings, result = _apply_staged_state_change(
-                root, read_state_version(root) or 6, apply, lease=lease,
+                root, read_state_version(root) or 6, apply, lease=lease, backup_parent=backup_parent,
             )
             return {**result, "backups": [str(backup)], "warnings": warnings}
     filename_migrated = prepare_canonical_agent_state_database(root)
@@ -3725,7 +3820,9 @@ def run_state_migrations(
         }
     current = int(plan.get("replay_from_version", plan["version"]))
     if plan["status"] == "current":
-        backups = [str(_make_backup(root, current))] if backup_current and create_backup else []
+        backups = [str(_make_backup(
+            root, current, **({"backup_parent": backup_parent} if backup_parent is not None else {}),
+        ))] if backup_current and create_backup else []
         return {
             "status": "current", "version": current, "backups": backups,
             **({"database_filename_migration": filename_status} if filename_status else {}),
@@ -3735,7 +3832,9 @@ def run_state_migrations(
         by_source[migration.source_version] = migration
     steps = tuple(by_source[version] for version in range(current, target_version))
     if create_backup:
-        backup, cleanup_warnings = _apply_chain(root, steps, current, lease=lease)
+        backup, cleanup_warnings = _apply_chain(
+            root, steps, current, lease=lease, backup_parent=backup_parent,
+        )
         backups = [str(backup)]
     else:
         if "replay_from_version" in plan:
@@ -3788,6 +3887,16 @@ def _state_directory_lease_suspended_for_swap(
             raise
 
 
+@contextmanager
+def _unlink_only_temporary_directory(*, prefix: str, dir: Path):
+    """Clean up without chmod, which could affect a hard-linked live file."""
+    temporary = Path(tempfile.mkdtemp(prefix=prefix, dir=dir))
+    try:
+        yield str(temporary)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
 def restore_state_backup(
     state_dir: Path, backup: Path, *, lease: StateDirectoryLease | None = None, require_empty_target: bool = False,
 ) -> Path | None:
@@ -3799,15 +3908,44 @@ def restore_state_backup(
     if require_empty_target and lease is None:
         raise ValueError("empty-target recovery requires an active state lease")
 
-    with tempfile.TemporaryDirectory(prefix=f".{state_dir.name}.restore-", dir=state_dir.parent) as temporary:
+    external_restore = (
+        state_dir.is_dir() and not require_empty_target
+        and backup.stat().st_dev != state_dir.parent.stat().st_dev
+    )
+    failed_snapshot: Path | None = None
+    live_digest: str | None = None
+    if external_restore:
+        if lease is None:
+            raise ValueError("alternate-volume restoration requires an active state lease")
+        from tools.state_file_transaction import state_inventory_digest
+        lease.require_active(state_dir)
+        live_digest = state_inventory_digest(state_dir)
+        # Preserve the failed candidate independently before sharing any inodes
+        # with the restored tree. Never discard the only copy of a candidate.
+        failed_snapshot = _make_backup(
+            state_dir, read_state_version(state_dir) or 0, backup_parent=backup.parent,
+        )
+        if state_inventory_digest(state_dir) != live_digest:
+            raise OSError(f"live state changed while preserving failed candidate at {failed_snapshot}")
+
+    temporary_directory = _unlink_only_temporary_directory if external_restore else tempfile.TemporaryDirectory
+    with temporary_directory(prefix=f".{state_dir.name}.restore-", dir=state_dir.parent) as temporary:
         restored = Path(temporary) / "state"
-        shutil.copytree(backup, restored, symlinks=False)
-        _verify_backup_manifest(restored)
-        (restored / STATE_GUARD_NAME).unlink(missing_ok=True)
-        (restored / "manifest.json").unlink(missing_ok=True)
+        if external_restore:
+            from tools.state_file_transaction import build_linked_state_stage
+            build_linked_state_stage(
+                state_dir, backup, restored, backup, lease=lease,
+                expected_live_digest=live_digest, restore_from_backup=True,
+            )
+        else:
+            shutil.copytree(backup, restored, symlinks=False)
+            _verify_backup_manifest(restored)
+            (restored / STATE_GUARD_NAME).unlink(missing_ok=True)
+            (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")
-        _restore_external_model_links(restored, manifest.get("external_model_links", {}))
+        if not external_restore:
+            _restore_external_model_links(restored, manifest.get("external_model_links", {}))
         candidate_identity = restored.stat()
         with state_activation_lock(state_dir):
             if require_empty_target:
@@ -3823,7 +3961,18 @@ def restore_state_backup(
                         if failed.exists() or _is_link(failed):
                             raise OSError(f"state recovery destination already exists: {failed}")
                         os.replace(state_dir, failed)
+                        if external_restore:
+                            from tools.state_file_transaction import state_inventory_digest
+                            if state_inventory_digest(failed) != live_digest:
+                                raise OSError("live state changed during restoration; retaining the candidate")
                     os.replace(restored, state_dir)
+                    if external_restore:
+                        # Restore existing ACLs before exposing model junctions.
+                        # Linked files already have the original ACL and need no change.
+                        if os.name == "nt":
+                            from tools.windows_state_acl import restore_tree as restore_windows_state_acl
+                            restore_windows_state_acl(failed, state_dir)
+                        _restore_external_model_links(state_dir, manifest.get("external_model_links", {}))
                 except (Exception, KeyboardInterrupt) as install_error:
                     try:
                         _reject_link_components(state_dir)
@@ -3847,4 +3996,16 @@ def restore_state_backup(
                         raise OSError(f"state restore recovery incomplete; preserve {failed or state_dir} and backup {backup}: "
                                       f"{recovery_error}") from install_error
                     raise
+    if external_restore and failed is not None and failed_snapshot is not None:
+        # The verified independent snapshot is retained on the backup volume.
+        # Remove only directory entries; never change metadata on shared files.
+        try:
+            from tools.state_file_transaction import state_inventory_digest
+            if state_inventory_digest(failed) != live_digest:
+                raise OSError("failed candidate changed after snapshot")
+            shutil.rmtree(failed)
+        except (OSError, ValueError, RuntimeError) as exc:
+            import warnings
+            warnings.warn(f"failed candidate retained at {failed}: {exc}", RuntimeWarning)
+        return failed_snapshot
     return failed
