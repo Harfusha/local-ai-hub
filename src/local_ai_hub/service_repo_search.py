@@ -333,6 +333,7 @@ def repo_search(
             "next_offset": offset + len(rows) if offset + len(rows) < len(rag_rows) else None,
             "candidate_window_limit": rag_window,
             "rank_policy": rag_meta.get("rank_policy", "retrieval"),
+            "reranker": rag_meta.get("reranker"),
             "candidate_window_exhausted": rag_meta.get("candidate_window_exhausted", False),
             "continuation_unavailable": (
                 offset + len(rows) >= rag_window
@@ -523,6 +524,40 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             return [], stopped
         if not isinstance(raw, dict) or raw.get("success") is not True:
             raise RuntimeError("rag_search_failed")
+        reranker_meta: dict[str, Any] = {"used": False}
+        if self.config.get("features", {}).get("reranker", False):
+            reranker = getattr(rag, "reranker", None)
+            candidates = raw.get("results")
+            if reranker is not None and callable(getattr(reranker, "rerank", None)) and isinstance(candidates, list):
+                prefix_size = min(16, len(candidates))
+                if prefix_size:
+                    prefix = candidates[:prefix_size]
+                    try:
+                        reranked = reranker.rerank(
+                            query,
+                            [str(row.get("text", "")) if isinstance(row, dict) else "" for row in prefix],
+                            top_k=prefix_size,
+                        )
+                        reranked_rows = reranked.get("results") if isinstance(reranked, dict) else None
+                        if isinstance(reranked_rows, list):
+                            ordered: list[dict[str, Any]] = []
+                            seen_indices: set[int] = set()
+                            for item in reranked_rows:
+                                if not isinstance(item, dict):
+                                    continue
+                                index = item.get("index")
+                                if type(index) is not int or not 0 <= index < prefix_size or index in seen_indices:
+                                    continue
+                                seen_indices.add(index)
+                                row = dict(prefix[index])
+                                row["reranker_score"] = item.get("score")
+                                ordered.append(row)
+                            if ordered:
+                                raw["results"] = ordered + prefix[prefix_size:] + candidates[prefix_size:]
+                                raw["rank_policy"] = "reranked_prefix_then_retrieval"
+                                reranker_meta = {"used": True, "candidate_count": prefix_size, "returned_count": len(ordered)}
+                    except (RuntimeError, ValueError, TypeError, OSError):
+                        pass
         project_context = rag.project_context(base)
         max_bytes = int(self.config.get("rag", {}).get("max_file_bytes", 2_000_000))
         resilience = self.config.get("resilience", {})
@@ -550,6 +585,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             "source_changed_during_read": 0,
             "source_read_failed": 0,
             "fragment_mismatch": 0,
+            "source_provenance_unavailable": 0,
         }
         stale_details: list[dict[str, Any]] = []
         source_cache: dict[str, tuple[str, int, int, tuple[int, ...]]] = {}
@@ -584,6 +620,13 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
                 authorized_rel = target.relative_to(base).as_posix()
                 fragment = str(candidate.get("text") or "")
                 expected = manifest.get(rel)
+                if expected is None:
+                    # Cached chunks can outlive their project_file_owners row.
+                    stale += 1
+                    stale_reasons["source_provenance_unavailable"] += 1
+                    if len(stale_details) < 32:
+                        stale_details.append({"path": authorized_rel, "reason": "source_provenance_unavailable"})
+                    continue
                 if expected is not None and (int(source_stat.st_size), int(source_stat.st_mtime_ns)) != expected[:2]:
                     stale += 1
                     stale_reasons["source_changed_during_read"] += 1
@@ -736,6 +779,7 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             "source_validation": source_validation,
             "index_revision": raw.get("index_revision"), "degraded": degraded,
             "rank_policy": raw.get("rank_policy", "retrieval"),
+            "reranker": reranker_meta,
             "candidate_window_exhausted": (
                 len(raw.get("results", []))
                 + int((raw.get("deterministic_postprocess") or {}).get("deduplicated", 0))
