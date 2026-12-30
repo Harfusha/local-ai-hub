@@ -4945,6 +4945,33 @@ def _write_current_generated(
         canonical, updates = _portable_source_publication(install_dir, source_baseline)
         kwargs["portable_source_assets"] = canonical
         kwargs["portable_source_updates"] = updates
+    if (kwargs.get("include_profiled_plugin_assets", True)
+            and install_dir.resolve() != SOURCE_ROOT.resolve()
+            and not (install_dir / "generated/capability-generation.json").exists()
+            and not kwargs.get("portable_root")):
+        # A fresh portable copy has no installed generation yet. Admit only
+        # independently rendered portable bytes, never the target file itself.
+        shared = portable_provider_skills(SOURCE_ROOT)
+        fresh_baseline = {f"skills/{name}": content for name, content in shared.items()}
+        for provider in PROVIDERS:
+            fresh_baseline.update({
+                f"plugins/{provider}/local-ai-hub/skills/{name}": content
+                for name, content in shared.items()
+            })
+        fresh_baseline.update({
+            path.relative_to(SOURCE_ROOT).as_posix(): content
+            for path, content in expected_portable_provider_files(SOURCE_ROOT).items()
+            if path.relative_to(SOURCE_ROOT).as_posix().startswith("plugins/")
+        })
+        from tools.verify_agent_handshake import verified_plugin_generation
+        for provider in PROVIDERS:
+            plugin = SOURCE_ROOT / "plugins" / provider / "local-ai-hub"
+            marker, _ = verified_plugin_generation(plugin)
+            if marker is not None:
+                prefix = f"plugins/{provider}/local-ai-hub/"
+                for name in (*marker["files"], "capability-generation.json"):
+                    fresh_baseline[prefix + name] = (plugin / name).read_bytes()
+        baseline = {**fresh_baseline, **baseline}
     if kwargs.get("include_profiled_plugin_assets", True):
         # The retired setup writer changed two actual plugin files after the
         # previous global generation was sealed. Admit only its exact proven

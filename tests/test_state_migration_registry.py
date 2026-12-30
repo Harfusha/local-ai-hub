@@ -973,7 +973,8 @@ def test_v7_to_v8_rejects_orphaned_board_wal_sidecar(tmp_path: Path):
     sidecar = state / "agent_board.sqlite-wal"
     sidecar.write_bytes(b"unmatched WAL data")
 
-    with pytest.raises(StateMigrationError, match="sidecar exists without its database"):
+    # Sidecar validation precedes creation of any verified backup.
+    with pytest.raises(OSError, match="orphan SQLite sidecar"):
         run_state_migrations(state)
 
     assert sidecar.read_bytes() == b"unmatched WAL data"
@@ -1767,7 +1768,8 @@ def test_update_rejects_orphaned_commit_journal_sidecars(tmp_path: Path, suffix:
     orphan = state / f"git-commit-journal.sqlite{suffix}"
     orphan.write_bytes(b"orphaned journal data")
 
-    with pytest.raises(StateMigrationError):
+    # No verified backup can be created while an orphan sidecar exists.
+    with pytest.raises(OSError, match="orphan SQLite sidecar"):
         run_state_migrations(state)
 
     assert orphan.read_bytes() == b"orphaned journal data"

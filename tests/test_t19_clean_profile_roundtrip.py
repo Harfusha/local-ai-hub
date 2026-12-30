@@ -70,6 +70,17 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert selected == bootstrap and target == install
         assert Path(cfg["server"]["state_dir"]) == install / "state"
         setup.copy_install_tree(target, selected)
+        # A developer checkout may contain ignored generated root skills.
+        # A clean portable source tracks only the agent metadata in this tree.
+        # Remove only exact copied fixture bytes; the checkout stays untouched.
+        for name in setup.portable_provider_skills(source_root):
+            if name != "local-ai-orchestrator/SKILL.md" and not name.startswith("local-ai-orchestrator/references/"):
+                continue
+            source = source_root / "skills" / name
+            copied = install / "skills" / name
+            if source.is_file() and copied.is_file():
+                assert copied.read_bytes() == source.read_bytes()
+                copied.unlink()
         installed_config = install / "config.toml"
         cfg = config.load_config(installed_config)
         setup.configure_agents(
@@ -143,7 +154,11 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert not stale_schema.exists()
         assert unowned_schema.read_text(encoding="utf-8") == '{"keep": true}\n'
         new_policy = (install / "generated/agent-policy.md").read_text(encoding="utf-8")
-        assert new_policy == old_policy
+        # Runtime overrides can change the enabled capability policy. Verify
+        # the generated policy against the effective configuration instead.
+        from local_ai_hub.model_capability_matrix import load_execution_manifest
+        effective = {**updated, "_execution_manifest": load_execution_manifest(updated)}
+        assert new_policy == generator.generate_global_policy(effective).rstrip() + "\n"
         assert "`qwen3.5:9b` for ordinary tasks" not in new_policy
         assert "`qwen2.5-coder:3b` for ordinary tasks" not in new_policy
         for doc in docs:
