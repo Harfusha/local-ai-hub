@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-_COUNT = r"\d{1,12} (?:passed|failed|skipped|xfailed|xpassed|deselected|rerun|errors?|warnings?)"
+_COUNT = r"\d{1,12} (?:passed|failed|skipped|xfailed|xpassed|deselected|rerun|errors?|warnings?|subtests (?:passed|failed|skipped))"
 _FINAL = re.compile(
     rf"^\s*=*\s*(?P<counts>{_COUNT}(?:, {_COUNT})*) in "
     r"(?P<elapsed>\d{1,10}(?:\.\d{1,6})?)s(?: \([^\r\n]{1,32}\))?\s*=*\s*$"
@@ -28,7 +28,7 @@ def pytest_output_summary(stdout: str, stderr: str) -> dict[str, Any] | None:
                 continue
             counts = {}
             for item in match["counts"].split(", "):
-                count, label = item.split(" ")
+                count, label = item.split(" ", 1)
                 label = {"error": "errors", "warning": "warnings"}.get(label, label)
                 if label in counts:
                     return None
