@@ -1258,6 +1258,10 @@ def current_embedding_retrieval_route(
     device_value = models.get("embedding_device")
     backend = backend_value.strip().casefold() if isinstance(backend_value, str) and backend_value.strip() else "auto"
     device = device_value.strip().casefold() if isinstance(device_value, str) and device_value.strip() else "auto"
+    from .nomic_candidate_execution import native_nomic_requested
+    if native_nomic_requested(backend, model):
+        # The owned native experiment is not an ordinary retrieval route.
+        return None
     language_value = language.strip().casefold() if isinstance(language, str) and language.strip() else None
     route: dict[str, Any] = {
         "operation": operation,

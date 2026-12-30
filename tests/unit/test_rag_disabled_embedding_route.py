@@ -182,6 +182,8 @@ def test_lexical_cache_is_workspace_scoped_and_invalidated_on_document_replaceme
 @pytest.mark.parametrize("features,models", [
     ({"rag": True, "local_models": False}, {}),
     ({"rag": True}, {"embedding": "bad\0model"}),
+    ({"rag": True}, {"embedding": "nomic-ai/nomic-embed-text-v2-moe",
+                     "embedding_backend": "llama_cpp", "embedding_device": "cpu"}),
 ])
 def test_disabled_embedding_route_never_dispatches_and_keeps_lexical_search(tmp_path, features, models):
     root = tmp_path / "project"
