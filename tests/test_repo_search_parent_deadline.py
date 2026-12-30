@@ -1,8 +1,14 @@
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
 from local_ai_hub.service_repo_search import _repo_rag_search
+
+
+def service_with_available_scheduler(rag):
+    scheduler = SimpleNamespace(auxiliary_foreground=lambda _deadline: nullcontext(True))
+    return SimpleNamespace(rag=rag, config={}, scheduler=scheduler)
 
 
 class StoppedRag:
@@ -27,7 +33,7 @@ class StoppedRag:
 
 def test_rag_respects_parent_deadline(tmp_path):
     rag = StoppedRag()
-    service = SimpleNamespace(rag=rag, config={})
+    service = service_with_available_scheduler(rag)
     before = time.perf_counter()
     with deadline_scope(MonotonicDeadline(0.5)):
         _, meta = _repo_rag_search(service, str(tmp_path), "query", 2)
@@ -37,7 +43,7 @@ def test_rag_respects_parent_deadline(tmp_path):
 
 def test_expired_parent_does_not_dispatch(tmp_path):
     rag = StoppedRag()
-    service = SimpleNamespace(rag=rag, config={})
+    service = service_with_available_scheduler(rag)
     with deadline_scope(MonotonicDeadline(0)):
         results, meta = _repo_rag_search(service, str(tmp_path), "query", 2)
     assert results == []
