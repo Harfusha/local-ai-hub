@@ -68,18 +68,25 @@ def _snapshot(result: dict[str, Any]) -> dict[str, dict[str, str]] | None:
         unit_reach.append(reached)
     snapshot = {}
     groups_by_key = {group["group_key"]: group for group in groups}
+    # All groups in one strongly connected unit have the same reachable
+    # dependency graph. Hash that exact canonical closure once per snapshot.
+    dependency_digests: dict[int, str] = {}
     for key, digest in output.items():
         group = groups_by_key[key]
-        reached = unit_reach[unit_by_node[key]]
-        reached_digests = []
-        while reached:
-            bit = reached & -reached
-            reached_digests.append(node_digests[nodes[bit.bit_length() - 1]])
-            reached ^= bit
-        dependency_digest = identity(
-            "group-dependency-context-v2",
-            *reached_digests,
-        )
+        unit_index = unit_by_node[key]
+        dependency_digest = dependency_digests.get(unit_index)
+        if dependency_digest is None:
+            reached = unit_reach[unit_index]
+            reached_digests = []
+            while reached:
+                bit = reached & -reached
+                reached_digests.append(node_digests[nodes[bit.bit_length() - 1]])
+                reached ^= bit
+            dependency_digest = identity(
+                "group-dependency-context-v2",
+                *reached_digests,
+            )
+            dependency_digests[unit_index] = dependency_digest
         try:
             evidence_digest = _review_verification_digest(group)
         except (TypeError, ValueError, OverflowError):
