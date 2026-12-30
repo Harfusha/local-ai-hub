@@ -69,7 +69,7 @@ def test_context_compile_includes_leases_and_invalidates_changed_links(tmp_path:
     assert claimed["success"] is True
 
     compiler = ContextCompiler(state, lease_store=leases)
-    compiler.link("source", "target", "implements", path="src/core.py")
+    compiler.link("source", "target", "implements", path="src/core.py", root=str(repo))
     compiled = compiler.compile(
         ContextRequest(
             task_id="task-current",
@@ -80,7 +80,7 @@ def test_context_compile_includes_leases_and_invalidates_changed_links(tmp_path:
         )
     )
 
-    assert compiler.get_active_links("src/core.py") == []
+    assert compiler.get_active_links("src/core.py", root=str(repo)) == []
     assert compiled.elements
     assert {el.source_kind for el in compiled.elements} == {"active_lease"}
     assert "src/core.py" in compiled.text()
