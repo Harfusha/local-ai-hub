@@ -79,3 +79,13 @@ def test_write_actor_preserves_storage_and_unknown_outcomes():
     wrapped = BatchRolledBackError("private path", cause_sqlite_code=sqlite3.SQLITE_FULL | (1 << 8))
     assert _preprocess_error_code(wrapped) == "storage_full"
     assert _preprocess_error_code(WriteOutcomeUnknown("private path")) == "write_outcome_unknown"
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("invalid_config", "invalid_config"),
+    ("private path / secret", None),
+])
+def test_project_config_error_uses_safe_code(reason, expected):
+    from local_ai_hub.project_config import ProjectConfigError
+
+    assert _preprocess_error_code(ProjectConfigError(reason)) == expected

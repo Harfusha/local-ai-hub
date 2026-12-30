@@ -386,6 +386,8 @@ def _bounded_live_preprocessing_status(preprocessor: Any, config: dict, *, deadl
             validated = validate_preprocess_projects_page(page, offset, MAX_LIVE_STATUS_BATCH_SIZE, revision)
             if validated.get("success") is not True:
                 return incomplete(409, validated.get("error_code", "invalid_inventory_page"), retryable=False)
+            if "registered_count" not in page or "invalid_count" not in page:
+                return incomplete(409, "invalid_inventory_summary", retryable=False)
             if first is None:
                 first = page
                 revision = page["inventory_revision"]

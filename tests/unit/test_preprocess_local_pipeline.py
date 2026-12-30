@@ -41,9 +41,17 @@ def test_preprocess_real_rag_removal_rechecks_source(tmp_path, monkeypatch, kind
     with closing(connect()) as con:
         con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER,"
                     "rag_hash TEXT,last_accessed_at REAL,size INTEGER,updated_at REAL,centrality_score REAL)")
-        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT)")
+        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,"
+                    "updated_at REAL DEFAULT 0,text_origin TEXT NOT NULL DEFAULT 'unknown')")
         con.execute("INSERT INTO file_refs VALUES(?, 'example.txt', 'old', 0, NULL, 0, 3, 0, 0)", (str(root),))
-        con.execute("INSERT INTO source_index VALUES(?, 'example.txt', 'old', 'original source')", (str(root),))
+        con.execute("INSERT INTO source_index(root,path,content_hash,text,text_origin) "
+                    "VALUES(?, 'example.txt', 'old', 'original source', 'source')", (str(root),))
+        con.execute("CREATE TABLE project_business_logic_pages("
+                    "root TEXT NOT NULL,path TEXT NOT NULL,input_digest TEXT NOT NULL,"
+                    "draft_json TEXT NOT NULL,updated_at REAL NOT NULL,PRIMARY KEY(root,path,input_digest))")
+        con.execute("CREATE TABLE project_business_logic_terms("
+                    "root TEXT NOT NULL,term TEXT NOT NULL,path TEXT NOT NULL,input_digest TEXT NOT NULL,"
+                    "PRIMARY KEY(root,term,path,input_digest))")
         con.commit()
 
     prep = ProjectPreprocessor.__new__(ProjectPreprocessor)

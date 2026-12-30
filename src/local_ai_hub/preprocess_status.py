@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterator
 
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
+from .project_config import ProjectConfigError
 from .process_utils import canonical_root
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ def _preprocess_error_code(error: Exception) -> str | None:
     explicit = _safe_error_class(getattr(error, "error_code", None))
     if explicit:
         return explicit
+    if isinstance(error, ProjectConfigError):
+        return _safe_error_class(error.code)
     if isinstance(error, WriteOutcomeUnknown):
         return "write_outcome_unknown"
     if isinstance(error, (sqlite3.Error, BatchRolledBackError)):

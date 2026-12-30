@@ -162,7 +162,8 @@ def scheduler(tmp_path, monkeypatch):
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
             last_error TEXT, stats_json TEXT DEFAULT '{}', inventory_request_generation INTEGER NOT NULL DEFAULT 0,
-            inventory_completed_generation INTEGER NOT NULL DEFAULT 0
+            inventory_completed_generation INTEGER NOT NULL DEFAULT 0,
+            inventory_content_recheck_generation INTEGER NOT NULL DEFAULT 0
         )""")
         con.execute("""CREATE TABLE file_refs (
             root TEXT, path TEXT, content_hash TEXT DEFAULT '', card_key TEXT, size INTEGER NOT NULL DEFAULT 0,
