@@ -528,3 +528,71 @@ fn runtime_shape_projection_does_not_infer_missing_or_contradictory_evidence() {
     assert_eq!(reported_runtime_number(English, Signal::Unavailable, &json!(384), "tokens"), "Unavailable");
     assert_eq!(reported_runtime_number(English, Signal::Stale, &json!(384), "tokens"), "Last reported: 384 tokens");
 }
+
+
+#[test]
+fn managed_vulkan_warning_distinguishes_policy_conflict_from_profile_match() {
+    let legacy = json!({"managed":true,"profile_verifiable":true,
+                        "expected":{"enable_vulkan":true}});
+    assert_eq!(managed_profile_label(&legacy, true), "Profile settings match");
+    assert_eq!(managed_profile_label(&legacy, false), "Last reported settings match");
+    assert_eq!(managed_vulkan_warning(&legacy, true), Some("Vulkan enabled in expected settings (not permitted)"));
+    assert_eq!(managed_vulkan_warning(&legacy, false), Some("Last reported Vulkan setting (not permitted)"));
+
+    let reported = json!({"managed":true,"profile_verifiable":true,
+                          "expected":{"enable_vulkan":false},
+                          "llama_cpp":{"selected":true,"online":true,"mode":"Vulkan0"}});
+    assert_eq!(managed_profile_label(&reported, true), "Profile settings match");
+    assert_eq!(managed_vulkan_warning(&reported, true), Some("Vulkan mode reported (not permitted)"));
+    assert_eq!(managed_vulkan_warning(&reported, false), Some("Last reported Vulkan mode (not permitted)"));
+    let disabled = json!({"enabled":false,"expected":{"enable_vulkan":true}});
+    assert_eq!(managed_profile_label(&disabled, true), "Runtime disabled");
+    assert!(managed_vulkan_warning(&disabled, true).is_some());
+
+    for harmless in [
+        json!({"managed":true,"profile_verifiable":true,"expected":{"enable_vulkan":false}}),
+        json!({"managed":true,"profile_verifiable":true,"expected":{"enable_vulkan":"true"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":true,"online":false,"mode":"Vulkan0"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":false,"online":true,"mode":"Vulkan0"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":"true","online":true,"mode":"Vulkan0"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":true,"online":true,"mode":"CUDA0"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":true,"online":true,"mode":"SYCL0"}}),
+        json!({"managed":true,"profile_verifiable":true,"llama_cpp":{"selected":true,"online":true,"mode":"none"}}),
+    ] {
+        assert_eq!(managed_vulkan_warning(&harmless, true), None);
+        assert_eq!(managed_profile_label(&harmless, true), "Profile verified");
+        assert_eq!(managed_profile_label(&harmless, false), "Last reported verified");
+    }
+}
+
+#[test]
+fn managed_vulkan_warning_is_visible_without_config_or_runtime_operations() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale, key);
+        for current in [true, false] {
+            let mut snapshot = fixture();
+            snapshot["ollama_profile"] = json!({
+                "fast":{"managed":true,"profile_verifiable":true,"expected":{"enable_vulkan":true}},
+                "smart":{"managed":true,"profile_verifiable":true,
+                         "llama_cpp":{"selected":true,"online":true,"mode":"Vulkan0"}}
+            });
+            let mut app = app("Search runtimes", snapshot);
+            app.locale = locale;
+            app.service = Some(current);
+            let text = labels(&render_tab(&mut app, 960.0, 3));
+            let (expected, mode, label) = if current {
+                ("Vulkan enabled in expected settings (not permitted)", "Vulkan mode reported (not permitted)", "Profile settings match")
+            } else {
+                ("Last reported Vulkan setting (not permitted)", "Last reported Vulkan mode (not permitted)", "Last reported settings match")
+            };
+            assert!(text.contains(tr(expected)));
+            assert!(text.contains(tr(mode)));
+            assert!(text.contains(tr(label)));
+            assert!(!text.contains(tr("Profile verified")));
+            assert!(!text.contains(tr("Last reported verified")));
+            assert!(app.operations.is_empty());
+            assert!(app.pending.is_none());
+        }
+    }
+}

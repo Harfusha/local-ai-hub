@@ -251,6 +251,30 @@ fn managed_profiles(data: &Value) -> Vec<(&'static str, &Value)> {
     }
 }
 
+fn managed_vulkan_warning(profile: &Value, current: bool) -> Option<&'static str> {
+    let runtime = &profile["llama_cpp"];
+    // The managed status mode is a reported marker, not an inference receipt.
+    if runtime["selected"] == true
+        && runtime["online"] == true
+        && runtime["mode"].as_str() == Some("Vulkan0")
+    {
+        return Some(if current {
+            "Vulkan mode reported (not permitted)"
+        } else {
+            "Last reported Vulkan mode (not permitted)"
+        });
+    }
+    // Expected Ollama settings are configuration, not an observed backend.
+    if profile["expected"]["enable_vulkan"] == true {
+        return Some(if current {
+            "Vulkan enabled in expected settings (not permitted)"
+        } else {
+            "Last reported Vulkan setting (not permitted)"
+        });
+    }
+    None
+}
+
 fn managed_profile_label(profile: &Value, current: bool) -> &'static str {
     if profile["enabled"] == false {
         return "Runtime disabled";
@@ -259,6 +283,9 @@ fn managed_profile_label(profile: &Value, current: bool) -> &'static str {
         profile["managed"].as_bool(),
         profile["profile_verifiable"].as_bool(),
     ) {
+        (Some(true), Some(true)) if managed_vulkan_warning(profile, current).is_some() => {
+            if current { "Profile settings match" } else { "Last reported settings match" }
+        }
         (Some(true), Some(true)) if current => "Profile verified",
         (Some(true), Some(true)) => "Last reported verified",
         (Some(true), Some(false)) => "Profile mismatch or unverified",
@@ -314,6 +341,13 @@ fn managed_profile_card(
                         else if label_key == "Profile mismatch or unverified" { ui.visuals().warn_fg_color }
                         else { theme::muted(ui) };
                     theme::badge(ui, label, color);
+                    if let Some(warning) = managed_vulkan_warning(profile, current) {
+                        theme::badge(
+                            ui,
+                            translations::text(locale, warning),
+                            ui.visuals().warn_fg_color,
+                        );
+                    }
                     for (title, key) in [("Process name", "managed_name"), ("Process ID", "pid"), ("Endpoint", "url")] {
                         if !profile[key].is_null() {
                             field(ui, locale,  title, scalar(locale, &profile[key]));
