@@ -225,6 +225,7 @@ def test_watch_events_during_admission_pause_are_reconciled(tmp_path, monkeypatc
         monkeypatch.setitem(sys.modules, "watchdog", watchdog)
         monkeypatch.setitem(sys.modules, "watchdog.events", events)
         monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+        monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: False)
         monkeypatch.setattr(prep, "_background_work_allowed", lambda: allowed)
         monkeypatch.setattr(prep, "request_project_inventory", lambda path, *, content_recheck=False: requests.append((path, content_recheck)) or True)
         prep._stop = SimpleNamespace(is_set=lambda: stopped, wait=wait_once)

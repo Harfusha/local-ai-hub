@@ -120,6 +120,7 @@ def test_filesystem_watch_budget_prefers_recent_roots(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "watchdog", watchdog)
     monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
     monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: False)
     pre._connect = Connection
     pre._stop = Stop()
     pre._fs_watcher_loop()
@@ -272,6 +273,7 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     monkeypatch.setitem(sys.modules, "watchdog", watchdog_module)
     monkeypatch.setitem(sys.modules, "watchdog.observers", observers_module)
     monkeypatch.setitem(sys.modules, "watchdog.events", events_module)
+    monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: False)
 
     class ModeTransitions:
         waits = 0
@@ -295,10 +297,12 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
 
     assert observer.starts == 1
     assert len(observer.scheduled) == 2
-    assert len(observer.unscheduled) == 2
+    # Gaming detaches the first watch; final stop closes the second.
+    assert len(observer.unscheduled) == 1
     assert observer.stops == observer.joins == 1
     assert pre._dirty_paths == {}
-    assert inventory_requests == [(str(root), False), (str(root), True)]
+    # Both attachments follow an unobserved interval.
+    assert inventory_requests == [(str(root), True), (str(root), True)]
     assert pre._missed_watch_events == {}
 
 class _Noop:

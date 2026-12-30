@@ -8,6 +8,128 @@ from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_iocp_preprocess_watch_requires_arm_and_reconciles_loss(tmp_path, monkeypatch):
+    from local_ai_hub import iocp_file_watcher
+    from local_ai_hub.preprocess_scheduler import _IOCPPreprocessObserver
+
+    callbacks = []
+    lost = []
+    events = []
+
+    class FakeWatcher:
+        def __init__(self, path, **kwargs):
+            assert kwargs["notify_initial_arm"] is True
+            assert kwargs["queue_events"] is False
+            self.callback = kwargs["callback"]
+            callbacks.append(self.callback)
+
+        def start(self):
+            self.callback(SimpleNamespace(action="watcher_rearmed"))
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(iocp_file_watcher, "IOCPFileWatcher", FakeWatcher)
+    handler = SimpleNamespace(on_events_lost=lost.append, on_any_event=events.append)
+    observer = _IOCPPreprocessObserver()
+    root = str(tmp_path)
+    assert not observer.covers(root)
+    watch = observer.schedule(handler, root, recursive=True)
+    assert observer.covers(root)
+    callbacks[0](SimpleNamespace(action="watcher_error"))
+    assert not observer.covers(root)
+    callbacks[0](SimpleNamespace(action="watcher_rearmed"))
+    assert observer.covers(root)
+    assert [event.action for event in lost] == ["watcher_error", "watcher_rearmed"]
+    callbacks[0](SimpleNamespace(action="modified", path=str(tmp_path / "source.py")))
+    assert events[0].event_type == "modified"
+    observer.unschedule(watch)
+    assert not observer.covers(root)
+
+
+def test_iocp_preprocess_watch_failed_initial_arm_is_not_covered(tmp_path, monkeypatch):
+    from local_ai_hub import iocp_file_watcher
+    from local_ai_hub.preprocess_scheduler import _IOCPPreprocessObserver
+
+    stopped = []
+
+    class FakeWatcher:
+        def __init__(self, path, **kwargs):
+            self.callback = kwargs["callback"]
+
+        def start(self):
+            self.callback(SimpleNamespace(action="watcher_error"))
+
+        def stop(self):
+            stopped.append(True)
+
+    monkeypatch.setattr(iocp_file_watcher, "IOCPFileWatcher", FakeWatcher)
+    handler = SimpleNamespace(on_events_lost=lambda event: None)
+    observer = _IOCPPreprocessObserver()
+    root = str(tmp_path)
+    with pytest.raises(OSError, match="did not arm"):
+        observer.schedule(handler, root, recursive=True)
+    assert stopped == [True]
+    assert not observer.covers(root)
+
+
+def test_windows_iocp_without_watchdog_retries_failed_root(tmp_path, monkeypatch):
+    from local_ai_hub import iocp_file_watcher
+
+    roots = [tmp_path / "a", tmp_path / "b"]
+    for root in roots:
+        root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "reject_temp_projects": False}}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    prep = ProjectPreprocessor(config, None, rag, scheduler, None, RepositoryTools(config))
+    prep.enabled = True
+    for root in roots:
+        assert prep.register(str(root))["success"]
+    prep._background_work_allowed = lambda: True
+    attempts = []
+
+    class FakeWatcher:
+        def __init__(self, path, **kwargs):
+            self.path = path
+            self.callback = kwargs["callback"]
+
+        def start(self):
+            attempts.append(self.path)
+            self.callback(SimpleNamespace(action="watcher_error" if self.path == str(roots[0]) else "watcher_rearmed"))
+
+        def stop(self):
+            pass
+
+    class Stop:
+        done = False
+
+        def is_set(self):
+            return self.done
+
+        def set(self):
+            self.done = True
+
+        def wait(self, timeout):
+            assert not prep._watcher_covers(str(roots[0]))
+            assert prep._watcher_covers(str(roots[1]))
+            self.done = True
+
+    monkeypatch.setattr(iocp_file_watcher, "IOCPFileWatcher", FakeWatcher)
+    monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: True)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", None)
+    monkeypatch.setitem(sys.modules, "watchdog.events", None)
+    prep._stop = Stop()
+    try:
+        prep._fs_watcher_loop()
+        assert attempts == list(map(str, roots))
+        assert not prep._watched_roots
+    finally:
+        prep.close()
+
+
 @pytest.mark.parametrize("event", ["lost", "attach", "directory"])
 def test_failed_request_invalidates_coverage_until_reconciled(tmp_path, monkeypatch, event):
     root = tmp_path / "repo"
@@ -76,6 +198,7 @@ def test_failed_request_invalidates_coverage_until_reconciled(tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "watchdog", watchdog)
     monkeypatch.setitem(sys.modules, "watchdog.events", events)
     monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+    monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: False)
     try:
         prep._fs_watcher_loop()
         assert len(calls) >= 2

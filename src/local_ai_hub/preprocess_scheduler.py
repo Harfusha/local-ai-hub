@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import sqlite3
+from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
 from .preprocess_state import PreprocessState
@@ -21,10 +22,127 @@ class _DeferredUpdates(TypedDict):
     stats_json: NotRequired[str]
 
 
+def _use_iocp_preprocess_watcher() -> bool:
+    import sys
+    return sys.platform == "win32"
+
+
+class _IOCPPreprocessObserver:
+    """Adapt native Windows notifications to the preprocessing handler."""
+
+    def __init__(self) -> None:
+        self._watches: dict[str, Any] = {}
+        self._retired: list[Any] = []
+
+    def start(self) -> None:
+        pass
+
+    def covers(self, root: str) -> bool:
+        watch = self._watches.get(root)
+        return bool(watch and watch.ready.is_set())
+
+    def schedule(self, handler: Any, path: str, recursive: bool) -> Any:
+        import threading
+        from types import SimpleNamespace
+        from .iocp_file_watcher import IOCPFileWatcher
+
+        ready = threading.Event()
+        initial = threading.Event()
+        watch = SimpleNamespace(ready=ready, watcher=None, armed_once=False)
+
+        def receive(event: Any) -> None:
+            action = event.action
+            try:
+                if action == "watcher_error":
+                    ready.clear()
+                    initial.set()
+                    handler.on_events_lost(event)
+                elif action == "rescan_required":
+                    ready.clear()
+                    handler.on_events_lost(event)
+                elif action == "watcher_rearmed":
+                    if watch.armed_once:
+                        handler.on_events_lost(event)
+                    watch.armed_once = True
+                    ready.set()
+                    initial.set()
+                else:
+                    kind = {"renamed_old": "deleted", "renamed_new": "created"}.get(action, action)
+                    # Directory notifications lack a type. Structural changes
+                    # conservatively reconcile the subtree, including deletions.
+                    is_directory = Path(event.path).is_dir()
+                    handler.on_any_event(SimpleNamespace(event_type=kind, src_path=event.path,
+                                                        dest_path="", is_directory=is_directory))
+                    if kind == "deleted":
+                        # Windows does not identify deleted directories. Ordinary
+                        # inventory detects removed descendants without rehashing
+                        # every unchanged file on each file deletion.
+                        preprocessor = handler._preprocessor
+                        if (not preprocessor._background_work_allowed()
+                                or not preprocessor.request_project_inventory(path, content_recheck=False)):
+                            preprocessor._defer_watch_reconciliation(path, content_recheck=True)
+            except Exception:
+                ready.clear()
+                initial.set()
+                handler._preprocessor._defer_watch_reconciliation(path, content_recheck=True)
+
+        watch.watcher = IOCPFileWatcher(path, recursive=recursive, callback=receive,
+                                        notify_initial_arm=True, queue_events=False)
+        self._watches[path] = watch
+        try:
+            watch.watcher.start()
+            if not initial.wait(3.0) or not ready.is_set():
+                raise OSError("Windows directory watch did not arm")
+        except Exception:
+            self._watches.pop(path, None)
+            watch.watcher.stop()
+            raise
+        return watch
+
+    def unschedule(self, watch: Any) -> None:
+        for path, current in list(self._watches.items()):
+            if current is watch:
+                self._watches.pop(path, None)
+        watch.ready.clear()
+        watch.watcher.stop()
+        self._retired.append(watch.watcher)
+        self.join(timeout=0)
+
+    def stop(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        watches = list(self._watches.values())
+        self._watches.clear()
+        for watch in watches:
+            watch.ready.clear()
+        if watches:
+            # Each native stop signals its worker and waits briefly. Stop
+            # independent workers concurrently to avoid serial shutdown delays.
+            with ThreadPoolExecutor(max_workers=min(16, len(watches))) as pool:
+                list(pool.map(lambda watch: watch.watcher.stop(), watches))
+            self._retired.extend(watch.watcher for watch in watches)
+
+    def join(self, timeout: float = 0) -> None:
+        import time
+
+        deadline = time.monotonic() + timeout
+        remaining = []
+        for watcher in self._retired:
+            thread = getattr(watcher, "_thread", None)
+            if thread is not None and thread.is_alive():
+                thread.join(max(0.0, deadline - time.monotonic()))
+                if thread.is_alive():
+                    remaining.append(watcher)
+        self._retired = remaining
+
+
 class PreprocessSchedulerMixin(PreprocessState):
     def _watcher_covers(self, root: str) -> bool:
         if not (getattr(self, "_watcher_active", False)
                 and root in getattr(self, "_watched_roots", frozenset())):
+            return False
+        observer = getattr(self, "_iocp_preprocess_observer", None)
+        if observer is not None and not observer.covers(root):
             return False
         with self._dirty_lock:
             return not getattr(self, "_missed_watch_events", {}).get(root, 0)
@@ -1002,12 +1120,17 @@ class PreprocessSchedulerMixin(PreprocessState):
         this thread if it exits unexpectedly.
         """
         from . import preprocess as services_module
-        try:
-            from watchdog.observers import Observer
-            from watchdog.events import FileSystemEventHandler
-        except ImportError:
-            self._watcher_active = False
-            return
+        if _use_iocp_preprocess_watcher():
+            FileSystemEventHandler = object
+            observer = _IOCPPreprocessObserver()
+        else:
+            try:
+                from watchdog.observers import Observer
+                from watchdog.events import FileSystemEventHandler
+            except ImportError:
+                self._watcher_active = False
+                return
+            observer = Observer()
 
         class _Handler(FileSystemEventHandler):
             def __init__(self, preprocessor: PreprocessSchedulerMixin, root: str):
@@ -1049,7 +1172,7 @@ class PreprocessSchedulerMixin(PreprocessState):
                     with self._preprocessor._stats_lock:
                         self._preprocessor._stats["watcher_errors"] += 1
 
-        observer = Observer()
+        self._iocp_preprocess_observer = observer if isinstance(observer, _IOCPPreprocessObserver) else None
         watches: dict[str, Any] = {}
         refresh = max(1.0, float(self.cfg.get("watcher_refresh_seconds", 3.0)))
         try:
@@ -1059,6 +1182,12 @@ class PreprocessSchedulerMixin(PreprocessState):
                     # Keep one observer thread, but detach every recursive watch.
                     # Active mode rebuilds this set from current project registry.
                     self._watched_roots = frozenset()
+                    if isinstance(observer, _IOCPPreprocessObserver):
+                        for root in watches:
+                            self._defer_watch_reconciliation(root, content_recheck=True)
+                        observer.stop()
+                        observer.join(timeout=3.0)
+                        watches.clear()
                     for root in list(watches):
                         # Changes while admission is closed cannot be observed.
                         # Recheck content on reattachment, including edits that
@@ -1099,9 +1228,20 @@ class PreprocessSchedulerMixin(PreprocessState):
 
                     reconciled_missed: dict[str, int] = {}
                     for root in sorted(roots):
+                        if (isinstance(observer, _IOCPPreprocessObserver)
+                                and root in watches and not observer.covers(root)):
+                            # A dead or unarmed worker cannot cover this root.
+                            self._defer_watch_reconciliation(root, content_recheck=True)
+                            observer.unschedule(watches.pop(root))
                         if root not in watches:
                             handler = _Handler(self, root)
-                            watches[root] = observer.schedule(handler, root, recursive=True)
+                            try:
+                                watches[root] = observer.schedule(handler, root, recursive=True)
+                            except (OSError, RuntimeError, ValueError):
+                                self._defer_watch_reconciliation(root, content_recheck=True)
+                                with self._stats_lock:
+                                    self._stats["watcher_errors"] += 1
+                                continue
                             # A new attachment follows an unobserved interval,
                             # including process downtime or eviction from the
                             # watch budget. Metadata can remain unchanged while
@@ -1141,6 +1281,7 @@ class PreprocessSchedulerMixin(PreprocessState):
         finally:
             self._watched_roots = frozenset()
             self._watcher_active = False
+            self._iocp_preprocess_observer = None
             # Watchdog stops all emitters before joining them. Unscheduling
             # one root at a time serializes Windows directory-read waits.
             watches.clear()

@@ -117,6 +117,7 @@ def test_http_registration_and_battery_recovery_preserve_project_pause(running_h
         for action in ('preprocess_pause', 'preprocess_resume'):
             rejected = mcp_server.local_ai_repo(action=action)
             assert rejected['success'] is False, rejected
+        (tmp_path / 'unregistered').mkdir()
         for action in ('preprocess_pause', 'preprocess_resume', 'preprocess_cancel'):
             missing = mcp_server.local_ai_repo(action=action, root=str(tmp_path / 'unregistered'))
             assert missing['success'] is False, missing

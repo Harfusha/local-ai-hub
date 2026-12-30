@@ -209,6 +209,7 @@ def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, m
     monkeypatch.setitem(sys.modules, "watchdog", watchdog)
     monkeypatch.setitem(sys.modules, "watchdog.events", events)
     monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+    monkeypatch.setattr("local_ai_hub.preprocess_scheduler._use_iocp_preprocess_watcher", lambda: False)
 
     prep._fs_watcher_loop()
 
