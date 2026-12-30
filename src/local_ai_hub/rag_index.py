@@ -131,6 +131,10 @@ class RAGIndexMixin(RAGState):
             model = models["embedding"]
             if not isinstance(model, str) or not model.strip() or "\0" in model:
                 return True
+            from .nomic_candidate_execution import native_nomic_requested
+
+            if native_nomic_requested(models.get("embedding_backend"), model):
+                return True
         return isinstance(features, dict) and (
             features.get("rag", True) is False or features.get("local_models", True) is False
         )

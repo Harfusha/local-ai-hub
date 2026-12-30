@@ -404,12 +404,15 @@ def accelerator_status(config: dict[str, Any]) -> dict[str, Any]:
     models = models_raw if isinstance(models_raw, dict) else {}
     embedding_backend = str(models.get("embedding_backend", "auto") or "auto").strip().lower()
     embedding_device = str(models.get("embedding_device", "cpu") or "cpu").strip()
+    from .nomic_candidate_execution import native_nomic_requested
+
+    candidate_only = native_nomic_requested(embedding_backend, models.get("embedding"))
     return {
         "openvino": runtime,
         "embedding": {
             "backend": embedding_backend,
             "requested_device": embedding_device,
-            "candidates": _configured_candidates(
+            "candidates": [] if candidate_only else _configured_candidates(
                 config, embedding_backend, embedding_device, cpu_backend="sentence-transformers",
             ),
             "onnx_providers": sorted(_onnx_providers()),

@@ -31,31 +31,37 @@ fn worktree_path_parts(path: &str) -> Vec<String> {
     result
 }
 
-fn worktree_path_label(paths: &[Vec<String>], index: usize) -> String {
-    let Some(parts) = paths.get(index) else {
-        return "—".into();
-    };
+// Equal folded trailing components are contiguous in a reverse-component order.
+// Only the two sorted neighbours can share a longest suffix with a given path.
+fn worktree_path_suffix_lengths(paths: &[Vec<String>]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..paths.len()).collect();
+    order.sort_unstable_by(|&left, &right| {
+        let left = &paths[left];
+        let right = &paths[right];
+        for (a, b) in left.iter().rev().zip(right.iter().rev()) {
+            let comparison = a.bytes().map(|byte| byte.to_ascii_lowercase())
+                .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()));
+            if comparison != std::cmp::Ordering::Equal {
+                return comparison;
+            }
+        }
+        left.len().cmp(&right.len())
+    });
+    let mut lengths: Vec<_> = paths.iter().map(|parts| 2.min(parts.len())).collect();
+    for pair in order.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        let shared = paths[left].iter().rev().zip(paths[right].iter().rev())
+            .take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
+        let needed = shared + 1;
+        lengths[left] = lengths[left].max(needed.min(paths[left].len()));
+        lengths[right] = lengths[right].max(needed.min(paths[right].len()));
+    }
+    lengths
+}
+
+fn worktree_path_label(parts: &[String], suffix_len: usize) -> String {
     if parts.is_empty() {
         return "—".into();
-    }
-    let mut suffix_len = 2.min(parts.len());
-    loop {
-        let duplicate = paths.iter().enumerate().any(|(other_index, other)| {
-            if other_index == index {
-                return false;
-            }
-            if other.len() < suffix_len {
-                return false;
-            }
-            other[other.len() - suffix_len..]
-                .iter()
-                .zip(&parts[parts.len() - suffix_len..])
-                .all(|(left, right)| left.eq_ignore_ascii_case(right))
-        });
-        if !duplicate || suffix_len == parts.len() {
-            break;
-        }
-        suffix_len += 1;
     }
     let suffix = &parts[parts.len() - suffix_len..];
     if suffix.len() == 1 && suffix[0] == "/" {
@@ -174,6 +180,7 @@ impl Desktop {
                 .unwrap_or("—").to_owned()
         }).collect();
         let path_parts: Vec<Vec<String>> = paths.iter().map(|path| worktree_path_parts(path)).collect();
+        let suffix_lengths = worktree_path_suffix_lengths(&path_parts);
         let compact = ui.available_width() < 650.0;
         let mut selected = None;
 
@@ -186,7 +193,7 @@ impl Desktop {
                 let safe = inspector::sanitized_record(row);
                 let field = |key: &str| safe[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("—");
                 let path = field("worktree");
-                let path_label = worktree_path_label(&path_parts, index);
+                let path_label = worktree_path_label(&path_parts[index], suffix_lengths[index]);
                 let branch = field("branch");
                 let branch_short = compact_value(branch, 15);
                 let status = worktree_status(self.locale, field("status"));
@@ -236,7 +243,7 @@ impl Desktop {
                 let safe = inspector::sanitized_record(row);
                 let field = |key: &str| safe[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("—");
                 let path = field("worktree");
-                let label = worktree_path_label(&path_parts, index);
+                let label = worktree_path_label(&path_parts[index], suffix_lengths[index]);
                 if coordination_path_button(ui, self.locale, "Worktree", &label, path,
                     self.can_navigate(), widths[0]).clicked() {
                     selected = Some(row.clone());
@@ -270,6 +277,7 @@ impl Desktop {
                 .unwrap_or("—").to_owned()
         }).collect();
         let path_parts: Vec<Vec<String>> = paths.iter().map(|path| worktree_path_parts(path)).collect();
+        let suffix_lengths = worktree_path_suffix_lengths(&path_parts);
         let compact = ui.available_width() < 650.0;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .ok().map(|duration| duration.as_secs_f64());
@@ -284,7 +292,7 @@ impl Desktop {
                 let safe = inspector::sanitized_record(row);
                 let field = |key: &str| safe[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("—");
                 let path = field("path");
-                let identity = if path == "—" { field("lease_id").to_owned() } else { worktree_path_label(&path_parts, index) };
+                let identity = if path == "—" { field("lease_id").to_owned() } else { worktree_path_label(&path_parts[index], suffix_lengths[index]) };
                 let lease_id = field("lease_id");
                 let purpose = field("purpose");
                 let owner = field("owner");
@@ -325,7 +333,7 @@ impl Desktop {
                 let safe = inspector::sanitized_record(row);
                 let field = |key: &str| safe[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("—");
                 let path = field("path");
-                let identity = if path == "—" { field("lease_id").to_owned() } else { worktree_path_label(&path_parts, index) };
+                let identity = if path == "—" { field("lease_id").to_owned() } else { worktree_path_label(&path_parts[index], suffix_lengths[index]) };
                 let heading = if path == "—" { "Lease ID" } else { "Path" };
                 if coordination_path_button(ui, self.locale, heading, &identity, path,
                     self.can_navigate(), widths[0]).clicked() {
@@ -2225,6 +2233,57 @@ mod plan_navigation_tests {
             let payload = confirmation.payload.to_string();
             assert!(payload.contains("tester-b") && payload.contains("lease-test"));
             assert!(app.operations.is_empty());
+        }
+    }
+
+    #[test]
+    fn coordination_path_labels_keep_shortest_suffix_in_original_row_order() {
+        let fixture = [
+            "—", "/", "C:/", "//", "//server", "/repo/feature", "C:/repo/feature",
+            "//server/share/repo/feature", "D:/REPO/FEATURE", "d:/repo/feature",
+            "C:/Project/Český/feature", "C:/Project/český/feature",
+            "C:\\repo\\feature", "repo/feature", "feature", "other/feature", "",
+        ];
+        let paths: Vec<_> = fixture.iter().map(|path| worktree_path_parts(path)).collect();
+        let expected = [
+            "—", "/", "C:/", "//", "//server", "/repo / feature", "C: / repo / feature",
+            "share / repo / feature", "D: / REPO / FEATURE", "d: / repo / feature",
+            "Český / feature", "český / feature",
+            "C: / repo / feature", "repo / feature", "feature", "other / feature", "—",
+        ];
+        let check = |paths: &[Vec<String>]| {
+            let lengths = worktree_path_suffix_lengths(paths);
+            assert_eq!(lengths.len(), paths.len());
+            for (index, parts) in paths.iter().enumerate() {
+                let mut expected = 2.min(parts.len());
+                while expected < parts.len() && paths.iter().enumerate().any(|(other_index, other)| {
+                    index != other_index && other.len() >= expected
+                        && other[other.len() - expected..].iter()
+                            .zip(&parts[parts.len() - expected..])
+                            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+                }) {
+                    expected += 1;
+                }
+                assert_eq!(lengths[index], expected, "{paths:?} row {index}");
+            }
+            lengths
+        };
+        let lengths = check(&paths);
+        let labels: Vec<_> = paths.iter().zip(lengths).map(|(parts, len)| worktree_path_label(parts, len)).collect();
+        assert_eq!(labels, expected);
+        let reversed: Vec<_> = paths.iter().rev().cloned().collect();
+        let lengths = check(&reversed);
+        let labels: Vec<_> = reversed.iter().zip(lengths).map(|(parts, len)| worktree_path_label(parts, len)).collect();
+        assert_eq!(labels, expected.into_iter().rev().collect::<Vec<_>>());
+        for width in 0..=4usize {
+            for mut encoded in 0..8usize.pow(width as u32) {
+                let mut rows = Vec::new();
+                for _ in 0..width {
+                    rows.push(paths[encoded % 8].clone());
+                    encoded /= 8;
+                }
+                check(&rows);
+            }
         }
     }
 

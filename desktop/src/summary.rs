@@ -767,6 +767,37 @@ fn reported_percent(value: Option<&Value>, locale: crate::settings::Locale) -> S
     }
 }
 
+/// The system telemetry producer reports these engine counters independently
+/// from the GPU sample and from device/runtime inventory.
+fn has_reported_engine_percent(value: &Value) -> bool {
+    value.as_f64()
+        .is_some_and(|percent| percent.is_finite() && (0.0..=100.0).contains(&percent))
+}
+
+fn accelerator_engine_line(
+    snapshot: &Value,
+    key: &str,
+    label: &'static str,
+    locale: crate::settings::Locale,
+) -> Option<String> {
+    let value = snapshot.get(key)?;
+    let measurement = if snapshot["snapshot_stale"] == true && has_reported_engine_percent(value) {
+        translations::text(locale, "Stale").into()
+    } else {
+        reported_percent(Some(value), locale)
+    };
+    Some(format!("{}: {measurement}", translations::text(locale, label)))
+}
+
+fn empty_npu_inventory_label(snapshot: &Value, locale: crate::settings::Locale) -> &'static str {
+    match snapshot["npu_available"].as_bool() {
+        Some(true) if has_reported_engine_percent(&snapshot["npu_utilization_pct"]) =>
+            translations::text(locale, "NPU engine sample reported; device inventory unavailable"),
+        Some(true) => translations::text(locale, "NPU inventory: Unknown"),
+        _ => translations::text(locale, "NPU inventory: None detected"),
+    }
+}
+
 fn gpu_utilization(gpu: &Value, locale: crate::settings::Locale) -> String {
     if gpu["telemetry_stale"].as_bool() == Some(true) {
         translations::text(locale, "Stale").into()
@@ -1070,7 +1101,7 @@ fn hardware_lines(snapshot: &Value, locale: crate::settings::Locale) -> Vec<Stri
     }
     if let Some(npus) = hardware.get("npus").and_then(Value::as_array) {
         if npus.is_empty() {
-            lines.push(translations::text(locale, "NPU inventory: None detected").into());
+            lines.push(empty_npu_inventory_label(snapshot, locale).into());
         }
         for npu in npus.iter().take(8) {
             let runtime = match npu["runtime_available"].as_bool() {
@@ -1094,19 +1125,13 @@ fn hardware_lines(snapshot: &Value, locale: crate::settings::Locale) -> Vec<Stri
     } else {
         lines.push(translations::text(locale, "NPU inventory: Unknown").into());
     }
-    if snapshot.get("npu_utilization_pct").is_some() {
-        lines.push(format!(
-            "{}: {}",
-            translations::text(locale, "NPU utilization"),
-            reported_percent(snapshot.get("npu_utilization_pct"), locale),
-        ));
+    if let Some(line) = accelerator_engine_line(snapshot, "npu_utilization_pct", "NPU utilization", locale) {
+        lines.push(line);
     }
-    if snapshot.get("igpu_utilization_pct").is_some() {
-        lines.push(format!(
-            "{}: {}",
-            translations::text(locale, "Integrated GPU utilization"),
-            reported_percent(snapshot.get("igpu_utilization_pct"), locale),
-        ));
+    if let Some(line) = accelerator_engine_line(
+        snapshot, "igpu_utilization_pct", "Integrated GPU utilization", locale,
+    ) {
+        lines.push(line);
     }
     lines.push(accelerator_memory_line(snapshot, locale));
     lines
@@ -1296,8 +1321,30 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                         ));
                     }
                 }
-            } else if npus.is_some_and(Vec::is_empty) {
-                ui.small(translations::text(locale, "No NPU detected."));
+            }
+            if npus.is_some_and(Vec::is_empty) {
+                match snapshot["npu_available"].as_bool() {
+                    Some(true) => {
+                        ui.small(empty_npu_inventory_label(snapshot, locale));
+                    }
+                    Some(false) => {
+                        ui.small(translations::text(locale, "No NPU detected."));
+                    }
+                    None if !gpus.is_some_and(|devices| !devices.is_empty()) => {
+                        ui.small(translations::text(locale, "No NPU detected."));
+                    }
+                    None => (),
+                };
+            }
+            for (available_key, metric_key, label) in [
+                ("npu_available", "npu_utilization_pct", "NPU utilization"),
+                ("igpu_available", "igpu_utilization_pct", "Integrated GPU utilization"),
+            ] {
+                if snapshot[available_key] == true {
+                    if let Some(line) = accelerator_engine_line(snapshot, metric_key, label, locale) {
+                        ui.small(line);
+                    }
+                }
             }
             ui.add_space(6.0);
             egui::CollapsingHeader::new(translations::text(locale, "Reported hardware details"))
@@ -3877,6 +3924,71 @@ mod tests {
             );
         }
         assert!(width <= 641.0, "Hardware overflowed to {width}");
+    }
+
+    #[test]
+    fn notebook_hardware_keeps_engine_evidence_separate_from_npu_inventory() {
+        let fixture = json!({
+            "cpu": {"name": "Intel CPU", "logical_cores": 16},
+            "ram": {"total_gb": 32.0, "available_gb": 16.0},
+            "gpus": [{"name": "Intel Arc Graphics", "integrated": true, "shared_memory": true}],
+            "gpu": {"available": true, "integrated": true, "live_metrics": false},
+            "igpu_available": true, "igpu_utilization_pct": 0.0,
+            "npus": [], "npu_available": true, "npu_utilization_pct": 37.5
+        });
+        for (locale, evidence, npu, igpu, stale_npu) in [
+            (crate::settings::Locale::English,
+             "NPU engine sample reported; device inventory unavailable",
+             "NPU utilization: 37.5%", "Integrated GPU utilization: 0.0%",
+             "NPU utilization: Stale"),
+            (crate::settings::Locale::Czech,
+             "Vzorek využití NPU nahlášen; inventář zařízení není dostupný",
+             "Využití NPU: 37.5%", "Využití integrované GPU: 0.0%",
+             "Využití NPU: Zastaralé"),
+        ] {
+            let lines = hardware_lines(&fixture, locale);
+            assert!(lines.iter().any(|line| line == evidence));
+            assert!(lines.iter().any(|line| line == npu));
+            assert!(lines.iter().any(|line| line == igpu));
+            assert!(!lines.iter().any(|line| line == translations::text(locale, "NPU inventory: None detected")));
+
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                ui.set_width(640.0);
+                render_hardware(ui, &fixture, locale);
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = update.nodes.iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            for expected in [evidence, npu, igpu] {
+                assert!(labels.contains(&expected), "Missing visible accelerator evidence: {expected}");
+            }
+            assert!(!labels.contains(&translations::text(locale, "No NPU detected.")));
+
+            let mut stale = fixture.clone();
+            stale["snapshot_stale"] = json!(true);
+            let lines = hardware_lines(&stale, locale);
+            assert!(lines.iter().any(|line| line == stale_npu));
+            assert!(!lines.iter().any(|line| line == npu));
+            assert!(!lines.iter().any(|line| line == igpu));
+        }
+
+        let locale = crate::settings::Locale::English;
+        let mut no_counter = fixture.clone();
+        no_counter["npu_utilization_pct"] = Value::Null;
+        assert_eq!(empty_npu_inventory_label(&no_counter, locale), "NPU inventory: Unknown");
+        no_counter["npu_available"] = json!(false);
+        assert_eq!(empty_npu_inventory_label(&no_counter, locale), "NPU inventory: None detected");
+
+        let mut listed = fixture.clone();
+        listed["npus"] = json!([{"name":"Intel AI Boost", "runtime_available":false}]);
+        let lines = hardware_lines(&listed, locale);
+        assert!(lines.iter().any(|line| line == "NPU: Intel AI Boost · runtime unavailable"));
+        assert!(!lines.iter().any(|line| line.contains("device inventory unavailable")));
+        let legacy = json!({"hardware":{"npus":[]}});
+        assert_eq!(empty_npu_inventory_label(&legacy, locale), "NPU inventory: None detected");
+        assert!(accelerator_engine_line(&legacy, "npu_utilization_pct", "NPU utilization", locale).is_none());
     }
 
     #[test]

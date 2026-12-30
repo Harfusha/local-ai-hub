@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from local_ai_hub import hardware, scheduler as scheduler_module
 from local_ai_hub.scheduler import AffinityScheduler
 
 
 def test_cpu_route_admission_uses_nested_cgroup_headroom(monkeypatch):
     gib = 1024**3
+    monkeypatch.setattr(scheduler_module, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(scheduler_module, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 8 * gib)
     monkeypatch.setattr(hardware, "linux_cgroup_headroom_bytes", lambda: (True, 128 * 1024**2))

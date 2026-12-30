@@ -312,6 +312,101 @@ def test_isolated_preprocessing_workers_do_not_duplicate_foreground_basalt_regis
         worker._executor.shutdown(wait=True)
 
 
+def test_igpu_cold_preprocessing_includes_the_native_prompt_cache_limit(monkeypatch):
+    from local_ai_hub import background_gpu, backend_execution_identity, gpu_monitor
+
+    gib, mib = 1024**3, 1024**2
+    probes, capacity_checks = [], []
+    available = [0]
+
+    class FixturePath:
+        def __init__(self, value):
+            self.value = value
+
+        def __truediv__(self, name):
+            return FixturePath(self.value + "/" + name)
+
+        def resolve(self):
+            return self
+
+    def memory_estimate(path, context, *, slots):
+        probes.append((path.value, context, slots))
+        return {"required_memory_bytes": required}
+
+    def admission(minimum):
+        capacity_checks.append(minimum)
+        return None if available[0] >= minimum else "system_memory_pressure"
+
+    monkeypatch.setattr(background_gpu, "Path", FixturePath)
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", memory_estimate)
+    monkeypatch.setattr(gpu_monitor, "get_system_power_status", lambda: {"on_battery": False})
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", admission)
+    for model, required, floor in [
+        ("gemma4:e2b-it-qat-q4_0", 3 * gib, 4 * gib),
+        ("gemma4:e2b-it-qat-q4_0", 6 * gib, 6 * gib),
+        ("fixture:registered-igpu", 3 * gib, 3 * gib),
+    ]:
+        for overrides, cap in [({}, 512), ({"prompt_cache_mib": 0}, 0),
+                               ({"prompt_cache_mib": 1024}, 1024),
+                               ({"prompt_cache_mib": 8192}, 8192)]:
+            config = {
+                "_preprocessing_igpu": {"model_dir": "synthetic-root"},
+                "background_gpu": overrides,
+                "llama_cpp": {"models": {model: {"model_filename": "fixture.gguf", "context_length": 16384}}},
+            }
+            worker = SimpleNamespace(_bg_config=config)
+            expected = floor + gib + cap * mib
+            available[0] = expected - 1
+            assert not IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=False)
+            available[0] = expected
+            assert IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=False)
+            assert capacity_checks[-2:] == [expected, expected]
+            assert probes[-2:] == [("synthetic-root/fixture.gguf", 16384, 1)] * 2
+
+
+def test_igpu_prompt_cache_admission_preserves_warm_and_unavailable_states(monkeypatch):
+    from local_ai_hub import background_gpu, backend_execution_identity, gpu_monitor
+
+    checks = []
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("This admission must not inspect a model")
+
+    def admission(minimum):
+        checks.append(minimum)
+        return None
+
+    model = "gemma4:e2b-it-qat-q4_0"
+    worker = SimpleNamespace(_bg_config={
+        "_preprocessing_igpu": {"model_dir": "synthetic-root"},
+        "background_gpu": {"prompt_cache_mib": 8192},
+        "llama_cpp": {"models": {model: {"model_filename": "fixture.gguf", "context_length": 16384}}},
+    })
+    monkeypatch.setattr(background_gpu, "Path", unexpected)
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", unexpected)
+    monkeypatch.setattr(gpu_monitor, "get_system_power_status", lambda: {"on_battery": False})
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", admission)
+    assert IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=True)
+    assert checks == [1024**3]
+
+    for invalid in (None, True, False, -1, 8193, "512", 512.0, {}, []):
+        worker._bg_config["background_gpu"]["prompt_cache_mib"] = invalid
+        assert not IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=False)
+    assert checks == [1024**3]
+
+    worker._bg_config["background_gpu"]["prompt_cache_mib"] = 512
+    for power in (True, None):
+        monkeypatch.setattr(gpu_monitor, "get_system_power_status", lambda: {"on_battery": power})
+        for resident in (False, True):
+            assert not IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=resident)
+    assert checks == [1024**3]
+
+    worker._bg_config.pop("_preprocessing_igpu")
+    assert IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=False)
+    assert IdleGPUWorker._igpu_preprocessing_fit(worker, model, resident=True)
+    assert checks == [1024**3]
+
+
 def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recovery(tmp_path, monkeypatch):
     import pytest
     from local_ai_hub.background_gpu import _isolated_cuda_config, _isolated_igpu_config

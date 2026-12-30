@@ -902,6 +902,13 @@ class IdleGPUWorker:
                 return False
             if resident:
                 return _host_memory_admission(1024**3) is None
+            # The native preset's lazy RAM prompt cache stores copies of
+            # prior sequences in addition to the live model and KV cache.
+            # Budget the configured limit on a cold load, not again for an
+            # already-resident cache reflected in the current host sample.
+            prompt_cache_mib = config.get("background_gpu", {}).get("prompt_cache_mib", 512)
+            if type(prompt_cache_mib) is not int or not 0 <= prompt_cache_mib <= 8192:
+                return False
             entry = config.get("llama_cpp", {}).get("models", {}).get(model)
             if not isinstance(entry, dict):
                 return False
@@ -914,7 +921,7 @@ class IdleGPUWorker:
                 # Measured 3.81 GiB physical delta at 4k; add headroom for
                 # the accelerator allocation rather than using a RAM percentage.
                 required = max(required, 4 * 1024**3)
-            return _host_memory_admission(required + 1024**3) is None
+            return _host_memory_admission(required + 1024**3 + prompt_cache_mib * 1024**2) is None
         except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
             return False
 
@@ -1935,7 +1942,7 @@ class IdleGPUWorker:
                 return {"success": False, "preempted": True, "error_code": "operational_mode_paused", "error": "background inference start blocked by operational mode"}
         except Exception:
             return {"success": False, "preempted": True, "error_code": "operational_mode_unavailable", "error": "background inference start blocked because operational mode is unavailable"}
-        from .execution_admission import generation_boundary, measured_usage
+        from .execution_admission import generation_boundary, measured_usage, model_input_tokens
         generation_source = str(task.get("source", "preprocess:file-card"))
         generation_route = {**preprocessing_generation_route(generation_source),
                             "device_kind": "gpu" if preemptible else "cpu",
@@ -1973,7 +1980,17 @@ class IdleGPUWorker:
                 return self._native_context_deferred()
         from .request_budget import BudgetExceededError, current_execution_budget
         budget = current_execution_budget()
-        ticket = budget.reserve(model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None
+        ticket = None
+        if budget is not None:
+            reserved_input = prepared.estimated_tokens + fixed_input_tokens + 32
+            if preprocessing and any(config.get(key) for key in (
+                "_preprocessing_cpu", "_preprocessing_igpu", "_preprocessing_cuda",
+            )):
+                # The final native transport checks the canonical payload
+                # estimate, which also includes whitespace in structured schemas.
+                # Preserve the existing conservative bound if it is larger.
+                reserved_input = max(reserved_input, model_input_tokens(payload))
+            ticket = budget.reserve(model, reserved_input, max_tokens)
         attempt_callback = inference_attempt_callback(
             runtime, getattr(self, "telemetry", None), action=generation_source, model=model,
         )

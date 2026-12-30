@@ -146,6 +146,41 @@ fn token_basis(result: &Value) -> TokenBasis {
     }
 }
 
+/// The suite producer returns these counts even when execution fails.
+/// A failed operation is not a valid quality comparison, but its captured
+/// per-case evidence remains useful when the receipt is internally consistent.
+fn suite_attempt_counts(summary: &Value) -> Option<(u64, u64)> {
+    let total = summary["total"].as_u64()?;
+    let attempted = summary["attempted"].as_u64()?;
+    let not_run = summary["not_run"].as_u64()?;
+    (total > 0 && attempted <= total && not_run == total - attempted)
+        .then_some((attempted, not_run))
+}
+
+fn failed_suite_evidence_returned(result: &Value) -> bool {
+    if result["success"] != false || result["summary"]["benchmark_valid"] != false {
+        return false;
+    }
+    let Some((attempted, _)) = suite_attempt_counts(&result["summary"]) else {
+        return false;
+    };
+    result["cases"].as_array().is_some_and(|cases| {
+        usize::try_from(attempted).ok() == Some(cases.len())
+    })
+}
+
+fn incomplete_case_output_note(case: &Value) -> Option<&'static str> {
+    if case["output_truncated"] == true {
+        Some("The runtime reported truncated model output; completion was not confirmed.")
+    } else if case["partial"] == true {
+        Some("The runtime reported a partial response; completion was not confirmed.")
+    } else if case["error"] == "Evaluation did not return a confirmed complete response" {
+        Some("Response completion was not confirmed.")
+    } else {
+        None
+    }
+}
+
 fn case_state(case: &Value) -> &'static str {
     if case["outcome_unknown"] == true || case["in_progress"] == true {
         "Outcome unknown"
@@ -772,6 +807,14 @@ fn suite_summary(ui: &mut egui::Ui, summary: &Value, locale: crate::settings::Lo
         ],
         &tracks,
     );
+    if summary["benchmark_valid"] == false {
+        if let Some((attempted, not_run)) = suite_attempt_counts(summary) {
+            ui.horizontal_wrapped(|ui| {
+                field(ui, locale, "Cases attempted", attempted.to_string());
+                field(ui, locale, "Cases not run", not_run.to_string());
+            });
+        }
+    }
     let explanation = "Quality checks cover expected text, concision and style rules. Failed and unavailable cases remain in the suite denominator.";
     if ui.available_width() < 900.0 {
         ui.small(translations::text(
@@ -810,6 +853,10 @@ fn case_card(
             ));
         });
         error_details(ui, case, locale);
+        let incomplete = incomplete_case_output_note(case);
+        if let Some(note) = incomplete {
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, note));
+        }
         if let Some(link) = trace_button(ui, case, enabled, locale) {
             destination = Some(link);
         }
@@ -845,6 +892,12 @@ fn case_card(
                 });
                 if case["style_quality"].is_object() {
                     ui.separator();
+                    if incomplete.is_some() {
+                        ui.small(translations::text(
+                            locale,
+                            "These checks describe the captured response, not a confirmed completed answer.",
+                        ));
+                    }
                     for (title, key, inverted) in [
                         ("Contains expected text", "contains_expected", false),
                         ("Exact expected text", "exact_expected", false),
@@ -1251,7 +1304,7 @@ impl Desktop {
         let mut destination = trace_button(ui, result, self.can_navigate(), self.locale);
         error_details(ui, result, self.locale);
         ui.add_space(12.0);
-        if result["success"] == true {
+        if result["success"] == true || (kind == ResultKind::Suite && failed_suite_evidence_returned(result)) {
             match kind {
                 ResultKind::Hardware => hardware_result(ui, result, self.locale),
                 ResultKind::Suite => {

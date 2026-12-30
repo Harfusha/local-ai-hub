@@ -1752,3 +1752,166 @@ def test_disabled_laya_npu_cache_never_starts_idle_warmup(tmp_path, monkeypatch,
     assert started == (["local-ai-laya-npu-cache"] if expected else [])
     assert states == (["waiting_for_runtime"] if expected else [])
     assert app._laya_npu_cache_preference_pending is False
+
+
+def _npu_optional_runtime_response(monkeypatch, import_error):
+    """Run the actual worker load protocol without a model, device or process."""
+    import builtins
+    from types import SimpleNamespace
+    worker_path = Path(__file__).resolve().parents[1] / "tools" / "laya_runtime_worker.py"
+    spec = importlib.util.spec_from_file_location("laya_worker_optional_runtime_fixture", worker_path)
+    worker = importlib.util.module_from_spec(spec)
+    original_stdout = sys.stdout
+    try:
+        spec.loader.exec_module(worker)
+    finally:
+        sys.stdout = original_stdout
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(worker, "_check_parent_checkpoint", lambda *_: None)
+    monkeypatch.setitem(sys.modules, "laya_openvino_worker", SimpleNamespace(
+        load_agent=lambda *_a, **_kw: pytest.fail("missing provider must not load a model"),
+        prepare_first_static_shape=lambda *_a, **_kw: pytest.fail("must not prepare input"),
+        UnqualifiedOpenVINOShape=RuntimeError,
+    ))
+    original_import = builtins.__import__
+    def do_import(name, *args, **kwargs):
+        if name == "openvino":
+            raise import_error
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", do_import)
+    request = {"action": "load", "checkpoint_path": str(Path(__file__).resolve().parent / REVISION),
+               "revision": REVISION, "expected_sha256": HASHES, "device": "NPU",
+               "verified_checkpoint": {}, "openvino_graph": {}}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(
+        (json.dumps(request) + "\n").encode("utf-8")), encoding="utf-8"))
+    frames = []
+    monkeypatch.setattr(worker, "_reply", frames.append)
+    assert worker.main(managed_verified=True) == 1
+    assert len(frames) == 1 and frames[0]["success"] is False
+    return frames[0]
+
+
+@pytest.mark.parametrize("import_error,expected", [
+    (ModuleNotFoundError("missing optional provider", name="openvino"), True),
+    (ModuleNotFoundError("missing dependency", name="openvino._pyopenvino"), False),
+    (ModuleNotFoundError("missing dependency", name="numpy"), False),
+    (ImportError("DLL initialization failed"), False),
+    (RuntimeError("native provider failure"), False),
+])
+def test_npu_optional_runtime_worker_only_marks_absent_top_level_provider(monkeypatch, import_error, expected):
+    response = _npu_optional_runtime_response(monkeypatch, import_error)
+    assert (response.get("error_code") == "laya_npu_runtime_not_ready") is expected
+    assert (response.get("operation_not_started") is True) is expected
+
+
+@pytest.mark.parametrize("allow_cpu", [True, False])
+@pytest.mark.parametrize("provider_missing", [True, False])
+def test_npu_optional_runtime_can_recover_after_verified_startup_cache(
+        tmp_path, monkeypatch, allow_cpu, provider_missing):
+    from types import SimpleNamespace
+    # Producer response is the real worker protocol, not an invented marker.
+    error = (ModuleNotFoundError("missing optional provider", name="openvino") if provider_missing
+             else ImportError("DLL initialization failed"))
+    with monkeypatch.context() as worker_patch:
+        first_response = _npu_optional_runtime_response(worker_patch, error)
+    rt, install, checkpoint, _graph_receipt = _managed_npu_fixture(tmp_path, monkeypatch)
+    events = []
+    present = False
+
+    def request(session, payload, **_kwargs):
+        assert payload["action"] == "load"
+        device = payload["device"]
+        events.append(("load", device))
+        if device == "NPU" and not present:
+            return first_response
+        if device == "NPU":
+            return {"success": True, "loaded": True, "device": "NPU", "device_name": "fixture NPU",
+                    "version": "fixture OpenVINO", "execution_devices": ["NPU"]}
+        return {"success": True, "loaded": True, "device": device, "version": "fixture CPU"}
+
+    def stop(session):
+        events.append(("stop", None))
+        return True
+
+    def probe(*_args, **kwargs):
+        assert kwargs["allow_cpu"] is allow_cpu
+        events.append(("probe", None))
+        return ((candidate("cpu", "cpu"),) if allow_cpu else ()), 0.0
+
+    # Exercise actual parent owned-worker constructor and load/fallback
+    # lifecycle. All workers, checkpoint bytes and inventory are synthetic.
+    monkeypatch.setattr(rt, "popen_managed", lambda *_a, **_kw: SimpleNamespace(stdout=None, stderr=None))
+    monkeypatch.setattr(rt._LayaWorkerSession, "_request", request)
+    monkeypatch.setattr(rt._LayaWorkerSession, "_terminate", stop)
+    monkeypatch.setattr(rt._LayaWorkerSession, "close", stop)
+    monkeypatch.setattr(rt, "_probe_managed_torch_devices", probe)
+    managed = rt.managed_laya_adapter(install, checkpoint_path=str(checkpoint), revision=REVISION,
+                                     expected_sha256=HASHES, allow_cpu=allow_cpu)
+    now = [0.0]
+    shared = LayaSessionLifecycle(1, close_session=managed._close_with_capacity, clock=lambda: now[0])
+    if allow_cpu:
+        with shared.inference_session(managed._load) as session:
+            assert session.device == "cpu"
+            assert managed._loaded_device_fallback == "EARLIER_DEVICE_UNAVAILABLE"
+        assert events[:4] == [("load", "NPU"), ("stop", None), ("probe", None), ("load", "cpu")]
+        now[0] = 2.0
+        assert shared.poll_idle_unload(now=now[0]) == "unloaded"
+    else:
+        with pytest.raises(rt.LayaRuntimeUnavailable):
+            with shared.inference_session(managed._load):
+                pytest.fail("forbidden CPU fallback")
+        assert events == [("load", "NPU"), ("stop", None), ("probe", None)]
+
+    assert (("openvino", "NPU") in managed._failed_devices) is not provider_missing
+    present = True
+    managed.publish_npu_cache_candidate(DeviceCandidate(
+        provider="openvino", device="NPU", device_class="npu", device_name="fixture NPU",
+        runtime_version="fixture OpenVINO", available=True, supports_laya=True))
+    if provider_missing:
+        with shared.inference_session(managed._load) as session:
+            assert session.device == "NPU"
+            assert managed._loaded_device_fallback is None
+            assert managed._selected_device.quality_passed is None
+        assert [row for row in events if row == ("load", "NPU")] == [("load", "NPU")] * 2
+    elif allow_cpu:
+        with shared.inference_session(managed._load) as session:
+            assert session.device == "cpu"
+    else:
+        with pytest.raises(rt.LayaRuntimeUnavailable):
+            with shared.inference_session(managed._load):
+                pytest.fail("quarantined provider must not load")
+    if not provider_missing:
+        assert [row for row in events if row == ("load", "NPU")] == [("load", "NPU")]
+
+
+@pytest.mark.parametrize("response,graph,cleanup,expected", [
+    ({"success": False, "error_code": "laya_npu_runtime_not_ready", "operation_not_started": True},
+     True, True, "transient"),
+    ({"success": False, "error_code": "laya_npu_runtime_not_ready", "operation_not_started": False},
+     True, True, "generic"),
+    ({"success": False, "error_code": "laya_npu_runtime_not_ready"}, True, True, "generic"),
+    ({"success": True, "error_code": "laya_npu_runtime_not_ready", "operation_not_started": True},
+     True, True, "generic"),
+    ({"success": False, "error_code": "laya_npu_runtime_not_ready", "operation_not_started": True},
+     False, True, "generic"),
+    ({"success": False, "error_code": "laya_npu_runtime_not_ready", "operation_not_started": True},
+     True, False, "cleanup"),
+])
+def test_npu_optional_runtime_reply_needs_exact_predispatch_and_cleanup(tmp_path, monkeypatch, response, graph,
+                                                                   cleanup, expected):
+    from types import SimpleNamespace
+    from local_ai_hub import laya_runtime as rt
+    python, worker = tmp_path / "python.exe", tmp_path / "worker.py"
+    python.touch(); worker.touch()
+    stopped = []
+    monkeypatch.setattr(rt, "popen_managed", lambda *_a, **_kw: SimpleNamespace(stdout=None, stderr=None))
+    monkeypatch.setattr(rt._LayaWorkerSession, "_request", lambda *_a, **_kw: response)
+    monkeypatch.setattr(rt._LayaWorkerSession, "_terminate", lambda self: stopped.append(True) or cleanup)
+    with pytest.raises(rt.LayaRuntimeUnavailable) as failure:
+        rt._LayaWorkerSession(python=python, worker=worker, checkpoint_path=tmp_path / REVISION,
+            revision=REVISION, expected_sha256=HASHES, device="NPU" if graph else "cpu",
+            openvino_graph={"qualified_shapes": [[128, 4]]} if graph else None)
+    assert stopped == [True]
+    error_type = type(failure.value).__name__
+    assert error_type == {"transient": "_LayaNpuRuntimeNotReady", "generic": "LayaRuntimeUnavailable",
+                          "cleanup": "_LayaCleanupUnconfirmed"}[expected]

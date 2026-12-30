@@ -267,6 +267,61 @@ fn memory_amounts_hide_unavailable_sentinels_and_do_not_mix_shared_pool_with_ape
 }
 
 #[test]
+fn shared_memory_capacity_is_not_presented_as_dedicated_gpu_capacity() {
+    use crate::settings::Locale;
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale, key);
+        for width in [420.0, 900.0] {
+            let mut snapshot = fixture();
+            let data = &mut snapshot["vram_balancer"];
+            data["gpu_name"] = json!("Intel Arc Graphics");
+            data["integrated"] = json!(true);
+            data["shared_memory"] = json!(true);
+            data["policy_measurement_basis"] = json!("shared_unified_observed");
+            // Actual balancer status uses the normalized shared-pool total in
+            // this legacy field. The other VRAM fields may be aperture zeros.
+            data["vram_total_mb"] = json!(32768);
+            data["vram_used_mb"] = json!(0);
+            data["vram_used_pct"] = json!(0);
+            data["vram_available_mb"] = Value::Null;
+            data["policy_pressure_pct"] = json!(50.0);
+            data["policy_headroom_mb"] = json!(16384);
+            let mut current = app("Search runtimes", snapshot.clone());
+            current.locale = locale;
+            current.service = Some(true);
+            let text = labels(&render_tab(&mut current, width, 2));
+            assert!(text.contains(tr("Reported shared/unified pool total")));
+            assert!(text.contains(tr("Shared/unified memory capacity is not dedicated VRAM. GPU-only usage is unavailable.")));
+            assert!(text.contains("32768 MB"));
+            assert!(!text.contains(tr("measured GPU memory use")));
+            assert!(!text.contains(tr("A current GPU memory measurement is unavailable.")));
+            assert!(!text.contains(tr("Reported total")));
+            assert!(text.contains(tr("Policy headroom")));
+            assert!(current.operations.is_empty());
+
+            for (field, value) in [
+                ("telemetry_stale", json!(true)),
+                ("available", json!(false)),
+                ("policy_measurement_basis", json!("inventory_only")),
+                ("vram_total_mb", json!(0)),
+            ] {
+                let mut unavailable = snapshot.clone();
+                unavailable["vram_balancer"][field] = value;
+                let mut inactive = app("Search runtimes", unavailable);
+                inactive.locale = locale;
+                inactive.service = Some(true);
+                let text = labels(&render_tab(&mut inactive, width, 2));
+                assert!(text.contains(tr("A current GPU memory measurement is unavailable.")));
+                assert!(text.contains(tr("Reported total")));
+                assert!(!text.contains(tr("Reported shared/unified pool total")));
+                assert!(!text.contains("32768 MB"));
+                assert!(inactive.operations.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn search_runtime_workspace_shows_actual_devices_fallback_and_policy_without_writes() {
     for width in [420.0, 800.0, 1200.0] {
         let mut app = app("Search runtimes", fixture());
@@ -523,16 +578,33 @@ fn actual_retrieval_settings_and_npu_static_compile_state_are_explicit() {
     let mut view = app("Search runtimes", snapshot.clone());
     let text = labels(&render(&mut view, 800.0));
     for value in ["Configured input limit", "512 tokens", "Reported input limit", "384 tokens",
-                  "Configured batch", "Awaiting static compilation", "NPU static sequence"] {
+                  "Configured batch", "Awaiting static compilation", "NPU static sequence",
+                  "Model wrapper loaded", "Persistent result cache",
+                  "Compiled-program cache readiness is not reported."] {
         assert!(text.contains(value), "Missing actual/configured value: {value}");
     }
+    assert!(!text.contains("Reported loaded"));
     let mut czech = app("Search runtimes", snapshot.clone());
     czech.locale = Locale::Czech;
     let text = labels(&render(&mut czech, 800.0));
     assert!(text.contains("Nahlášený limit vstupu"));
     assert!(text.contains("384 tokenů"));
     assert!(text.contains("Čeká na statickou kompilaci"));
+    assert!(text.contains("Načten obal modelu"));
+    assert!(text.contains("Trvalá mezipaměť výsledků"));
+    assert!(text.contains("Stav mezipaměti zkompilovaných programů není hlášen."));
+    assert!(!text.contains("Hub hlásí načteno"));
 
+    let mut compiled_snapshot = snapshot.clone();
+    compiled_snapshot["embeddings"]["npu_static_compile_pending"] = json!(false);
+    compiled_snapshot["embeddings"]["npu_static_sequence_length"] = json!(128);
+    let mut compiled = app("Search runtimes", compiled_snapshot);
+    let text = labels(&render(&mut compiled, 800.0));
+    assert!(text.contains("Reported loaded"));
+    assert!(text.contains("128 tokens"));
+    assert!(text.contains("Compiled-program cache readiness is not reported."));
+    assert!(!text.contains("Awaiting static compilation"));
+    assert!(!text.contains("Model wrapper loaded"));
 
     snapshot["snapshot_stale"] = json!(true);
     let mut stale = app("Search runtimes", snapshot);
@@ -540,6 +612,9 @@ fn actual_retrieval_settings_and_npu_static_compile_state_are_explicit() {
     assert!(text.contains("Last reported: 384 tokens"));
     assert!(text.contains("Last reported: NPU"));
     assert!(text.contains("Last reported: Awaiting static compilation"));
+    assert!(text.contains("Last reported: Model wrapper loaded"));
+    assert!(!text.contains("Reported loaded"));
+    assert!(!text.contains("Compiled-program cache readiness is not reported."));
 }
 
 #[test]
@@ -549,6 +624,23 @@ fn runtime_shape_projection_does_not_infer_missing_or_contradictory_evidence() {
         assert_eq!(static_sequence_label(English, Signal::Loaded, pending, width).as_deref(), Some("Not reported"));
     }
     assert_eq!(static_sequence_label(English, Signal::Loaded, None, None), None);
+    let mut pending = json!({"loaded":true,"active_backend":"openvino","active_device":"NPU.0",
+                            "npu_static_compile_pending":true,"npu_static_sequence_length":null});
+    assert_eq!(reported_npu_static_pending(&pending), Some(true));
+    for (field, invalid) in [
+        ("loaded", json!(false)), ("active_backend", json!("sentence-transformers")),
+        ("active_device", json!("CPU")), ("npu_static_sequence_length", json!(128)),
+        ("npu_static_compile_pending", json!("true")),
+    ] {
+        let mut malformed = pending.clone();
+        malformed[field] = invalid;
+        assert_eq!(reported_npu_static_pending(&malformed), None);
+    }
+    pending.as_object_mut().unwrap().remove("npu_static_sequence_length");
+    assert_eq!(reported_npu_static_pending(&pending), None);
+    pending["npu_static_compile_pending"] = json!(false);
+    pending["npu_static_sequence_length"] = json!(128);
+    assert_eq!(reported_npu_static_pending(&pending), Some(false));
     assert_eq!(reported_runtime_number(English, Signal::Loaded, &Value::Null, "tokens"), "Not reported");
     assert_eq!(reported_runtime_number(English, Signal::Idle, &json!(384), "tokens"), "Not reported");
     assert_eq!(reported_runtime_number(English, Signal::Unavailable, &json!(384), "tokens"), "Unavailable");

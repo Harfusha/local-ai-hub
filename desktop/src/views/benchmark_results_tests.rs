@@ -203,6 +203,77 @@ fn suite_preserves_quality_denominators_execution_failures_partial_output_and_un
 }
 
 #[test]
+fn failed_suite_keeps_real_case_evidence_without_grading_or_confusing_preview_limits() {
+    use crate::settings::Locale;
+    let mut result = suite();
+    result["success"] = json!(false);
+    result["summary"] = json!({
+        "total":2, "attempted":2, "not_run":0, "passed":1, "failed":1,
+        "execution_failures":1, "benchmark_valid":false, "role_mismatch":false,
+        "quality_passed":1
+    });
+    result["cases"] = json!([
+        {"case_id":"complete","model":"small-model","passed":true,"status":"passed",
+         "response_preview":"return a + b","response_preview_truncated":false,
+         "style_quality":{"quality_pass":true}},
+        {"case_id":"limited","model":"small-model","passed":false,"status":"error",
+         "error":"Evaluation did not return a confirmed complete response",
+         "output_truncated":true,"response_preview":"return n % 2 == 0",
+         "response_preview_truncated":false,"style_quality":{"contains_expected":false,
+         "exact_expected":true,"concise":true,"quality_pass":false}}
+    ]);
+    assert!(failed_suite_evidence_returned(&result));
+    for locale in [Locale::English, Locale::Czech] {
+        let tr = |key| translations::text(locale, key);
+        let mut view = app("Run evaluation suite", result.clone());
+        view.locale = locale;
+        let (text, _) = render(&mut view, 1000.0, false);
+        for expected in [tr("Operation failed"), tr("Not graded"),
+            tr("This run is not a valid quality comparison. Review the case reasons below."),
+            tr("Cases attempted"), tr("Cases not run"), "limited", "return n % 2 == 0",
+            tr("The runtime reported truncated model output; completion was not confirmed."),
+            tr("These checks describe the captured response, not a confirmed completed answer."),
+            tr("Combined quality check")] {
+            assert!(text.contains(expected), "Missing failure evidence: {expected}");
+        }
+        assert!(!text.contains("1 / 2 · 50.0%"));
+        assert!(!text.contains(tr("The Hub returned a shortened excerpt. Copy contains that captured excerpt.")));
+        assert!(view.operations.is_empty());
+
+        let mut preview_only = result.clone();
+        let case = &mut preview_only["cases"][1];
+        case["output_truncated"] = json!(false);
+        case["response_preview_truncated"] = json!(true);
+        case["error"] = json!("Another fixture error");
+        let mut preview_view = app("Run evaluation suite", preview_only);
+        preview_view.locale = locale;
+        let (text, _) = render(&mut preview_view, 1000.0, false);
+        assert!(text.contains(tr("The Hub returned a shortened excerpt. Copy contains that captured excerpt.")));
+        assert!(!text.contains(tr("The runtime reported truncated model output; completion was not confirmed.")));
+    }
+    for (field, invalid) in [
+        ("attempted", json!(1)), ("not_run", json!(1)), ("total", json!(0)),
+        ("benchmark_valid", json!(true)), ("attempted", json!("2")),
+    ] {
+        let mut malformed = result.clone();
+        malformed["summary"][field] = invalid;
+        assert!(!failed_suite_evidence_returned(&malformed));
+    }
+    let mut cancelled = result.clone();
+    cancelled["summary"]["attempted"] = json!(0);
+    cancelled["summary"]["not_run"] = json!(2);
+    cancelled["cases"] = json!([]);
+    assert!(failed_suite_evidence_returned(&cancelled));
+    assert!(!failed_suite_evidence_returned(&json!({"success":false,"error":"not configured"})));
+
+    assert_eq!(incomplete_case_output_note(&json!({"partial":true})),
+        Some("The runtime reported a partial response; completion was not confirmed."));
+    assert_eq!(incomplete_case_output_note(&json!({"error":"Evaluation did not return a confirmed complete response"})),
+        Some("Response completion was not confirmed."));
+    assert_eq!(incomplete_case_output_note(&json!({"response_preview_truncated":true,"output_truncated":"true"})), None);
+}
+
+#[test]
 fn case_filters_reach_evidence_after_the_visible_limit_and_keep_quality_failures() {
     let mut data = suite();
     let cases: Vec<Value> = (0..35).map(|i| json!({"case_id":format!("case-{i:02}"),"passed":true,"status":"passed","style_quality":{"quality_pass":true}})).collect();

@@ -66,6 +66,10 @@ const CATALOG: &[(&str, &str)] = &[
         "Inventář NPU: žádná nebyla zjištěna",
     ),
     ("NPU inventory: Unknown", "Inventář NPU: neznámý"),
+    (
+        "NPU engine sample reported; device inventory unavailable",
+        "Vzorek využití NPU nahlášen; inventář zařízení není dostupný",
+    ),
     ("NPU utilization", "Využití NPU"),
     (
         "No current liveness evidence",

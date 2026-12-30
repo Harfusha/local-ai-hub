@@ -2430,9 +2430,7 @@ class EmbeddingModel:
                 if ready.get("success") is not True:
                     return ready
             clean_texts = [str(text).replace("\r\n", "\n") for text in texts]
-            unique = list(dict.fromkeys(clean_texts))
             batch_size = 1 if self.active_backend == "openvino" and str(self.active_device).upper().startswith("NPU") else self.batch_size
-            batches = [unique[start:start + batch_size] for start in range(0, len(unique), batch_size)]
             cache_preflight = self._local_cache_preflight_stamp()
             cached = (
                 self._encode_uncached(clean_texts, query=query, priority=priority, cache_only=True)
@@ -2443,6 +2441,8 @@ class EmbeddingModel:
             if cached is not None and cached.get("success") is True:
                 check_auxiliary_budget("cached embedding")
                 return cached
+            # Cache-only success does not need a distinct-input batch plan.
+            unique = list(dict.fromkeys(clean_texts))
             key = stable_hash({"request": self._encode_request_key(clean_texts, query),
                                "qualification": getattr(self._execution_local, "qualification_id", "")})
             remaining_wait = (None if wait_timeout_seconds is None else
@@ -2450,11 +2450,18 @@ class EmbeddingModel:
             if remaining_wait is not None and remaining_wait <= 0:
                 return {"success": False, "timed_out": True, "terminal": True, "retryable": False,
                         "operation_not_started": True, "request_not_sent": True}
+            # Count one ordered slice at a time; do not retain all batch lists
+            # while the subscriber waits for shared embedding work.
+            batch_input_tokens = [
+                self._embedding_input_tokens(unique[start:start + batch_size], query)
+                for start in range(0, len(unique), batch_size)
+            ]
+            del unique
             return run_auxiliary_shared(self.flight_group, key,
                 lambda: self._encode_owned(clean_texts, query=query, priority=priority,
                                            cache_preflight=cache_preflight),
                 model=self.model_name, kind="embedding",
-                batch_input_tokens=[self._embedding_input_tokens(batch, query) for batch in batches],
+                batch_input_tokens=batch_input_tokens,
                 wait_timeout=remaining_wait, drain_event=lambda: getattr(self._model, "cleanup_event", None))
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             return error.result()
@@ -2947,8 +2954,13 @@ class EmbeddingModel:
             cached_map = {}
 
         for i, text in enumerate(texts):
-            clean_text = str(text).replace("\r\n", "\n")
-            key = batch_keys[i] if cache_identity_usable and i < len(batch_keys) else (self._embedding_cache_key(cache_identity, query, clean_text) if cache_identity_usable else "")
+            # Ordinary strings already have their exact normalized read key.
+            # Do not rescan or copy CRLF text merely to select that key.
+            if type(text) is str and cache_identity_usable and i < len(batch_keys):
+                key = batch_keys[i]
+            else:
+                clean_text = str(text).replace("\r\n", "\n")
+                key = batch_keys[i] if cache_identity_usable and i < len(batch_keys) else (self._embedding_cache_key(cache_identity, query, clean_text) if cache_identity_usable else "")
             if cache_identity_usable and key:
                 cached = cached_map.get(key)
             else:

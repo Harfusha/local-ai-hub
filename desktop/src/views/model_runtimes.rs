@@ -17,6 +17,7 @@ enum Signal {
     Unavailable,
     Failed,
     Loaded,
+    CompilePending,
     Idle,
     Enabled,
     Healthy,
@@ -35,6 +36,7 @@ impl Signal {
             Self::Unavailable => translations::text(locale, "Unavailable"),
             Self::Failed => translations::text(locale, "Load failed"),
             Self::Loaded => translations::text(locale, "Reported loaded"),
+            Self::CompilePending => translations::text(locale, "Awaiting static compilation"),
             Self::Enabled => translations::text(locale, "Enabled"),
             Self::Healthy => translations::text(locale, "Healthy"),
             Self::Observed => translations::text(locale, "Observed"),
@@ -44,7 +46,7 @@ impl Signal {
     fn color(self, ui: &egui::Ui) -> egui::Color32 {
         match self {
             Self::Failed | Self::Unavailable => ui.visuals().error_fg_color,
-            Self::Warming | Self::Stale => ui.visuals().warn_fg_color,
+            Self::Warming | Self::Stale | Self::CompilePending => ui.visuals().warn_fg_color,
             Self::Loaded | Self::Enabled | Self::Healthy => theme::status_color(ui, Some(true)),
             _ => theme::muted(ui),
         }
@@ -457,6 +459,24 @@ fn static_sequence_label(
     Some(reported_runtime_value(locale, signal, value, present))
 }
 
+/// The OpenVINO NPU wrapper is reported loaded before its deferred static
+/// inference request exists. Neither state reports an on-disk compile-cache hit.
+fn reported_npu_static_pending(data: &Value) -> Option<bool> {
+    if data["loaded"] != true
+        || data["active_backend"] != "openvino"
+        || !data["active_device"].as_str().is_some_and(|device| {
+            device.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("NPU"))
+        })
+    {
+        return None;
+    }
+    match (data["npu_static_compile_pending"].as_bool(), data.get("npu_static_sequence_length")) {
+        (Some(true), Some(Value::Null)) => Some(true),
+        (Some(false), Some(width)) if width.as_u64().is_some_and(|width| width > 0) => Some(false),
+        _ => None,
+    }
+}
+
 fn last_reported_value(locale: crate::settings::Locale, historical: bool, value: String) -> String {
     if historical && value != translations::text(locale, "Not reported") {
         format!("{}: {value}", translations::text(locale, "Last reported"))
@@ -475,9 +495,15 @@ fn runtime_card(
     description: &'static str,
 ) {
     let signal = source_signal(Some(snapshot), key, online);
+    let data = &snapshot[key];
+    let static_pending = reported_npu_static_pending(data);
+    let card_signal = if signal == Signal::Loaded && static_pending == Some(true) {
+        Signal::CompilePending
+    } else {
+        signal
+    };
     let observed = |value| last_reported_value(locale, signal == Signal::Stale, value);
-    card(ui, locale, snapshot, key, signal, title, description, |ui| {
-        let data = &snapshot[key];
+    card(ui, locale, snapshot, key, card_signal, title, description, |ui| {
         ui.add(egui::Label::new(theme::title(scalar(locale, &data["model"]), 15.0)).wrap());
         ui.columns(2, |columns| {
             field(
@@ -504,6 +530,8 @@ fn runtime_card(
                 locale,
                 "Loaded",
                 match signal {
+                    Signal::Loaded | Signal::Stale if static_pending == Some(true) =>
+                        reported_runtime_value(locale, signal, translations::text(locale, "Model wrapper loaded").into(), true),
                     Signal::Stale | Signal::Unavailable => reported_runtime_value(
                         locale, signal, scalar(locale, &data["loaded"]), data["loaded"].is_boolean()),
                     Signal::Warming | Signal::Unknown | Signal::NotLoaded =>
@@ -589,13 +617,16 @@ fn runtime_card(
             field(
                 ui,
                 locale,
-                "Persistent cache",
+                "Persistent result cache",
                 if data["cache_enabled"] == true {
                     translations::text(locale, "Enabled").into()
                 } else {
                     translations::text(locale, "Disabled").into()
                 },
             );
+        }
+        if signal == Signal::Loaded && static_pending.is_some() {
+            ui.small(translations::text(locale, "Compiled-program cache readiness is not reported."));
         }
         if key == "embeddings" && data.get("batch_deduplicated_runtime").is_some() {
             field(
@@ -689,19 +720,28 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     policy(scalar(locale, &data["pressure_level"])),
                 );
             });
+            let observed = observed_memory_fields(snapshot).filter(|_| online);
+            // The producer normalizes either pool's capacity into vram_total_mb.
+            // Report the shared pool as such; it is not dedicated GPU memory.
+            let shared_pool_reported = observed.is_some()
+                && data["policy_measurement_basis"] == "shared_unified_observed";
             if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
                 theme::meter(ui, percent / 100.0, Some(&format!(
                     "{percent:.1}% {}",
                     translations::text(locale, "measured GPU memory use")
                 )), 280.0, theme::accent(ui));
+            } else if shared_pool_reported {
+                ui.small(translations::text(
+                    locale,
+                    "Shared/unified memory capacity is not dedicated VRAM. GPU-only usage is unavailable.",
+                ));
             } else {
                 ui.small(translations::text(
                     locale,
                     "A current GPU memory measurement is unavailable.",
                 ));
             }
-            let (used, total, available, _) = observed_memory_fields(snapshot)
-                .filter(|_| online)
+            let (used, total, available, _) = observed
                 .unwrap_or((&Value::Null, &Value::Null, &Value::Null, &Value::Null));
             ui.horizontal_wrapped(|ui| {
                 field(
@@ -713,7 +753,7 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                 field(
                     ui,
                     locale,
-                    "Reported total",
+                    if shared_pool_reported { "Reported shared/unified pool total" } else { "Reported total" },
                     number(locale, total, "MB"),
                 );
                 field(

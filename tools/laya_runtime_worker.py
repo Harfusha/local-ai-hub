@@ -72,6 +72,10 @@ class _OpenVINOCacheNotReady(RuntimeError):
     pass
 
 
+class _OpenVINORuntimeNotReady(RuntimeError):
+    """The optional provider is not installed yet; no model load was attempted."""
+
+
 class _OpenVINOFirstShapeUnqualified(RuntimeError):
     pass
 
@@ -104,7 +108,14 @@ def _open_npu(payload: dict[str, Any], checkpoint: Path, revision: str, hashes: 
     from local_ai_hub.laya_openvino import recheck_npu_graph
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from laya_openvino_worker import load_agent, prepare_first_static_shape, UnqualifiedOpenVINOShape
-    import openvino as ov
+    try:
+        import openvino as ov
+    except ModuleNotFoundError as exc:
+        if exc.name != "openvino":
+            raise
+        # Setup may install this optional provider after Hub startup. Only
+        # absence of the top-level module before any model load is transient.
+        raise _OpenVINORuntimeNotReady("Optional OpenVINO runtime is not installed yet") from exc
 
     graph_receipt = payload.get("openvino_graph")
     if not isinstance(graph_receipt, dict):
@@ -294,6 +305,8 @@ def main(*, managed_verified: bool = False) -> int:
         except Exception as exc:
             _reply({"success": False, "error": f"{type(exc).__name__}: {str(exc)[:384]}",
                     **({"error_code": "laya_npu_cache_not_ready"} if isinstance(exc, _OpenVINOCacheNotReady) else {}),
+                    **({"error_code": "laya_npu_runtime_not_ready", "operation_not_started": True}
+                       if isinstance(exc, _OpenVINORuntimeNotReady) else {}),
                     **({"error_code": "laya_openvino_shape_unqualified", "operation_not_started": True}
                        if isinstance(exc, _OpenVINOFirstShapeUnqualified) else {})})
             failed = True
