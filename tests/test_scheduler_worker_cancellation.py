@@ -67,8 +67,36 @@ def test_cancelled_switch_finishes_abandoned_waiter_and_releases_unstarted_lease
             scheduler._pending.append(job)
             assert not scheduler._perform_switch("other", should_stop=lambda: True)
             assert job.done.is_set() and job not in scheduler._pending
+            assert job.preparation_cancelled_before_dispatch
+            assert not job.gpu_outcome_unknown
             assert job.gpu_capacity_lease is None
             assert releases == [("lease", "scheduler-job:1", "generation")]
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_expired_preparation_reports_no_inference_dispatch(tmp_path, uncertain):
+    from local_ai_hub.ollama_models import ModelPreparationCancelled
+
+    def prepare():
+        with scheduler._cond:
+            for job in scheduler._pending:
+                job.deadline = time.monotonic() - 1
+                job.cpu_outcome_unknown = uncertain
+        raise ModelPreparationCancelled("preparation cancelled", operation_not_started=True)
+
+    scheduler, _ = _scheduler(tmp_path, loaded=True, prepare=prepare)
+    try:
+        result = scheduler.submit("other", source="test", execute=lambda: pytest.fail("inference dispatched"),
+                                  wait_timeout=5)
+        if uncertain:
+            assert result["outcome_unknown"]
+            assert not result.get("operation_not_started")
+        else:
+            assert result["operation_not_started"] and result["request_not_sent"]
+            assert result["cancelled"] and result["terminal"] and not result["retryable"]
+            assert not result.get("outcome_unknown")
     finally:
         scheduler.close()
 

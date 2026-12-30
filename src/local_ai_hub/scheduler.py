@@ -397,6 +397,7 @@ class Job:
     capacity_estimate_required: bool = False
     model_switch_receipt: dict[str, Any] | None = None
     preparation_failure: dict[str, Any] | None = None
+    preparation_cancelled_before_dispatch: bool = False
     gpu_capacity_lease: dict[str, Any] | None = None
     magnitude_job_binding: tuple[Any, Any, tuple[str, str, str]] | None = field(default=None, repr=False, compare=False)
     magnitude_binding_unknown: bool = False
@@ -2506,6 +2507,11 @@ class AffinityScheduler:
                 "_lah_scheduler_fairness_wait_ms": round(job.fairness_wait_ms, 1),
                 "_lah_scheduler_background": job.background,
             }
+            if (job.preparation_cancelled_before_dispatch and job.gpu_capacity_lease is None
+                    and not job.gpu_outcome_unknown and not job.cpu_outcome_unknown
+                    and not job.magnitude_cleanup_pending and not job.magnitude_binding_unknown):
+                result.update(operation_not_started=True, request_not_sent=True, cancelled=True,
+                              error_code="model_preparation_cancelled", terminal=True, retryable=False)
             if job.preparation_failure is not None:
                 result.update(error_code="model_preparation_failed",
                               preparation_failure=dict(job.preparation_failure), terminal=True, retryable=False)
@@ -5637,6 +5643,7 @@ class AffinityScheduler:
                     job.gpu_outcome_unknown = bool(
                         job is getattr(self, "_preparing_gpu_job", None) and self._internal_gpu_uncertain
                     )
+                    job.preparation_cancelled_before_dispatch = not (job.dispatched_at or job.started_at)
                     job.error = "model preparation cancelled before inference"
                     job.finished_at = now
                     job.done.set()
