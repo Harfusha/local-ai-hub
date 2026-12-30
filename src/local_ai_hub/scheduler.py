@@ -3993,6 +3993,27 @@ class AffinityScheduler:
             grace = self.background_switch_grace if require_switch_idle else self.background_idle_grace
             return now - self._last_foreground_activity >= grace
 
+    @staticmethod
+    def _cpu_cgroup_available_bytes(available: Any) -> int | None:
+        """Bound CPU admission by the tightest Linux cgroup memory limit."""
+        if type(available) is not int or available < 0:
+            return None
+        if not sys.platform.startswith("linux"):
+            return available
+        from .hardware import linux_cgroup_headroom_bytes
+
+        try:
+            readable, headroom = linux_cgroup_headroom_bytes()
+        except (OSError, ValueError):
+            return None
+        if readable is not True:
+            return None
+        if headroom is None:
+            return available
+        if type(headroom) is not int or headroom < 0:
+            return None
+        return min(available, headroom)
+
     def _cpu_resource_status(self) -> dict[str, Any]:
         provider = getattr(self.runtime, "cpu_resource_status", None)
         if callable(provider):
@@ -4013,7 +4034,9 @@ class AffinityScheduler:
                 return {**result, "available": False, "telemetry_error": "memory_commit_unavailable"}
             if os.name == "nt" and commit_available is None:
                 return {**result, "available": False, "telemetry_error": "memory_commit_unavailable"}
-            available_memory = result.get("memory_available_bytes")
+            available_memory = self._cpu_cgroup_available_bytes(result.get("memory_available_bytes"))
+            if available_memory is None:
+                return {**result, "available": False, "telemetry_error": "memory_cgroup_unavailable"}
             if commit_available is not None:
                 if (type(commit_available) is not int or commit_available < 0
                         or type(available_memory) is not int or available_memory < 0):
@@ -4024,6 +4047,7 @@ class AffinityScheduler:
             else:
                 result["memory_physical_available_bytes"] = available_memory
                 result["memory_commit_available_bytes"] = None
+                result["memory_available_bytes"] = available_memory
             return dict(result)
         # GPU free-memory readings cannot stand in for system RAM or CPU load.
         # Native counters need two recent samples before they establish capacity.
@@ -4063,6 +4087,9 @@ class AffinityScheduler:
                 available_memory = min(available_memory, max(0, int(maximum) - int(current)))
         except OSError:
             pass
+        available_memory = self._cpu_cgroup_available_bytes(available_memory)
+        if available_memory is None:
+            return {"available": False, "telemetry_error": "memory_cgroup_unavailable"}
         try:
             commit_available_memory = _windows_commit_available_bytes()
         except Exception:
