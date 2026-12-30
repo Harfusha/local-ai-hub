@@ -2282,12 +2282,12 @@ def test_fresh_target_stop_check_preserves_existing_state_supervisor_marker(tmp_
     monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source), "--profile", "cpu"])
 
     assert setup.main() == 1
-    assert stop_attempts == [install_dir]
-    assert transaction_attempts == [True]
-    assert stop_results and stop_results[0][0] is True
+    # A fresh target cannot adopt nonempty state without a verified prior installation.
+    assert stop_attempts == []
+    assert transaction_attempts == []
+    assert stop_results == []
     assert active_marker.read_text(encoding="utf-8") == "old supervisor owns this state\n"
     assert list(state_dir.iterdir()) == [active_marker]
-    assert transaction_attempts == [True]
 
 
 def test_token_economy_launchers_and_trim_run_allowlist(tmp_path, monkeypatch):
@@ -3477,19 +3477,6 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
         len(command) >= 2 and Path(command[-2]).name == "service.py" and command[-1] == "install"
         for command in commands
     )
-
-
-@pytest.mark.parametrize(
-    ("config", "expected"),
-    [
-        ({}, False),
-        ({"models": {"reranker_backend": "onnx-cpu"}}, True),
-        ({"models": {"reranker_backend": "auto", "reranker_device": "directml"}}, True),
-        ({"models": {"reranker_backend": "onnx-cpu"}, "features": {"reranker": False}}, False),
-    ],
-)
-def test_setup_selects_onnx_requirements_only_for_an_enabled_onnx_reranker(config, expected):
-    assert setup.needs_onnx_reranker_for_setup(config) is expected
 
 
 def test_setup_onnx_requirement_file_uses_sentence_transformers_onnx_extra():

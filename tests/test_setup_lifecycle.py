@@ -78,7 +78,7 @@ def lifecycle(tmp_path: Path, monkeypatch):
     )
     runtime_config = install / "config.runtime.toml"
     runtime_config.write_text(
-        '[local_ai_hub]\nconfig_schema_version = 1\n[telemetry]\nmode = "off"\n', encoding="utf-8",
+        '[local_ai_hub]\nconfig_schema_version = 1\n[telemetry]\nmode = "off"\n', encoding="utf-8", newline="\n",
     )
     runtime = install / ".venv"
     python = setup.venv_python(runtime)
@@ -475,7 +475,7 @@ def test_explicit_unknown_model_is_rejected_before_stop_copy_or_dependencies(lif
 
 
 def test_runtime_override_conflict_is_rejected_before_touching_managed_runtime(lifecycle, capsys):
-    with lifecycle.runtime_config.open("a", encoding="utf-8") as stream:
+    with lifecycle.runtime_config.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write('[hardware]\nprofile = "high"\n')
     lifecycle.original[lifecycle.runtime_config] = lifecycle.runtime_config.read_bytes()
 
