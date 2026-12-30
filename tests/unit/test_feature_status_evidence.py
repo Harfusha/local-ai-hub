@@ -46,7 +46,7 @@ def test_missing_task_qualification_does_not_disable_configured_model_actions():
     assert features.operation_enabled("local_ai_task", "reason") is True
 
 
-def test_missing_reranker_is_reported_as_unavailable_when_enabled(monkeypatch):
+def test_retired_reranker_is_not_advertised_even_when_configured(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import model_capability_matrix
 
@@ -55,8 +55,5 @@ def test_missing_reranker_is_reported_as_unavailable_when_enabled(monkeypatch):
     monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda config, **kwargs: manifest)
     app = SimpleNamespace(config={"features": {"rag": True, "reranker": True}}, rag=None,
                           external_tools=SimpleNamespace(status=lambda: {}))
-    status = AppRuntimeMixin.capabilities(app)["model_capabilities"]["capabilities"]["reranking"]
-    assert status["available"] is False
-    assert status["operational_state"] == "backend_unavailable"
-    assert status["reason"] == "reranker_backend_unavailable"
-    assert status["provider_readiness"] == "unavailable"
+    capabilities = AppRuntimeMixin.capabilities(app)["model_capabilities"]["capabilities"]
+    assert "reranking" not in capabilities

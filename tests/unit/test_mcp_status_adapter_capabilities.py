@@ -27,16 +27,16 @@ def test_status_tool_accepts_actual_reranker_states(monkeypatch, backend, expect
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {"success": True})
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {"response_profile": profile}))[1]
     assert result["success"] is True, result.get("error")
-    cell = result["capabilities"]["reranking"]
-    assert cell["operational_state"] == capabilities["reranking"]["operational_state"]
-    assert cell["available"] is (expected == "loaded")
-    if profile == "standard":
-        assert cell["provider_readiness"] == expected
+    # Retired neural rerankers must not be re-advertised by an old backend.
+    assert "reranking" not in capabilities
+    assert "reranking" not in result["capabilities"]
+    assert result["capabilities"]["search_summaries"]["available"] == capabilities["search_summaries"]["available"]
 
 
 def test_adapter_disable_does_not_replace_server_evaluation_or_advertise_actions(monkeypatch):
-    adapter = FeatureSet({"models": {"primary": "fixture-text"}, "features": {"bounded_local_work": False}})
-    remote = FeatureSet({"models": {"primary": "fixture-text"}}).capability_status()
+    adapter = FeatureSet({"models": {"primary": "fixture-text"}, "hardware": {"profile": "high"},
+                          "features": {"bounded_local_work": False}})
+    remote = FeatureSet({"models": {"primary": "fixture-text"}, "hardware": {"profile": "high"}}).capability_status()
     remote["bounded_local_work"].update(state="red", evidence_reason="latency_budget_exceeded")
     monkeypatch.setattr(mcp_server, "FEATURES", adapter)
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
@@ -85,7 +85,7 @@ def test_invalid_availability_is_not_coerced_or_allowed_to_hide_other_capabiliti
     features = FeatureSet({"models": {"primary": "fixture-text"}})
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     caps = features.capability_status()
-    caps["reranking"]["available"] = "false"
+    caps["semantic_analysis"]["available"] = "false"
     caps["embedding_retrieval"]["available"] = None
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
         "hub_online": True, "version": "fixture", "capabilities": caps,
@@ -93,7 +93,7 @@ def test_invalid_availability_is_not_coerced_or_allowed_to_hide_other_capabiliti
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {"success": True})
     result = mcp_server.local_ai_status(response_profile=profile)
     assert result["success"] is True and result["degraded"] is True
-    assert "reranking" not in result["capabilities"]
+    assert "semantic_analysis" not in result["capabilities"]
     assert "embedding_retrieval" not in result["capabilities"]
     assert result["capabilities"]["search_summaries"]["available"] is True
 

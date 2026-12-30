@@ -69,10 +69,12 @@ def local_ai_status(
             for name, item in valid_capabilities.items()
         }
     gpu_admission_state = status.get("gpu_admission_state")
-    if scheduler_activity_stale(status) or not isinstance(gpu_admission_state, str) or gpu_admission_state not in {
+    admission_current = (not scheduler_activity_stale(status) and isinstance(gpu_admission_state, str)
+                         and scheduler.get("gpu_admission_state") == gpu_admission_state and gpu_admission_state in {
         "available", "external_reservation", "background_lease",
         "preparing_model", "inference_active", "outcome_unknown",
-    }:
+    })
+    if not admission_current:
         gpu_admission_state = "unknown"
     hardware_profile = status.get("hardware_profile")
     if not isinstance(hardware_profile, str) or hardware_profile not in services_module.HARDWARE_PROFILE_ORDER:
@@ -160,10 +162,11 @@ def local_ai_status(
         result["endpoint_stats"] = services_module._compact_endpoint_stats(raw_endpoint_stats)
     if isinstance(extra_fields, list) and "scheduler" in extra_fields:
         compact_scheduler = services_module._compact_scheduler_status(scheduler)
-        if scheduler_activity_stale(status):
+        if not admission_current:
             # Preserve historical counts with explicit provenance. Admission
             # from a stale probe cannot establish current GPU availability.
-            compact_scheduler["stale"] = True
+            if scheduler_activity_stale(status):
+                compact_scheduler["stale"] = True
             compact_scheduler["gpu_admission_state"] = "unknown"
             compact_scheduler.pop("background_allowed", None)
             compact_scheduler.pop("visible_background_blockers", None)

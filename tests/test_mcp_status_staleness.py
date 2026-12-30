@@ -63,3 +63,20 @@ def test_scheduler_probe_staleness_marks_projected_activity(monkeypatch):
     assert result["scheduler"]["stale"] is True
     assert result["scheduler"]["gpu_admission_state"] == "unknown"
     assert result["scheduler"]["queued"] == 3
+
+
+@pytest.mark.parametrize("scheduler", [None, {}, {"gpu_admission_state": "background_lease", "background_allowed": True}])
+def test_inconsistent_admission_is_unknown(monkeypatch, scheduler):
+    snapshot = {
+        "success": True, "hub_online": True, "version": "test", "capabilities": {},
+        "gpu_admission_state": "available", "scheduler": scheduler,
+    }
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(get=lambda _: snapshot))
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(
+        status=True, hardware_profile="high", capability_status=lambda: {}))
+    monkeypatch.setattr(mcp_server, "_STATIC_RECONNECT_REVISION", None)
+    monkeypatch.setattr(mcp_server, "_effective_mcp_capabilities", lambda raw, _: raw)
+    result = local_ai_status(extra_fields=["scheduler"])
+    assert result["gpu_admission_state"] == "unknown"
+    assert result["scheduler"]["gpu_admission_state"] == "unknown"
+    assert "background_allowed" not in result["scheduler"]
