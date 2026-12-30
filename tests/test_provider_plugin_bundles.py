@@ -224,7 +224,12 @@ def test_each_native_mcp_bundle_declares_its_own_provider_identity():
     for provider, relative_path in mcp_paths.items():
         bundle = ROOT / "plugins" / provider / "local-ai-hub" / relative_path
         config = json.loads(bundle.read_text(encoding="utf-8-sig"))
-        identity = config["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"]
+        server = config["mcpServers"]["local-ai"]
+        if provider == "codex":
+            assert server == {"type": "streamable-http", "url": "http://127.0.0.1:11436/mcp"}
+            assert "env" not in server
+            continue
+        identity = server["env"]["LOCAL_AI_AGENT"]
         assert identity == identities[provider]
         assert detect_client(identity) == adapter_ids[provider]
         assert get_adapter(agent_header=identity).client_id == adapter_ids[provider]
@@ -238,8 +243,9 @@ def test_codex_plugin_bundles_native_mcp_hooks_and_current_skills():
 
     assert manifest["skills"] == "./skills/"
     assert manifest["extensions"]["com.openai"]["hooks"] == "./hooks/hooks.json"
-    assert mcp["mcpServers"]["local-ai"]["type"] == "stdio"
-    assert mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "codex"
+    assert mcp["mcpServers"]["local-ai"] == {
+        "type": "streamable-http", "url": "http://127.0.0.1:11436/mcp"
+    }
     assert (plugin / "scripts" / "run_hub.py").is_file()
     assert set(hooks["hooks"]) == {"SessionStart", "SubagentStart"}
     for event in ("SessionStart", "SubagentStart"):
