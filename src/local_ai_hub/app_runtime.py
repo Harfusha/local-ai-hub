@@ -115,6 +115,15 @@ class AppRuntimeMixin:
             personal_roots=training_capture_cfg.get("personal_roots", []),
             personal_code_roots=training_capture_cfg.get("personal_code_roots", []),
         )
+        import sqlite3
+        from .model_pipeline import ModelPipelineStore
+        try:
+            self.model_pipeline = ModelPipelineStore(state_dir / "model_training" / "pipeline.sqlite3")
+            self._model_pipeline_store_error = None
+        except (OSError, TypeError, ValueError, sqlite3.Error) as exc:
+            # Training evidence storage is optional and must not prevent Hub startup.
+            self.model_pipeline = None
+            self._model_pipeline_store_error = type(exc).__name__
         bundles = self.config.get("bundles") or {}
         self.artifacts = ArtifactStore(
             state_dir,

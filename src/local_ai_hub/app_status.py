@@ -165,6 +165,25 @@ class AppStatusMixin:
         embeddings = getattr(self, "embeddings", None)
         return embeddings.status() if embeddings is not None else {}
 
+    def _model_training_pipeline_status(self) -> dict[str, Any]:
+        """Expose aggregate durable state without implying jobs or capture are active."""
+        store = getattr(self, "model_pipeline", None)
+        if store is None:
+            error_type = getattr(self, "_model_pipeline_store_error", None)
+            return {
+                "storage_status": "unavailable",
+                "error_type": error_type if isinstance(error_type, str) else "not_initialized",
+            }
+        try:
+            summary = store.summary()
+        except Exception as exc:
+            return {"storage_status": "unavailable", "error_type": type(exc).__name__}
+        if (not isinstance(summary, dict) or type(summary.get("example_count")) is not int
+                or summary["example_count"] < 0 or not isinstance(summary.get("by_stage"), dict)
+                or not isinstance(summary.get("by_task_type"), dict)):
+            return {"storage_status": "unavailable", "error_type": "invalid_summary"}
+        return {"storage_status": "available", **summary}
+
     def _agent_state_summary(self) -> dict[str, Any]:
         state = getattr(self, "agent_state", None)
         if state is None:
@@ -586,6 +605,7 @@ class AppStatusMixin:
                 "benchmark": benchmark,
                 "debug_traces": debug_traces,
                 "training_capture": self.training_collector.get_stats() if getattr(self, "training_collector", None) else {"enabled": False},
+                "model_training_pipeline": self._model_training_pipeline_status(),
                 "laya": dict(self.config.get("laya", {})),
                 "laya_runtime": self.laya_lifecycle.status if getattr(self, "laya_lifecycle", None) else {
                     "available": False,
@@ -967,6 +987,7 @@ class AppStatusMixin:
                 "code_intelligence": code_intelligence,
                 "laya_runtime": self.laya_lifecycle.status,
                 "training_capture": self.training_collector.get_stats() if getattr(self, "training_collector", None) else {"enabled": False},
+                "model_training_pipeline": self._model_training_pipeline_status(),
                 "observability": telemetry_summary, "token_saving": ({k: v for k, v in telemetry_summary.items() if k != "sessions"} if isinstance(telemetry_summary, dict) else telemetry_summary), "debug_traces": debug_traces,
             }
             _mark_stale_activity(res)
