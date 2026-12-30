@@ -298,3 +298,63 @@ def test_same_generation_drift_in_final_result_metadata_fails_closed(tmp_path,mo
     monkeypatch.setattr(model,"_embedding_precision_protocol",drift)
     _must_reject(model._encode_uncached(texts,cache_only=True))
     assert fired==[True] and model._model.calls==0
+
+
+def _count_input_normalization(model, texts, **kwargs):
+    import sys
+
+    # Count actual str.replace calls from the cache reducer, excluding native
+    # encoding/identity helpers. Only exact input objects are counted.
+    target = model._encode_uncached.__code__
+    input_ids = {id(text) for text in texts}
+    normalizations = 0
+
+    def profile(frame, event, arg):
+        nonlocal normalizations
+        if (event == "c_call" and frame.f_code is target
+                and getattr(arg, "__name__", "") == "replace"
+                and id(getattr(arg, "__self__", None)) in input_ids):
+            normalizations += 1
+
+    previous = sys.getprofile()
+    sys.setprofile(profile)
+    try:
+        result = model._encode_uncached(texts, **kwargs)
+    finally:
+        sys.setprofile(previous)
+    return result, normalizations
+
+
+@pytest.mark.parametrize("query", [False, True])
+def test_cached_crlf_input_is_normalized_once_per_position(tmp_path, query):
+    model = model_for(tmp_path, 1.0, "a" * 40)
+    texts = [f"žluťoučký {i}\r\n" + "synthetic text\r\n" * 96 for i in range(64)]
+    cold = model.encode(texts, query=query)
+    assert cold["success"] and cold["computed"] == len(texts)
+    calls = model._model.calls
+    warm, count = _count_input_normalization(model, texts, query=query, cache_only=True)
+    assert warm["success"] and warm["cache_hits"] == len(texts)
+    assert warm["computed"] == 0 and model._model.calls == calls
+    assert warm["embeddings"] == cold["embeddings"]
+    assert warm["embedding_space_id"] == cold["embedding_space_id"]
+    assert count == len(texts)
+
+    new = "nový\r\nvector"
+    mixed_texts = [texts[0], new, texts[1], new]
+    mixed, count = _count_input_normalization(model, mixed_texts, query=query)
+    assert mixed["success"] and mixed["cache_hits"] == 2 and mixed["computed"] == 1
+    assert mixed["batch_deduplicated"] == 1
+    assert mixed["embeddings"] == [[1.0, 1.0]] * 4
+    assert mixed["embedding_space_id"] == cold["embedding_space_id"]
+    assert count == len(mixed_texts) + 1  # One real cache write for the new text.
+
+
+def test_uncached_input_keeps_existing_deduplication(tmp_path):
+    model = model_for(tmp_path, 1.0, "a" * 40)
+    model.cache_enabled = False
+    texts = ["alpha\r\nβ", "gamma", "alpha\r\nβ"]
+    result, count = _count_input_normalization(model, texts)
+    assert result["success"] and result["cache_hits"] == 0
+    assert result["computed"] == 2 and result["batch_deduplicated"] == 1
+    assert result["embeddings"] == [[1.0, 1.0]] * 3
+    assert count == len(texts)

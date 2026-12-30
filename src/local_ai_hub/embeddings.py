@@ -2947,8 +2947,13 @@ class EmbeddingModel:
             cached_map = {}
 
         for i, text in enumerate(texts):
-            clean_text = str(text).replace("\r\n", "\n")
-            key = batch_keys[i] if cache_identity_usable and i < len(batch_keys) else (self._embedding_cache_key(cache_identity, query, clean_text) if cache_identity_usable else "")
+            # Ordinary strings already have their exact normalized read key.
+            # Do not rescan or copy CRLF text merely to select that key.
+            if type(text) is str and cache_identity_usable and i < len(batch_keys):
+                key = batch_keys[i]
+            else:
+                clean_text = str(text).replace("\r\n", "\n")
+                key = batch_keys[i] if cache_identity_usable and i < len(batch_keys) else (self._embedding_cache_key(cache_identity, query, clean_text) if cache_identity_usable else "")
             if cache_identity_usable and key:
                 cached = cached_map.get(key)
             else:
