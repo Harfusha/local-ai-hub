@@ -32,6 +32,8 @@ python -m tools.model_training.train_decision_classical `
 
 The report includes development tuning and a one-time untouched test evaluation. Both outputs are no-overwrite artifacts; the JSON model is size-limited for CPU runtime. The report says `training_only_not_qualified` and cannot activate a model. Baseline-paired qualification, shadow evaluation, distribution and operator activation remain separate gates. Do not run this command on synthetic data as evidence of production quality.
 
+Decision capture is also opt-in: set `training_capture.enabled=true`, `training_capture.mode="personal"`, and name the exact authorized repository in `training_capture.personal_roots`. The Hub stores only typed decision features, legal options, deterministic baseline, result and task/session/evidence provenance. It omits `training_content`; records start at `raw` with `quality.status=unreviewed`. A baseline or model prediction is not a training label. Human approval is required before a grouped manifest can include a row. Metadata-only mode and the shipped disabled default store no example content.
+
 ## Personal retrieval review queue
 
 Automatic capture stays off by default. Metadata-only mode collects counts, never example content. Explicit personal mode requires the exact canonical owned repository AND narrower code directories. Do not select employer, third-party, imported data or media, secrets or generated content; a work notebook remains metadata-only unless its independently authorized personal directories are selected. Recognized sensitive or long/pasted queries and excerpts are discarded, not redacted into mislabeled training targets. Detection is not an exhaustive secret/third-party classifier; the selected source scope and human review still matter.
