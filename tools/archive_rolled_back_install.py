@@ -253,7 +253,7 @@ def adoption_evidence(install: Path, stage: Path, state: Path, ready_url: str) -
             # Accept only that exact removal; all other settings must match.
             models = current.get("models")
             migrated = dict(current)
-            if name != "config.toml" or not isinstance(models, dict) or "reranker_device" not in models:
+            if name not in {"config.toml", "config.runtime.toml"} or not isinstance(models, dict) or "reranker_device" not in models:
                 raise ValueError(f"configuration differs: {name}")
             migrated["models"] = {key: value for key, value in models.items() if key != "reranker_device"}
             if migrated != staged:
