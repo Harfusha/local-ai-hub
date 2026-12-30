@@ -16,6 +16,7 @@ from local_ai_hub import request_budget as rb
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_FILENAME
 from local_ai_hub.nomic_contract import nomic_input_protocol_id
 from local_ai_hub.priority_gate import CooperativePriorityGate
+from tests.test_http_route_operation_acceptance import running_http_hub
 
 
 MODEL=c.NOMIC_V2_MOE_MODEL
@@ -1306,3 +1307,43 @@ class NomicMeasurementAdminTests(unittest.TestCase):
         second=manager.begin_resource_release()
         self.assertIn(second,manager._resource_release_tokens)
         self.assertEqual(len(manager._resource_release_tokens),2)
+
+
+def test_http_post_models_manage_dispatches_nomic_measurement_after_local_authorization(running_http_hub, monkeypatch):
+    import http.client
+    import json
+    from urllib.parse import urlsplit
+    from local_ai_hub import http_admin
+
+    base_url, _app = running_http_hub
+    run_id = "a" * 32
+    payload = {"action": "measure_nomic_cuda_candidate", "marker": "route-dispatch"}
+    received = []
+
+    def record_dispatch(handler, body):
+        received.append((handler._authorization_actor, handler.headers.get("X-LocalAI-Request-ID"), body))
+        return {"success": True, "route_dispatch": True}
+
+    monkeypatch.setattr(http_admin.HTTPAdminMixin, "_handle_nomic_measurement_action", record_dispatch)
+    endpoint = urlsplit(base_url)
+    connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=10)
+    try:
+        connection.request(
+            "POST",
+            "/api/models/manage",
+            body=json.dumps(payload),
+            headers={
+                "Content-Type": "application/json",
+                "X-LocalAI-Client": "desktop",
+                "X-LocalAI-Cancel-On-Disconnect": "1",
+                "X-LocalAI-Request-ID": run_id,
+            },
+        )
+        response = connection.getresponse()
+        result = json.loads(response.read())
+    finally:
+        connection.close()
+
+    assert response.status == 200
+    assert result == {"success": True, "route_dispatch": True, "request_id": run_id}
+    assert received == [("local", run_id, payload)]
