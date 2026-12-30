@@ -200,6 +200,27 @@ def _remove_retired_dashboard_settings(text: str, data: dict[str, Any], path: Pa
     return migrated
 
 
+def _remove_retired_reranker_settings(text: str, data: dict[str, Any], path: Path) -> str:
+    """Retire the known removed reranker settings without changing retrieval identity."""
+    expected = dict(data)
+    lines = text.splitlines(keepends=True)
+    for table, keys in (("features", ("reranker",)),
+                        ("models", ("reranker", "reranker_device"))):
+        values = data.get(table)
+        if not isinstance(values, dict):
+            continue
+        present = [key for key in keys if key in values]
+        if not present:
+            continue
+        expected[table] = {key: value for key, value in values.items() if key not in present}
+        for key in present:
+            _remove_table_key(lines, table, key)
+    migrated = "".join(lines)
+    if expected != data and _parse(migrated, path) != expected:
+        raise ConfigMigrationError("could not safely remove retired reranker settings")
+    return migrated
+
+
 def _migrate_v1_single_basalt_route(text: str, data: dict[str, Any], path: Path) -> str:
     """Convert the retired single-route shape during update, preserving its settings."""
     basalt = data.get("basalt")
@@ -311,6 +332,9 @@ def _prepare_config_file(path: Path) -> _ConfigRewrite | None:
         migrated, data if migrated == text else _parse(migrated, path), path,
     )
     migrated = _migrate_embedding_provenance(
+        migrated, data if migrated == text else _parse(migrated, path), path,
+    )
+    migrated = _remove_retired_reranker_settings(
         migrated, data if migrated == text else _parse(migrated, path), path,
     )
     return _ConfigRewrite(raw_version, text, migrated)

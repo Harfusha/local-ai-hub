@@ -153,6 +153,49 @@ def test_update_migration_removes_retired_dashboard_feature_once_from_both_confi
     assert run_config_migrations(path)["status"] == "current"
 
 
+def test_updater_removes_only_known_retired_reranker_keys_from_both_configs(tmp_path):
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    original = (
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[features]\nreranker = true\nrag = true\n'
+        '[models]\nreranker = "legacy-reranker"\nreranker_device = "NPU"\n'
+        'embedding = "legacy-embedding"\nembedding_sha256 = "keep-me"\n'
+        '[custom]\nreranker = "unrelated"\n'
+    )
+    override = (
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        '[features]\nreranker = false\n'
+        '[models]\nreranker_device = "CPU"\nembedding_device = "GPU"\n'
+    )
+    base.write_text(original, encoding="utf-8")
+    runtime.write_text(override, encoding="utf-8")
+    result = run_config_migrations(base)
+    assert result["status"] == "migrated"
+    assert [Path(backup).read_text(encoding="utf-8") for backup in result["backups"]] == [
+        original, override,
+    ]
+    assert base.read_text(encoding="utf-8") == original.replace(
+        'reranker = true\n', '').replace(
+        'reranker = "legacy-reranker"\n', '').replace('reranker_device = "NPU"\n', '')
+    assert runtime.read_text(encoding="utf-8") == override.replace(
+        'reranker = false\n', '').replace('reranker_device = "CPU"\n', '')
+    assert run_config_migrations(base)["status"] == "current"
+
+
+def test_updater_refuses_unrewritable_retired_reranker_setting_atomically(tmp_path):
+    base = tmp_path / "config.toml"
+    runtime = tmp_path / "config.runtime.toml"
+    original = '[local_ai_hub]\nconfig_schema_version = 1\n[features]\nreranker = true\n'
+    override = '[local_ai_hub]\nconfig_schema_version = 1\n[models]\n"reranker_device" = "CPU"\n'
+    base.write_text(original, encoding="utf-8")
+    runtime.write_text(override, encoding="utf-8")
+    with pytest.raises(ConfigMigrationError, match="retired reranker"):
+        run_config_migrations(base)
+    assert base.read_text(encoding="utf-8") == original
+    assert runtime.read_text(encoding="utf-8") == override
+
+
 def test_runtime_rejects_retired_dashboard_feature_until_update_migrates_it(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
