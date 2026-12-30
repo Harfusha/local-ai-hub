@@ -2606,18 +2606,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     def version(self) -> str | None:
         now = time.monotonic()
         if self._separate_managed_ollama():
-            # A ready native listener or an Ollama startup/version cache alone
-            # cannot certify the two independently configured backends.
+            # Cache only the Ollama endpoint result for this independent backend.
             key = "separate_backend_version"
             cached = self._meta_cache.get(key)
             if key in self._meta_cache and now - self._meta_cache_at.get(key, 0) < (1.0 if cached else 0.25):
                 return cached
-            version = None
-            if self.llama_cpp_managed.is_online():
-                result = self.request("/api/version", timeout=1.0)
-                value = result.get("version") if isinstance(result, dict) and "error" not in result else None
-                if isinstance(value, str) and value:
-                    version = value
+            result = self.request("/api/version", timeout=1.0)
+            value = result.get("version") if isinstance(result, dict) and "error" not in result else None
+            version = value if isinstance(value, str) and value else None
             self._meta_cache[key] = version
             self._meta_cache_at[key] = now
             return version
