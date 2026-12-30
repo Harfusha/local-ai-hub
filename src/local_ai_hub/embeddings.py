@@ -3431,7 +3431,18 @@ class EmbeddingModel:
         return result
 
     def status(self) -> dict[str, Any]:
-        return {
+        def nomic_ownership_state() -> str | None:
+            # These process-local flags describe registration and uncertain
+            # cleanup, not verified model residency. Read without waiting on
+            # the encoder lock held for the whole native session.
+            registered = (getattr(self, "_nomic_candidate_active", False) is True
+                          or getattr(self, "_nomic_candidate_owner", None) is not None)
+            if getattr(self, "_nomic_candidate_hold", False) is True:
+                return "nomic_owner_cleanup_unconfirmed"
+            return "nomic_owned_session_registered" if registered else None
+
+        before = nomic_ownership_state()
+        result = {
             "enabled": self.enabled,
             "model": self.model_name,
             "backend": self.backend,
@@ -3453,3 +3464,12 @@ class EmbeddingModel:
             "npu_static_compile_pending": shape.compiled_width is None if shape is not None else None,
             "priority_gate": self._cpu_gate.status(),
         }
+        after = nomic_ownership_state()
+        reason = ("nomic_owner_cleanup_unconfirmed"
+                  if "nomic_owner_cleanup_unconfirmed" in (before, after) else before or after)
+        if reason is not None:
+            result.update(loaded=None, active_backend=None, active_device=None,
+                          status_available=False, reason=reason)
+            if reason == "nomic_owner_cleanup_unconfirmed":
+                result["outcome_unknown"] = True
+        return result
