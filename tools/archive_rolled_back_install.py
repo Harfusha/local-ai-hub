@@ -189,13 +189,14 @@ def _no_installer_process() -> None:
     if os.name != "nt":
         raise ValueError("archive apply currently requires Windows process verification")
     command = (
+        "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); "
         "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe' "
         "OR Name = 'uv.exe'\" -ErrorAction Stop | "
         "Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress"
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True, text=True, timeout=10, check=True,
+        capture_output=True, text=True, encoding="utf-8", timeout=10, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     records = json.loads(result.stdout) if result.stdout.strip() else []
