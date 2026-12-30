@@ -1349,7 +1349,8 @@ class PreprocessSchedulerMixin(PreprocessState):
         # current phase was finishing; redirect the next phase to one full scan.
         with self._db_lock, services_module.closing(self._connect()) as con:
             request = con.execute(
-                "SELECT paused,inventory_request_generation,inventory_completed_generation,stats_json "
+                "SELECT paused,inventory_request_generation,inventory_completed_generation,"
+                "inventory_content_recheck_generation,stats_json "
                 "FROM projects WHERE root=?", (root,),
             ).fetchone()
         # A pause can arrive after the scheduler selected the project but before
@@ -1363,13 +1364,27 @@ class PreprocessSchedulerMixin(PreprocessState):
         if request_generation > completed_generation and phase != "inventory" and not publishing:
             self._set_project(root, phase="inventory", status="queued", next_check_at=0)
             return True
-        # A regular file event can arrive while a non-inventory phase is
-        # finishing. Its queue write may be overwritten by that phase's
-        # checkpoint, so retained watcher paths must redirect the next phase
-        # just like a durable inventory request does.
-        if phase != "inventory" and self._dirty_paths_pending(root):
+        recheck_saved = int(request["inventory_content_recheck_generation"] or 0) > completed_generation
+
+        def handle_dirty_paths() -> str:
+            nonlocal recheck_saved
+            if phase == "inventory" or not self._dirty_paths_pending(root):
+                return "continue"
+            if publishing:
+                # Finish the selected snapshot before processing watcher edits.
+                # The path queue is in memory, so persist a content recheck for
+                # recovery after a crash. Existing newer rechecks suffice.
+                if not recheck_saved:
+                    if not self.request_project_inventory(root, content_recheck=True):
+                        return "defer"
+                    recheck_saved = True
+                return "continue"
             self._set_project(root, phase="inventory", status="queued", next_check_at=0)
-            return True
+            return "redirect"
+
+        dirty_action = handle_dirty_paths()
+        if dirty_action != "continue":
+            return dirty_action == "redirect"
         if self._defer_missing_project_root(root):
             return False
         # A slot hint can be stale if a checkout became metadata-only.
@@ -1385,12 +1400,10 @@ class PreprocessSchedulerMixin(PreprocessState):
         # A pause after this point may let this one step reach its checkpoint.
         if not self._claim_project_step(root, phase):
             return False
-        # Close the interval between the initial dirty-path check and the
-        # atomic phase claim. An event after this recheck belongs to the
-        # in-flight phase and will be handled at the following boundary.
-        if phase != "inventory" and self._dirty_paths_pending(root):
-            self._set_project(root, phase="inventory", status="queued", next_check_at=0)
-            return True
+        # An event racing the claim follows the same publication/recheck rule.
+        dirty_action = handle_dirty_paths()
+        if dirty_action != "continue":
+            return dirty_action == "redirect"
         # Per-file indexing may proceed with a known size exclusion. Do not
         # publish project-wide synthesis or run diagnostics on partial input.
         if phase in {"modules", "project", "hot_queries", "diagnostics"}:

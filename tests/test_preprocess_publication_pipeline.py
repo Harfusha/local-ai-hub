@@ -91,4 +91,57 @@ def test_pending_request_survives_actual_publication_pipeline(tmp_path):
     finally:
         pre.close()
         code.close()
+
+
+def test_watcher_event_during_hash_does_not_starve_publication(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    source = root / "example.py"
+    source.write_text("value = 42\n", encoding="utf-8", newline="\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "preprocessing": {"enabled": False, "fs_watcher_enabled": False}}
+    repo = RepositoryTools(config)
+    rag = RecordingRag(config)
+    code = CodeIndex(config, repo)
+    deterministic = DeterministicEngine(config, repo, code)
+    pre = ProjectPreprocessor(config, None, rag,
+                              SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False),
+                              None, repo, code_index=code, deterministic=deterministic)
+    try:
+        now = time.time()
+        with contextlib.closing(pre._connect()) as con:
+            con.execute("""INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,
+                registered_at,updated_at,next_check_at,paused,last_requested_at,registration_source,
+                inventory_request_generation,inventory_completed_generation)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (str(root), "ws", "queued", "hash", 1, 0, now, now, 0, 0, 0, "test", 3, 3))
+            con.execute("""INSERT INTO file_refs(root,path,content_hash,size,mtime_ns,needs_hash,generation,updated_at)
+                VALUES(?,?,?,?,?,?,?,?)""", (str(root), source.name, "old", 1, 1, 1, 1, now))
+            con.commit()
+        original_hash = repo._hash_file_only
+
+        def hash_with_event(path):
+            result = original_hash(path)
+            (root / "new.py").write_text("changed = True\n", encoding="utf-8")
+            with pre._dirty_lock:
+                pre._dirty_paths.setdefault(str(root), set()).add("new.py")
+            return result
+
+        monkeypatch.setattr(repo, "_hash_file_only", hash_with_event)
+        for _ in range(12):
+            row = dict(pre._project_row(str(root)))
+            if row["phase"] == "inventory":
+                break
+            assert pre._step(row)
+        else:
+            raise AssertionError("publication starved by watcher event")
+        assert rag.published == {source.name: digest}
+        assert row["inventory_request_generation"] == 4
+        assert row["inventory_completed_generation"] == 3
+        assert row["inventory_content_recheck_generation"] == 4
+        assert pre._dirty_paths_pending(str(root))
+    finally:
+        pre.close()
+        code.close()
         rag.close() if hasattr(rag, "close") else None
