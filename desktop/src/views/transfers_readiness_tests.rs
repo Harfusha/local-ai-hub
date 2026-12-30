@@ -244,12 +244,12 @@ fn export_project_overview_aligns_shared_desktop_columns_and_full_project_identi
         (
             "alpha / Shared · /workspace/alpha/Shared",
             "/workspace/alpha/Shared",
-            "Current project",
+            "Current project · /workspace/alpha/Shared",
         ),
         (
             "beta / Shared · /workspace/beta/Shared",
             "/workspace/beta/Shared",
-            "Use for export",
+            "Use for export · /workspace/beta/Shared",
         ),
     ] {
         let project = bounds(name);
@@ -269,6 +269,54 @@ fn export_project_overview_aligns_shared_desktop_columns_and_full_project_identi
     for count in ["File references · 2", "File references · 4"] {
         let value = bounds(count);
         assert!((header.x0 - value.x0).abs() <= 3.0, "header/value column mismatch: {header:?}, {value:?}");
+    }
+}
+
+#[test]
+fn export_project_actions_have_distinct_exact_root_names_in_both_locales_and_layouts() {
+    use crate::settings::Locale;
+    let roots = ["/workspace/alpha/Shared", "/workspace/beta/Shared", "/workspace/žlutý/Shared"];
+    let projects = roots.map(|root| json!({"root": root, "status": "ready"}));
+
+    for width in [390.0, 1000.0] {
+        for (locale, current, action) in [
+            (Locale::English, "Current project", "Use for export"),
+            (Locale::Czech, "Aktuální projekt", "Použít pro export"),
+        ] {
+            for can_select in [false, true] {
+                let ctx = context();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO, egui::vec2(width, 1200.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(render_export_project_overview(
+                            ui, &projects, roots[0], can_select, locale,
+                        ).is_none());
+                    },
+                );
+                let update = output.platform_output.accesskit_update.as_ref().unwrap();
+                for (index, root) in roots.iter().enumerate() {
+                    let expected = format!("{} · {}", if index == 0 { current } else { action }, root);
+                    assert_eq!(
+                        update.nodes.iter().filter(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(expected.as_str())
+                        }).count(),
+                        1,
+                        "missing or ambiguous action {expected} at {width}",
+                    );
+                }
+                assert!(!update.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && matches!(node.label(), Some(label) if label == current || label == action)
+                }));
+            }
+        }
     }
 }
 
@@ -391,7 +439,7 @@ fn canceling_registered_project_switch_keeps_draft_root_and_export_path() {
         .into_iter()
         .find_map(|(_, node)| {
             (node.role() == egui::accesskit::Role::Button
-                && node.label() == Some("Use for export"))
+                && node.label() == Some("Use for export · /other"))
             .then(|| node.bounds())
             .flatten()
         })
