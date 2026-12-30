@@ -3856,6 +3856,11 @@ def require_state_backup_compatible_plan(
                 "External model links cannot be safely preserved; state is unchanged.",
                 state_owner_status=state_owner_status,
             ) from exc
+        raise StateMigrationPreflightError(
+            "state_backup_opaque_links_unsupported",
+            "External model links cannot be represented in a verified state backup; state is unchanged.",
+            state_owner_status=state_owner_status,
+        )
     if (Path(state_dir) / "manifest.json").exists():
         raise StateMigrationPreflightError(
             "state_backup_reserved_manifest_present",

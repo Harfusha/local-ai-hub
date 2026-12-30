@@ -736,6 +736,8 @@ def test_auto_update_opaque_backup_preflight_runs_before_dependencies_or_service
         "status": "current", "version": CURRENT_STATE_VERSION, "backups": [],
         "opaque_external_model_links": True,
     })
+    monkeypatch.setattr(state_migrations, "_external_model_links", lambda _root: [{"path": "models"}])
+    monkeypatch.setattr(state_migrations, "_validate_external_model_links", lambda *_args: None)
     monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: pytest.fail("no dependencies"))
     monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: pytest.fail("no stop"))
     monkeypatch.setattr(update_install, "_activate", lambda *_args, **_kwargs: pytest.fail("no activation"))
