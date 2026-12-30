@@ -7,6 +7,23 @@ from local_ai_hub import hybrid_fusion
 from local_ai_hub.hybrid_fusion import compute_deterministic_boost, prepare_deterministic_boost
 
 
+class LexicalFallbackRankingTests(unittest.TestCase):
+    def test_watcher_source_beats_unrelated_lexical_hits(self):
+        from local_ai_hub.rag_retrieval import rank_lexical_candidates
+
+        query = "Jak se obnoví indexace po ztrátě událostí Windows watcheru?"
+        desktop = {"path": "desktop/src/views/i18n/activity.rs", "text": "Windows activity UI"}
+        audit = {"path": "docs/audits/audit.md", "text": "Windows index development status"}
+        watcher = {
+            "path": "src/local_ai_hub/iocp_file_watcher.py",
+            "text": "# A failed completion may have lost notifications. "
+                    "Request a full subtree rescan. watcher_error rescan_required",
+        }
+        candidates = [desktop, audit, watcher]
+        self.assertEqual(rank_lexical_candidates(query, candidates)[0], watcher)
+        self.assertEqual(rank_lexical_candidates("Windows activity UI", candidates), candidates)
+
+
 class CzechTechnicalRetrievalTests(unittest.TestCase):
     def test_watcher_recovery_terms_reach_english_source(self):
         from local_ai_hub.rag_search_helpers import fts_expanded_query_terms

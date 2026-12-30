@@ -40,6 +40,26 @@ from .sqlite_support import connect_sqlite, sqlite_batches, write_transaction
 
 RAGStore = None
 
+def rank_lexical_candidates(query: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Refine a bounded lexical window using recognized technical source anchors."""
+    from .rag_search_helpers import technical_query_aliases
+    from .hybrid_fusion import split_identifier_tokens
+
+    aliases = set(technical_query_aliases(query))
+    if len(aliases) < 4 or not candidates:
+        return candidates
+
+    def lexical_priority(entry: tuple[int, dict[str, Any]]) -> float:
+        rank, item = entry
+        path_terms = {term.casefold() for term in split_identifier_tokens(str(item.get("path", "")))}
+        text_terms = {term.casefold() for term in split_identifier_tokens(str(item.get("text", ""))[:4000])}
+        path_hits = len(aliases & path_terms)
+        text_hits = len(aliases & text_terms)
+        return (1.0 + 0.65 * min(path_hits, 2) + 0.12 * min(text_hits, 3)) / (8 + rank)
+
+    return [item for _, item in sorted(enumerate(candidates), key=lexical_priority, reverse=True)]
+
+
 _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS = 4096
 
 
@@ -447,6 +467,8 @@ class RAGRetrievalMixin(RAGIndexMixin):
         def distinct_lexical(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if top_k <= 0:
                 return []
+            # Lexical fallback never reaches the hybrid boost.
+            candidates = rank_lexical_candidates(query, candidates)
             if managed:
                 return candidates[:top_k]
             selected: list[dict[str, Any]] = []
