@@ -87,11 +87,23 @@ def test_project_lifecycle_agrees_across_http_mcp_and_desktop(running_http_hub, 
 
     def finish(target=root):
         deadline = time.monotonic() + 30
+        stable_generation = None
+        stable_since = None
+        stable_interval = max(1.0, float(config["preprocessing"]["watcher_refresh_seconds"]) + 0.1)
         for _ in range(1000):
             row = dict(pre._project_row(str(target)))
             if (row["status"] == "complete"
                     and row["inventory_completed_generation"] >= row["inventory_request_generation"]):
-                return
+                generation = row["inventory_request_generation"]
+                if generation != stable_generation:
+                    stable_generation = generation
+                    stable_since = time.monotonic()
+                elif stable_since is not None and time.monotonic() - stable_since >= stable_interval:
+                    return
+                time.sleep(0.05)
+                continue
+            stable_generation = None
+            stable_since = None
             if time.monotonic() >= deadline:
                 break
             if not pre._step(row):
