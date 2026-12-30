@@ -83,7 +83,7 @@ def checked_relative_source(root: str | Path, rel: str | Path) -> str:
             return "escaped"
         target = (base / rel).resolve(strict=False)
         target.relative_to(base)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
         return "escaped"
     try:
         st = target.stat()
