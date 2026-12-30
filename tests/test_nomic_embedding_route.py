@@ -59,28 +59,19 @@ def _nomic_config() -> dict:
     }
 
 
-def test_exact_nomic_route_uses_one_space_for_query_and_document():
+def test_exact_q5_route_stays_hidden_until_pair_qualified():
     config = _nomic_config()
     before = deepcopy(config)
 
     query = current_embedding_retrieval_route(config, operation="query", language="EN")
     document = current_embedding_retrieval_route(config, operation="document", language="cs")
 
-    assert query is not None
-    assert document is not None
+    # Exact Q5 identity alone cannot expose this candidate to legacy RAG.
+    # Production routing requires the explicit Nomic retrieval declaration
+    # plus paired query/document qualification and current host evidence.
+    assert query is None
+    assert document is None
     assert config == before
-    assert query["model"] == document["model"] == NOMIC_V2_MOE_MODEL
-    assert query["backend"] == document["backend"] == "llama_cpp"
-    assert query["device"] == document["device"] == "cuda:0"
-    assert query["model_digest"] == document["model_digest"] == NOMIC_Q5_SHA256
-    assert query["embedding_dimension"] == document["embedding_dimension"] == 256
-    assert query["embedding_normalized"] is document["embedding_normalized"] is True
-    assert query["embedding_input_protocol"] == document["embedding_input_protocol"]
-    assert query["embedding_space_id"] == document["embedding_space_id"]
-    assert query["operation"] == "query" and query["language"] == "en"
-    assert document["operation"] == "document" and document["language"] == "cs"
-    assert query.get("runtime_available") is None
-    assert query.get("qualified") is None
 
 
 @pytest.mark.parametrize(

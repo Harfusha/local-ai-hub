@@ -12,7 +12,7 @@ import math
 import re
 import stat
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -138,7 +138,7 @@ def verify_gguf_artifact(path: str | Path, *, expected_sha256: str | None = None
 
 @dataclass(frozen=True)
 class HardwareExportTarget:
-    """Verified per-hardware export target specification for one checkpoint core."""
+    """Per-hardware export recipe for one checkpoint core, not native qualification."""
 
     target_id: str
     hardware_profiles: tuple[str, ...]
@@ -152,6 +152,14 @@ class HardwareExportTarget:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class ExperimentalHardwareExportTarget(HardwareExportTarget):
+    """Additive recipe marker; even complete declared metadata cannot activate it."""
+
+    candidate_only: bool = field(default=True, init=False)
+    activation_allowed: bool = field(default=False, init=False)
 
 
 def per_hardware_export_matrix(matryoshka_dim: int = NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM) -> tuple[HardwareExportTarget, ...]:
@@ -206,6 +214,27 @@ def per_hardware_export_matrix(matryoshka_dim: int = NOMIC_V2_MOE_DEFAULT_MATRYO
                                        "openvino_static_shape_compile", "npu_cosine_parity_vs_core>=0.99",
                                        "npu_cosine_parity_vs_q5_cpu>=0.99", "same_space_retrieval_parity"),
             notes="Unqualified NPU-only export candidate; requires static ONNX -> OpenVINO IR graph and parity from the same Q5 weights. Existing Nomic v2 Q5 GGUF is not an admitted NPU format.",
+        ),
+        ExperimentalHardwareExportTarget(
+            target_id="intel_npu_openvino_static_q5_graph",
+            hardware_profiles=("integrated",),
+            backend="openvino",
+            artifact_format="openvino_graph",
+            quantization="Q5_K_M_source_dequantized_f32_constants",
+            matryoshka_dim=dim,
+            gguf_npu_supported=False,
+            verification_requirements=(
+                "source_gguf_sha256", "source_tensor_roster_and_dequantization_parity",
+                "derived_graph_sha256", "stock_tokenizer_prefix_parity", "matryoshka_slice_norm",
+                "openvino_static_shape_compile", "native_npu_device_compiler_verified",
+                "no_cpu_gpu_fallback", "fresh_matched_q5_cpu_raw_and_normalized_parity",
+                "same_space_retrieval_parity", "runtime_resource_terminal_receipt",
+                "local_cache_identity_if_reused",
+            ),
+            notes="Direct static OpenVINO graph candidate from the same Q5_K_M GGUF, without an ONNX round trip. "
+                  "Requires verified learned source constants, supported NPU-only placement and independent parity. "
+                  "FP32 describes the graph constants, not the physical accelerator arithmetic. "
+                  "Neither native execution nor a compiled graph grants retrieval/index activation.",
         ),
         HardwareExportTarget(
             target_id="onnx_directml_or_vitisai",
