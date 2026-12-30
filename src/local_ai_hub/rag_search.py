@@ -399,6 +399,22 @@ class RAGSearchMixin(RAGIndexMixin):
             con.execute("BEGIN")
             generation = self._workspace_index_generation(con, workspace)
             publication = self._workspace_publication(con, workspace, generation)
+            # Declaring Nomic chooses a different physical database. An empty
+            # or unpublished candidate is not a successful migrated workspace.
+            if getattr(self, "_nomic_namespace_selected", False) and (
+                generation < 1 or publication is None or con.execute(
+                    "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
+                ).fetchone() is None
+            ):
+                if _search_limit_reached(deadline, cancel_event):
+                    return finish(route_wait_failure())
+                return finish({
+                    "success": False, "workspace": workspace, "results": [],
+                    "degraded": True, "fully_indexed": False, "index_state": "pending",
+                    "fallback": "nomic_shadow_index_not_ready",
+                    "error_code": "nomic_shadow_index_not_ready",
+                    "reindex_required": True, "operation_not_started": True,
+                })
             stored_chunker_version = self._stored_workspace_chunker_version(con, workspace)
             revision = self._revision_from_connection(
                 con, workspace, generation, time.monotonic(), publication,

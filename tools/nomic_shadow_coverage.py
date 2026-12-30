@@ -1,0 +1,190 @@
+"""Read-only, offline Nomic RAG cutover coverage preflight.
+
+The old and candidate databases must be quiescent under the existing operator
+owner. This proves matching persisted source coverage and candidate vector
+integrity, not fresh filesystem coverage, native ownership, or retrieval quality.
+Never changes config, creates an index, or grants activation.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from itertools import zip_longest
+import json
+import math
+from pathlib import Path
+import sqlite3
+import struct
+from typing import Any, Callable
+
+from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
+from local_ai_hub.nomic_retrieval_config import (
+    nomic_cuda_index_filename, nomic_cuda_retrieval_declared,
+    nomic_cuda_retrieval_space_id,
+)
+from local_ai_hub.rag_index import RAGIndexMixin, _decode_workspace_read_uncertainty
+from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
+from local_ai_hub.rag_storage import rag_index_fingerprint, _require_nomic_index_leaves_ordinary
+from tools.embedding_reset import RESET_VERSION, _connect
+
+
+def _unit256(raw: Any) -> bool:
+    try:
+        if type(raw) is bytes:
+            if len(raw) != 4 * 256:
+                return False
+            values = struct.unpack("<256f", raw)
+        elif type(raw) is str:
+            values = json.loads(raw)
+            if type(values) is not list:
+                return False
+        else:
+            return False
+        return (len(values) == 256
+                and all(type(v) in (float, int) and math.isfinite(v) for v in values)
+                and abs(math.fsum(v * v for v in values) - 1.0) <= 1e-5)
+    except (ValueError, TypeError, OverflowError, struct.error):
+        return False
+
+
+def _meta(con: sqlite3.Connection, key: str) -> str | None:
+    row = con.execute("SELECT value FROM rag_meta WHERE key=?", (key,)).fetchone()
+    if row and type(row[0]) is not str:
+        raise ValueError("Nomic shadow index metadata is malformed")
+    return row[0] if row else None
+
+
+def _require_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, sql: str) -> None:
+    missing = object()
+    if any(a != b for a, b in zip_longest(old.execute(sql), new.execute(sql), fillvalue=missing)):
+        raise ValueError("Nomic shadow source ownership differs from retained index")
+
+
+def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
+                        legacy_fingerprint: str, candidate_fingerprint: str,
+                        space: str, document_route: Callable[[str], dict[str, Any] | None]) -> dict[str, Any]:
+    """Compare exact persisted metadata and payloads in two frozen snapshots."""
+    if (legacy_fingerprint == candidate_fingerprint
+            or _meta(old, "embedding_reset_version") != RESET_VERSION
+            or _meta(old, "index_fingerprint") != legacy_fingerprint
+            or _meta(new, "index_fingerprint") != candidate_fingerprint):
+        raise ValueError("Nomic shadow and retained index fingerprints differ from their configs")
+    _require_same_rows(old, new, "SELECT workspace,root,path FROM project_file_owners ORDER BY workspace,root,path")
+    _require_same_rows(old, new, "SELECT workspace,path,content_hash,COALESCE(language,'und') FROM rag_documents ORDER BY workspace,path")
+
+    # Source hash, not the route-dependent content hash or old chunk count:
+    # Nomic's bounded tokenizer can legitimately split the same source differently.
+    files_sql = """SELECT f.workspace,f.path,f.source_hash,COALESCE(f.language,'und'),
+        f.chunk_count,(SELECT COUNT(*) FROM chunks c WHERE c.workspace=f.workspace AND c.path=f.path),
+        f.route_id FROM files f ORDER BY f.workspace,f.path"""
+    missing = object()
+    routes: dict[str, str] = {}
+    workspaces: set[str] = set()
+    files = old_chunks = candidate_chunks = 0
+    for a, b in zip_longest(old.execute(files_sql), new.execute(files_sql), fillvalue=missing):
+        if (a is missing or b is missing or a[:4] != b[:4] or not isinstance(a[2], str)
+                or len(a[2]) != 40 or any(c not in "0123456789abcdef" for c in a[2])):
+            raise ValueError("Nomic shadow source coverage differs from retained index")
+        workspace, _, _, language = b[:4]
+        if (type(a[4]) is not int or type(b[4]) is not int or a[4] < 0 or b[4] < 0
+                or a[4] != a[5] or b[4] != b[5] or (a[4] > 0 and b[4] == 0)):
+            raise ValueError("Nomic shadow or retained index has incomplete file chunks")
+        if b[4] > 0:
+            if language not in routes:
+                route = document_route(language)
+                if (not isinstance(route, dict) or route.get("operation") != "document"
+                        or route.get("language") != language or route.get("embedding_space_id") != space):
+                    raise ValueError("Nomic shadow document/query qualification unavailable")
+                routes[language] = RAGIndexMixin._document_route_id(route)
+            if b[6] != routes[language]:
+                raise ValueError("Nomic shadow document route differs from qualified route")
+        workspaces.add(workspace)
+        files += 1
+        old_chunks += a[4]
+        candidate_chunks += b[4]
+    if not files or not old_chunks or not candidate_chunks:
+        raise ValueError("Nomic shadow coverage is empty or not measured")
+    for con, expected_count in ((old, old_chunks), (new, candidate_chunks)):
+        if con.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] != expected_count:
+            raise ValueError("Nomic shadow or retained index has orphan chunks")
+        # Match the source producer's dense zero-based integer ordinals, not
+        # only its row count. The latter also matches a missing chunk replaced
+        # by a row with an out-of-range or malformed ordinal.
+        if con.execute("""SELECT 1 FROM chunks c JOIN files f
+                ON c.workspace=f.workspace AND c.path=f.path
+                GROUP BY c.workspace,c.path
+                HAVING COUNT(*)<>COUNT(DISTINCT c.chunk_no)
+                    OR MIN(c.chunk_no)<>0 OR MAX(c.chunk_no)<>f.chunk_count-1
+                    OR SUM(CASE WHEN typeof(c.chunk_no)<>'integer' THEN 1 ELSE 0 END)>0
+                LIMIT 1""").fetchone():
+            raise ValueError("Nomic shadow or retained index has incomplete chunk ordinals")
+        for table in ("rag_documents", "project_file_owners"):
+            if con.execute(f"SELECT 1 FROM {table} f WHERE NOT EXISTS (SELECT 1 FROM files x "
+                           "WHERE x.workspace=f.workspace AND x.path=f.path) LIMIT 1").fetchone():
+                raise ValueError("Nomic shadow or retained index has orphan source metadata")
+    if new.execute("""SELECT 1 FROM rag_documents d JOIN files f ON f.workspace=d.workspace AND f.path=d.path
+            WHERE d.content_hash IS NOT f.source_hash OR COALESCE(d.language,'und') IS NOT COALESCE(f.language,'und')
+            OR d.route_id IS NOT f.route_id LIMIT 1""").fetchone():
+        raise ValueError("Nomic shadow standalone document provenance differs")
+    for workspace in workspaces:
+        generation_key = RAGIndexMixin._workspace_index_generation_key(workspace)
+        publication_key = RAGIndexMixin._workspace_publication_key(workspace)
+        root_key = RAGIndexMixin._workspace_root_identity_key(workspace)
+        uncertainty_key = RAGIndexMixin._workspace_read_uncertainty_key(workspace)
+        reindex_key = RAGIndexMixin._workspace_reindex_target_key(workspace)
+        if _meta(old, root_key) != _meta(new, root_key):
+            raise ValueError("Nomic shadow workspace root binding differs")
+        for con in (old, new):
+            generation = _meta(con, generation_key)
+            publication = _meta(con, publication_key)
+            if (not generation or not generation.isascii() or not generation.isdecimal()
+                    or int(generation) < 1 or generation != str(int(generation)) or not publication
+                    or publication.partition(":")[0] != generation
+                    or len(publication.partition(":")[2]) != 32
+                    or any(c not in "0123456789abcdef" for c in publication.partition(":")[2])
+                    or _decode_workspace_read_uncertainty(_meta(con, uncertainty_key))
+                    or _meta(con, reindex_key)):
+                raise ValueError("Nomic shadow or retained index publication is incomplete")
+        if (_meta(new, RAGIndexMixin._workspace_embedding_space_key(workspace)) != space
+                or _meta(new, RAGIndexMixin._workspace_chunker_version_key(workspace)) != RAG_CHUNKER_VERSION):
+            raise ValueError("Nomic shadow workspace embedding or chunker identity differs")
+    for actual_space, raw in new.execute("SELECT embedding_space,embedding FROM chunks"):
+        if actual_space != space or not _unit256(raw):
+            raise ValueError("Nomic shadow contains incomplete or invalid 256D vectors")
+    return {"coverage_verified": True, "workspaces": len(workspaces), "files": files,
+            "legacy_chunks": old_chunks, "candidate_chunks": candidate_chunks,
+            "qualified_languages": len(routes), "legacy_fingerprint": legacy_fingerprint,
+            "candidate_fingerprint": candidate_fingerprint, "embedding_space_id": space,
+            "retrieval_quality_verified": False, "activation_allowed": False}
+
+
+def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config: dict[str, Any]) -> dict[str, Any]:
+    """Use the exact prior and proposed configurations; open existing DBs read-only.
+
+    Caller must retain exclusive stopped/quiescent ownership and pair this
+    persisted coverage with a fresh source scan and held-out retrieval comparison.
+    A configuration receipt or this coverage report alone cannot activate Nomic.
+    """
+    if nomic_cuda_retrieval_declared(legacy_config) or not nomic_cuda_retrieval_declared(candidate_config):
+        raise ValueError("Nomic shadow needs distinct retained and candidate configurations")
+    state = Path(legacy_config["server"]["state_dir"]).absolute()
+    if state != Path(candidate_config["server"]["state_dir"]).absolute():
+        raise ValueError("Nomic shadow and retained configuration must share the same state directory")
+    legacy_fingerprint = rag_index_fingerprint(legacy_config)
+    candidate_fingerprint = rag_index_fingerprint(candidate_config)
+    space = nomic_cuda_retrieval_space_id(candidate_config)
+    paths = (state / "rag.sqlite3", state / nomic_cuda_index_filename(candidate_fingerprint))
+    for path in paths:
+        _require_nomic_index_leaves_ordinary(path)
+        if not path.is_file() or any(path.with_name(path.name + suffix).exists()
+                                    for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("Nomic shadow coverage requires both existing quiescent databases")
+    with closing(_connect(paths[0], read_only=True)) as old, closing(_connect(paths[1], read_only=True)) as new:
+        for con in (old, new):
+            con.execute("PRAGMA query_only=ON")
+            con.execute("BEGIN")
+        return _verify_connections(
+            old, new, legacy_fingerprint=legacy_fingerprint,
+            candidate_fingerprint=candidate_fingerprint, space=space,
+            document_route=lambda language: qualified_nomic_retrieval_route(
+                candidate_config, operation="document", language=language),
+        )
