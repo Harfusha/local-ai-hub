@@ -251,6 +251,16 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
         retained = with_execution(semantic)
         return {**retained, "retrieval_trace_id": current_retrieval_trace()} if telemetry is not None else retained
     code = semantic["fallback"]
+    component_status = semantic.get("component_status")
+    stopped_at = component_status.get("stopped_at") if isinstance(component_status, dict) else None
+    deadline_stage = (
+        stopped_at if code == "deadline_exceeded" and isinstance(stopped_at, str)
+        and stopped_at in {
+            "preflight", "embedding", "document_routes", "structural_route_check",
+            "fts5", "token_overlap", "vector_setup", "vector_scan",
+            "vector_metadata", "result_assembly",
+        } else None
+    )
     from .retrieval_fallback_metrics import record_retrieval_fallback
     record_retrieval_fallback(telemetry, "semantic_to_lexical", code)
     # A semantic miss cannot clear a stale source detected by lexical search.
@@ -259,6 +269,7 @@ def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any
                  "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
     return {**with_execution(lexical), "retrieval_trace_id": current_retrieval_trace(), **{key: semantic[key] for key in preserved
                          if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,
+            **({"semantic_deadline_stage": deadline_stage} if deadline_stage else {}),
             "fallback_used": True, "semantic_fallback_used": True,
             "semantic_fallback_reason": semantic.get("reason", code)}
 
