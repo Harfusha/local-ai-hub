@@ -902,6 +902,13 @@ class IdleGPUWorker:
                 return False
             if resident:
                 return _host_memory_admission(1024**3) is None
+            # The native preset's lazy RAM prompt cache stores copies of
+            # prior sequences in addition to the live model and KV cache.
+            # Budget the configured limit on a cold load, not again for an
+            # already-resident cache reflected in the current host sample.
+            prompt_cache_mib = config.get("background_gpu", {}).get("prompt_cache_mib", 512)
+            if type(prompt_cache_mib) is not int or not 0 <= prompt_cache_mib <= 8192:
+                return False
             entry = config.get("llama_cpp", {}).get("models", {}).get(model)
             if not isinstance(entry, dict):
                 return False
@@ -914,7 +921,7 @@ class IdleGPUWorker:
                 # Measured 3.81 GiB physical delta at 4k; add headroom for
                 # the accelerator allocation rather than using a RAM percentage.
                 required = max(required, 4 * 1024**3)
-            return _host_memory_admission(required + 1024**3) is None
+            return _host_memory_admission(required + 1024**3 + prompt_cache_mib * 1024**2) is None
         except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
             return False
 
