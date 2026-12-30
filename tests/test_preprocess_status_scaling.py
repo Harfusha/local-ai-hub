@@ -14,6 +14,19 @@ from local_ai_hub.preprocess_status import format_global_diagnostic
 from local_ai_hub.rag import RAGStore
 
 
+@pytest.mark.parametrize(("executing", "expected"), [
+    (None, "worker activity is unconfirmed"),
+    (0, "no worker execution was observed"),
+    (1, "actively running"),
+])
+def test_global_diagnostic_distinguishes_project_state_from_worker_activity(executing, expected) -> None:
+    result = format_global_diagnostic(
+        enabled=True, is_paused=False, projects=[{"status": "running"}],
+        bg_allowed=True, executing_projects=executing,
+    )
+    assert expected in result
+
+
 def test_global_diagnostic_reports_queued_work_as_queued() -> None:
     result = format_global_diagnostic(
         enabled=True,

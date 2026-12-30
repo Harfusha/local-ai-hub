@@ -1058,6 +1058,7 @@ def format_global_diagnostic(
     is_paused: bool,
     projects: list[dict[str, Any]],
     bg_allowed: bool,
+    executing_projects: int | None = None,
 ) -> str:
     """Format global preprocessing diagnostic message."""
     if not enabled:
@@ -1103,6 +1104,10 @@ def format_global_diagnostic(
         return "Background preprocessing is waiting for worker or model resources."
     if not any(project.get("status") == "running" for project in projects):
         return "No preprocessing projects are currently running."
+    if executing_projects is None:
+        return "Background preprocessing has running projects; worker activity is unconfirmed."
+    if executing_projects == 0:
+        return "Background preprocessing has running projects; no worker execution was observed."
     return "Background preprocessing is actively running."
 
 
@@ -1783,6 +1788,8 @@ def _derive_preprocess_status(
         is_paused=is_paused or mode_paused,
         projects=projects,
         bg_allowed=bg_allowed,
+        executing_projects=(sum(p["step_activity"]["state"] == "executing" for p in projects)
+                            if activity_observed else None),
     )
     if getattr(preprocessor, "_startup_repair_unconfirmed", False):
         global_diagnostic = "Preprocessing startup recovery is unconfirmed. Restore state storage and resume all projects."
