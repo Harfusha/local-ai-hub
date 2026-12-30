@@ -199,6 +199,8 @@ def run(
                 sample_rows = sample_result.get("results")
                 samples.append({
                     "result_source": sample_result.get("result_source"),
+                    "reranker": sample_result.get("reranker"),
+                    "reranker_used": sample_result.get("reranker_used"),
                     "degraded": sample_result.get("degraded"),
                     "truncated": sample_result.get("truncated"),
                     "read_errors": sample_result.get("read_errors"),

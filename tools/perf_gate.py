@@ -97,12 +97,12 @@ def _run_idle_rag_step(iterations: int = 5) -> list[float]:
     with con:
         con.execute(
             "CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, "
-            "needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL)"
+            "needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0)"
         )
         con.execute("CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)")
         con.execute("CREATE TABLE projects(root TEXT, phase TEXT, status TEXT, updated_at REAL)")
         con.executemany(
-            "INSERT INTO file_refs VALUES('repo', ?, 'hash', 0, 'hash', 0, 10, 0)",
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES('repo', ?, 'hash', 0, 'hash', 0, 10, 0)",
             [(f"file_{i}.py",) for i in range(1000)],
         )
         con.execute("INSERT INTO file_refs_revision VALUES('repo', 1)")
@@ -255,7 +255,8 @@ def summarize_repository_measurement(
         case_id = str(row.get("case_id", "unknown"))
         if (row.get("search_mode") != "lexical" or row.get("result_source") != "lexical"
                 or row.get("success") is not True
-                or row.get("degraded") is True):
+                or row.get("degraded") is True
+                or (isinstance(row.get("reranker"), dict) and row["reranker"].get("used") is True)):
             issues.append(f"{case_id}: incomplete_or_degraded_response")
         quality = row.get("quality")
         if not isinstance(quality, dict) or not (
@@ -271,6 +272,9 @@ def summarize_repository_measurement(
             if not isinstance(sample, dict):
                 issues.append(f"{case_id}: invalid_sample")
                 continue
+            if (sample.get("reranker_used") is True or
+                    (isinstance(sample.get("reranker"), dict) and sample["reranker"].get("used") is True)):
+                issues.append(f"{case_id}: incomplete_or_degraded_response")
             latency = sample.get("latency_ms")
             if (sample.get("success") is not True or sample.get("http_status") != 200
                     or type(latency) not in (int, float) or not 0 <= latency < float("inf")):
@@ -335,7 +339,14 @@ def run_repository_measurement(root: Path, repeats: int, case_ids: list[str] | N
     before = candidate_identity(root)
     benchmark = run(root=root, modes=("lexical",), repeats=repeats, cases=cases)
     after = candidate_identity(root)
-    return summarize_repository_measurement(benchmark, before, after)
+    report = summarize_repository_measurement(benchmark, before, after)
+    rows = benchmark.get("cases", [])
+    ids = [row.get("case_id") for row in rows]
+    if (len(ids) != len(selected) or set(ids) != selected
+            or any(len(row.get("samples", [])) != repeats for row in rows)):
+        report["issues"].append("requested_cases_or_repeats_missing")
+        report["status"] = "incomplete"
+    return report
 
 
 def main() -> int:

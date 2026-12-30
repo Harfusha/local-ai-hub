@@ -3,6 +3,10 @@ from __future__ import annotations
 from tools import perf_gate
 
 
+def test_idle_rag_benchmark_uses_current_inventory_schema():
+    assert len(perf_gate._run_idle_rag_step(iterations=1)) == 1
+
+
 def _benchmark() -> dict:
     sample_evidence = {"result_source": "lexical", "degraded": False, "truncated": False,
                        "read_errors": 0, "reranker_used": False, "quality": {"recall_at_k": 1.0}}
