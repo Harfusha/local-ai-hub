@@ -17,17 +17,20 @@ from typing import Any
 
 from local_ai_hub.install_identity import STATE_GUARD_NAME, StateDirectoryLease
 from tools.state_migrations import (
-    _check_disk_space, _reject_link_components, _sha256_file, _state_entries,
+    _check_disk_space, _offline_sqlite_sidecars, _reject_link_components, _sha256_file, _state_entries,
     _verify_backup_manifest,
 )
 
 _SIDECARS = ("-wal", "-shm", "-journal")
 
 
-def _inventory(root: Path, *, backup_root: bool = False) -> tuple[dict[str, str], set[str], dict[str, str]]:
+def _inventory(root: Path, *, backup_root: bool = False,
+               allow_sqlite_sidecars: bool = False) -> tuple[dict[str, str], set[str], dict[str, str]]:
     files: dict[str, str] = {}
     directories: set[str] = set()
     links: dict[str, str] = {}
+    allowed_sidecars = ({path.as_posix() for paths in _offline_sqlite_sidecars(root).values() for path in paths}
+                        if allow_sqlite_sidecars else set())
     for item, target in _state_entries(root, external_models=True):
         relative = item.relative_to(root).as_posix()
         if target is not None:
@@ -35,7 +38,20 @@ def _inventory(root: Path, *, backup_root: bool = False) -> tuple[dict[str, str]
         elif item.name == STATE_GUARD_NAME or (backup_root and relative == "manifest.json"):
             continue
         elif item.name.endswith(_SIDECARS):
-            raise ValueError(f"state staging refuses SQLite sidecar: {relative}")
+            if (relative not in allowed_sidecars or not item.name.endswith(("-wal", "-shm"))
+                    or not stat.S_ISREG(item.lstat().st_mode)):
+                raise ValueError(f"state staging refuses SQLite sidecar: {relative}")
+            database = item.with_name(item.name[:-4])
+            _reject_link_components(database)
+            if not database.is_file() or not stat.S_ISREG(database.lstat().st_mode):
+                raise ValueError(f"orphan SQLite sidecar: {relative}")
+            with database.open("rb") as stream:
+                if stream.read(16) != b"SQLite format 3\x00":
+                    raise ValueError(f"non-SQLite sidecar: {relative}")
+            # The shared-memory index contains volatile SQLite read marks.
+            # Bind its presence and size; WAL and database bytes remain hashed.
+            files[relative] = (hashlib.sha256(f"sqlite-shm-size:{item.stat().st_size}".encode()).hexdigest()
+                               if item.name.endswith("-shm") else _sha256_file(item))
         elif item.is_dir():
             directories.add(relative)
         elif stat.S_ISREG(item.lstat().st_mode):
@@ -55,7 +71,7 @@ def state_inventory_digest(state_dir: Path) -> str:
     """Hash local state and opaque link descriptors without following model stores."""
     root = Path(state_dir).absolute()
     _reject_link_components(root)
-    return _digest(_inventory(root))
+    return _digest(_inventory(root, allow_sqlite_sidecars=True))
 
 
 def _verify_inherited_windows_acl(path: Path, *, directory: bool) -> None:
@@ -108,10 +124,15 @@ def build_linked_state_stage(
     if work.parent.stat().st_dev != state.stat().st_dev:
         raise ValueError("state stage must be on the live state volume")
     manifest = _verify_backup_manifest(backup)
-    original = _inventory(state)
-    live, live_dirs, live_links = original
+    original = _inventory(state, allow_sqlite_sidecars=True)
+    live_inventory, live_dirs, live_links = original
     baseline = _digest(original)
+    sidecars = {name: digest for name, digest in live_inventory.items() if name.endswith(("-wal", "-shm"))}
+    normalized = {name[:-4] for name in sidecars}
+    live = {name: digest for name, digest in live_inventory.items() if name not in sidecars}
     originals = {name: metadata["sha256"] for name, metadata in manifest["files"].items()}
+    if not normalized <= originals.keys():
+        raise RuntimeError("verified backup lacks a SQLite sidecar database")
     if expected_live_digest is not None and baseline != expected_live_digest:
         raise RuntimeError("live state changed before staging")
     if restore_from_backup and expected_live_digest is None:
@@ -134,6 +155,8 @@ def build_linked_state_stage(
                     if stream.read(16) != b"SQLite format 3\x00":
                         raise RuntimeError(f"non-SQLite backup differs from live state: {name}")
     candidate, candidate_dirs, candidate_links = _inventory(staged, backup_root=staged == backup)
+    if any(candidate.get(name) != originals[name] for name in normalized):
+        raise RuntimeError("staged SQLite sidecar database differs from verified backup")
     if candidate_links and candidate_links != live_links:
         raise RuntimeError("staged model links differ from live state")
     if (not restore_from_backup and not live_dirs <= candidate_dirs
@@ -146,7 +169,7 @@ def build_linked_state_stage(
             raise RuntimeError("rollback model links differ from verified backup")
     elif not live.keys() <= candidate.keys():
         raise RuntimeError("state stage refuses file deletions")
-    changed = [name for name, digest in candidate.items() if live.get(name) != digest]
+    changed = [name for name, digest in candidate.items() if live.get(name) != digest or name in normalized]
     copied_bytes = sum((staged / name).stat().st_size for name in changed)
     # Hard links and directory entries also consume filesystem metadata.
     metadata_bytes = 4096 * (len(candidate) + len(candidate_dirs) + 1)
@@ -175,7 +198,7 @@ def build_linked_state_stage(
                 _reject_link_components(state / name)
                 if os.path.samefile(source, state / name):
                     raise ValueError(f"independent staged file aliases live state: {name}")
-            if live.get(name) == digest:
+            if live.get(name) == digest and name not in normalized:
                 os.link(state / name, destination)
             else:
                 with source.open("rb") as src, destination.open("xb") as dst:
@@ -188,7 +211,7 @@ def build_linked_state_stage(
             if _sha256_file(destination) != digest:
                 raise RuntimeError(f"state stage verification failed: {name}")
         lease.require_active(state)
-        if _digest(_inventory(state)) != baseline:
+        if _digest(_inventory(state, allow_sqlite_sidecars=True)) != baseline:
             raise RuntimeError("live state changed while reconstructing stage")
         if _inventory(staged, backup_root=staged == backup) != (candidate, candidate_dirs, candidate_links):
             raise RuntimeError("independent state stage changed while reconstructing")

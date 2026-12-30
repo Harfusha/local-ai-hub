@@ -10,6 +10,7 @@ import pytest
 from local_ai_hub.install_identity import state_directory_lease
 from local_ai_hub.state_lifecycle import write_state_version
 from tools import state_migrations as migrations
+from tools import state_file_transaction as transaction
 
 
 @pytest.fixture
@@ -85,6 +86,37 @@ def test_cross_volume_requires_active_lease(tmp_path, alternate_parent):
         migrations._apply_staged_state_change(state, 6, lambda _: None, backup_parent=alternate_parent)
     assert not list(alternate_parent.iterdir())
     assert not list(tmp_path.glob("state.backup-*"))
+
+
+def test_wal_snapshot_keeps_committed_rows_without_touching_live(tmp_path, alternate_parent):
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=6)
+    database = state / "sample.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        connection.execute("PRAGMA wal_autocheckpoint=0")
+        connection.execute("CREATE TABLE sample(value TEXT)")
+        connection.execute("INSERT INTO sample VALUES ('committed in WAL')")
+        connection.commit()
+        wal = state / "sample.sqlite3-wal"
+        shm = state / "sample.sqlite3-shm"
+        assert wal.stat().st_size > 32 and shm.is_file()
+        original_db, original_wal = database.read_bytes(), wal.read_bytes()
+        with state_directory_lease(state) as lease:
+            digest = transaction.state_inventory_digest(state)
+            backup = migrations._make_backup(state, 6, backup_parent=alternate_parent)
+            migrations._verify_backup_manifest(backup)
+            staged = alternate_parent / "normalized"
+            migrations._copy_offline_state_for_external_stage(
+                state, staged, backup=backup, lease=lease, expected_digest=digest)
+            assert _read_value(staged / "sample.sqlite3") == "committed in WAL"
+            assert not (staged / "sample.sqlite3-wal").exists()
+            assert not (staged / "sample.sqlite3-shm").exists()
+            assert transaction.state_inventory_digest(state) == digest
+        assert database.read_bytes() == original_db
+        assert wal.read_bytes() == original_wal
+        assert connection.execute("SELECT value FROM sample").fetchone()[0] == "committed in WAL"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")

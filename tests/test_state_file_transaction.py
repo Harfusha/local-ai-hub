@@ -1,5 +1,7 @@
 import os
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -168,3 +170,50 @@ def test_disk_guard_failure_leaves_live_and_work_untouched(tree):
                 transaction.build_linked_state_stage(state, staged, work, backup, lease=lease)
     assert not work.exists()
     assert (state / "changed.txt").read_bytes() == b"before"
+
+
+def test_inventory_ignores_only_shm_content_not_size_or_wal(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    database = source / "data.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA wal_autocheckpoint=0")
+        connection.execute("CREATE TABLE sample(value TEXT)")
+        connection.execute("INSERT INTO sample VALUES ('committed')")
+        connection.commit()
+        # Detached fixture only. Never modify SQLite's active shared memory.
+        detached = tmp_path / "detached"
+        detached.mkdir()
+        for suffix in ("", "-wal", "-shm"):
+            shutil.copyfile(source / (database.name + suffix), detached / (database.name + suffix))
+    digest = transaction.state_inventory_digest(detached)
+    shm = detached / "data.sqlite3-shm"
+    original = shm.read_bytes()
+    shm.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    assert transaction.state_inventory_digest(detached) == digest
+    shm.write_bytes(original + b"x")
+    with pytest.raises((ValueError, OSError), match="sidecar"):
+        transaction.state_inventory_digest(detached)
+    shm.write_bytes(original)
+    wal = detached / "data.sqlite3-wal"
+    data = wal.read_bytes()
+    wal.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    assert transaction.state_inventory_digest(detached) != digest
+
+
+@pytest.mark.parametrize("name,base", [
+    ("missing.sqlite3-wal", None),
+    ("missing.sqlite3-shm", None),
+    ("data.sqlite3-journal", b"SQLite format 3\x00"),
+    ("data.sqlite3-wal", b"not a database"),
+    ("data.sqlite3-shm", b"not a database"),
+])
+def test_inventory_rejects_orphan_journal_and_non_sqlite_sidecars(tmp_path, name, base):
+    state = tmp_path / "state"
+    state.mkdir()
+    if base is not None:
+        (state / name.rsplit("-", 1)[0]).write_bytes(base)
+    (state / name).write_bytes(b"sidecar")
+    with pytest.raises((ValueError, OSError), match="sidecar"):
+        transaction.state_inventory_digest(state)

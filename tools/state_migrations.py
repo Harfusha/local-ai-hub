@@ -9,6 +9,7 @@ import os
 import sqlite3
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -3280,6 +3281,85 @@ def _tree_digest(root: Path, *, exclude_names: set[str] | None = None,
             raise ValueError(f"unsupported state entry: {item}")
     return digest.hexdigest()
 
+def _offline_sqlite_sidecars(root: Path) -> dict[Path, tuple[Path, ...]]:
+    """Validate SQLite WAL sidecars without following links or changing live files."""
+    groups: dict[Path, list[Path]] = {}
+    if not root.is_dir():
+        return {}
+    for item, target in _state_entries(root, external_models=True):
+        if target is not None or not item.name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        relative = item.relative_to(root)
+        if item.name.endswith("-journal") or not stat.S_ISREG(item.lstat().st_mode):
+            raise OSError(f"unsupported SQLite sidecar: {relative}")
+        database = item.with_name(item.name[:-4])
+        _reject_link_components(database)
+        if not database.is_file() or not stat.S_ISREG(database.lstat().st_mode):
+            raise OSError(f"orphan SQLite sidecar: {relative}")
+        with database.open("rb") as stream:
+            header = stream.read(20)
+        if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x02\x02":
+            raise OSError(f"sidecar requires a WAL-mode SQLite database: {relative}")
+        size = item.stat().st_size
+        if item.name.endswith("-shm"):
+            if size < 32768 or size % 32768:
+                raise OSError(f"invalid SQLite shared-memory sidecar: {relative}")
+        elif size:
+            with item.open("rb") as stream:
+                wal_header = stream.read(32)
+            page_size = int.from_bytes(wal_header[8:12], "big")
+            if (len(wal_header) != 32 or wal_header[:4] not in (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+                    or page_size < 512 or page_size > 65536 or page_size & (page_size - 1)
+                    or (size - 32) % (page_size + 24)):
+                raise OSError(f"invalid SQLite WAL sidecar: {relative}")
+        groups.setdefault(database.relative_to(root), []).append(relative)
+    for database, sidecars in groups.items():
+        wal = root / (str(database) + "-wal")
+        shm = root / (str(database) + "-shm")
+        if wal.exists() and not shm.exists():
+            raise OSError(f"SQLite WAL has no shared-memory sidecar: {database}")
+    return {database: tuple(sorted(sidecars)) for database, sidecars in groups.items()}
+
+
+def _require_idle_sqlite_sidecars(root: Path) -> dict[Path, tuple[Path, ...]]:
+    """Probe the standard SQLite WAL writer/checkpoint/recovery locks in a separate process.
+
+    POSIX file locks are process-wide. A separate process avoids releasing locks
+    belonging to any SQLite connections in the installer process when closing a
+    probe descriptor. The probe never writes, truncates or deletes a sidecar.
+    """
+    groups = _offline_sqlite_sidecars(root)
+    shared = [str(root / path) for paths in groups.values() for path in paths if path.name.endswith("-shm")]
+    if not shared:
+        return groups
+    probe = """
+import os, sys, json
+for path in json.load(sys.stdin):
+    with open(path, "r+b", buffering=0) as stream:
+        stream.seek(120)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 3)
+            stream.seek(120)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 3)
+        else:
+            import fcntl
+            fcntl.lockf(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 3, 120)
+            fcntl.lockf(stream.fileno(), fcntl.LOCK_UN, 3, 120)
+"""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", probe], input=json.dumps(shared),
+            capture_output=True, text=True, timeout=15, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError("could not verify SQLite WAL writer locks") from exc
+    if result.returncode:
+        raise OSError("SQLite WAL writer/checkpoint lock is active or could not be verified; stop all state writers")
+    return groups
+
+
 def _backup_sqlite_file(source: Path, destination: Path) -> None:
     def check_progress(status: int, remaining: int, total: int) -> None:
         # sqlite3_backup_step otherwise retries BUSY/LOCKED indefinitely.
@@ -3321,6 +3401,8 @@ def _make_backup(source: Path, version: int, *, backup_parent: Path | None = Non
     _reject_link_components(source)
     links = _external_model_links(source)
     _validate_external_model_links(source, links)
+    sidecars = _require_idle_sqlite_sidecars(source)
+    sidecar_paths = {path for paths in sidecars.values() for path in paths}
     if (source / "manifest.json").exists():
         raise OSError("state root contains reserved backup manifest.json; original state is unchanged")
     parent = source.parent if backup_parent is None else _validate_backup_parent(source, backup_parent)
@@ -3341,15 +3423,11 @@ def _make_backup(source: Path, version: int, *, backup_parent: Path | None = Non
                 dst_file.mkdir(parents=True, exist_ok=True)
                 continue
             fn = src_file.name
-            if fn == STATE_GUARD_NAME:
+            if fn == STATE_GUARD_NAME or src_file.relative_to(source) in sidecar_paths:
                 continue
             if ".corrupt-" in fn.casefold():
                 shutil.copy2(src_file, dst_file)
                 continue
-            if fn.endswith(("-wal", "-shm")):
-                base_db = src_file.with_name(fn[:-4])
-                if base_db.is_file() and _is_sqlite_database(base_db):
-                    continue
             if _is_sqlite_database(src_file):
                 _backup_sqlite_file(src_file, dst_file)
             else:
@@ -3422,30 +3500,44 @@ def _apply_chain(
 
 
 def _copy_offline_state_for_external_stage(
-    state: Path, destination: Path, *, lease: StateDirectoryLease, expected_digest: str,
+    state: Path, destination: Path, *, backup: Path, lease: StateDirectoryLease, expected_digest: str,
 ) -> None:
-    """Copy the stopped state independently; never follow model links or share inodes."""
+    """Copy stopped state independently, using verified SQLite snapshots for WAL databases."""
     from tools.state_file_transaction import state_inventory_digest
 
     lease.require_active(state)
+    sidecars = _require_idle_sqlite_sidecars(state)
+    sidecar_paths = {path for paths in sidecars.values() for path in paths}
+    manifest = _verify_backup_manifest(backup)
     if state_inventory_digest(state) != expected_digest:
         raise OSError("live state changed before external staging")
     destination.mkdir()
     for item, target in _state_entries(state, external_models=True):
-        if target is not None or item.name == STATE_GUARD_NAME:
-            continue
         relative = item.relative_to(state)
+        if target is not None or item.name == STATE_GUARD_NAME or relative in sidecar_paths:
+            continue
         output = destination / relative
         if item.is_dir():
             output.mkdir(parents=True, exist_ok=True)
         elif item.is_file():
+            source_path = item
+            expected_hash: str | None = None
+            if relative in sidecars:
+                # The verified SQLite backup includes committed WAL frames.
+                # Never copy a live DB file without its WAL or copy sidecars.
+                metadata = manifest["files"].get(relative.as_posix())
+                if metadata is None:
+                    raise OSError(f"verified SQLite snapshot missing: {relative}")
+                source_path = backup / relative
+                _reject_link_components(source_path)
+                expected_hash = metadata["sha256"]
             output.parent.mkdir(parents=True, exist_ok=True)
-            with item.open("rb") as source, output.open("xb") as target_file:
+            with source_path.open("rb") as source, output.open("xb") as target_file:
                 shutil.copyfileobj(source, target_file, 1024 * 1024)
                 target_file.flush()
                 os.fsync(target_file.fileno())
-            shutil.copystat(item, output, follow_symlinks=False)
-            if _sha256_file(item) != _sha256_file(output):
+            shutil.copystat(source_path, output, follow_symlinks=False)
+            if _sha256_file(output) != (expected_hash or _sha256_file(item)):
                 raise OSError(f"external state stage verification failed: {relative}")
         else:
             raise OSError(f"unsupported state entry: {relative}")
@@ -3518,7 +3610,9 @@ def _apply_staged_state_change(
                 raise ValueError("alternate-volume staging requires an active state lease")
             _check_disk_space(stage_parent, _estimate_required_space(state_dir), strict=True)
             manifest = _verify_backup_manifest(backup)
-            _copy_offline_state_for_external_stage(state_dir, stage_work, lease=lease, expected_digest=live_digest)
+            _copy_offline_state_for_external_stage(
+                state_dir, stage_work, backup=backup, lease=lease, expected_digest=live_digest,
+            )
         else:
             shutil.copytree(backup, stage_work, symlinks=False)
             manifest = _verify_backup_manifest(stage_work)
@@ -3537,6 +3631,7 @@ def _apply_staged_state_change(
             )
             stage_work = atomic_work
 
+        _require_idle_sqlite_sidecars(state_dir)
         if _tree_digest(state_dir, external_models=True) != source_digest:
             raise OSError(
                 f"state changed after verified backup {backup}; "
@@ -3547,6 +3642,7 @@ def _apply_staged_state_change(
                 swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
                 try:
                     os.replace(state_dir, swap)
+                    _require_idle_sqlite_sidecars(swap)
                     # Close the final-check-to-rename race before installing the new
                     # tree. Installer ownership must still keep all writers stopped.
                     if _tree_digest(swap, external_models=True) != source_digest:
