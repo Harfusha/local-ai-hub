@@ -880,6 +880,11 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     centroid_active = True
             last_path: str | None = None
             last_chunk_no: int | None = None
+            last_rowid: int | None = None
+            # The workspace index also orders its entries by rowid. Restrict
+            # this scan to ordinary unscoped queries. Scoped and managed paths
+            # retain their existing keyset and identity contracts.
+            rowid_scan = not managed and not scope_path and not uncertain_paths and not centroid_active
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result("vector_setup")
             try:
@@ -914,16 +919,24 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 if scope_params is not None:
                     predicates.append("(path=? OR path LIKE ? ESCAPE '!')")
                     params.extend(scope_params)
-                if last_path is not None:
+                if rowid_scan and last_rowid is not None:
+                    predicates.append("chunks.rowid < ?")
+                    params.append(last_rowid)
+                elif not rowid_scan and last_path is not None:
                     # Seek into the composite index. The expanded OR scans
                     # all preceding chunks again on each page in SQLite.
                     predicates.append("(path, chunk_no) > (?, ?)")
                     params.extend((last_path, last_chunk_no))
                 fetch_started = time.perf_counter()
+                scan_source = (
+                    "chunks AS chunks INDEXED BY idx_chunks_workspace" if rowid_scan else "chunks AS chunks"
+                )
+                scan_rowid = ", chunks.rowid" if rowid_scan else ""
+                scan_order = "chunks.rowid DESC" if rowid_scan else "path, chunk_no"
                 cursor = con.execute(
-                    "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash FROM chunks AS chunks WHERE "
-                    + " AND ".join(predicates)
-                    + " ORDER BY path, chunk_no LIMIT ?",
+                    "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" + scan_rowid
+                    + " FROM " + scan_source + " WHERE " + " AND ".join(predicates)
+                    + " ORDER BY " + scan_order + " LIMIT ?",
                     (*params, batch_size),
                 )
                 try:
@@ -939,7 +952,10 @@ class RAGRetrievalMixin(RAGIndexMixin):
                     break
                 vector_score_started = time.perf_counter()
                 rows_seen += len(batch)
-                last_path, last_chunk_no = str(batch[-1][0]), int(batch[-1][1])
+                if rowid_scan:
+                    last_rowid = int(batch[-1][4])
+                else:
+                    last_path, last_chunk_no = str(batch[-1][0]), int(batch[-1][1])
 
                 if np is not None:
                     if all(isinstance(row[2], (bytes, memoryview)) and len(row[2]) == dimension * 4 for row in batch):
