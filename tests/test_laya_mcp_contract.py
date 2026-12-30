@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.agent_surface import diagnostic_http_operation, diagnostic_mcp_operation
-from local_ai_hub import http_server, mcp_server
+from local_ai_hub import http_api_post, http_server, mcp_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.laya_candidates import LayaCandidateStore
 from local_ai_hub.laya_decisions import DecisionInput, DecisionMode, DecisionRequest
@@ -366,14 +366,23 @@ def test_laya_runtime_and_scoped_curation_bypass_diagnostic_gate(action, expecte
 def test_laya_http_wire_accepts_typed_shape_and_rejects_extra_nested_fields(monkeypatch, tmp_path):
     operation = _decision_operation()
     operation.pop("task_id")
+    expected = {
+        "success": False,
+        "decision": {"status": "skipped", "reason_codes": ["MODEL_UNAVAILABLE"]},
+        "baseline": {"method": "repo_context_token_budget", "suggestion": "standard", "evidence_id": "ev-verified-1"},
+    }
     valid_status, valid_body = _http_post_via_handler(
         monkeypatch,
         tmp_path,
         {"action": "laya_decision", "root": str(tmp_path), "laya_operation": operation},
+        app_overrides={
+            "config": {"server": {"state_dir": str(tmp_path)}, "laya": {"runtime": {"enabled": False}}},
+            "evaluate_laya_decision": lambda actual, *, root: expected,
+        },
         path="/api/laya/decision",
     )
-    assert valid_status == 503
-    assert valid_body["error"] == "pinned Laya checkpoint is unavailable locally or could not be verified"
+    assert valid_status == 200, valid_body
+    assert valid_body == expected
 
     malformed = _decision_operation()
     malformed.pop("task_id")

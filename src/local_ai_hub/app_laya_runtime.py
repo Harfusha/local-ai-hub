@@ -44,6 +44,45 @@ def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
     return str(runtime_cfg.get("hf_revision") or "")
 
 
+def _classical_decision_result(app: Any, request: Any, features: Mapping[str, Any]) -> tuple[Any, str | None]:
+    """Use a locally qualified CPU artifact, or abstain for the server baseline."""
+    from .laya_decisions import DecisionResult, DecisionStatus
+
+    try:
+        from .decision_artifacts import resolve_active_decision
+
+        state_dir = Path(app.config["server"]["state_dir"]).expanduser().resolve()
+        resolved = resolve_active_decision(
+            state_dir,
+            role=request.category.value,
+            contract_version="laya-decision-v1",
+            legal_options=request.options,
+        )
+    except (ImportError, OSError, TypeError, ValueError) as exc:
+        logger = getattr(app, "logger", None)
+        if callable(getattr(logger, "debug", None)):
+            logger.debug("Classical decision artifact unavailable: %s", type(exc).__name__)
+        resolved = None
+    if resolved is None:
+        return DecisionResult.from_mapping(request, {
+            "success": False, "status": DecisionStatus.SKIPPED.value,
+            "suggestion": None, "reason_codes": ["MODEL_UNAVAILABLE"],
+        }), None
+
+    model, revision = resolved
+    prediction = model.predict(features, request.options)
+    if prediction.suggestion is None:
+        reason = "LOW_SIGNAL" if prediction.reason == "low_confidence" else "INVALID_OUTPUT"
+        return DecisionResult.from_mapping(request, {
+            "success": True, "status": DecisionStatus.ABSTAIN.value,
+            "suggestion": None, "reason_codes": [reason],
+        }), revision
+    return DecisionResult.from_mapping(request, {
+        "success": True, "status": DecisionStatus.SUCCESS.value,
+        "suggestion": prediction.suggestion, "reason_codes": ["EVIDENCE_SUFFICIENT"],
+    }), revision
+
+
 class AppLayaRuntimeMixin:
     def __enter__(self) -> "LocalAIApp":
         return self
@@ -395,7 +434,7 @@ class AppLayaRuntimeMixin:
     ) -> dict[str, Any]:
         """Run one typed context-source decision and capture its runtime outcome."""
         if not self._laya_inference_enabled():
-            raise RuntimeError("Laya inference is disabled")
+            raise RuntimeError("typed decision inference is disabled")
         if type(operation) is not dict or set(operation) not in (
             {"action", "evidence"},
             {"action", "task_id", "evidence"},
@@ -404,17 +443,6 @@ class AppLayaRuntimeMixin:
             raise ValueError("Laya context-source evaluation fields invalid")
         if operation["action"] != "evaluate_context_source":
             raise ValueError("unsupported Laya runtime action")
-        laya_cfg = self.config.get("laya", {})
-        runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg, dict) else {}
-        # Keep the service route available; the model itself loads lazily below.
-        if not isinstance(runtime_cfg, dict):
-            runtime_cfg = {}
-        configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
-        if not configured_revision:
-            configured_revision = self._resolve_laya_request_checkpoint(runtime_cfg)[1]
-        if type(runtime_cfg.get("allow_cpu", True)) is not bool:
-            raise RuntimeError("laya.runtime.allow_cpu must be a boolean")
-
         from .laya_decisions import ContextSourceEvidence, DecisionCategory, DecisionMode, DecisionRequest
         from .project_config import resolve_project_context
 
@@ -455,7 +483,7 @@ class AppLayaRuntimeMixin:
             "source_record_ids": list(evidence.source_record_ids),
             "options": list(request.options),
             "language": "und",
-            "preprocessing": {"name": "laya-runtime", "version": configured_revision},
+            "preprocessing": {"name": "classical-decision-contract", "version": "laya-decision-v1"},
             "evidence_ids": list(request.evidence_ids),
         })
         self.laya_candidates._validate_context_source_evidence(
@@ -486,46 +514,19 @@ class AppLayaRuntimeMixin:
                 "evidence_id": evidence.evidence_ids[selected_index],
             }
 
-        checkpoint_path, revision, expected_sha256 = self._resolve_laya_request_checkpoint(runtime_cfg)
-        adapter = self._get_laya_runtime_adapter(
-            runtime_cfg,
-            checkpoint_path=checkpoint_path,
-            revision=revision,
-            expected_sha256=expected_sha256,
-        )
-
-        captured: dict[str, Any] = {}
-
-        def record_outcome(actual_request: Any, actual_evidence: Any, outcome: Any) -> None:
-            collector = getattr(self, "training_collector", None)
-            if (actual_request.task_id is None or actual_request.session_id is None
-                    or collector is None or not collector.typed_content_allowed(canonical_root)):
-                if collector is not None:
-                    collector.observe_metadata("laya")
-                captured["capture_status"] = "not_eligible"
-                return
-            captured.update(self.laya_candidates.capture_runtime_outcome(
-                actual_request,
-                actual_evidence,
-                outcome,
-                root=canonical_root,
-                task_store=self.agent_tasks,
-                evidence_store=self.evidence,
-                baseline=baseline,
-            ))
-
         self._record_laya_decision_eligibility(request)
-        outcome = adapter.evaluate_decision(
-            request,
-            evidence,
-            session_lifecycle=self.laya_lifecycle,
-            outcome_recorder=record_outcome,
-        )
-        decision = outcome.decision
-        if getattr(outcome, "execution_error", None) is not None:
-            return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
-        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline, evidence)
-        runtime = outcome.runtime
+        features = {
+            "gap_code": evidence.gap_code,
+            "source_count": len(evidence.source_codes),
+        }
+        for index, (source, freshness, coverage) in enumerate(zip(
+            evidence.source_codes, evidence.freshness_codes, evidence.coverage_codes, strict=True,
+        )):
+            features[f"source_{index}_type"] = source
+            features[f"source_{index}_freshness"] = freshness.value
+            features[f"source_{index}_coverage"] = coverage.value
+        decision, model_revision = _classical_decision_result(self, request, features)
+        self._record_laya_runtime_decision(request, decision, None, baseline, evidence)
         return {
             "success": decision.success,
             "decision": {
@@ -537,12 +538,9 @@ class AppLayaRuntimeMixin:
                 "reason_codes": list(decision.reason_codes),
             },
             "baseline": baseline,
-            "runtime": vars(runtime) if runtime is not None else None,
-            "capture_status": (
-                "not_eligible" if request.task_id is None else
-                captured.get("capture_status", outcome.capture_status)
-            ),
-            "candidate": {key: captured[key] for key in ("candidate_id", "duplicate", "status", "runtime_output_recorded") if key in captured},
+            "runtime": None,
+            "model_artifact_revision": model_revision,
+            "capture_status": "not_eligible",
         }
 
     @request_budgeted
@@ -555,7 +553,7 @@ class AppLayaRuntimeMixin:
     ) -> dict[str, Any]:
         """Run a scoped typed Laya advisory decision."""
         if not self._laya_inference_enabled():
-            raise RuntimeError("Laya inference is disabled")
+            raise RuntimeError("typed decision inference is disabled")
         if type(operation) is not dict or set(operation) not in (
             {"action", "decision"}, {"action", "task_id", "decision"},
         ):
@@ -575,15 +573,6 @@ class AppLayaRuntimeMixin:
             DecisionRequest,
         )
         from .project_config import resolve_project_context
-
-        laya_cfg = self.config.get("laya", {})
-        runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg, dict) else {}
-        # Keep the service route available; the model itself loads lazily below.
-        if not isinstance(runtime_cfg, dict):
-            runtime_cfg = {}
-        configured_revision = _configured_laya_checkpoint_revision(runtime_cfg)
-        if not configured_revision:
-            configured_revision = self._resolve_laya_request_checkpoint(runtime_cfg)[1]
 
         canonical_root = str(Path(root).resolve(strict=True))
         project = resolve_project_context(canonical_root, Path(self.config["server"]["state_dir"]))
@@ -620,7 +609,7 @@ class AppLayaRuntimeMixin:
             "state": decision_input.model_state(),
             "options": list(request.options),
             "language": "und",
-            "preprocessing": {"name": "laya-runtime", "version": configured_revision},
+            "preprocessing": {"name": "classical-decision-contract", "version": "laya-decision-v1"},
             "evidence_ids": list(request.evidence_ids),
         })
         if self.evidence is None:
@@ -662,60 +651,10 @@ class AppLayaRuntimeMixin:
         elif baseline is None:
             raise ValueError("Laya decision has no deterministic server baseline")
 
-        checkpoint_path, revision, expected_sha256 = self._resolve_laya_request_checkpoint(runtime_cfg)
-        adapter = self._get_laya_runtime_adapter(
-            runtime_cfg,
-            checkpoint_path=checkpoint_path,
-            revision=revision,
-            expected_sha256=expected_sha256,
-        )
-
-        captured: dict[str, Any] = {}
-
-        def record_outcome(actual_request: Any, actual_input: Any, outcome: Any) -> None:
-            collector = getattr(self, "training_collector", None)
-            if (actual_request.task_id is None or actual_request.session_id is None
-                    or collector is None or not collector.typed_content_allowed(canonical_root)):
-                if collector is not None:
-                    collector.observe_metadata("laya")
-                captured["capture_status"] = "not_eligible"
-                return
-            try:
-                captured.update(self.laya_candidates.capture_runtime_outcome(
-                    actual_request,
-                    actual_input,
-                    outcome,
-                    root=canonical_root,
-                    task_store=self.agent_tasks,
-                    evidence_store=self.evidence,
-                    baseline=baseline,
-                ))
-            except Exception as exc:
-                captured["capture_status"] = "failed"
-                captured["capture_error_type"] = type(exc).__name__
-                self._record_laya_capture_observation(
-                    "failed", "capture_exception", error_type=type(exc).__name__
-                )
-                raise
-            captured["capture_status"] = "captured"
-            self._record_laya_capture_observation("captured", "runtime_outcome")
-
         self._record_laya_decision_eligibility(request)
-        outcome = adapter.evaluate_decision(
-            request,
-            decision_input,
-            session_lifecycle=self.laya_lifecycle,
-            outcome_recorder=record_outcome,
-        )
-        decision = outcome.decision
-        if getattr(outcome, "execution_error", None) is not None:
-            return {**outcome.execution_error, "baseline": baseline, "capture_status": "not_eligible"}
-        self._record_laya_runtime_decision(request, decision, outcome.runtime, baseline, decision_input)
-        capture_status = "not_eligible" if request.task_id is None else captured.get("capture_status")
-        if capture_status is None:
-            capture_status = "failed"
-            reason = "runtime_error" if outcome.runtime is None else "outcome_not_captured"
-            self._record_laya_capture_observation("failed", reason)
+        features = {"decision_category": request.category.value, **dict(decision_input.state)}
+        decision, model_revision = _classical_decision_result(self, request, features)
+        self._record_laya_runtime_decision(request, decision, None, baseline, decision_input)
         return {
             "success": decision.success,
             "decision": {
@@ -728,9 +667,8 @@ class AppLayaRuntimeMixin:
                 "redacted_training_fields": list(decision_input.redacted_fields),
             },
             "baseline": baseline,
-            "runtime": vars(outcome.runtime) if outcome.runtime is not None else None,
-            "capture_status": capture_status,
-            "capture_error_type": captured.get("capture_error_type"),
-            "candidate": {key: captured[key] for key in ("candidate_id", "duplicate", "status", "runtime_output_recorded") if key in captured},
+            "runtime": None,
+            "model_artifact_revision": model_revision,
+            "capture_status": "not_eligible",
         }
 

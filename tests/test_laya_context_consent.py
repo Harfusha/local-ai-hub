@@ -5,10 +5,9 @@ import threading
 
 import pytest
 
-from local_ai_hub import project_config, trained_models
+from local_ai_hub import decision_artifacts, project_config, trained_models
 from local_ai_hub.app import LocalAIApp, _redact_laya_training_text
 from local_ai_hub.laya_candidates import LayaCandidateStore
-from local_ai_hub.laya_decisions import DecisionResult, DecisionStatus
 
 
 @pytest.fixture(params=["context-source", "typed-decision"])
@@ -77,7 +76,7 @@ def laya_request(request, tmp_path, monkeypatch):
     ],
     ids=["general-only", "laya-disabled", "laya-opt-in"],
 )
-def test_laya_request_requires_laya_specific_download_opt_in(laya_request, monkeypatch, models, expected):
+def test_typed_decision_never_downloads_a_neural_checkpoint(laya_request, monkeypatch, models, expected):
     app, evaluate = laya_request
     app.config["models"] = models
     download_permissions = []
@@ -87,22 +86,24 @@ def test_laya_request_requires_laya_specific_download_opt_in(laya_request, monke
         raise FileNotFoundError("fixture checkpoint is missing")
 
     monkeypatch.setattr(trained_models, "download_trained_model", missing_checkpoint)
-    with pytest.raises(RuntimeError, match="pinned Laya checkpoint is unavailable locally"):
-        evaluate()
+    result = evaluate()
 
-    assert download_permissions == [expected]
+    assert download_permissions == []
+    assert result["decision"]["status"] == "skipped"
+    assert result["decision"]["reason_codes"] == ["MODEL_UNAVAILABLE"]
+    assert result["model_artifact_revision"] is None
 
 
 @pytest.mark.parametrize("store_available", [True, False], ids=["evidence-rejected", "store-unavailable"])
-def test_laya_request_checks_evidence_before_resolving_checkpoint(laya_request, monkeypatch, store_available):
+def test_typed_decision_checks_evidence_before_resolving_classical_artifact(laya_request, monkeypatch, store_available):
     app, evaluate = laya_request
     app.config["models"] = {"allow_laya_downloads": True}
     app.evidence = SimpleNamespace(get_many=lambda *_args, **_kwargs: []) if store_available else None
 
-    def unexpected_checkpoint(*_args, **_kwargs):
-        pytest.fail("checkpoint accessed before verifying request evidence")
+    def unexpected_artifact(*_args, **_kwargs):
+        pytest.fail("artifact accessed before verifying request evidence")
 
-    monkeypatch.setattr(trained_models, "download_trained_model", unexpected_checkpoint)
+    monkeypatch.setattr(decision_artifacts, "resolve_active_decision", unexpected_artifact)
     with pytest.raises(ValueError, match="evidence is not authorized and current"):
         evaluate()
 
@@ -159,24 +160,16 @@ def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeyp
         lambda *_args: SimpleNamespace(coordination_id="repo-coordination-id"),
     )
 
-    class Adapter:
-        def evaluate_decision(self, request, evidence, **_kwargs):
-            observed["model_input"] = evidence.model_input()
-            return SimpleNamespace(
-                decision=DecisionResult(
-                    request=request,
-                    success=True,
-                    status=DecisionStatus.SUCCESS,
-                    suggestion=request.options[0],
-                    reason_codes=(),
-                ),
-                runtime=None,
-                capture_status="skipped",
-            )
+    class Model:
+        def predict(self, features, options):
+            observed["model_input"] = dict(features)
+            assert options == ("indexed", "rag", "memory")
+            return SimpleNamespace(suggestion="indexed", reason="selected")
 
-    app._get_laya_runtime_adapter = lambda *_args, **_kwargs: Adapter()
+    monkeypatch.setattr(
+        decision_artifacts, "resolve_active_decision", lambda *_args, **_kwargs: (Model(), 7),
+    )
     app._record_laya_runtime_decision = lambda *_args: None
-    app.laya_lifecycle = object()
 
     result = app.evaluate_laya_context_source(
         {
@@ -196,9 +189,12 @@ def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeyp
         root=str(tmp_path), )
 
     assert result["success"] is True
+    assert result["model_artifact_revision"] == 7
     assert observed["candidate"]["source_record_ids"] == [None, None, "mem-task"]
     assert "source_record_ids" not in observed["candidate"]["state"]
     assert "source_record_ids" not in observed["model_input"]
+    assert "raw_task_input" not in observed["model_input"]
+    assert "mem-task" not in observed["model_input"].values()
     assert observed["validation"]["memory_store"] is app.agent_memory
     assert observed["validation"]["task_id"] == "task-1"
     assert observed["validation"]["session_id"] == "session-1"

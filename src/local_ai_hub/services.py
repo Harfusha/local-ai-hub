@@ -692,19 +692,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self._laya_advisory_cache = MemoryLRUCache(128, ttl_seconds=15)
 
     def laya_advisory_available(self) -> bool:
-        """Check configured runtime and evaluator before doing advisory-only work."""
+        """Check the typed decision surface and evaluator without loading a neural model."""
         cfg = self.config.get("laya", {})
         if not isinstance(cfg, Mapping) or cfg.get("enabled") is not True:
-            return False
-        runtime_cfg = cfg.get("runtime", {})
-        if not isinstance(runtime_cfg, Mapping):
-            return False
-        from .trained_models import laya_checkpoint_configuration
-
-        source, missing = laya_checkpoint_configuration(runtime_cfg)
-        if source is None or missing:
-            return False
-        if source == "local" and not Path(runtime_cfg["checkpoint_path"]).is_dir():
             return False
         return callable(getattr(self, "laya_decision_evaluator", None))
 
@@ -730,6 +720,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                     "root": canonical_root(root), "operation": operation,
                     "baseline": baseline, "configuration": self.config.get("laya", {}),
                     "evaluator": id(evaluator),
+                    "decision_model_revision": self._decision_model_revision(),
                 })
                 cached = cache.get(cache_key)
                 if cached is not None:
@@ -776,7 +767,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         ):
             unavailable = (
                 isinstance(decision, Mapping)
-                and decision.get("status") == "error"
+                and decision.get("status") in {"error", "skipped"}
                 and decision.get("reason_codes") == ["MODEL_UNAVAILABLE"]
             )
             record_laya_usage(
@@ -792,6 +783,17 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         if cache is not None and cache_key:
             cache.set(cache_key, suggestion)
         return suggestion
+
+    def _decision_model_revision(self) -> int | None:
+        """Invalidate advisory reuse immediately when an artifact is activated or rolled back."""
+        try:
+            from .decision_artifacts import active_manifest_revision
+
+            server = self.config.get("server", {})
+            state_dir = server.get("state_dir") if isinstance(server, Mapping) else None
+            return active_manifest_revision(state_dir) if isinstance(state_dir, str) else None
+        except (OSError, TypeError, ValueError):
+            return None
 
     def set_verification_store(self, verification_store: Any) -> None:
         self.verification_store = verification_store

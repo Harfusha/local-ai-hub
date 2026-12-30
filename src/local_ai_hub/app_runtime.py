@@ -190,11 +190,8 @@ class AppRuntimeMixin:
             model_roles=self.config.get("models"),
             training_capture_enabled=training_capture_enabled,
         )
-        from .laya_openvino import configured_npu_graph
-        laya_npu_settings = configured_npu_graph(self.config)
         self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session,
-            force_cpu_only=(self.config.get("_hardware", self.config.get("hardware", {})).get("profile") == "cpu"
-                            and laya_npu_settings is None))
+            force_cpu_only=True)
         self._laya_runtime_adapter_lock = threading.Lock()
         self._laya_runtime_adapter = None
         self.scheduler.add_idle_maintenance_callback(self._poll_laya_idle_unload)
@@ -413,7 +410,6 @@ class AppRuntimeMixin:
                     target=warm_tasks, name="local-ai-task-warmup", daemon=True,
                 )
                 self._task_warmup_thread.start()
-        self._start_laya_npu_cache_warmup(laya_npu_settings)
         # Status snapshots are computed on demand and coalesced by realtime_status.
         # An idle server does not need to probe its dependencies every 30 seconds.
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from local_ai_hub.services import LocalAIServices
 
 
-def test_laya_advisory_accepts_the_default_pinned_huggingface_checkpoint(tmp_path):
+def test_laya_advisory_accepts_a_typed_model_without_loading_laya(tmp_path):
     services = LocalAIServices.__new__(LocalAIServices)
     defaults = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8")
@@ -65,12 +65,12 @@ def test_unavailable_model_is_not_reported_as_an_invalid_advisory(tmp_path):
         events.clear()
 
 
-def test_laya_advisory_rejects_unallowlisted_huggingface_repository(tmp_path):
+def test_disabled_typed_advisory_does_not_dispatch(tmp_path):
     services = LocalAIServices.__new__(LocalAIServices)
     defaults = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8")
     )
-    defaults["laya"]["runtime"]["hf_repo_id"] = "untrusted/laya"
+    defaults["laya"]["enabled"] = False
     services.config = defaults
     calls = []
     services.laya_decision_evaluator = lambda *args, **kwargs: calls.append((args, kwargs))
