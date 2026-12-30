@@ -136,6 +136,35 @@ downloads are enabled. A hash mismatch stops loading. If a CUDA worker cannot
 open a resolved local snapshot, it reports the original error and keeps the
 requested model identity.
 
+### Opt-in Nomic Q5 CUDA retrieval
+
+The ADC Nomic route is opt-in. Its project configuration uses
+`[nomic_retrieval]` with `enabled = true`, an absolute local `model_dir`, and a
+dedicated loopback `url`; the existing `[server].state_dir` must also be set.
+The owner config requires `models.embedding_device = "cuda:0"` and
+`models.allow_hf_downloads = false`. This declaration selects the intended
+route; it does not prove that the pinned model or runtime is installed, that
+the endpoint is owned by the managed process, or that CUDA inference is ready.
+
+Readiness requires a successful native qualification and launch receipt for
+the exact Nomic Q5 artifact and pinned managed llama.cpp runtime contract,
+including actual CUDA0 placement and the expected 256-dimensional normalized
+embedding protocol. Configured fingerprints describe the expected contract;
+they are not runtime evidence. Missing or mismatched qualification, launch,
+device, or response evidence keeps indexing unavailable. Failed or incomplete
+embedding must fail closed: this route has no BGE, CPU, SYCL, or alternate
+provider fallback.
+
+Nomic vectors use a distinct space identity and physical index file named
+`rag-nomic-q5-d256-<full-fingerprint>.sqlite3`. Keep the existing BGE index
+and its configuration intact. Before setup or update, capture the current
+index/configuration identity and migration evidence; build and validate the
+Nomic index separately, then switch only after the new index is complete and
+qualified. Never reset, overwrite, or mix the BGE index as part of Nomic
+activation. See [`nomic_retrieval_config.py`](../src/local_ai_hub/nomic_retrieval_config.py)
+for the current declaration, runtime fingerprint, space identity, and filename
+contract.
+
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
 [features.py](../src/local_ai_hub/features.py),
