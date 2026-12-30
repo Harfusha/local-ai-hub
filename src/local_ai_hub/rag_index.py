@@ -1874,6 +1874,17 @@ class RAGIndexMixin(RAGState):
                             )
                             expanded["embedding"] = None
                             expanded["embedding_space"] = ""
+                        # Native fitting can expose an unchanged child of a
+                        # changed seed. Match the already-loaded same-space row
+                        # only after the final ordinal and route hash are known.
+                        if (nomic_parts is not None and record_index in nomic_parts
+                                and expanded["embedding"] is None and route is not None
+                                and embedding_space and route.get("embedding_space_id") == embedding_space):
+                            cached = old_chunks.get((record_path, expanded["chunk_no"], expanded["hash"]))
+                            if cached is not None:
+                                expanded["embedding"] = cached
+                                expanded["embedding_space"] = embedding_space
+                                reused_chunks += 1
                         expanded_records.append(expanded)
 
                 changed_records = expanded_records

@@ -221,8 +221,14 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
     route = _route()
     route["language"] = "und"
     prepare_calls = []
+    fit_calls = []
+    embed_calls = []
 
     class Services:
+        # Keep the fake service's configured space identical to its qualified
+        # response space, as the real Nomic retrieval owner does.
+        space_id = route["embedding_space_id"]
+
         def __init__(self):
             self.embeddings = SimpleNamespace(
                 backend="sentence-transformers", model_name="example/model", _model=None,
@@ -232,15 +238,16 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
             )
 
         def prepare_nomic_document_chunks(self, texts, **_kwargs):
-            assert texts == ["alpha beta"]
+            fit_calls.append(list(texts))
+            assert texts in (["alpha beta"], ["alpha gamma"])
             return {
-                "success": True, "chunks": [["alpha", "beta"] for _text in texts], "cleanup_confirmed": True,
+                "success": True, "chunks": [text.split() for text in texts], "cleanup_confirmed": True,
                 **{key: route[key] for key in ("runtime_fingerprint", "embedding_space_id", "qualification_id",
                                                 "paired_qualification_id", "host_fingerprint")},
             }
 
         def embed(self, texts, *, query=False, **_kwargs):
-            assert texts == ["alpha", "beta"]
+            embed_calls.append(list(texts))
             return {
                 "success": True, "embeddings": [[1.0] + [0.0] * 255 for _ in texts],
                 "model": route["model"], "backend": route["backend"], "device": route["device"],
@@ -274,6 +281,25 @@ def test_nomic_index_grouping_does_not_cold_prepare_sentence_transformer(tmp_pat
             ("nomic-cold-prepare",),
         ).fetchall()
     assert rows == [(0, "alpha"), (1, "beta")]
+    assert embed_calls == [["alpha", "beta"]]
+
+    # The source seed changes, but fitting still exposes the same first
+    # child at the same final ordinal in the same qualified vector space.
+    (root / "example.py").write_text("alpha gamma", encoding="utf-8")
+    updated = store.index(str(root), workspace="nomic-cold-prepare")
+    assert updated["success"] is True, updated
+    assert updated["chunks"] == 2
+    assert updated["embedded_chunks"] == 1
+    assert updated["reused_chunks"] == 1
+    assert prepare_calls == []
+    assert fit_calls == [["alpha beta"], ["alpha gamma"]]
+    assert embed_calls == [["alpha", "beta"], ["gamma"]]
+    with closing(store._connect()) as con:
+        rows = con.execute(
+            "SELECT chunk_no, text FROM chunks WHERE workspace=? ORDER BY chunk_no",
+            ("nomic-cold-prepare",),
+        ).fetchall()
+    assert rows == [(0, "alpha"), (1, "gamma")]
 
 
 def test_service_embedding_path_fails_closed_for_nomic_auto_backend():
