@@ -1248,18 +1248,25 @@ def _derive_preprocess_status(
             # Global and paged status keep the original covering-index counts.
             source_counts, module_counts, project_card_counts = fetch_derived_index_counts(con, roots)
 
-        code_index_counts, code_index_known = _index_file_count_snapshot(
-            getattr(preprocessor, "code_index", None), "Code-index", roots
-        )
-        deterministic_counts, deterministic_known = _index_file_count_snapshot(
-            getattr(preprocessor, "deterministic", None), "Deterministic-index", incomplete_roots
-        )
+        if light_status:
+            # External index connections do not share the bounded registry read.
+            # Their normal connection path can wait on writers or initialize WAL.
+            code_index_counts, code_index_known = {}, False
+            deterministic_counts, deterministic_known = {}, False
+        else:
+            code_index_counts, code_index_known = _index_file_count_snapshot(
+                getattr(preprocessor, "code_index", None), "Code-index", roots
+            )
+            deterministic_counts, deterministic_known = _index_file_count_snapshot(
+                getattr(preprocessor, "deterministic", None), "Deterministic-index", incomplete_roots
+            )
 
         from .preprocess_rag_routes import structural_rag_request_statuses
 
-        rag_requests = structural_rag_request_statuses(
-            preprocessor, con, [(str(row["root"]), str(row["workspace"] or "")) for row in rows],
-        )
+        rag_requests = ({str(row["root"]): {"recorded_status": "unknown"} for row in rows}
+                        if light_status else structural_rag_request_statuses(
+                            preprocessor, con, [(str(row["root"]), str(row["workspace"] or "")) for row in rows],
+                        ))
         projects: list[dict[str, Any]] = []
         scheduler_background_allowed = (
             preprocessor._scheduler_background_allowed()
@@ -1599,10 +1606,12 @@ def _derive_preprocess_status(
                 error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 
+            progress_index_known = not ((phase_str == "code_index" and not code_index_known)
+                                        or (phase_str == "deterministic" and not deterministic_known))
             recorded_progress = ({
                 "recorded_status": row["status"], "recorded_phase": phase_str,
-                "recorded_overall_progress_pct": overall_progress,
-                "recorded_phase_progress_pct": phase_pct,
+                "recorded_overall_progress_pct": overall_progress if progress_index_known else None,
+                "recorded_phase_progress_pct": phase_pct if progress_index_known else None,
                 "recorded_phase_progress_counts": observed_progress,
             } if light_status else {})
             root_available = None if light_status else project_directory_available(row["root"])
@@ -1739,7 +1748,7 @@ def _derive_preprocess_status(
                 "rag_active_profile": rag_profile, "rag_route_epoch": rag_epoch,
                 "rag_route_request": rag_request,
                 "lexical_files": source_count,
-                "deterministic_files": det_count if status_str != "complete" else None,
+                "deterministic_files": det_count if status_str != "complete" and deterministic_known else None,
                 "module_cards": module_count, "project_cards": project_card_count,
                 **({"business_logic_progress": _business_progress_for_project(
                     str(row["root"]), business_card_observations,
@@ -1752,10 +1761,10 @@ def _derive_preprocess_status(
                 "terminal_file_card_enrichment": terminal_cards,
                 "file_card_enrichment_state": enrichment_state,
                 "file_card_failure_reasons": card_failure_reasons.get(str(row["root"]), {}),
-                "code_index_files": ci_count,
+                "code_index_files": ci_count if code_index_known else None,
                 "code_index_coverage": {
                     "complete": False, "scope": "demand_indexed_files",
-                    "indexed_files": ci_count, "project_files": total_files,
+                    "indexed_files": ci_count if code_index_known else None, "project_files": total_files,
                 },
                 "stats": project_stats, "external_indexes": external_indexes,
             })
