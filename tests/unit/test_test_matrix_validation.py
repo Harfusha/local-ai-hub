@@ -269,10 +269,10 @@ def test_test_matrix_source_classifier_preserves_exclusions() -> None:
 
 def test_test_case_extractor_keeps_python_heuristic_and_order() -> None:
     cases, complete = extract_test_case_names(
-        "def test_first(): pass\nasync def test_ignored(): pass\n    def test_second(x): pass\n",
+        "def test_first(): pass\nasync def test_async(): pass\n    def test_second(x): pass\n",
         ".py",
     )
-    assert cases == ["test_first", "test_second"]
+    assert cases == ["test_first", "test_async", "test_second"]
     assert complete is True
 
 
@@ -463,3 +463,67 @@ def test_test_case_extractor_stops_when_deadline_callback_expires() -> None:
     )
     assert cases == ["test_first", "test_second"]
     assert complete is False
+
+
+def test_async_only_python_matrix_keeps_named_test_file() -> None:
+    from local_ai_hub.deterministic_test_paths import (
+        build_test_file_result,
+        build_test_matrix_response,
+        collect_test_matrix_rows,
+    )
+
+    source = (
+        "import pytest\n"
+        "@pytest.mark.asyncio\n"
+        "async def test_async_upload(): pass\n"
+        "# async def test_not_a_declaration(): pass\n"
+        "async def helper(): pass\n"
+    )
+    cases, complete = extract_test_case_names(source, ".py")
+    row = build_test_file_result(
+        "tests/test_async_upload.py", "a" * 64, cases, complete, ".py",
+        ["pytest", "tests/test_async_upload.py"], "pytest tests/test_async_upload.py",
+    )
+    rows, incomplete, warnings = collect_test_matrix_rows([row])
+    result = build_test_matrix_response(
+        "pytest", "pytest", rows, incomplete, warnings, max_depth=25, max_files=2000,
+    )
+    assert row["cases"] == ["test_async_upload"]
+    assert row["cases_count"] == 1
+    assert row["cases_scan_complete"] is True
+    assert result["test_files"] == [row]
+    assert result["coverage"]["scan_complete"] is True
+    assert warnings == []
+
+    no_cases, complete = extract_test_case_names("async def helper(): pass", ".py")
+    helper = build_test_file_result("tests/test_helper.py", "b" * 64, no_cases, complete, ".py", [], "")
+    rows, incomplete, warnings = collect_test_matrix_rows([helper])
+    assert rows == []
+    assert incomplete is True
+    assert warnings == ["python_test_file_has_no_static_cases"]
+
+
+def test_async_python_matrix_preserves_mixed_case_cap_and_deadline() -> None:
+    from local_ai_hub.deterministic_test_paths import build_test_file_result, collect_test_matrix_rows
+
+    source = "".join(
+        f"{'async ' if index % 2 == 0 else ''}def test_case_{index}(): pass\n"
+        for index in range(20)
+    )
+    cases, complete = extract_test_case_names(source, ".py")
+    assert cases == [f"test_case_{index}" for index in range(16)]
+    assert complete is False
+
+    row = build_test_file_result("tests/test_mixed.py", "c" * 64, cases, complete, ".py", [], "")
+    rows, incomplete, warnings = collect_test_matrix_rows([row])
+    assert rows == [row]
+    assert row["cases_count"] == 16
+    assert row["cases"] == [f"test_case_{index}" for index in range(15)]
+    assert incomplete is True
+    assert warnings == ["test_case_result_limit_reached", "test_case_scan_incomplete"]
+
+    checks = iter((True, True, False))
+    cases, complete = extract_test_case_names(source, ".py", should_continue=lambda: next(checks))
+    assert cases == ["test_case_0", "test_case_1"]
+    assert complete is False
+

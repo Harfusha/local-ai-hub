@@ -73,6 +73,9 @@ def extract_test_case_names(
                 scan_complete = False
                 break
             stripped = line.strip()
+            # Canonical async test declarations are static cases too.
+            if stripped.startswith("async def test_"):
+                stripped = stripped[len("async "):]
             if stripped.startswith("def test_"):
                 cases.append(stripped.split("(")[0].replace("def ", "").strip())
                 if len(cases) > 15:
