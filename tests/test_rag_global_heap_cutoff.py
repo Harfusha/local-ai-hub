@@ -135,6 +135,25 @@ def _oracle(chunks, scores, top=16):
     return sorted(scored, key=lambda row: (-row[3], row[0], row[1], row[2]))[:top]
 
 
+def test_file_driven_scan_streams_one_statement_across_batches(tmp_path, monkeypatch):
+    scores = [1] * 16 + [0] * 112
+    store, workspace, _, chunks = _setup(tmp_path, monkeypatch, [_unit(s) for s in scores])
+    monkeypatch.setattr(rag_retrieval, "_FILE_DRIVEN_SCAN_MIN_CHUNKS", 1)
+    statements = []
+    connect = store._connect
+
+    def traced_connect():
+        con = connect()
+        con.set_trace_callback(lambda sql: statements.append(sql) if "FROM files AS f CROSS JOIN chunks AS chunks" in sql else None)
+        return con
+
+    monkeypatch.setattr(store, "_connect", traced_connect)
+    result = _search(store, workspace)
+    assert _rank(result) == _oracle(chunks, scores)
+    assert result["vector_scan_timing"]["fetch_batches"] > 1
+    assert len(statements) == 1
+
+
 @pytest.mark.parametrize("python_fallback", [False, True])
 def test_lower_pages_skip_candidate_work_but_score_every_row(tmp_path, monkeypatch, python_fallback):
     scores = [1] * 16 + [0] * 112

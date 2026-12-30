@@ -118,11 +118,12 @@ def test_file_driven_scan_matches_rowid_scan_and_uses_indexed_seeks(tmp_path, mo
     assert result["results"] == baseline["results"]
     assert result["vector_scan_timing"]["rows_fetched"] == 63
     scans = [sql for sql in queries if "CROSS JOIN chunks AS chunks" in sql]
-    assert len(scans) == 3  # Two populated batches and the final empty batch.
-    assert "f.path >=" in scans[1]
+    assert len(scans) == 1  # One statement streams all batches.
+    assert result["vector_scan_timing"]["fetch_batches"] == 3
+    assert "ORDER BY f.path, chunks.chunk_no" in scans[0]
     with closing(connect()) as con:
         con.execute("CREATE TEMP TABLE rag_qualified_document_routes "
                     "(language TEXT, route_id TEXT, PRIMARY KEY(language,route_id)) WITHOUT ROWID")
-        plan = list(con.execute("EXPLAIN QUERY PLAN " + scans[1]))
+        plan = list(con.execute("EXPLAIN QUERY PLAN " + scans[0]))
     assert any("idx_chunks_embedding_space" in row[3] for row in plan)
     assert not any("TEMP B-TREE FOR ORDER BY" in row[3] for row in plan)

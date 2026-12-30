@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import heapq
 import importlib
 import json
@@ -861,9 +861,9 @@ class RAGRetrievalMixin(RAGIndexMixin):
             elif entry[:4] > best[0][:4]:
                 heapq.heapreplace(best, entry)
 
-        with closing(self._connect()) as con:
-            # Keep one read snapshot across keyset batches, but close each SQL
-            # cursor before vector parsing/scoring so the statement VM is idle.
+        with closing(self._connect()) as con, ExitStack() as scan_resources:
+            # Keep one read snapshot. Stream the file-driven scan to avoid
+            # repeating index seeks and query setup for every batch.
             path_filter = self._search_path_exclusion(con, uncertain_paths, "path")
             con.execute("BEGIN")
             scope_params = _literal_scope_path_params(scope_path) if scope_path else None
@@ -903,6 +903,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 )
             except TimeoutError:
                 return deadline_result("document_routes")
+            file_cursor = None
             vector_timing = {"sql_fetch_seconds": 0.0, "decode_score_seconds": 0.0,
                              "rows_fetched": 0, "fetch_batches": 0}
             while True:
@@ -952,16 +953,13 @@ class RAGRetrievalMixin(RAGIndexMixin):
                         "chunks.path=f.path", "(" + route_sql + ")",
                     ]
                     file_params: list[Any] = [workspace, embedding_space]
-                    if last_path is not None:
-                        file_predicates.extend(("f.path >= ?", "(f.path, chunks.chunk_no) > (?, ?)"))
-                        file_params.extend((last_path, last_path, last_chunk_no))
                     sql = (
                         "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash "
                         "FROM files AS f CROSS JOIN chunks AS chunks INDEXED BY idx_chunks_embedding_space "
                         "WHERE " + " AND ".join(file_predicates) +
-                        " ORDER BY f.path, chunks.chunk_no LIMIT ?"
+                        " ORDER BY f.path, chunks.chunk_no"
                     )
-                    bindings = (*file_params, batch_size)
+                    bindings = tuple(file_params)
                 else:
                     sql = (
                         "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash" + scan_rowid
@@ -972,11 +970,18 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 try:
                     if file_scan:
                         con.set_progress_handler(lambda: int(_search_limit_reached(deadline, cancel_event)), 1000)
-                    cursor = con.execute(sql, bindings)
+                    if file_scan:
+                        if file_cursor is None:
+                            file_cursor = con.execute(sql, bindings)
+                            scan_resources.callback(file_cursor.close)
+                        cursor = file_cursor
+                    else:
+                        cursor = con.execute(sql, bindings)
                     try:
                         batch = cursor.fetchmany(batch_size)
                     finally:
-                        cursor.close()
+                        if not file_scan:
+                            cursor.close()
                 except sqlite3.OperationalError:
                     if _search_limit_reached(deadline, cancel_event):
                         return deadline_result("vector_scan")
