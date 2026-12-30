@@ -311,7 +311,8 @@ def test_managed_vision_requires_scheduler_and_exact_image_metadata(tmp_path, st
     resident = state == "warm"
     runtime = OllamaRuntime.__new__(OllamaRuntime)
     runtime.config = config
-    managed = SimpleNamespace(model_dir=tmp_path, _port_and_url=lambda: (12438, url),
+    managed = SimpleNamespace(model_dir=tmp_path, _route_model_dir=lambda _entry: tmp_path.resolve(),
+                              _port_and_url=lambda: (12438, url),
                               process_identity=lambda: (123, 456) if resident and state != "unowned" else None,
                               current_device=lambda: "CUDA0")
     runtime.llama_cpp_managed = managed

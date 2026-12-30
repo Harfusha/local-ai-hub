@@ -3888,7 +3888,8 @@ mod tests {
         };
         let click = |app: &mut Desktop, label: &str| {
             let tree = frame(app, vec![]);
-            let bounds = tree.nodes.iter().find(|(_, node)| node.label() == Some(label) && !node.is_disabled())
+            let bounds = tree.nodes.iter().find(|(_, node)| node.label() == Some(label) && !node.is_disabled()
+                && (label != "Search tasks" || node.role() == egui::accesskit::Role::TextInput))
                 .and_then(|(_, node)| node.bounds()).expect("visible enabled control");
             let pos = egui::pos2((bounds.x0 + bounds.x1) as f32 * 0.5, (bounds.y0 + bounds.y1) as f32 * 0.5);
             frame(app, vec![egui::Event::PointerMoved(pos)]);
@@ -3912,8 +3913,8 @@ mod tests {
         assert_eq!(app.global_tasks.status, "active");
         click(&mut app, "Search all projects");
         assert!(app.global_tasks.busy());
-        assert_eq!(app.global_tasks.applied_query, "needle");
-        assert_eq!(app.global_tasks.applied_status, "active");
+        assert_eq!(app.global_tasks.requested_query, "needle");
+        assert_eq!(app.global_tasks.requested_status, "active");
         click(&mut app, "Stop loading");
         assert!(app.global_tasks.cancelled);
         assert!(app.global_tasks.queue.is_empty());
