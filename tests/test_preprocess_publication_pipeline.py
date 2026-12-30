@@ -8,23 +8,29 @@ from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
+from local_ai_hub.rag import RAGStore
 
 
-class RecordingRag:
-    def __init__(self):
+class FixtureEmbeddings:
+    def embed(self, texts, **_kwargs):
+        return {"success": True, "embeddings": [[1.0, 0.0, 0.0] for _ in texts]}
+
+
+class RecordingRag(RAGStore):
+    def __init__(self, config):
+        super().__init__(config, FixtureEmbeddings())
         self.published = {}
 
-    def indexed_paths(self, *, workspace, paths):
-        return set(paths).intersection(self.published)
+    def _embedding_route_matches(self, *_args, **_kwargs):
+        # This isolated test uses deterministic fixture vectors.
+        return True
 
-    def prune_missing(self, *_args, **_kwargs):
-        return 0
-
-    def index_paths_step(self, root, *, workspace, paths, content_overrides, **_kwargs):
-        for path in paths:
-            assert path in (content_overrides or {})
+    def index_paths_step(self, root, *, workspace, paths, **options):
+        result = super().index_paths_step(root, workspace=workspace, paths=paths, **options)
+        assert result["success"], result
+        for path in result.get("processed_paths", []):
             self.published[path] = hashlib.sha256((Path(root) / path).read_bytes()).hexdigest()
-        return {"success": True, "processed_paths": paths}
+        return result
 
 
 def test_pending_request_survives_actual_publication_pipeline(tmp_path):
@@ -35,7 +41,7 @@ def test_pending_request_survives_actual_publication_pipeline(tmp_path):
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     config = {"server": {"state_dir": str(tmp_path / "state")},
               "preprocessing": {"enabled": False, "fs_watcher_enabled": False}}
-    rag = RecordingRag()
+    rag = RecordingRag(config)
     repo = RepositoryTools(config)
     code = CodeIndex(config, repo)
     deterministic = DeterministicEngine(config, repo, code)
@@ -66,6 +72,10 @@ def test_pending_request_survives_actual_publication_pipeline(tmp_path):
         assert phases[:3] == ["hash", "hash", "code_index"]
         assert "deterministic" in phases and "lexical" in phases and "rag" in phases
         assert rag.published == {source.name: digest}
+        with contextlib.closing(rag._connect()) as con:
+            indexed = con.execute("SELECT source_hash FROM files WHERE workspace=? AND path=?",
+                                  ("ws", source.name)).fetchone()
+            assert indexed is not None and indexed[0] == hashlib.sha1(source.read_bytes()).hexdigest()
         for index in (code, deterministic):
             with contextlib.closing(index._connect()) as con:
                 indexed = con.execute("SELECT content_hash FROM files WHERE root=? AND path=?",
@@ -81,3 +91,4 @@ def test_pending_request_survives_actual_publication_pipeline(tmp_path):
     finally:
         pre.close()
         code.close()
+        rag.close() if hasattr(rag, "close") else None
