@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 
 
 TeacherStatus = Literal["proposed", "verified", "abstained"]
@@ -171,3 +171,105 @@ def record_human_review(validation: TeacherValidation, *, reviewer_id: str, appr
         errors=() if approved else ("human reviewer rejected proposal",),
         human_approved=approved, reviewer_id=reviewer_id, review_reason=reason,
     )
+
+
+def select_teacher_candidates(
+    candidates: Iterable[Mapping[str, Any]],
+    *,
+    limit: int,
+    already_labeled_ids: Iterable[str] = (),
+    max_per_group: int = 1,
+) -> tuple[str, ...]:
+    """Select a bounded, privacy-safe batch using metadata only.
+
+    Rows must identify explicitly authorized, safe, unduplicated candidates.
+    Selection reads only IDs, grouping and decision signals; it never examines
+    or returns input text. Uncertainty, abstention, disagreement and observed
+    correction or error signals raise priority. Stable class balancing and a
+    per-group cap keep one label or source group from filling the batch.
+    Invalid or unsafe rows are skipped.
+    """
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("limit must be an integer from 1 through 1000")
+    if type(max_per_group) is not int or not 1 <= max_per_group <= 1000:
+        raise ValueError("max_per_group must be an integer from 1 through 1000")
+    if isinstance(already_labeled_ids, (str, bytes)):
+        raise ValueError("already_labeled_ids must be an iterable of IDs, not one string")
+    try:
+        labeled = set(already_labeled_ids)
+    except TypeError as exc:
+        raise ValueError("already_labeled_ids must be an iterable of IDs") from exc
+    if any(not _selection_key(item, 160) for item in labeled):
+        raise ValueError("already_labeled_ids must contain non-empty strings")
+    try:
+        rows = list(candidates)
+    except TypeError as exc:
+        raise ValueError("candidates must be iterable") from exc
+    id_counts: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        candidate_id = row.get("candidate_id")
+        if _selection_key(candidate_id, 160):
+            id_counts[candidate_id] = id_counts.get(candidate_id, 0) + 1
+
+    ranked: list[tuple[str, str, str, float]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        candidate_id = row.get("candidate_id")
+        group_id = row.get("group_id")
+        task_type = row.get("task_type")
+        if (not _selection_key(candidate_id, 160) or id_counts.get(candidate_id) != 1
+                or candidate_id in labeled or not _selection_key(group_id, 256)
+                or not _selection_key(task_type, 128)):
+            continue
+        if (row.get("authorized") is not True or row.get("safe") is not True
+                or row.get("duplicate") is not False or row.get("stage") != "candidate"
+                or row.get("labeled") is True or row.get("label_status") not in (None, "pending", "unlabeled")
+                or row.get("human_label") is not None or row.get("approved_label") is not None):
+            continue
+
+        confidence = row.get("confidence", 0.5)
+        disagreement = row.get("disagreement_score", 0.0)
+        if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                or not math.isfinite(confidence) or not 0 <= confidence <= 1
+                or isinstance(disagreement, bool) or not isinstance(disagreement, (int, float))
+                or not math.isfinite(disagreement) or not 0 <= disagreement <= 1):
+            continue
+        abstained = row.get("abstained", False)
+        corrected = row.get("user_corrected", False)
+        errored = row.get("observed_error", False)
+        if any(type(value) is not bool for value in (abstained, corrected, errored)):
+            continue
+        uncertainty = 1.0 if abstained else 1.0 - float(confidence)
+        correction_signal = 1.0 if corrected or errored else 0.0
+        value = 0.4 * uncertainty + 0.35 * float(disagreement) + 0.25 * correction_signal
+        predicted_label = row.get("predicted_label")
+        if predicted_label is not None and not _selection_key(predicted_label, 128):
+            continue
+        balance_key = f"{task_type}\0{predicted_label or '<unknown>'}"
+        ranked.append((candidate_id, group_id, balance_key, value))
+
+    selected: list[str] = []
+    group_counts: dict[str, int] = {}
+    class_counts: dict[str, int] = {}
+    pending = list(ranked)
+    while pending and len(selected) < limit:
+        eligible = [row for row in pending if group_counts.get(row[1], 0) < max_per_group]
+        if not eligible:
+            break
+        candidate_id, group_id, balance_key, _ = min(
+            eligible,
+            key=lambda row: (-(row[3] + 0.15 / (1 + class_counts.get(row[2], 0))), -row[3], row[0]),
+        )
+        selected.append(candidate_id)
+        group_counts[group_id] = group_counts.get(group_id, 0) + 1
+        class_counts[balance_key] = class_counts.get(balance_key, 0) + 1
+        pending = [row for row in pending if row[0] != candidate_id]
+    return tuple(selected)
+
+
+def _selection_key(value: Any, maximum: int) -> bool:
+    return (isinstance(value, str) and 0 < len(value) <= maximum and value == value.strip()
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value))
