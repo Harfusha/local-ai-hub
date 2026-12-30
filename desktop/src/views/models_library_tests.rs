@@ -219,6 +219,51 @@ fn model_inventory_totals_count_valid_names_and_distinct_families() {
 }
 
 #[test]
+fn catalog_groups_preserve_exact_family_tag_and_duplicate_row_order() {
+    let rows = json!([
+        {"name":"z:latest", "row":0},
+        {"name":"a:Q4_K_M", "row":1, "purpose":"Vision"},
+        {"name":"a:latest", "row":2, "backend":"CPU"},
+        {"name":"a:Q4_K_M", "row":3, "device":"vision"},
+        {"name":"a:7b-q4", "row":4, "quantization":"Q4"},
+        {"name":"Ár:fp16", "row":5, "parameter_size":"7B"},
+        {"name":" ", "row":6, "purpose":"Vision"},
+        {"name":null, "row":7, "purpose":"Vision"},
+        {"row":8, "purpose":"Vision"}
+    ]);
+    let rows = rows.as_array().unwrap();
+    let projection = |groups: Vec<(String, Vec<&Value>)>| {
+        groups.into_iter().map(|(name, rows)| {
+            (name, rows.iter().map(|row| row["row"].as_u64().unwrap()).collect::<Vec<_>>())
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        projection(group_model_rows(rows, "name", true, "")),
+        vec![("a".to_owned(), vec![1, 3, 2]), ("a:7b-q4".to_owned(), vec![4]),
+             ("z".to_owned(), vec![0]), ("Ár".to_owned(), vec![5])],
+    );
+    assert_eq!(
+        projection(group_model_rows(rows, "name", false, "")),
+        vec![("a:7b-q4".to_owned(), vec![4]), ("a:Q4_K_M".to_owned(), vec![1, 3]),
+             ("a:latest".to_owned(), vec![2]), ("z:latest".to_owned(), vec![0]),
+             ("Ár:fp16".to_owned(), vec![5])],
+    );
+    assert_eq!(
+        projection(group_model_rows(rows, "name", true, "vision")),
+        vec![("a".to_owned(), vec![1, 3])],
+    );
+    assert_eq!(
+        projection(group_model_rows(rows, "name", true, "cpu")),
+        vec![("a".to_owned(), vec![2])],
+    );
+    assert_eq!(
+        projection(group_model_rows(rows, "name", true, "7b")),
+        vec![("a:7b-q4".to_owned(), vec![4]), ("Ár".to_owned(), vec![5])],
+    );
+    assert!(group_model_rows(rows, "name", true, "no match").is_empty());
+}
+
+#[test]
 fn exact_model_tag_opens_details_and_return_focus_is_consumed_once() {
     let ctx = context();
     let tag = "selected-model:Q4_K_M";

@@ -245,6 +245,58 @@ fn model_fact(
     });
 }
 
+fn group_model_rows<'a>(
+    rows: &'a [Value],
+    name_key: &str,
+    group_variants: bool,
+    needle: &str,
+) -> Vec<(String, Vec<&'a Value>)> {
+    // The ordered map keeps family lookup subquadratic while preserving the
+    // old family order. Stable per-family sorting also preserves the original
+    // row order when multiple records carry exactly the same tag.
+    let mut groups = std::collections::BTreeMap::<String, Vec<&Value>>::new();
+    for item in rows
+        .iter()
+        .filter(|item| {
+            item[name_key].as_str().is_some_and(|name| {
+                !name.trim().is_empty()
+                    && (needle.is_empty()
+                        || [
+                            name_key,
+                            "purpose",
+                            "device",
+                            "parameter_size",
+                            "quantization",
+                            "backend",
+                        ]
+                        .iter()
+                        .filter_map(|key| item[*key].as_str())
+                        .any(|value| value.to_lowercase().contains(needle)))
+            })
+        })
+    {
+        let name = item[name_key].as_str().unwrap_or_default();
+        let family = if group_variants {
+            model_variant_family(name)
+        } else {
+            name.to_owned()
+        };
+        groups.entry(family).or_default().push(item);
+    }
+    groups
+        .into_iter()
+        .map(|(family, mut variants)| {
+            variants.sort_by(|left, right| {
+                left[name_key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .cmp(right[name_key].as_str().unwrap_or_default())
+            });
+            (family, variants)
+        })
+        .collect()
+}
+
 fn model_list_page<'a>(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -294,55 +346,7 @@ fn model_list_page<'a>(
         // Render the results of the filter that was just edited or cleared,
         // so the visible page and any focus-return receipt use the same query.
         let needle = filter.trim().to_lowercase();
-        let mut filtered: Vec<_> = rows
-            .iter()
-            .filter(|item| {
-                item[name_key].as_str().is_some_and(|name| {
-                    !name.trim().is_empty()
-                        && (needle.is_empty()
-                            || [
-                                name_key,
-                                "purpose",
-                                "device",
-                                "parameter_size",
-                                "quantization",
-                                "backend",
-                            ]
-                            .iter()
-                            .filter_map(|key| item[*key].as_str())
-                            .any(|value| value.to_lowercase().contains(&needle)))
-                })
-            })
-            .collect();
-        filtered.sort_by(|left, right| {
-            left[name_key]
-                .as_str()
-                .unwrap_or_default()
-                .cmp(right[name_key].as_str().unwrap_or_default())
-        });
-        let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
-        for item in filtered {
-            let name = item[name_key].as_str().unwrap_or_default();
-            let family = if group_variants {
-                model_variant_family(name)
-            } else {
-                name.to_owned()
-            };
-            if let Some((_, variants)) = groups.iter_mut().find(|(key, _)| key.as_str() == family) {
-                variants.push(item);
-            } else {
-                groups.push((family, vec![item]));
-            }
-        }
-        groups.sort_by(|left, right| left.0.cmp(&right.0));
-        for (_, variants) in &mut groups {
-            variants.sort_by(|left, right| {
-                left[name_key]
-                    .as_str()
-                    .unwrap_or_default()
-                    .cmp(right[name_key].as_str().unwrap_or_default())
-            });
-        }
+        let groups = group_model_rows(rows, name_key, group_variants, &needle);
         let count = groups.len();
         page = page.min(count.saturating_sub(1) / MODEL_PAGE_SIZE);
         let reported_label = if group_variants {
