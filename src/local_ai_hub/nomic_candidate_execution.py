@@ -59,11 +59,33 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                             cancel_event=cancel_event, language=language)
 
 
+def run_nomic_measurement_candidate(
+    embedder: Any, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
+    run_id: str, valid_until: str, priority: int, wait_timeout_seconds: float,
+    cancel_event: Any,
+) -> dict[str, Any]:
+    """Internal synthetic-only workload, never exposed by the ordinary candidate action."""
+    from .nomic_candidate_workload import NomicMeasuredWorkload
+    try:
+        workload = NomicMeasuredWorkload(approved_manifest_sha256=approved_manifest_sha256,
+                                         runtime_manifest_raw=runtime_manifest_raw,
+                                         run_id=run_id, valid_until=valid_until)
+    except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
+        return _rejection("nomic_candidate_measurement_manifest_invalid")
+    first = workload.requests[0]
+    return _run_owned_nomic(embedder, list(first["texts"]), expected_model_digest=NOMIC_Q5_SHA256,
+                            expected_backend="llama_cpp", expected_device="cuda:0",
+                            query=first["role"] == "query", priority=priority,
+                            wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
+                            language=first["language"], measurement_workload=workload)
+
+
 def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: str,
                      expected_backend: Any, expected_device: Any, query: bool,
                      priority: int, wait_timeout_seconds: Any, cancel_event: Any, language: str,
                      retrieval_route: dict[str, Any] | None = None,
-                     document_splitter: Any = None) -> dict[str, Any]:
+                     document_splitter: Any = None,
+                     measurement_workload: Any = None) -> dict[str, Any]:
     """One actual owner session shared by distinct candidate and admitted retrieval calls.
 
     The caller cannot manufacture a production route by changing a result flag.
@@ -80,6 +102,16 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     from .request_budget import BudgetExceededError, current_execution_budget
 
     production = retrieval_route is not None
+    measured = measurement_workload is not None
+    if measured:
+        from .nomic_candidate_workload import NomicMeasuredWorkload
+
+        if type(measurement_workload) is not NomicMeasuredWorkload or production or document_splitter is not None:
+            return _rejection("nomic_candidate_invalid_or_unqualified")
+        first = measurement_workload.requests[0]
+        if (texts != first["texts"] or query is not (first["role"] == "query")
+                or language != first["language"]):
+            return _rejection("nomic_candidate_invalid_or_unqualified")
     if document_splitter is not None and (not production or query is not False or not callable(document_splitter)):
         return _rejection("nomic_candidate_invalid_or_unqualified")
     if (expected_backend != "llama_cpp" or expected_device != "cuda:0"
@@ -89,7 +121,7 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             or type(language) is not str or not language or language != language.strip()
             or len(language) > 64 or any(ord(char) < 32 for char in language)
             or type(wait_timeout_seconds) not in (int, float)
-            or not 0 < wait_timeout_seconds <= 30
+            or not 0 < wait_timeout_seconds <= (600 if measured else 30)
             or type(texts) is not list or not 1 <= len(texts) <= 1024):
         return _rejection("nomic_candidate_invalid_or_unqualified")
     # Runtime-candidate input is bounded before any cold load or /tokenize.
@@ -127,7 +159,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     purpose = "query" if query else "document"
     def stop() -> bool:
         try:
-            if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+            if (time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set())
+                    or (measured and not current_route())):
                 return True
             check_auxiliary_budget("Nomic runtime candidate")
             return False
@@ -135,6 +168,15 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             return True
 
     def current_route() -> bool:
+        if measured:
+            try:
+                current_settings = embedder.config["llama_cpp"]
+                current_preset = managed_nomic_preset(embedder.model_name,
+                    current_settings["models"][embedder.model_name], current_settings)
+                validate_managed_nomic_space(embedder.config, current_preset)
+                return embedder.config is config and current_preset == preset
+            except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+                return False
         if not production:
             return True
         try:
@@ -152,6 +194,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
         return _rejection("nomic_candidate_cancelled_or_expired")
     try:
         auxiliary_preflight(config, kind="embedding", model=embedder.model_name, purpose=purpose)
+        if measured:
+            auxiliary_preflight(config, kind="embedding", model=embedder.model_name, purpose="document")
         gate = embedder._embedding_gpu_gate
         # Same existing GPU gate order as ordinary local execution. Never
         # acquire encoder first and wait for the GPU gate behind another load.
@@ -188,7 +232,12 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                             if not stop() and lease.current() and current_route():
                                 owner = NomicManagedOwner(config, lease)
                                 embedder._nomic_candidate_owner = owner
-                                with owner.admitted_session(deadline, stop):
+                                if measured:
+                                    measurement_workload.before_start(owner, preset, budget, deadline, stop)
+                                    # Native startup may now occur; never claim an unsent operation.
+                                    inference_attempted = True
+                                session = owner.measured_candidate_session if measured else owner.admitted_session
+                                with session(deadline, stop) as session_scope:
                                     receipt = owner._receipt
                                     if (type(receipt) is not dict or receipt.get("model_digest") != NOMIC_Q5_SHA256
                                             or receipt.get("engine_sha256") != NOMIC_CUDA_ENGINE_SHA256
@@ -203,7 +252,9 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                         raise NomicOwnerError("Nomic candidate actual receipt unavailable")
                                     if not current_route():
                                         raise NomicOwnerError("Nomic retrieval qualification changed")
-                                    if document_splitter is not None:
+                                    if measured:
+                                        measurement_workload.run(owner, session_scope, receipt, preset, deadline, stop)
+                                    elif document_splitter is not None:
                                         groups = []
                                         seen = set()
                                         def fits(part):
@@ -277,11 +328,18 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                                       "qualification": False, "embedding_space_id": None,
                                                       "cache_hits": 0, "computed": len(selected),
                                                       "budget_input_token_upper_bound": 512 * len(selected)}
+                                if measured:
+                                    result = measurement_workload.owner_finished(owner, session_scope)
                         # Never publish result before exit from owned session.
                 except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                     result = error.result()
                 except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
-                    result = _rejection("nomic_candidate_runtime_failed")
+                    result = _rejection("nomic_candidate_measurement_unconfirmed" if measured
+                                        else "nomic_candidate_runtime_failed")
+                except (KeyError, AttributeError):
+                    if not measured:
+                        raise
+                    result = _rejection("nomic_candidate_measurement_unconfirmed")
                 finally:
                     try:
                         if type(reservation) is tuple and len(reservation) == 2:
@@ -317,6 +375,15 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                     output.update(candidate_only=True, production_authorized=False, cleanup_confirmed=True)
                     return output
                 result["cleanup_confirmed"] = True
+                if measured:
+                    try:
+                        return measurement_workload.parent_finished(store, reservation, owner)
+                    except (OSError, RuntimeError, TypeError, ValueError, OverflowError, KeyError, AttributeError):
+                        output = _rejection("nomic_candidate_measurement_terminal_unconfirmed")
+                        output.pop("operation_not_started", None)
+                        output.pop("request_not_sent", None)
+                        output["cleanup_confirmed"] = True
+                        return output
                 return result
     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
         return {**error.result(), "candidate_only": True, "production_authorized": False}

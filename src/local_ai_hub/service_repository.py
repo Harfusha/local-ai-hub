@@ -489,6 +489,35 @@ class ServiceRepositoryMixin:
             )
         return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 
+    def probe_nomic_embedding_measurement_workload(
+        self, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
+        run_id: str, valid_until: str, priority: int = 3, wait_timeout: float,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Private local diagnostic: fixed synthetic workload on the current owner only."""
+        from .embeddings import EmbeddingModel
+        from .nomic_candidate_execution import native_nomic_candidate_required, run_nomic_measurement_candidate
+
+        owner = getattr(self, "embeddings", None)
+        run_route = getattr(self, "_run_embedding_route", None)
+        if (not isinstance(owner, EmbeddingModel) or owner.config is not self.config
+                or not callable(run_route) or current_execution_budget() is None
+                or type(wait_timeout) not in (int, float) or not math.isfinite(wait_timeout)
+                or not 0 < wait_timeout <= 600):
+            return native_nomic_candidate_required()
+
+        def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+            linked = _LinkedCancelEvent(threading.Event(), lambda: (
+                shutdown.is_set() or owner.config is not self.config
+                or (cancel_event is not None and cancel_event.is_set())))
+            return run_nomic_measurement_candidate(
+                owner, approved_manifest_sha256=approved_manifest_sha256,
+                runtime_manifest_raw=runtime_manifest_raw, run_id=run_id,
+                valid_until=valid_until, priority=priority,
+                wait_timeout_seconds=wait_timeout, cancel_event=linked,
+            )
+        return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
+
     def _embed_with_owner(self, texts: list[str], *, priority: int = 3, query: bool = False,
               background: bool | None = None, wait_timeout: float | None = None,
               cancel_event: threading.Event | None = None,

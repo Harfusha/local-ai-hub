@@ -793,3 +793,277 @@ class ManagedRetrievalTests(unittest.TestCase):
             self.assertFalse(result["success"])
             self.assertNotIn("embeddings", result)
             self.assertEqual(case.events[-1], "parent_release")
+
+class MeasuredWorkloadTests(unittest.TestCase):
+    @staticmethod
+    def virtual_manifest():
+        import hashlib
+        import json
+        from local_ai_hub import nomic_candidate_workload as w
+
+        names = sorted(w._REQUIRED_MODULES | {f"fixture-{i}.dll" for i in range(17)})
+        raw = json.dumps({"scope": "virtual", "root": r"C:\virtual\bin", "files": [
+            {"name": name, "bytes": 1, "sha256": native.NOMIC_CUDA_ENGINE_SHA256 if name == "llama-server.exe"
+             else "3" * 64, "stable": True} for name in names
+        ]}, separators=(",", ":")).encode("utf-8")
+        return raw, hashlib.sha256(raw).hexdigest(), names
+
+    def measured_case(self, mode="ok"):
+        from datetime import datetime, timedelta, timezone
+        from pathlib import PureWindowsPath
+        import math
+        import ntpath
+        from local_ai_hub import nomic_candidate_workload as w, nomic_candidate_observer as observer
+        from local_ai_hub import nomic_candidate_measurements as adapter, nomic_terminal_evidence as terminal
+        from local_ai_hub import model_capability_matrix as matrix
+        from local_ai_hub.nomic_managed_preset import managed_nomic_preset
+
+        raw, manifest_sha, names = self.virtual_manifest()
+        owner = VirtualEmbedder()
+        owner.config["_hardware"] = {"gpus": []}
+        store = owner._gpu_reservation_store
+        released = False
+        row = None
+        original_release = owner._release_embedding_gpu
+        if mode == "parent_release":
+            owner.release_ok = False
+
+        def release(reservation):
+            nonlocal released
+            released = original_release(reservation)
+            return released
+
+        owner._release_embedding_gpu = release
+        base_read = store.read
+        store.read = lambda: {**base_read(), "owner_vram_budget_bytes": 4 * 1024**3}
+        store.status_snapshot = lambda: ((None, False, None, [], None) if released
+                                         else (store.read(), True, None, [row] if row is not None else [], None))
+        case = self
+        events = owner.events
+
+        class Native:
+            def __init__(self, cfg, lease):
+                self.config, self.lease = cfg, lease
+                self.cleanup_event = threading.Event()
+                self.cleanup_event.set()
+                self.preset = managed_nomic_preset(MODEL, cfg["llama_cpp"]["models"][MODEL], cfg["llama_cpp"])
+                self.engine_path = PureWindowsPath(r"C:\virtual\bin\llama-server.exe")
+                self._candidate_measurement = None
+                self._managed_process = self._owned_job = self._capacity_lease = None
+                self._job_closed = self._marker_cleaned = False
+                events.append("construct")
+
+            def _active(self, deadline, stop):
+                if not self.lease.current() or stop():
+                    raise native.NomicOwnerError("virtual cancelled")
+
+            _current = _active
+
+            def _verify_durable_binding(self, pending, process):
+                case.assertIs(process, self._managed_process)
+                case.assertEqual(row["lease_id"], pending["lease_id"])
+                case.assertTrue(terminal.parent_matches_nomic_intent(store.read(), row))
+
+            @contextmanager
+            def measured_candidate_session(self, deadline, stop):
+                nonlocal row
+                events.append("start")
+                self._session_guard_active = True
+                self._session_thread = threading.get_ident()
+                self._capacity_bound = True
+                self.cleanup_event.clear()
+                j = object()
+                now = time.time()
+                birth = 116444736000000000 + math.ceil(now * 10_000_000) + 10_000
+                parent = store.read()
+                native_id = {"pid": os.getpid() + 10, "creation_identity_type": "windows_creation_filetime_100ns",
+                             "creation_identity": birth, "executable": ntpath.normcase(str(self.engine_path))}
+                parent_id = {"pid": os.getpid(), "creation_identity_type": "windows_creation_filetime_100ns",
+                             "creation_identity": birth - 100, "executable": r"C:\virtual\python.exe"}
+                pending = {"lease_id": "4"*32, "generation": "5"*32,
+                           "owner": f"nomic-runtime:{os.getpid()}:{'a'*32}", "requested_bytes": 1649355680,
+                           "reservation_generation": GEN, "created_at": now, "capacity_gpu_identity": "9"*64}
+                pending["nomic_launch_intent"] = terminal.build_launch_intent(
+                    parent, pending, parent_id, str(self.engine_path), "a"*32, "f"*64)
+                bind = terminal._binding_from_intent(pending["nomic_launch_intent"], native_id)
+                row = {**pending, "nomic_launch_binding": bind}
+                case.assertTrue(terminal.validate_nomic_capacity_row(row))
+                self._capacity_lease = pending
+                proc = SimpleNamespace(pid=native_id["pid"], code=None, _local_ai_job_handle=j)
+                proc.poll = lambda: proc.code
+                self._managed_process, self._owned_job = proc, j
+                self._receipt = {"model": MODEL, "alias": self.preset.alias, "device": "CUDA0",
+                    "model_digest": DIGEST, "engine_sha256": native.NOMIC_CUDA_ENGINE_SHA256,
+                    "build_info": "b13584 (30b3543c)", "gpu_identity": "9"*64,
+                    "native_process_identity": (native_id["pid"], native_id["creation_identity"]),
+                    "reservation_generation": GEN, "embedding_input_protocol": nomic_input_protocol_id(256),
+                    "embedding_dimension": 256, "embedding_normalized": True,
+                    "embedding_execution_protocol": native.NOMIC_OWNED_EXECUTION_PROTOCOL}
+                measured = observer.RetainedCandidateMeasurement(self)
+                self._candidate_measurement = measured
+                done = False
+                try:
+                    measured.ready()
+                    yield measured
+                    done = True
+                finally:
+                    proc.code = 0
+                    self._terminal_process = proc
+                    row["nomic_terminal_receipt"] = {"schema": "nomic-owned-job-terminal-v1",
+                        "binding_sha256": terminal._digest(bind), "root_exit_code": 0,
+                        "job_active_processes": 1 if mode == "terminal" else 0}
+                    events.append("terminal")
+                    measured.capture_peak(proc)
+                    proc._local_ai_job_handle = None
+                    self._job_closed = self._marker_cleaned = True
+                    self._capacity_lease = self._managed_process = self._owned_job = None
+                    events.append("job_close")
+                    self.cleanup_event.set()
+                    try:
+                        if done:
+                            measured.finished()
+                    finally:
+                        self._candidate_measurement = None
+                        measured.detach()
+                        self._session_guard_active = False
+
+            def embed(self, texts, *, query, deadline, should_stop):
+                self._candidate_measurement.require_measured_embed(texts, query)
+                self._active(deadline, should_stop)
+                events.append("embed")
+                return {"success": True, **self._receipt, "embedding_backend": "llama_cpp",
+                        "embedding_device": "cuda:0", "embeddings": [[1.0] + [0.0]*255 for _ in texts]}
+
+        def runtime_check(*args):
+            if mode == "runtime":
+                raise adapter.MeasurementHold("virtual runtime drift")
+            return lambda: True
+
+        def placement(*args):
+            if mode == "placement":
+                raise adapter.MeasurementHold("virtual missing placement")
+            return {"offloaded_layers": 13, "total_offloadable_layers": 13,
+                    "cuda0_model_buffer_mib": 100.0,
+                    "fresh_startup_log_sha256": "8"*64, "fresh_startup_log_bytes": 100}
+
+        def peak(job):
+            events.append("peak")
+            if mode == "peak":
+                raise OSError("virtual peak failure")
+            return 2**30
+
+        def resource(cfg, expected, *, loading):
+            return {"gpu_identity": "9"*64, "gpu_index": 0, "timestamp": time.time(),
+                    "requested_model_budget_bytes": 1649355680, "loading": loading}
+
+        service = object.__new__(svc.LocalAIServices)
+        service.config = owner.config
+        service.embeddings = owner
+        service._initialize_embedding_routes()
+        if mode == "foreign_route":
+            service._embedding_route_owner = SimpleNamespace()
+        b = budget(calls=79 if mode == "budget" else 80, tokens=102400)
+        kwargs = {"approved_manifest_sha256": "0"*64 if mode == "approval" else w.SYNTHETIC_MANIFEST_SHA,
+                  "runtime_manifest_raw": raw, "run_id": "virtual-measured",
+                  "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                  "wait_timeout": 10.0}
+        with (patch.object(native, "NomicManagedOwner", Native),
+              patch.object(terminal, "windows_host_identity", lambda: "f"*64),
+              patch.object(matrix, "host_fingerprint", lambda *_: "4"*64),
+              patch.object(w, "RUNTIME_ROSTER_SHA", manifest_sha),
+              patch.object(adapter, "RUNTIME_ROSTER_SHA", manifest_sha),
+              patch.object(w, "_RUNTIME_BYTES", 27),
+              patch.object(w, "_resource", resource),
+              patch.object(w, "_runtime_ready", runtime_check),
+              patch.object(w, "_ordinary_roster", lambda *a: None),
+              patch.object(w, "_observe_loaded", lambda *a: sorted(w._REQUIRED_MODULES)),
+              patch.object(w, "_log_anchor", lambda *a: ("virtual log", None, 0, 0)),
+              patch.object(w, "_observe_startup_placement", placement),
+              patch.object(observer, "_query_retained_peak_bytes", peak),
+              rb.execution_budget_scope(b)):
+            result = service.probe_nomic_embedding_measurement_workload(**kwargs)
+            if result.get("success") is True:
+                accepted = adapter.collect_candidate_session(
+                    owner_receipt=result["owner_receipt"], planned_requests=result["planned_requests"],
+                    observation=result["observation"], terminal=result["terminal"],
+                    expected_observation_sha256=adapter.canonical_digest(result["observation"]),
+                    expected_terminal_sha256=adapter.canonical_digest(result["terminal"]),
+                    expected_host_fingerprint="4"*64, dataset_sha256=w.SYNTHETIC_MANIFEST_SHA,
+                    run_id=kwargs["run_id"], started_at=result["started_at"],
+                    valid_until=result["valid_until"], now=datetime.now(timezone.utc).isoformat())
+                self.assertEqual(len(accepted["requests"]), 80)
+                self.assertFalse(accepted["activation_allowed"])
+        self.assertEqual(service._embedding_candidate_route_calls, 0)
+        self.assertEqual(service._embedding_route_calls, 0)
+        return result, owner, b.snapshot()["usage"]
+
+    def test_exact_synthetic_outer_owner_and_receipts(self):
+        from local_ai_hub import nomic_candidate_measurements as a
+        from local_ai_hub import nomic_candidate_workload as w
+        import json
+
+        result, owner, usage = self.measured_case()
+        self.assertTrue(result["success"], result)
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["qualification_receipt_issued"])
+        self.assertTrue(result["independent_review_required"])
+        self.assertEqual(usage["auxiliary_calls"], 80)
+        self.assertEqual(usage["physical_calls"], 80)
+        self.assertEqual(usage["auxiliary_input_tokens"], 102400)
+        self.assertEqual(owner.events.count("embed"), 80)
+        self.assertEqual(owner.events[-4:], ["terminal", "peak", "job_close", "parent_release"])
+        self.assertIsNone(owner._nomic_candidate_owner)
+        self.assertEqual(result["terminal"]["owner_trace_sha256"], a.canonical_digest(result["owner_trace"]))
+        self.assertEqual(result["terminal"]["resource_receipt_sha256"], a.canonical_digest(result["resource_receipt"]))
+        self.assertEqual(result["terminal"]["runtime_closure_receipt_sha256"], a.canonical_digest(result["runtime_closure_receipt"]))
+        self.assertEqual(result["observation_sha256"], a.canonical_digest(result["observation"]))
+        self.assertEqual(result["terminal_sha256"], a.canonical_digest(result["terminal"]))
+        self.assertEqual(result["observation"]["dataset_sha256"], w.SYNTHETIC_MANIFEST_SHA)
+        self.assertNotIn("embeddings", json.dumps(result))
+        self.assertNotIn("Syntetický", json.dumps(result, ensure_ascii=False))
+        self.assertNotIn("expected_observation_sha256", result)
+
+    def test_outer_refuses_unapproved_or_unverified_work(self):
+        for mode, calls in (("approval", 0), ("budget", 0), ("foreign_route", 0),
+                            ("runtime", 0), ("placement", 0), ("terminal", 80), ("peak", 80), ("parent_release", 80)):
+            with self.subTest(mode=mode):
+                result, owner, usage = self.measured_case(mode)
+                self.assertFalse(result["success"], result)
+                self.assertNotIn("observation", result)
+                self.assertNotIn("owner_trace", result)
+                self.assertNotIn("embeddings", result)
+                self.assertEqual(usage["physical_calls"], calls)
+                self.assertEqual(owner.events.count("embed"), calls)
+                if mode == "parent_release":
+                    self.assertTrue(result["outcome_unknown"])
+                    self.assertTrue(owner._nomic_candidate_hold)
+                elif mode in ("approval", "foreign_route"):
+                    self.assertEqual(owner.events, [])
+                else:
+                    self.assertEqual(owner.events[-1], "parent_release")
+
+    def test_exact_runtime_manifest_and_loaded_path_rejections(self):
+        from pathlib import PureWindowsPath
+        from local_ai_hub import nomic_candidate_workload as w
+        from local_ai_hub.nomic_candidate_measurements import MeasurementHold
+        raw, digest, names = self.virtual_manifest()
+        with (patch.object(w, "RUNTIME_ROSTER_SHA", digest), patch.object(w, "_RUNTIME_BYTES", 27)):
+            root, manifest, _ = w._manifest_rows(raw)
+            paths = [str(PureWindowsPath(root) / name) for name in names]
+            self.assertEqual(w._loaded_names(paths, PureWindowsPath(root), manifest), sorted(names))
+            with self.assertRaises(MeasurementHold):
+                w._manifest_rows(raw + b" ")
+            for bad in (paths[:-1], paths + [r"C:\foreign\ggml-cuda.dll"],
+                        paths + [str(PureWindowsPath(root) / "unexpected.dll")]):
+                # Ensure the missing case specifically omits a required module.
+                if bad == paths[:-1]:
+                    bad = [p for p in paths if not p.endswith("ggml-cuda.dll")]
+                with self.assertRaises(MeasurementHold):
+                    w._loaded_names(bad, PureWindowsPath(root), manifest)
+        placed = b"load_tensors: offloaded 13/13 layers to GPU\nload_tensors: CUDA0 model buffer size = 411.50 MiB\n"
+        self.assertEqual(w._parse_placement(placed)["cuda0_model_buffer_mib"], 411.5)
+        for bad in (placed.replace(b"13/13", b"12/13"), placed.replace(b"CUDA0", b"CUDA1"),
+                    placed.replace(b"411.50", b"0.00"), placed.splitlines()[0],
+                    placed + b"load_tensors: offloaded 12/13 layers to GPU\n"):
+            with self.assertRaises(MeasurementHold):
+                w._parse_placement(bad)

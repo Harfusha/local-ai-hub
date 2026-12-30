@@ -88,6 +88,8 @@ class RetainedCandidateMeasurement:
         self._cold = time.monotonic_ns()
         self._ready = self._terminal = self._peak_ns = self._peak = None
         self._failure = None
+        self._require_terminal_row = False
+        self._durable_terminal = None
         self._process = self._job = self._receipt = None
         self._measured_at = None
         self._rows: list[dict[str, Any]] = []
@@ -170,6 +172,50 @@ class RetainedCandidateMeasurement:
         finally:
             self._armed, self._in_call = None, False
 
+    def require_durable_terminal_row(self) -> None:
+        """Explicit outer measurement producer needs the actual pre-release row."""
+        self._need(self._bound() and self._ready is not None and not self._rows
+                   and not self._in_call and not self._require_terminal_row,
+                   "candidate_measurement_terminal_request_state")
+        self._require_terminal_row = True
+
+    def _capture_durable_terminal_row(self, process: Any) -> None:
+        from .nomic_terminal_evidence import terminal_row_matches_parent, windows_host_identity
+
+        owner = self._owner
+        pending = owner._capacity_lease
+        parent, present, reason, rows, internal = owner.lease.store.status_snapshot()
+        self._need(type(pending) is dict and type(parent) is dict and present is True
+                   and reason is None and internal is None and type(rows) is list and len(rows) == 1
+                   and terminal_row_matches_parent(parent, rows[0]),
+                   "candidate_measurement_terminal_row_missing")
+        row = rows[0]
+        binding, terminal = row["nomic_launch_binding"], row["nomic_terminal_receipt"]
+        native, intent = binding["native_identity"], row["nomic_launch_intent"]
+        self._need(row["lease_id"] == pending["lease_id"]
+                   and row["generation"] == pending["generation"]
+                   and intent == pending["nomic_launch_intent"]
+                   and row["reservation_generation"] == owner.lease.generation
+                   and row["capacity_gpu_identity"] == self._receipt["gpu_identity"]
+                   and parent.get("generation") == owner.lease.generation
+                   and parent.get("owner") == owner.lease.owner
+                   and parent.get("token_digest") == owner.lease.token
+                   and intent["host_identity"] == windows_host_identity()
+                   and (native["pid"], native["creation_identity"]) == tuple(self._receipt["native_process_identity"])
+                   and terminal["job_active_processes"] == 0
+                   and terminal["root_exit_code"] == process.poll()
+                   and getattr(process, "_local_ai_job_handle", None) is self._job,
+                   "candidate_measurement_terminal_row_identity")
+        self._durable_terminal = {
+            "binding_sha256": canonical_digest(binding),
+            "terminal_sha256": canonical_digest(terminal),
+            "capacity_row_sha256": canonical_digest(row),
+            "host_identity_sha256": intent["host_identity"],
+            "requested_bytes": row["requested_bytes"],
+            "gpu_identity": row["capacity_gpu_identity"],
+            "root_exit_code": terminal["root_exit_code"], "job_active_processes": 0,
+        }
+
     def capture_peak(self, process: Any) -> None:
         """Observe once after proven Job/root drain, BEFORE closing same handle.
 
@@ -184,6 +230,8 @@ class RetainedCandidateMeasurement:
                        and type(process.poll()) is int and owner._owned_job is self._job
                        and getattr(process, "_local_ai_job_handle", None) is self._job,
                        "retained_job_peak_identity")
+            if self._require_terminal_row:
+                self._capture_durable_terminal_row(process)
             peak = _query_retained_peak_bytes(self._job)
             sampled = time.monotonic_ns()
             self._need(type(peak) is int and peak > 0 and _ns(sampled)
@@ -218,6 +266,12 @@ class RetainedCandidateMeasurement:
         # Job handle in a long-lived candidate report, including on failure.
         self._owner = self._process = self._job = self._armed = None
         self._in_call = False
+
+    def durable_terminal_fields(self) -> dict[str, Any]:
+        self._need(self._require_terminal_row and self._terminal is not None
+                   and self._owner is None and type(self._durable_terminal) is dict,
+                   "candidate_measurement_terminal_row_missing")
+        return dict(self._durable_terminal)
 
     def observation_fields(self) -> dict[str, Any]:
         """Actual owner fragment for the existing measurement export adapter.
