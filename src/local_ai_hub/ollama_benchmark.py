@@ -625,14 +625,13 @@ class OllamaBenchmarkMixin:
                 "cancelled": cancelled,
                 "cleanup_complete": cleanup_complete,
             })
-            if cancellation_requested and cancel_signal_at:
-                if cleanup_complete and record["execution_finished_at"]:
-                    stopped_at = record["execution_finished_at"][0]
-                elif cleanup_complete and scheduler_job is not None and getattr(scheduler_job, "finished_at", 0):
-                    stopped_at = float(scheduler_job.finished_at)
-                else:
-                    stopped_at = time.monotonic()
-                metrics["cancel_to_stop_ms"] = round(max(0.0, (stopped_at - cancel_signal_at[0]) * 1000), 2)
+            if cancellation_requested and cancel_signal_at and cleanup_complete:
+                # The end of our bounded wait is not an observed stop.
+                stopped_at = (record["execution_finished_at"][0] if record["execution_finished_at"]
+                              else getattr(scheduler_job, "finished_at", None))
+                if (isinstance(stopped_at, (int, float)) and not isinstance(stopped_at, bool)
+                        and math.isfinite(stopped_at) and stopped_at >= cancel_signal_at[0]):
+                    metrics["cancel_to_stop_ms"] = round((stopped_at - cancel_signal_at[0]) * 1000, 2)
 
         if name == "fallback":
             assert isinstance(fallback_model, str) and isinstance(expected, dict) and isinstance(floor, (int, float))
