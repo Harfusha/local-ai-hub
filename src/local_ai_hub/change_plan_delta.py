@@ -148,6 +148,9 @@ def change_delta(
     result: dict[str, Any], cache: Any, previous: str | None, *, limit: int, offset: int,
     continuation_revision: str | None = None,
 ) -> dict[str, Any]:
+    if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
+        return {"success": False, "error": "limit must be 1 through 8 and offset must be 0 through 100000",
+                "commit_ready": False}
     if result.get("success") is not True:
         return result
     revision = result.get("observed_change_set_id")
