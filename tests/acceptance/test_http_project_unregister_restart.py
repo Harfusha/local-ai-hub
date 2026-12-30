@@ -119,7 +119,8 @@ def test_unregister_reregister_and_scope_survive_restart(tmp_path, monkeypatch):
             assert denied_purge["success"] is False
             app.config = services.config = {**config, "security": {"allowed_roots": [str(other)]}}
             assert mcp_action("preprocess_unregister", root)["success"] is False
-            app.config = services.config = allowed
+            exact = {**config, "security": {"allowed_roots": [str(root), str(other)]}}
+            app.config = services.config = exact
             assert mcp_action("preprocess_unregister", root)["success"] is True
             reopen()
             inventory([other])

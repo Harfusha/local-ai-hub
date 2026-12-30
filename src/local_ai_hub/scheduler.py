@@ -191,6 +191,15 @@ def _gpu_capacity_bytes(resource: Mapping[str, Any]) -> tuple[int, int] | None:
     return (total_bytes, free_bytes) if total_bytes > 0 else None
 
 
+def _finite_resource_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, ValueError):
+        return False
+
+
 def _gpu_telemetry_freshness_reason(resource: Mapping[str, Any]) -> str | None:
     """Reject stale or malformed freshness metadata before using measured VRAM."""
     telemetry_stale = resource.get("telemetry_stale", False)
@@ -204,7 +213,7 @@ def _gpu_telemetry_freshness_reason(resource: Mapping[str, Any]) -> str | None:
     if (
         isinstance(sample_age_seconds, bool)
         or not isinstance(sample_age_seconds, (int, float))
-        or not math.isfinite(sample_age_seconds)
+        or not _finite_resource_number(sample_age_seconds)
         or sample_age_seconds < 0
     ):
         return "vram_telemetry_unavailable"
@@ -221,7 +230,7 @@ def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
     def fresh_timestamp(value: Any) -> bool:
         return (
             isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and 0 <= now - float(value) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
+            and _finite_resource_number(value) and 0 <= now - float(value) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
         )
 
     total = resource.get("host_ram_total_bytes")
@@ -230,7 +239,7 @@ def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
             and isinstance(total, int) and not isinstance(total, bool) and total > 0
             and isinstance(available, int) and not isinstance(available, bool)
             and 0 <= available <= total):
-        pressures.append(100.0 * (total - available) / total)
+        pressures.append((total - available) / total * 100.0)
 
     # Windows commit can be exhausted even with ample physical RAM. Use the
     # same minimum reserve as cold CPU admission when limiting background work.
@@ -243,8 +252,7 @@ def _host_resource_pressure_level(resource: Mapping[str, Any]) -> str | None:
     cpu = resource.get("host_cpu_utilization_pct")
     if (resource.get("host_cpu_sample_state") == "available"
             and fresh_timestamp(resource.get("host_cpu_sample_timestamp"))
-            and isinstance(cpu, (int, float)) and not isinstance(cpu, bool)
-            and math.isfinite(cpu) and 0 <= cpu <= 100):
+            and _finite_resource_number(cpu) and 0 <= cpu <= 100):
         pressures.append(float(cpu))
 
     if not pressures:
@@ -269,7 +277,7 @@ def _fresh_host_memory_headroom(resource: Mapping[str, Any], *, allow_zero: bool
         type(total) is not int or total <= 0
         or type(available) is not int or not (0 if allow_zero else 1) <= available <= total
         or isinstance(sampled_at, bool) or not isinstance(sampled_at, (int, float))
-        or not math.isfinite(sampled_at)
+        or not _finite_resource_number(sampled_at)
         or not 0 <= now - float(sampled_at) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
     ):
         return False
@@ -281,7 +289,7 @@ def _fresh_host_memory_headroom(resource: Mapping[str, Any], *, allow_zero: bool
             or type(commit) is not int or commit < (0 if allow_zero else 1)
             or isinstance(commit_sampled_at, bool)
             or not isinstance(commit_sampled_at, (int, float))
-            or not math.isfinite(commit_sampled_at)
+            or not _finite_resource_number(commit_sampled_at)
             or not 0 <= now - float(commit_sampled_at) <= _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS
         ):
             return False

@@ -796,6 +796,28 @@ class ServiceReviewMixin:
                 missing = (authorized_missing_registration(self.config, args["root"])
                            if action in {"unregister", "remove", "delete"}
                            and args.get("purge_data", False) is False else None)
+                if (missing is None and exc.code == "invalid_root"
+                        and action in {"unregister", "remove", "delete"}
+                        and args.get("purge_data", False) is False):
+                    # An allowlisted checkout may itself be missing. Match only
+                    # its exact canonical spelling; this permits registry cleanup
+                    # and grants no access to the checkout or its parent.
+                    import os
+                    from pathlib import Path
+
+                    raw = args["root"]
+                    allowed = self.config.get("security", {}).get("allowed_roots", [])
+                    if isinstance(raw, str) and raw and raw == raw.strip():
+                        candidate = Path(raw)
+                        try:
+                            if (candidate.is_absolute() and ".." not in candidate.parts
+                                    and not candidate.exists()
+                                    and os.path.normcase(str(candidate.resolve())) == os.path.normcase(raw)
+                                    and any(isinstance(item, str) and os.path.normcase(item) == os.path.normcase(raw)
+                                            for item in allowed)):
+                                missing = raw
+                        except (OSError, RuntimeError, ValueError):
+                            pass
                 if (missing is None or self.preprocessor is None
                         or self.preprocessor._project_row(missing) is None):
                     return {"success": False, "error_code": exc.code, "status_code": exc.status_code,
