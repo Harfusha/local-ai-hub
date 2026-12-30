@@ -47,6 +47,36 @@ def test_iocp_preprocess_watch_requires_arm_and_reconciles_loss(tmp_path, monkey
     assert not observer.covers(root)
 
 
+def test_iocp_deleted_ignored_path_does_not_request_inventory(tmp_path, monkeypatch):
+    from local_ai_hub import iocp_file_watcher
+    from local_ai_hub.preprocess_scheduler import _IOCPPreprocessObserver
+
+    callbacks = []
+
+    class FakeWatcher:
+        def __init__(self, path, **kwargs):
+            callbacks.append(kwargs["callback"])
+
+        def start(self):
+            callbacks[-1](SimpleNamespace(action="watcher_rearmed"))
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(iocp_file_watcher, "IOCPFileWatcher", FakeWatcher)
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep.repo_tools = SimpleNamespace(ignore_dirs={".git"})
+    prep._background_work_allowed = lambda: True
+    prep.request_project_inventory = MagicMock(return_value=True)
+    handler = SimpleNamespace(_preprocessor=prep, on_any_event=lambda event: None)
+    observer = _IOCPPreprocessObserver()
+    observer.schedule(handler, str(tmp_path), recursive=True)
+    callbacks[0](SimpleNamespace(action="deleted", path=str(tmp_path / ".git" / "index.lock")))
+    prep.request_project_inventory.assert_not_called()
+    callbacks[0](SimpleNamespace(action="deleted", path=str(tmp_path / "source.py")))
+    prep.request_project_inventory.assert_called_once_with(str(tmp_path.resolve()), content_recheck=False)
+
+
 def test_iocp_preprocess_watch_failed_initial_arm_is_not_covered(tmp_path, monkeypatch):
     from local_ai_hub import iocp_file_watcher
     from local_ai_hub.preprocess_scheduler import _IOCPPreprocessObserver

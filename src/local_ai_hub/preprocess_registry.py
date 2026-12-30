@@ -736,7 +736,7 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
             if content_recheck:
                 self._missed_watch_content.add(root)
 
-    def notify_directory_changed(self, root: str, paths: list[str]) -> bool:
+    def notify_directory_changed(self, root: str, paths: list[str], *, content_recheck: bool = True) -> bool:
         """Invalidate the whole inventory for relevant directory moves or removals."""
         from . import preprocess as services_module
         if not self._background_work_allowed():
@@ -756,7 +756,7 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
                 break
         if not relevant:
             return False
-        requested = self.request_project_inventory(str(base), content_recheck=True)
+        requested = self.request_project_inventory(str(base), content_recheck=content_recheck)
         if not requested:
             # The directory may have changed without individual file events.
             # Withdraw watcher coverage until the inventory request is durable.

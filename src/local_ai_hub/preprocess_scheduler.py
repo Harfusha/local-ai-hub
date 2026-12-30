@@ -73,14 +73,10 @@ class _IOCPPreprocessObserver:
                     is_directory = Path(event.path).is_dir()
                     handler.on_any_event(SimpleNamespace(event_type=kind, src_path=event.path,
                                                         dest_path="", is_directory=is_directory))
-                    if kind == "deleted":
-                        # Windows does not identify deleted directories. Ordinary
-                        # inventory detects removed descendants without rehashing
-                        # every unchanged file on each file deletion.
-                        preprocessor = handler._preprocessor
-                        if (not preprocessor._background_work_allowed()
-                                or not preprocessor.request_project_inventory(path, content_recheck=False)):
-                            preprocessor._defer_watch_reconciliation(path, content_recheck=True)
+                    if kind == "deleted" and not is_directory:
+                        # Windows does not identify deleted directories. Filter
+                        # ignored paths before requesting an ordinary inventory.
+                        handler._preprocessor.notify_directory_changed(path, [event.path], content_recheck=False)
             except Exception:
                 ready.clear()
                 initial.set()
