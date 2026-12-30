@@ -555,7 +555,7 @@ class PreprocessPhaseMixin(PreprocessState):
                     return True
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
-                    root, phase="deterministic", status="waiting",
+                    root, phase="deterministic", status="queued",
                     last_error=f"deterministic_batch_failed:{type(batch_exc).__name__}",
                     retry_after=retry_at, next_check_at=retry_at,
                 )
@@ -584,7 +584,7 @@ class PreprocessPhaseMixin(PreprocessState):
                     return True
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
-                    root, phase="deterministic", status="waiting",
+                    root, phase="deterministic", status="queued",
                     last_error="deterministic_file_update_failed",
                     retry_after=retry_at, next_check_at=retry_at,
                 )
@@ -609,7 +609,7 @@ class PreprocessPhaseMixin(PreprocessState):
             if missing and self.request_project_inventory(root):
                 return True
             retry_at = services_module.time.time() + 60.0
-            self._set_project(root, phase="deterministic", status="waiting",
+            self._set_project(root, phase="deterministic", status="queued",
                               last_error="deterministic_batch_incomplete",
                               retry_after=retry_at, next_check_at=retry_at)
         return True
