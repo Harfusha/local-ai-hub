@@ -86,6 +86,37 @@ def _observe_capture_skip(collector: Any, reason: str) -> None:
         pass  # An optional diagnostic must not affect retrieval.
 
 
+def _cached_graph_relations(cursor: sqlite3.Cursor, word: str, repository_id: str,
+                            cache: dict[tuple[str, str], list[Any]]) -> list[Any]:
+    key = (repository_id, word)
+    if key not in cache:
+        rows = cursor.execute(
+            """
+            SELECT source_entity, relation, target_entity, weight
+            FROM agent_entity_relations
+            WHERE (source_entity = ? OR target_entity = ?)
+              AND CASE WHEN json_valid(metadata) THEN
+                CASE
+                  WHEN json_type(metadata, '$.tenant') IS NOT NULL
+                    OR json_type(metadata, '$.tenant_key') IS NOT NULL
+                    OR json_type(metadata, '$.provenance.tenant') IS NOT NULL
+                    OR json_type(metadata, '$.provenance.tenant_key') IS NOT NULL
+                  THEN 0
+                  WHEN json_extract(metadata, '$.scope') = 'global' THEN 1
+                  WHEN json_extract(metadata, '$.scope') = 'repository'
+                    AND json_extract(metadata, '$.provenance.repository_id') = ?
+                  THEN 1
+                  ELSE 0
+                END
+              ELSE 0 END = 1
+            LIMIT 5
+            """,
+            (word, word, repository_id),
+        ).fetchall()
+        cache[key] = rows
+    return cache[key]
+
+
 class RAGRetrievalMixin(RAGIndexMixin):
     @staticmethod
     def _document_route_sql(
@@ -1195,6 +1226,7 @@ class RAGRetrievalMixin(RAGIndexMixin):
                 con_state = connect_sqlite(state_db)
                 try:
                     cur_rel = con_state.cursor()
+                    relation_cache: dict[tuple[str, str], list[Any]] = {}
                     for c in candidates[:top_k]:
                         c_text = c.get("text", "")
                         words = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{3,}\b", c_text[:1000]))
@@ -1202,29 +1234,9 @@ class RAGRetrievalMixin(RAGIndexMixin):
                             continue
                         matched_rels: list[dict[str, Any]] = []
                         for w in list(words)[:15]:
-                            rows_rel = cur_rel.execute(
-                                """
-                                SELECT source_entity, relation, target_entity, weight
-                                FROM agent_entity_relations
-                                WHERE (source_entity = ? OR target_entity = ?)
-                                  AND CASE WHEN json_valid(metadata) THEN
-                                    CASE
-                                      WHEN json_type(metadata, '$.tenant') IS NOT NULL
-                                        OR json_type(metadata, '$.tenant_key') IS NOT NULL
-                                        OR json_type(metadata, '$.provenance.tenant') IS NOT NULL
-                                        OR json_type(metadata, '$.provenance.tenant_key') IS NOT NULL
-                                      THEN 0
-                                      WHEN json_extract(metadata, '$.scope') = 'global' THEN 1
-                                      WHEN json_extract(metadata, '$.scope') = 'repository'
-                                        AND json_extract(metadata, '$.provenance.repository_id') = ?
-                                      THEN 1
-                                      ELSE 0
-                                    END
-                                  ELSE 0 END = 1
-                                LIMIT 5
-                                """,
-                                (w, w, repository_id),
-                            ).fetchall()
+                            if _search_limit_reached(deadline, cancel_event):
+                                return deadline_result("result_assembly")
+                            rows_rel = _cached_graph_relations(cur_rel, w, repository_id, relation_cache)
                             for r_row in rows_rel:
                                 matched_rels.append({
                                     "source": r_row[0], "relation": r_row[1], "target": r_row[2], "weight": float(r_row[3]),
