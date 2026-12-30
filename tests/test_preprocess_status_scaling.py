@@ -27,6 +27,25 @@ def test_global_diagnostic_distinguishes_project_state_from_worker_activity(exec
     assert expected in result
 
 
+@pytest.mark.parametrize(("state", "expected"), [
+    ("idle", "no worker execution was observed"),
+    ("executing", "actively running"),
+    (None, "worker activity is unconfirmed"),
+])
+def test_status_projects_observed_worker_activity(tmp_path, monkeypatch, state, expected) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    activity = None if state is None else {
+        "sampled_at": time.time(),
+        "projects": {root: {"state": state} for root in roots},
+    }
+    monkeypatch.setattr(pre, "project_step_activity", lambda roots: activity)
+    result = pre.status()
+    assert expected in result["global_diagnostic"]
+    assert result["activity_snapshot"]["executing_projects"] == (
+        None if state is None else len(roots) if state == "executing" else 0
+    )
+
+
 def test_global_diagnostic_reports_queued_work_as_queued() -> None:
     result = format_global_diagnostic(
         enabled=True,
