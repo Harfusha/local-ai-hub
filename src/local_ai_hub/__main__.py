@@ -55,7 +55,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--output-dir requires --generate")
     caveman_mode = bool(args.stage_caveman or args.discover_caveman or args.apply_caveman or args.restore_caveman)
     if args.restore_caveman:
-        if args.stage_caveman or args.discover_caveman or args.apply_caveman or args.generate:
+        if (args.stage_caveman or args.discover_caveman or args.apply_caveman or args.generate
+                or args.caveman_skill_dir or args.caveman_model or args.caveman_review_model
+                or args.caveman_endpoint or args.caveman_staging_dir):
             raise SystemExit("--restore-caveman cannot be combined with compression or generation")
         from pathlib import Path
         from .caveman_instructions import restore_instruction_manifest
