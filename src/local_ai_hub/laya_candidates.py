@@ -80,6 +80,12 @@ def _valid_execution_receipt(runtime: Mapping[str, Any], decision_id: Any, categ
     for field in ("model_id", "revision", "model_digest", "tokenizer_digest", "provider", "device", "runtime_version"):
         if not runtime.get(field) or receipt.get(field) != runtime.get(field):
             return False
+    from .openvino_npu_placement import is_openvino51, npu_placement_matches
+
+    if is_openvino51(runtime["runtime_version"]) and (not npu_placement_matches(
+            runtime["runtime_version"], receipt.get("native_execution_devices"), receipt.get("npu_placement"))
+            or receipt["npu_placement"]["device_name"] != runtime.get("device_name")):
+        return False
     if any(type(receipt.get(field)) is not str or re.fullmatch(r"[0-9a-f]{64}", receipt[field]) is None
            for field in ("input_sha256", "result_sha256")):
         return False

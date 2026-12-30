@@ -2,5 +2,5 @@
 # hardware/config profile requests the OpenVINO backend.
 sentence-transformers[openvino]>=5.4,<6
 optimum-intel[openvino]>=2.2,<3
-openvino>=2026.1,<2027
+openvino==2026.5.1
 transformers>=4.57.4,<4.58

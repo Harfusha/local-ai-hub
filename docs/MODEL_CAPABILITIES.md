@@ -292,6 +292,8 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 The 2026-12-29 decision retires neural reranking completely and targets a single embedding family (`nomic-ai/nomic-embed-text-v2-moe`, Matryoshka 256d) paired with deterministic hybrid retrieval. `defaults.toml` temporarily retains `Harfusha/local-ai-hub-bge-small-en-v1-5-code` until non-destructive reindex and verified per-HW exports (ONNX -> OpenVINO IR with static shapes for Intel NPU/iGPU; CUDA GGUF Q5_K_M is NOT an NPU format) are completed. Preprocessing and Laya keep their independent routes. Historical GTE/BGE reranker metrics are preserved only as inactive benchmark evidence.
 
+The Laya OpenVINO 5.1 NPU worker accepts only the exact runtime build `2026.5.1-23908-ab249a03430-releases/2026/5.1`. It records the unique physical NPU (`3720`) from the same Core before and after compilation, then requires the compiled model to report exactly `NPU.0` before and after each dispatch. A mismatch fails closed. This source contract does not prove that the build, model, or NPU route is installed or qualified on a host.
+
 | Profile | Hardware description | Selection policy |
 | --- | --- | --- |
 | `cpu`, `integrated` | CPU or shared system memory | Preserve deterministic and auxiliary routes. Foreground inference requires a configured suitable provider. Shared memory uses the host budget. |

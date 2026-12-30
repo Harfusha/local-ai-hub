@@ -90,14 +90,22 @@ class _OpenVINORouter:
         return self.agent.session.execution_devices if self.loaded else ()
 
     @property
+    def npu_placement(self):
+        return getattr(self.agent.session, "npu_placement", None) if self.loaded else None
+
+    @property
     def device_name(self) -> str:
-        return str(self.agent.session.core.get_property("NPU", "FULL_DEVICE_NAME"))[:160]
+        proof = self.npu_placement
+        return proof["device_name"] if proof is not None else str(self.agent.session.core.get_property("NPU", "FULL_DEVICE_NAME"))[:160]
 
     def predict(self, state: str, questions: dict[str, Any], *, model: str) -> dict[str, Any]:
         if model not in self.loaded:
             raise RuntimeError("Laya OpenVINO agent is not resident")
         self.agent.session.inference_started = False
-        return self.agent.predict(state, questions)
+        result = self.agent.predict(state, questions)
+        if self.npu_placement is not None and not self.agent.session.inference_started:
+            raise RuntimeError("OpenVINO 5.1 NPU inference was not observed")
+        return result
 
     def unload(self, model: str) -> None:
         self.agent.session = None
@@ -145,7 +153,9 @@ def _open_npu(payload: dict[str, Any], checkpoint: Path, revision: str, hashes: 
                     break
                 except UnqualifiedOpenVINOShape:
                     continue
-        if router.execution_devices != ("NPU",):
+        from local_ai_hub.openvino_npu_placement import npu_placement_matches
+
+        if not npu_placement_matches(ov.get_version(), list(router.execution_devices), router.npu_placement):
             raise _OpenVINOCacheNotReady("No cached, parity-qualified Laya NPU shape is available")
         _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
         recheck_npu_graph(graph_receipt)
@@ -272,7 +282,8 @@ def main(*, managed_verified: bool = False) -> int:
             if action == "load" and router is None:
                 router, device, version = (_open(request, managed_verified=True) if managed_verified else _open(request))
                 _reply({"success": True, "loaded": True, "device": device, "version": version,
-                        **({"execution_devices": router.execution_devices, "device_name": router.device_name}
+                        **({"execution_devices": router.execution_devices, "device_name": router.device_name,
+                            **({"npu_placement": router.npu_placement} if router.npu_placement is not None else {})}
                            if isinstance(router, _OpenVINORouter) else {})})
             elif action == "predict" and router is not None:
                 state, questions = request.get("state"), request.get("questions")
@@ -291,7 +302,9 @@ def main(*, managed_verified: bool = False) -> int:
                 if type(result) is not dict:
                     raise ValueError("Laya returned an invalid result")
                 _reply({"success": True, "result": result,
-                        **({"execution_devices": router.execution_devices} if isinstance(router, _OpenVINORouter) else {})})
+                        **({"execution_devices": router.execution_devices,
+                            **({"npu_placement": router.npu_placement} if router.npu_placement is not None else {})}
+                           if isinstance(router, _OpenVINORouter) else {})})
             elif action == "close" and router is not None:
                 router.unload(MODEL_NAME)
                 loaded = getattr(router, "loaded", None)

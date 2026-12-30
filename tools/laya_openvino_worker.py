@@ -33,18 +33,38 @@ def _linked(path: Path) -> bool:
 class OpenVINOSession:
     """The small session interface Laya's existing ONNXAgent decoder consumes."""
 
-    def __init__(self, compiled, device: str):
+    def __init__(self, compiled, device: str, *, core=None, runtime_version=None, npu_probe=None):
         self.compiled = compiled
+        self.npu_placement = None
         reported = compiled.get_property("EXECUTION_DEVICES")
         self.execution_devices = (reported,) if isinstance(reported, str) else tuple(reported)
-        if not self.execution_devices or any(
+        openvino51_npu = False
+        if device == "NPU":
+            from local_ai_hub.openvino_npu_placement import is_openvino51, observe_openvino51_npu, npu_placement_matches
+
+            openvino51_npu = is_openvino51(runtime_version)
+        if openvino51_npu:
+            after = observe_openvino51_npu(core, runtime_version)
+            if (after != npu_probe or type(reported) not in (list, tuple)
+                    or not npu_placement_matches(runtime_version, list(reported), after)):
+                raise RuntimeError("OpenVINO 5.1 compiled NPU placement differs from the physical device")
+            self.npu_placement = after
+        elif not self.execution_devices or any(
             actual != device and not (device == "GPU" and actual.startswith("GPU."))
             for actual in self.execution_devices
         ):
             raise RuntimeError(f"Requested OpenVINO {device}, got {self.execution_devices}")
 
+    def _checked_execution(self):
+        if self.npu_placement is not None:
+            reported = self.compiled.get_property("EXECUTION_DEVICES")
+            if type(reported) not in (list, tuple) or tuple(reported) != self.execution_devices:
+                raise RuntimeError("OpenVINO NPU placement changed during dispatch")
+
     def run(self, names, feeds):
+        self._checked_execution()
         results = self.compiled(feeds)
+        self._checked_execution()
         return [results[self.compiled.output(name)] for name in names]
 
 
@@ -58,6 +78,7 @@ class StaticOpenVINOSession:
                  graph_sha256: str | None = None, runtime_version: str | None = None,
                  require_cache: bool = False, identity_check=None):
         self.core, self.graph, self.device, self.pad_id = core, graph, device, pad_id
+        self.runtime_version = runtime_version
         self.session = None
         self.last_shape = None
         self.inference_started = False
@@ -84,6 +105,10 @@ class StaticOpenVINOSession:
     @property
     def execution_devices(self):
         return self.session.execution_devices if self.session is not None else ()
+
+    @property
+    def npu_placement(self):
+        return self.session.npu_placement if self.session is not None else None
 
     @staticmethod
     def _cache_artifacts(directory: Path) -> list[list[str | int]]:
@@ -144,8 +169,15 @@ class StaticOpenVINOSession:
         model.reshape({"input_ids": [1, length], "attention_mask": [1, length],
                        "marker_pos": [1, markers], "marker_mask": [1, markers], "qtype": [1]})
         config = {"PERFORMANCE_HINT": "LATENCY"} if self.device == "NPU" else {"INFERENCE_PRECISION_HINT": "f32"}
+        npu_probe = None
+        if self.device == "NPU":
+            from local_ai_hub.openvino_npu_placement import is_openvino51, observe_openvino51_npu
+
+            if is_openvino51(self.runtime_version):
+                npu_probe = observe_openvino51_npu(self.core, self.runtime_version)
         compiled = self.core.compile_model(model, device_name=self.device, config=config)
-        self.session = OpenVINOSession(compiled, self.device)
+        self.session = OpenVINOSession(compiled, self.device, core=self.core,
+                                       runtime_version=self.runtime_version, npu_probe=npu_probe)
         self.last_shape = shape
         if self.identity_check is not None:
             self.identity_check()
@@ -313,6 +345,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     # Support the same bounded JSON-lines messages as the existing managed worker.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if args.device == "NPU":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     from laya_runtime_worker import MAX_LINE_BYTES, _reply
     agent = None
     try:
@@ -375,6 +409,7 @@ def main(argv=None) -> int:
                     raise RuntimeError("NPU cache preparation deferred because resources changed")
                 session._compile(length, markers)
                 _reply({"success": True, "shape": [1, length, markers], "execution_devices": session.execution_devices,
+                        **({"npu_placement": session.npu_placement} if session.npu_placement is not None else {}),
                         "cache_prepared": True, "cache_ready": True, "candidate": candidate})
             return 0
         agent = load_agent(args.checkpoint.resolve(strict=True), args.graph.resolve(strict=True), args.device,
@@ -404,6 +439,7 @@ def main(argv=None) -> int:
             result.setdefault("routing", {"model": "local-ai-hub-multilingual", "repo": str(args.checkpoint),
                                           "reason": "explicit verified OpenVINO Laya checkpoint"})
             _reply({"success": True, "result": result, "execution_devices": agent.session.execution_devices,
+                    **({"npu_placement": agent.session.npu_placement} if agent.session.npu_placement is not None else {}),
                     **({"static_shape": agent.session.last_shape} if args.static else {})})
         return 0
     except Exception as exc:
