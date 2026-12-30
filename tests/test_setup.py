@@ -2686,8 +2686,9 @@ def test_codex_hub_plugin_refresh_does_not_downgrade_newer_cache(tmp_path, monke
 
     success, detail = setup.refresh_codex_hub_plugin_cache(config, tmp_path)
 
-    assert success is True
+    assert success is False
     assert "newer" in detail.lower()
+    assert "preserving cache" in detail.lower()
     assert len(calls) == 1
 
 
