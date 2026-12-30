@@ -20,6 +20,7 @@ param(
     [string]$ConfirmFullReinstall,
     [switch]$SkipModelPull,
     [switch]$NoBackupExistingState,
+    [switch]$PreserveCurrentState,
     [switch]$SkipTools,
     [switch]$SkipAgentConfig,
     [switch]$SkipService,
@@ -45,6 +46,9 @@ if ($SkipDesktop -and $WithDesktop) { throw '-SkipDesktop and -WithDesktop are m
 if ($SetupChoices -and -not $NonInteractive) { throw '-SetupChoices requires -NonInteractive.' }
 if ($ConfirmFullReinstall -and -not $FullReinstall) { throw '-ConfirmFullReinstall requires -FullReinstall.' }
 if ($FullReinstall -and $NonInteractive -and -not $ConfirmFullReinstall) { throw 'Non-interactive full reinstall requires -ConfirmFullReinstall.' }
+if ($PreserveCurrentState -and ($FullReinstall -or $NoBackupExistingState -or $StateBackupParent)) {
+    throw '-PreserveCurrentState cannot be combined with full reinstall or state backup options.'
+}
 foreach ($option in @('Config', 'SetupChoices')) {
     if ($PSBoundParameters.ContainsKey($option) -and -not (Test-Path -LiteralPath $PSBoundParameters[$option] -PathType Leaf)) {
         throw "-$option must name a readable file: $($PSBoundParameters[$option])"
@@ -140,6 +144,7 @@ if ($FullReinstall) { $argsList += '--full-reinstall' }
 if ($ConfirmFullReinstall) { $argsList += @('--confirm-full-reinstall', $ConfirmFullReinstall) }
 if ($SkipModelPull) { $argsList += '--skip-model-pull' }
 if ($NoBackupExistingState) { $argsList += '--no-backup-existing-state' }
+if ($PreserveCurrentState) { $argsList += '--preserve-current-state' }
 if ($SkipTools) { $argsList += '--skip-tools' }
 if ($SkipAgentConfig) { $argsList += '--skip-agent-config' }
 if ($SkipService) { $argsList += '--skip-service' }

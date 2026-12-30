@@ -849,6 +849,40 @@ class UnverifiedSetupStateRollbackError(RuntimeError):
     """Setup could have modified existing state without a rollback copy."""
 
 
+def _verify_preservable_current_state(state_dir: Path, config: dict[str, Any]) -> dict[str, Any]:
+    """Prove that mandatory state conversions can be skipped without writing state."""
+    _state_migrations_module._reject_link_components(state_dir)
+    canonical = state_dir / "agent_state.sqlite"
+    _state_migrations_module._reject_link_components(canonical)
+    if not canonical.is_file():
+        raise ValueError("preserving state requires the canonical Agent State database")
+    with canonical.open("rb") as stream:
+        if stream.read(16) != b"SQLite format 3\x00":
+            raise ValueError("canonical Agent State is not a SQLite database")
+    legacy = state_dir / "agent_state.sqlite3"
+    for path in (legacy, *(legacy.with_name(legacy.name + suffix) for suffix in ("-wal", "-shm", "-journal"))):
+        if path.exists() or _state_migrations_module._is_link(path):
+            raise ValueError(f"preserving state refuses legacy Agent State input: {path.name}")
+    plan = inspect_state_migration_path(state_dir)
+    if (plan.get("status") != "current" or plan.get("version") != _state_migrations_module.CURRENT_STATE_VERSION
+            or "replay_from_version" in plan):
+        raise ValueError("preserving state requires a verified current state migration plan")
+    version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    reset_status = "not_required"
+    if version_parts(version) >= (8, 0, 0):
+        from tools.embedding_reset import _reset_marker_present
+
+        rag = state_dir / "rag.sqlite3"
+        _state_migrations_module._reject_link_components(rag)
+        if not rag.is_file() or not _reset_marker_present(state_dir, rag_index_fingerprint(config)):
+            raise ValueError("preserving state requires the current embedding reset marker and matching fingerprint")
+        reset_status = "already_applied"
+    return {"status": "preserved_current", "version": plan["version"], "embedding_reset": reset_status,
+            "embedding_reset_backup": None, "backups": [],
+            "project_state_migration": {"status": "deferred_preserve_current_state"},
+            "project_projection_ownership_migration": {"status": "deferred_preserve_current_state"}}
+
+
 def migrate_release_state(
     state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
     migrate_project_state: bool = True, lease: StateDirectoryLease | None = None,
@@ -6327,6 +6361,10 @@ def main() -> int:
         "--state-backup-parent", type=Path,
         help="Existing absolute directory for verified state backups; live state and atomic staging stay in place.",
     )
+    parser.add_argument(
+        "--preserve-current-state", action="store_true",
+        help="Keep verified current live state in place; defer project and projection imports.",
+    )
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
     parser.add_argument(
         "--allow-dirty-source",
@@ -6348,6 +6386,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.state_backup_parent is not None and args.no_backup_existing_state:
         parser.error("--state-backup-parent cannot be combined with --no-backup-existing-state")
+    if args.preserve_current_state and (args.full_reinstall or args.no_backup_existing_state or args.state_backup_parent is not None):
+        parser.error("--preserve-current-state cannot be combined with full reinstall or state backup options")
     try:
         basalt_setup_paths(args)
     except (OSError, ValueError) as exc:
@@ -6632,6 +6672,7 @@ def install_managed_runtime(
         if old_state_dir != state_dir:
             raise InstallIdentityError("configured state path changed; owner transfer is refused")
     state_backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
+    preserve_current_state = bool(getattr(args, "preserve_current_state", False))
     try:
         backup_parent = getattr(args, "state_backup_parent", None)
         if backup_parent is not None:
@@ -6640,7 +6681,12 @@ def install_managed_runtime(
             backup_parent = _state_migrations_module._validate_backup_parent(state_dir, backup_parent)
         migration_preflight = inspect_state_migration_path(state_dir)
         owner_status = inspect_setup_state_ownership(state_dir, previous_install_identity)
-        if state_backup_enabled:
+        if preserve_current_state:
+            if (owner_status not in {"claimed", "legacy_unclaimed"} or previous_install_identity is None
+                    or not old_config_path.is_file()):
+                raise ValueError("preserving state requires a verified prior installation and configured state path")
+            _verify_preservable_current_state(state_dir, cfg)
+        elif state_backup_enabled:
             require_state_backup_compatible_plan(state_dir, migration_preflight, state_owner_status=owner_status)
         log(
             "State migration preflight passed: "
@@ -6810,22 +6856,32 @@ def install_managed_runtime(
                         "non-empty markerless state has no verified prior installation identity"
                     )
                 needs_legacy_adoption = previous_owner is None and not state_was_empty
-                migrate_project_state = _has_existing_project_migration_state(state_dir)
-                if migrate_project_state and not runtime_transaction.preserved_runtime:
-                    # prepare() moved the prior venv into recovery before building
-                    # the candidate; project migration dependencies come from it.
-                    _add_runtime_site_packages(venv_python(runtime_transaction.backup))
-                state_migration_attempted = True
-                migration_result = migrate_release_state(
-                    state_dir,
-                    config=cfg,
-                    create_backup=state_backup_enabled if not state_was_empty else False,
-                    migrate_project_state=migrate_project_state,
-                    lease=lease,
-                    **({"backup_parent": backup_parent} if backup_parent is not None else {}),
-                )
+                state_migration_attempted = True  # Install identity still needs rollback if activation fails.
+                if preserve_current_state:
+                    if (state_was_empty or previous_install_identity is None
+                            or initial_state_owner_status != owner_status
+                            or initial_state_owner_status not in {"claimed", "legacy_unclaimed"}
+                            or (previous_owner != previous_install_identity
+                                and not (previous_owner is None and initial_state_owner_status == "legacy_unclaimed"))):
+                        raise InstallIdentityError("preserving state requires unchanged verified ownership")
+                    migration_result = _verify_preservable_current_state(state_dir, cfg)
+                    log("Current state preserved in place; project and projection imports deferred.")
+                else:
+                    migrate_project_state = _has_existing_project_migration_state(state_dir)
+                    if migrate_project_state and not runtime_transaction.preserved_runtime:
+                        # prepare() moved the prior venv into recovery before building
+                        # the candidate; project migration dependencies come from it.
+                        _add_runtime_site_packages(venv_python(runtime_transaction.backup))
+                    migration_result = migrate_release_state(
+                        state_dir,
+                        config=cfg,
+                        create_backup=state_backup_enabled if not state_was_empty else False,
+                        migrate_project_state=migrate_project_state,
+                        lease=lease,
+                        **({"backup_parent": backup_parent} if backup_parent is not None else {}),
+                    )
                 embedding_reset_backup = migration_result.get("embedding_reset_backup")
-                if not state_was_empty and state_backup_enabled:
+                if not preserve_current_state and not state_was_empty and state_backup_enabled:
                     backups = migration_result.get("backups")
                     if not isinstance(backups, list) or not backups:
                         raise UnverifiedSetupStateRollbackError(
@@ -6859,6 +6915,7 @@ def install_managed_runtime(
         except (Exception, KeyboardInterrupt) as exc:
             if (
                 state_migration_attempted
+                and not preserve_current_state
                 and not state_was_empty
                 and not state_backup_enabled
                 and not (
@@ -6960,7 +7017,7 @@ def install_managed_runtime(
                 return False, "candidate service registration cleanup was not confirmed"
         # Even when state cannot be restored, remove a newly registered
         # candidate service so its manager cannot launch it against that state.
-        if not state_was_empty and not state_backup_enabled:
+        if not preserve_current_state and not state_was_empty and not state_backup_enabled:
             return False, "existing state rollback cannot be confirmed because setup backups are disabled"
         if isinstance(migration_error, UnverifiedSetupStateRollbackError) and not state_was_empty:
             return False, str(migration_error)
@@ -6998,7 +7055,8 @@ def install_managed_runtime(
                 restore_install_manifest_snapshot()
         except (Exception, KeyboardInterrupt) as exc:
             return False, f"state or install identity rollback could not be verified: {exc}"
-        if previous_state_version is not None and _state_migrations_module.read_state_version(state_dir) != previous_state_version:
+        if (not preserve_current_state and previous_state_version is not None
+                and _state_migrations_module.read_state_version(state_dir) != previous_state_version):
             return False, "previous state version could not be restored; keep the runtime and payload recovery copies"
         return runtime_transaction.rollback()
 

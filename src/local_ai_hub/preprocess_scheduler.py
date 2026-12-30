@@ -410,41 +410,49 @@ class PreprocessSchedulerMixin(PreprocessState):
                        ORDER BY next_check_at ASC LIMIT 1""",
                     (now, now),
                 ).fetchone()
-                return due_project
-            # Projects beyond the OS watch budget still need periodic inventory.
-            watched = tuple(sorted(getattr(self, "_watched_roots", frozenset())))
-            if not watched:
-                watched_filter = ""
             else:
-                watched_filter = " AND root NOT IN (" + ",".join("?" for _ in watched) + ")"
-            unwatched: sqlite3.Row | None = con.execute(
-                """SELECT * FROM projects WHERE paused=0 AND next_check_at<=? AND retry_after<=?
-                   AND status='complete' AND phase='complete'""" + watched_filter +
-                " ORDER BY next_check_at ASC LIMIT 1", (now, now, *watched),
-            ).fetchone()
-            if unwatched is not None:
-                return unwatched
+                # Projects beyond the OS watch budget still need periodic inventory.
+                watched = tuple(sorted(getattr(self, "_watched_roots", frozenset())))
+                if not watched:
+                    watched_filter = ""
+                else:
+                    watched_filter = " AND root NOT IN (" + ",".join("?" for _ in watched) + ")"
+                unwatched: sqlite3.Row | None = con.execute(
+                    """SELECT * FROM projects WHERE paused=0 AND next_check_at<=? AND retry_after<=?
+                       AND status='complete' AND phase='complete'""" + watched_filter +
+                    " ORDER BY next_check_at ASC LIMIT 1", (now, now, *watched),
+                ).fetchone()
+                if unwatched is not None:
+                    return unwatched
+        if not watcher_active:
+            # Reconcile before inventory so unchanged files reach the RAG phase.
+            return (self._reconcile_completed_rag_index(now, project=due_project, periodic_inventory=True)
+                    if due_project is not None else None)
         return self._reconcile_completed_rag_index(now)
 
-    def _reconcile_completed_rag_index(self, now: float) -> sqlite3.Row | None:
-        """Requeue only completed projects whose chunk rows disappeared."""
+    def _reconcile_completed_rag_index(
+        self, now: float, *, project: sqlite3.Row | None = None, periodic_inventory: bool = False,
+    ) -> sqlite3.Row | None:
+        """Requeue completed projects needing RAG repair, with bounded failure deferral."""
         from . import preprocess as services_module
         if self.rag is None:
-            return None
-        with self._db_lock, services_module.closing(self._connect()) as con:
-            project = con.execute(
-                """SELECT root,workspace,generation,next_check_at
-                   FROM projects
-                   WHERE paused=0 AND retry_after<=? AND next_check_at<=?
-                     AND status='complete' AND phase='complete'
-                   ORDER BY next_check_at ASC,root ASC LIMIT 1""",
-                (now, now),
-            ).fetchone()
+            return project if periodic_inventory else None
+        if project is None:
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                project = con.execute(
+                    """SELECT root,workspace,generation,next_check_at
+                       FROM projects
+                       WHERE paused=0 AND retry_after<=? AND next_check_at<=?
+                         AND status='complete' AND phase='complete'
+                       ORDER BY next_check_at ASC,root ASC LIMIT 1""",
+                    (now, now),
+                ).fetchone()
         if project is None:
             return None
 
         try:
-            return self._reconcile_completed_rag_candidate(project, now)
+            requeued = self._reconcile_completed_rag_candidate(project, now)
+            return requeued if requeued is not None else (project if periodic_inventory else None)
         except Exception as exc:
             interval = max(30, int(self.cfg.get("auto_recheck_seconds", 1800)))
             retry_at = now + min(300, interval)
