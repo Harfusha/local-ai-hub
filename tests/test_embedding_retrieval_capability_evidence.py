@@ -113,6 +113,20 @@ def _route_evidence(cfg):
     return qualifications, host_results
 
 
+def test_embedding_route_order_is_independent_of_evidence_order():
+    cfg = config()
+    cfg["models"] = {"embedding": "embed-v1"}
+    qualifications, hosts = _route_evidence(cfg)
+    duplicate = {**qualifications[0], "receipt_id": "another-receipt"}
+    duplicate_host = {**hosts[0], "qualification_receipt_id": "another-receipt"}
+    qualifications.append(duplicate)
+    hosts.append(duplicate_host)
+    forward = _embedding_retrieval_cell(cfg, qualifications, hosts)
+    backward = _embedding_retrieval_cell(cfg, qualifications[::-1], hosts[::-1])
+    assert forward["state"] == "green"
+    assert forward == backward
+
+
 def _existing_trained_bge_pin():
     return {
         "embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",

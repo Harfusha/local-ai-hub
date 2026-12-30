@@ -68,13 +68,12 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
             total = metrics.get("test_rows")
             paired = metrics.get("paired_rows")
             counts = metrics.get("paired_correctness")
-            counts_valid = type(paired) is int and paired == observed
-            if counts is not None:
-                counts_valid = (counts_valid and isinstance(counts, dict)
-                                and set(counts) == {"both_correct", "laya_only_correct",
-                                                    "baseline_only_correct", "neither_correct"}
-                                and all(type(value) is int and value >= 0 for value in counts.values())
-                                and sum(counts.values()) == observed)
+            counts_valid = (type(paired) is int and paired == observed
+                            and isinstance(counts, dict)
+                            and set(counts) == {"both_correct", "laya_only_correct",
+                                                "baseline_only_correct", "neither_correct"}
+                            and all(type(value) is int and value >= 0 for value in counts.values())
+                            and sum(counts.values()) == observed)
             if not counts_valid:
                 reasons.append("paired_count_mismatch")
             if (type(total) is not int or total <= 0 or observed > total
@@ -83,11 +82,7 @@ def assess_evaluation_policy(policy: dict[str, Any], coverage: dict[str, Any],
             delta = None
             if rows and counts_valid:
                 # Compare exact paired counts at threshold boundaries.
-                if counts is not None:
-                    delta = Fraction(counts["laya_only_correct"] - counts["baseline_only_correct"], observed)
-                else:
-                    delta = (Fraction(str(metrics["laya_accuracy"]))
-                             - Fraction(str(metrics["deterministic_accuracy"])))
+                delta = Fraction(counts["laya_only_correct"] - counts["baseline_only_correct"], observed)
             if delta is not None and delta < Fraction(str(policy["min_accuracy_delta"])):
                 reasons.append("accuracy_delta_below_threshold")
             results[category][language] = {"reasons": reasons, "accuracy_delta": float(delta) if delta is not None else None}

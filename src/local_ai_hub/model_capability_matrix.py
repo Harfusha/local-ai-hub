@@ -680,7 +680,8 @@ def _embedding_retrieval_cell(
             "peak_memory_bytes": host["peak_memory_bytes"], "memory_budget_bytes": host["memory_budget_bytes"],
         })
     if routes:
-        routes.sort(key=lambda route: (route["purpose"], route["language"], route["backend"], route["device"]))
+        routes.sort(key=lambda route: (route["purpose"], route["language"], route["backend"], route["device"],
+                                       route["receipt_id"], _digest(route)))
         return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
     if latency_rejected:
         return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
@@ -1107,7 +1108,8 @@ def resolve_bounded_assist_manifest(config: Mapping[str, Any], *, installed: Seq
         if not enabled:
             cell = {"state": "red", "reason": "tasks_disabled", "routes": []}
         elif routes:
-            routes.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["purpose"], route["language"]))
+            routes.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["purpose"], route["language"],
+                                           route["receipt_id"], _digest(_stable_route(route))))
             cell = {"state": "green", "reason": "qualified_and_measured", "routes": routes}
         elif incomplete:
             cell = {"state": "grey", "reason": "insufficient_or_stale_evidence", "routes": []}

@@ -10,6 +10,8 @@ def test_required_language_must_have_independent_paired_results():
     })
     coverage = {"next_step": {"en": {
         "test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 1.0,
+        "paired_correctness": {"both_correct": 1, "laya_only_correct": 0,
+                               "baseline_only_correct": 0, "neither_correct": 0},
     }}}
     rows = {"next_step": [{"language": "en", "group_id": "repo-a", "runtime_identity": {"model": "a"}}]}
     report = assess_evaluation_policy(policy, coverage, rows)
@@ -43,7 +45,9 @@ def test_required_category_without_test_rows_cannot_pass():
         "min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
         "required_categories": ["next_step", "delegation"],
     })
-    metric = {"test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 1.0}
+    metric = {"test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 1.0,
+              "paired_correctness": {"both_correct": 1, "laya_only_correct": 0,
+                                     "baseline_only_correct": 0, "neither_correct": 0}}
     row = {"language": "en", "group_id": "group-a", "runtime_identity": {"model": "a"}}
     coverage, rows = {"next_step": {"en": metric}}, {"next_step": [row]}
     report = assess_evaluation_policy(policy, coverage, rows)
@@ -85,6 +89,8 @@ def test_promotion_review_requires_verified_runtime_and_declared_categories():
     })
     coverage = {"next_step": {"en": {
         "test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 1.0,
+        "paired_correctness": {"both_correct": 1, "laya_only_correct": 0,
+                               "baseline_only_correct": 0, "neither_correct": 0},
     }}}
     row = {"language": "en", "group_id": "g1", "split_name": "test",
            "runtime_identity": {"execution_verification": "NOT_VERIFIED"}}
@@ -138,3 +144,17 @@ def test_claimed_counts_cannot_replace_observed_test_pairs(paired, total, correc
     result = assess_evaluation_policy(policy, {"next_step": {"en": metric}}, {"next_step": [row]})
     assert result["status"] == "THRESHOLDS_NOT_MET"
     assert result["promotion_review"]["status"] == "NOT_READY"
+
+
+def test_accuracy_without_observed_pair_counts_cannot_qualify_for_review():
+    policy = validate_evaluation_policy({
+        "min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
+        "required_languages": ["en"], "required_categories": ["next_step"],
+    })
+    metric = {"test_rows": 1, "paired_rows": 1, "laya_accuracy": 1.0, "deterministic_accuracy": 0.0}
+    row = {"language": "en", "group_id": "g1", "split_name": "test",
+           "runtime_identity": {"execution_verification": "VERIFIED"}}
+    report = assess_evaluation_policy(policy, {"next_step": {"en": metric}}, {"next_step": [row]})
+    assert report["status"] == "THRESHOLDS_NOT_MET"
+    assert "paired_count_mismatch" in report["groups"]["next_step"]["en"]["reasons"]
+    assert report["promotion_review"]["status"] == "NOT_READY"
