@@ -47,6 +47,24 @@ fn short_sidebar_reveals_selected_view_on_navigation_and_keyboard_focus() {
 }
 
 #[test]
+fn number_seven_opens_knowledge() {
+    let mut app = Desktop::ready_for_test();
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::Num7,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    crate::run_ui_frame(&ctx, input, |_| app.shell_shortcuts(&ctx));
+    assert_eq!((app.page, app.view), view_destination("Knowledge").unwrap());
+}
+
+#[test]
 fn section_search_only_opens_a_single_explicit_match() {
     assert_eq!(section_search_target("queue", &[3]), Some(3));
     assert_eq!(section_search_target(" ", &[3]), None);

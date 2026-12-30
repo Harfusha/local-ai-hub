@@ -47,7 +47,7 @@
         "Native Ollama compatibility business results: /api/show must use installed provider metadata and digest evidence; /api/ps must expose only observed resident identity/context/placement and preserve unknown or incomplete values. Synthetic route tests do not prove live provider or inference behavior.",
         "Business-level Ollama loopback: one local HTTP flow must exercise GET /api/tags and /api/ps, POST /api/show and POST /api/chat, then assert a completed assistant result and usage fields. Synthetic proxy fixtures do not prove live provider dispatch or model inference."
       ],
-      "blocker": "Shared source remains in flux; live index/embedding and other owners' workloads remain reserved. No exclusive installation/restart window. Native UI build/install and production acceptance unverified; A/B evidence showed installed environment differs from current source. HUB-003/004/030 original criteria unavailable.",
+      "blocker": "Native UI execution, installed runtime and full audit acceptance remain unverified. Shared working tree changed after HEAD wheel build. Live GPU and indexing remain under their owners.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -65,7 +65,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030, 031–048, 049–075, 076–112, 113–140, audit rounds 3–6, plans and handoffs. Carry forward only current items. Preserve authentic history and receipts; report every remaining NOT_VERIFIED or fail-closed state with its evidence and resolution condition.\n\nCurrent user steering is authoritative over historical publication/release text in the broader plan: work only in the existing master checkout, preserve dirty and staged work, and do not create branches/worktrees/stashes, commit, push, release, install, restart services, pull models, or read/change real user data. Core owns backend, shared contracts, instructions, docs and tests; do not edit desktop-owned paths. Run targeted tests serially and use source/test/runtime evidence labels. Keep model role separate from model identity; preserve fine-tuned embeddings/preprocessing/reranker. Integrate adaptive hardware-aware model selection and actual runner capabilities without unqualified model promotion, silent context/modality reduction, or fabricated resource telemetry. Record concrete scenario, cause, changed paths, targeted verification, actual wiring and remaining boundary in Core00-integrace.md. No live adoption, user data, running installation or qualified model comparison without permitted direct evidence.",
       "kind": "code",
-      "next_action": "Fresh serial cross-surface HTTP/MCP/desktop project lifecycle + run_hidden ownership + telemetry shutdown + MCP ingress regressions pass 22/22 after rename recovery and Git child-process cleanup. Scoped candidate on the prior stable hash verified 381 budget, 35 search, 39 RAG; subsequent source changes require re-verification. Next verify current candidate groups and installed payload in isolated package only. Keep goal active.",
+      "next_action": "Checkout released by user. HEAD 24f4be1d82378e13f720a471ec8a7efb59c41735: isolated wheel smoke 19 freshness tests and MCP status passed; independent HTTP/MCP lifecycle and status/telemetry 23 passed. Wheel applies to HEAD only. Added Knowledge keyboard route 7; native test pending. Continue candidate-bound acceptance after source changes.",
       "results": [
         {
           "evidence_id": "d0e6b367e510f9469cd7cb79d54646c4e8f9f5613e667b9257e6ee6bd7865c89",

@@ -499,6 +499,7 @@ impl Desktop {
                     (egui::Key::Num4, "Projects"),
                     (egui::Key::Num5, "Plan board"),
                     (egui::Key::Num6, "Commands"),
+                    (egui::Key::Num7, "Knowledge"),
                     (egui::Key::Num8, "Model statistics"),
                     (egui::Key::Num9, "Runtime health"),
                     (egui::Key::Num0, "Settings"),
