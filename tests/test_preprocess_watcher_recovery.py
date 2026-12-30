@@ -40,6 +40,10 @@ def test_iocp_preprocess_watch_requires_arm_and_reconciles_loss(tmp_path, monkey
     assert not observer.covers(root)
     callbacks[0](SimpleNamespace(action="watcher_rearmed"))
     assert observer.covers(root)
+    assert [event.action for event in lost] == ["watcher_error"]
+    # An unsolicited rearm still requires reconciliation, but a reported loss
+    # must not request the same inventory twice.
+    callbacks[0](SimpleNamespace(action="watcher_rearmed"))
     assert [event.action for event in lost] == ["watcher_error", "watcher_rearmed"]
     callbacks[0](SimpleNamespace(action="modified", path=str(tmp_path / "source.py")))
     assert events[0].event_type == "modified"

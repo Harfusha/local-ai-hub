@@ -39,7 +39,15 @@ class _IOCPPreprocessObserver:
 
     def covers(self, root: str) -> bool:
         watch = self._watches.get(root)
-        return bool(watch and watch.ready.is_set())
+        return bool(watch and watch.ready.is_set() and (
+            not hasattr(watch.watcher, "is_ready") or watch.watcher.is_ready()
+        ))
+
+    def refresh(self, root: str) -> None:
+        watch = self._watches.get(root)
+        refresh = getattr(watch.watcher, "refresh", None) if watch else None
+        if callable(refresh):
+            refresh()
 
     def schedule(self, handler: Any, path: str, recursive: bool) -> Any:
         import threading
@@ -48,22 +56,25 @@ class _IOCPPreprocessObserver:
 
         ready = threading.Event()
         initial = threading.Event()
-        watch = SimpleNamespace(ready=ready, watcher=None, armed_once=False)
+        watch = SimpleNamespace(ready=ready, watcher=None, armed_once=False, loss_reported=False)
 
         def receive(event: Any) -> None:
             action = event.action
             try:
                 if action == "watcher_error":
                     ready.clear()
+                    watch.loss_reported = True
                     initial.set()
                     handler.on_events_lost(event)
                 elif action == "rescan_required":
                     ready.clear()
+                    watch.loss_reported = True
                     handler.on_events_lost(event)
                 elif action == "watcher_rearmed":
-                    if watch.armed_once:
+                    if watch.armed_once and not watch.loss_reported:
                         handler.on_events_lost(event)
                     watch.armed_once = True
+                    watch.loss_reported = False
                     ready.set()
                     initial.set()
                 else:
@@ -82,8 +93,20 @@ class _IOCPPreprocessObserver:
                 initial.set()
                 handler._preprocessor._defer_watch_reconciliation(path, content_recheck=True)
 
-        watch.watcher = IOCPFileWatcher(path, recursive=recursive, callback=receive,
-                                        notify_initial_arm=True, queue_events=False)
+        preprocessor = getattr(handler, "_preprocessor", None)
+        state_dir = getattr(preprocessor, "state_dir", None)
+        if (recursive and state_dir is not None
+                and Path(state_dir).resolve().parent == Path(path).resolve()):
+            from .iocp_preprocess_tree import IOCPPreprocessTree
+
+            ignored = set(getattr(getattr(preprocessor, "repo_tools", None), "ignore_dirs", ()))
+            # Hub installation output is excluded by this repository’s .gitignore.
+            ignored.add("artifacts")
+            watch.watcher = IOCPPreprocessTree(path, str(state_dir), receive,
+                                               watcher_factory=IOCPFileWatcher, ignored_names=ignored)
+        else:
+            watch.watcher = IOCPFileWatcher(path, recursive=recursive, callback=receive,
+                                            notify_initial_arm=True, queue_events=False)
         self._watches[path] = watch
         try:
             watch.watcher.start()
@@ -1236,6 +1259,8 @@ class PreprocessSchedulerMixin(PreprocessState):
 
                     reconciled_missed: dict[str, int] = {}
                     for root in sorted(roots):
+                        if isinstance(observer, _IOCPPreprocessObserver) and root in watches:
+                            observer.refresh(root)
                         if (isinstance(observer, _IOCPPreprocessObserver)
                                 and root in watches and not observer.covers(root)):
                             # A dead or unarmed worker cannot cover this root.
