@@ -629,10 +629,13 @@ class ServiceRepositoryMixin:
         inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
         job_stop = capture_job_cancellation()
         started_all = time.perf_counter_ns()
+        linked = None
         try:
             def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+                nonlocal linked
                 linked = _LinkedCancelEvent(threading.Event(), lambda: (
-                    shutdown.is_set() or owner.config is not self.config
+                    shutdown.is_set() or getattr(self, "embeddings", None) is not owner
+                    or owner.config is not self.config
                     or (cancel_event is not None and cancel_event.is_set())
                     or (inherited is not None and inherited.is_set())
                     or (job_stop is not None and job_stop())))
@@ -673,6 +676,13 @@ class ServiceRepositoryMixin:
                     "operation_not_started", "request_not_sent", "terminal", "retryable",
                     "outcome_unknown", "cleanup_unconfirmed", "cleanup_confirmed", "cancelled",
                     "timed_out", "in_progress") if type(result.get(key)) is bool}
+                if failure.get("cleanup_unconfirmed") or failure.get("outcome_unknown") or failure.get("in_progress"):
+                    failure.pop("operation_not_started", None)
+                    failure.pop("request_not_sent", None)
+                    failure.update(terminal=False, retryable=False)
+                    if failure.get("cleanup_unconfirmed"):
+                        failure.pop("cleanup_confirmed", None)
+                        failure["outcome_unknown"] = True
                 code = result.get("error_code")
                 if type(code) is not str or not re.fullmatch(r"[a-z0-9_]{1,128}", code):
                     code = "nomic_holdout_candidate_result_invalid"
@@ -683,7 +693,9 @@ class ServiceRepositoryMixin:
             now = datetime.now(timezone.utc).isoformat()
             if (result.get("candidate_only") is not True or result.get("production_authorized") is not False
                     or result.get("cleanup_confirmed") is not True or result.get("device") != expected_device
+                    or linked is None or result.get("terminal", True) is not True
                     or any(result.get(key, False) is not False for key in (
+                        "operation_not_started", "request_not_sent", "retryable",
                         "partial", "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled",
                         "timed_out", "fallback", "qualification_receipt_issued", "activation_allowed"))
                     or type(metadata) is not dict or metadata.get("dataset_sha256") != dataset_sha256
@@ -834,6 +846,13 @@ class ServiceRepositoryMixin:
         else:
             candidate_measurement["observation_sha256"] = metadata["observation_sha256"]
             candidate_measurement["cuda_session"] = cuda_session
+        # The registered route releases its slot before scoring. A disconnect,
+        # job cancellation or shutdown can arrive while receipts are replayed.
+        if linked.is_set():
+            return {"success": False, "error_code": "nomic_holdout_candidate_cancelled",
+                    "cancelled": True, "cleanup_confirmed": True, "terminal": True, "retryable": False,
+                    "candidate_only": True, "production_authorized": False,
+                    "qualification_receipt_issued": False, "activation_allowed": False}
         return {"success": True, "schema": "nomic_embedding_retrieval_candidate.v1",
                 "dataset_sha256": dataset_sha256, "operator_id": dataset["operator_id"],
                 "held_out_claimed_by_operator": True, "host_fingerprint": measured["host_fingerprint"],

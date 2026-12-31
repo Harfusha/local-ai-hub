@@ -70,7 +70,9 @@ def test_holdout_rejects_nonindependent_input_before_dispatch_and_replay(section
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
                                            "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count",
                                            "reordered", "partial", "cleanup_unknown", "failure_vectors",
-                                           "stale_startup", "unknown_startup", "source_changed", "unreadable"])
+                                           "stale_startup", "unknown_startup", "source_changed", "unreadable",
+                                           "late_cancel", "late_shutdown", "claimed_unsent", "claimed_not_started",
+                                           "nonterminal_success", "late_owner_change", "conflicting_failure"])
 def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case, tmp_path):
     class FakeEmbeddingModel:
         def __init__(self, config):
@@ -89,10 +91,25 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         "unreadable": [OSError("unavailable")],
     }.get(producer_case, ["a" * 64, "a" * 64])
     route_calls = []
+    cancelled = threading.Event()
 
     def run_route(actual_owner, callback, *, wait_timeout, require_current_owner):
         route_calls.append((actual_owner, wait_timeout, require_current_owner))
-        return callback(threading.Event())
+        shutdown = threading.Event()
+        result = callback(shutdown)
+        if producer_case == "late_cancel":
+            cancelled.set()
+        if producer_case == "late_owner_change":
+            service.embeddings = FakeEmbeddingModel(config)
+        if producer_case == "late_shutdown":
+            shutdown.set()
+        if producer_case == "claimed_unsent":
+            result["request_not_sent"] = True
+        if producer_case == "claimed_not_started":
+            result["operation_not_started"] = True
+        if producer_case == "nonterminal_success":
+            result["terminal"] = False
+        return result
 
     service._run_embedding_route = run_route
     raw = _holdout_bytes()
@@ -201,6 +218,10 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             "peak_observed_on_retained_job": True, "measured_at": measured_at.isoformat(),
             "requests": measured,
         }
+        if producer_case == "conflicting_failure":
+            return {"success": False, "terminal": True, "retryable": True, "operation_not_started": True,
+                    "request_not_sent": True, "cleanup_confirmed": True, "cleanup_unconfirmed": True,
+                    "error_code": "nomic_cpu_cleanup_unconfirmed", "rankings_vectors": returned_vectors}
         if producer_case == "failure_vectors":
             return {"success": False, "terminal": False, "outcome_unknown": True,
                     "cleanup_unconfirmed": True, "error_code": "nomic_cpu_cleanup_unconfirmed",
@@ -227,8 +248,15 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         result = service.evaluate_nomic_embedding_candidate_holdout(
             raw, expected_device="cuda:0", run_id="a" * 32,
             approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"manifest",
-            heldout_attestation=attestation, valid_until=attestation["valid_until"])
+            heldout_attestation=attestation, valid_until=attestation["valid_until"], cancel_event=cancelled)
 
+    if producer_case in {"late_cancel", "late_shutdown", "late_owner_change"}:
+        assert result["success"] is False and result["cancelled"] is True
+        assert result["terminal"] is True and result["cleanup_confirmed"] is True
+        assert not result.get("operation_not_started") and not result.get("request_not_sent")
+        assert "retrieval_metrics" not in result and "candidate_measurement" not in result
+        assert returned_vectors and all(not row["embedding"] for row in returned_vectors)
+        return
     if producer_case in {"stale_startup", "unknown_startup", "unreadable"}:
         assert result["success"] is False and result["operation_not_started"] is True
         assert result["error_code"] == "nomic_holdout_startup_source_unverified"
@@ -236,7 +264,11 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
         return
     if producer_case == "source_changed":
         assert len(route_calls) == 1 and returned_vectors
-    if producer_case == "failure_vectors":
+    if producer_case == "conflicting_failure":
+        assert result["retryable"] is False
+        assert not result.get("operation_not_started") and not result.get("request_not_sent")
+        assert not result.get("cleanup_confirmed")
+    if producer_case in {"failure_vectors", "conflicting_failure"}:
         assert result["success"] is False and result["outcome_unknown"] is True
         assert "rankings_vectors" not in result and "metadata" not in result
         assert result["error_code"] == "nomic_cpu_cleanup_unconfirmed"
