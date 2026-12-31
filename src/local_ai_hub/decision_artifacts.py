@@ -32,9 +32,23 @@ def _cached_model(path: str, artifact_sha256: str) -> LinearDecisionModel:
     return LinearDecisionModel.load(path)
 
 
+@lru_cache(maxsize=32)
+def _cached_qualification(path: str, qualification_sha256: str, role: str,
+                          artifact_sha256: str, contract_version: str) -> None:
+    with Path(path).open("rb") as stream:
+        raw = stream.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != qualification_sha256:
+        raise ValueError("active decision qualification digest changed")
+    report = json.loads(raw)
+    if not isinstance(report, dict):
+        raise ValueError("qualification report must be an object")
+    _qualified(report, role, artifact_sha256, contract_version)
+
+
 def clear_decision_model_cache() -> None:
-    """Release parsed CPU artifacts after an operator reset or maintenance."""
+    """Release parsed CPU artifacts and qualification checks after maintenance."""
     _cached_model.cache_clear()
+    _cached_qualification.cache_clear()
 
 
 def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str | Path,
@@ -109,7 +123,8 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
     if (_digest(artifact) != record["artifact_sha256"] or _digest(qualification) != record["qualification_sha256"]
             or record["qualification_id"] != record["qualification_sha256"]):
         raise ValueError("active decision digest changed")
-    _qualified(_json(qualification, 2 * 1024 * 1024), role, record["artifact_sha256"], contract_version)
+    _cached_qualification(str(qualification), record["qualification_sha256"], role,
+                          record["artifact_sha256"], contract_version)
     model = _cached_model(str(artifact), record["artifact_sha256"])
     if model.role != role or set(model.options) != set(registered):
         raise ValueError("active decision artifact no longer matches registered contract")

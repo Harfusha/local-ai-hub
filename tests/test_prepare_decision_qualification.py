@@ -3,7 +3,9 @@ import json
 
 import pytest
 
-from local_ai_hub.decision_artifacts import _qualified, activate_candidate, resolve_active_decision, rollback_role
+from local_ai_hub.decision_artifacts import (_cached_qualification, _qualified, activate_candidate,
+                                             clear_decision_model_cache, resolve_active_decision, rollback_role)
+from tools.model_training.benchmark_decision_runtime import benchmark
 from tools.model_training.prepare_decision_qualification import prepare
 from tools.model_training.bind_classical_qualification import bind
 from tools.model_training.qualification import main as qualify
@@ -49,13 +51,26 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path):
                            qualification_path=receipt, contract_version="v1",
                            operator_reason="synthetic test only", operator_approved=True,
                            expected_revision=revision)
+    clear_decision_model_cache()
     resolved = resolve_active_decision(tmp_path, role="context_budget", contract_version="v1",
                                        legal_options=["compact", "standard"])
     assert resolved is not None and resolved[1] == 2
+    resolve_active_decision(tmp_path, role="context_budget", contract_version="v1",
+                            legal_options=["compact", "standard"])
+    assert _cached_qualification.cache_info().hits == 1
+    original = receipt.read_bytes()
+    receipt.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest changed"):
+        resolve_active_decision(tmp_path, role="context_budget", contract_version="v1", legal_options=["compact"])
+    receipt.write_bytes(original)
     rollback_role(tmp_path, role="context_budget", target_revision=1, expected_revision=2,
                   operator_reason="synthetic rollback test")
     assert resolve_active_decision(tmp_path, role="context_budget", contract_version="v1",
                                    legal_options=["compact"])[1] == 3
+    timing = benchmark(tmp_path, "context_budget", "v1",
+                       [{"features": {"size": 1}, "legal_options": ["compact", "standard"]}], 5)
+    assert timing["samples"] == 5 and timing["revision"] == 3
+    assert timing["p95_latency_ms"] >= timing["p50_latency_ms"] >= 0
     with pytest.raises(ValueError):
         _qualified(bound, "context_budget", training["artifact_sha256"], "v1")
     training["artifact_sha256"] = "0" * 64
