@@ -21,8 +21,10 @@ from .train_decision_classical import _validated_rows
 
 def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: Path,
             thresholds: dict) -> Path:
-    _validated_rows(manifest, role)
+    validated, _, _ = _validated_rows(manifest, role)
     examples = manifest["examples"]
+    labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
+              for row, item in zip(examples, validated, strict=True)}
     versions = {row["sample"]["contract_version"] for row in examples}
     if len(versions) != 1:
         raise ValueError("qualification requires one contract version")
@@ -44,7 +46,7 @@ def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: 
             for row in examples:
                 if row["split"] == split:
                     stream.write(json.dumps({"id": row["record_id"], "group_id": row["group_id"],
-                                             "label": row["events"][-1]["label"]},
+                                             "label": labels[row["record_id"]]},
                                             ensure_ascii=False, allow_nan=False) + "\n")
         splits[split] = path
     digest = validate_splits(splits)["sha256"]
@@ -58,7 +60,7 @@ def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: 
             start = time.perf_counter_ns()
             prediction = model.predict(qualification_features(model, row["sample"]), options)
             elapsed = (time.perf_counter_ns() - start) / 1_000_000
-            cases.append({"id": row["record_id"], "expected": row["events"][-1]["label"],
+            cases.append({"id": row["record_id"], "expected": labels[row["record_id"]],
                           "prediction": prediction.suggestion, "confidence": prediction.probability,
                           "abstained": prediction.suggestion is None, "latency_ms": elapsed})
         config[name] = {"model": {"name": role, "revision": artifact_hash, "artifact_sha256": artifact_hash},

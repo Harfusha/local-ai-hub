@@ -207,10 +207,13 @@ def _metrics(cases: dict[str, dict[str, Any]]) -> dict[str, float | int]:
     correct = sum(case["prediction"] == case["expected"] for case in accepted)
     classes = sorted({case["expected"] for case in cases.values()})
     f1_values = []
+    def effective_prediction(case):
+        return "ABSTAIN" if case.get("abstained", False) else case["prediction"]
+
     for category in classes:
-        tp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] == category for c in cases.values())
-        fp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] != category for c in cases.values())
-        fn = sum(c["expected"] == category and (c.get("abstained", False) or c["prediction"] != category) for c in cases.values())
+        tp = sum(effective_prediction(c) == category and c["expected"] == category for c in cases.values())
+        fp = sum(effective_prediction(c) == category and c["expected"] != category for c in cases.values())
+        fn = sum(c["expected"] == category and effective_prediction(c) != category for c in cases.values())
         denom = 2 * tp + fp + fn
         f1_values.append((2 * tp / denom) if denom else 0.0)
     confidence_rows = [c for c in accepted if c.get("confidence") is not None]
@@ -222,6 +225,10 @@ def _metrics(cases: dict[str, dict[str, Any]]) -> dict[str, float | int]:
         "macro_f1": statistics.mean(f1_values) if f1_values else 0.0,
         "false_accepts": sum(not c.get("abstained", False) and c["prediction"] != c["expected"] for c in cases.values()),
     }
+    abstention_cases = [case for case in cases.values() if case["expected"] == "ABSTAIN"]
+    if abstention_cases:
+        result["abstention_recall"] = sum(bool(case.get("abstained")) for case in abstention_cases) / len(abstention_cases)
+        result["false_acceptance_rate"] = sum(not case.get("abstained", False) for case in abstention_cases) / len(abstention_cases)
     # Require complete measurements before exposing a thresholdable metric.
     if confidence_rows and len(confidence_rows) == len(accepted):
         bins: list[list[dict[str, Any]]] = [[] for _ in range(10)]
@@ -275,7 +282,7 @@ def qualify_candidate(*, role: str, splits: dict[str, str | Path], baseline_repo
             value = candidate_metrics.get(metric)
             if value is None:
                 raise ValueError(f"unsupported threshold: {metric}")
-            checks[metric] = value >= minimum if metric in {"coverage", "accuracy", "macro_f1"} else value <= minimum
+            checks[metric] = value >= minimum if metric in {"coverage", "accuracy", "macro_f1", "abstention_recall"} else value <= minimum
     baseline_cases = [baseline["cases"][case_id] for case_id in sorted(baseline["cases"])]
     candidate_cases = [candidate["cases"][case_id] for case_id in sorted(candidate["cases"])]
     if contract_version is not None and (not isinstance(contract_version, str) or not contract_version.strip()):
