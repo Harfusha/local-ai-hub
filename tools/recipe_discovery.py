@@ -77,6 +77,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         benchmark_suite=benchmark_suite,
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
+        schedule_candidate_id=value.get("schedule_candidate_id"),
     )
     if probe_request is not None:
         if candidate_catalog != "selected_stock_models" or probe_request == "-":
@@ -114,6 +115,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         store,
         result,
         max_experiments=value.get("max_experiments", result["benchmark"]["max_experiments"]),
+        candidate_id=value.get("schedule_candidate_id"),
     )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",

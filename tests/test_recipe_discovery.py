@@ -493,10 +493,21 @@ def test_schedule_is_bounded_baseline_first_and_candidate_ranked():
         candidates=[secondary, primary], role="fast_code", benchmark_suite={"max_experiments": 3},
     )
     schedule = result["benchmark"]["schedule"]
-    assert len(schedule) == 3
+    groups = result["benchmark"]["candidate_schedules"]
+    assert [group["candidate_id"] for group in groups] == ["primary", "secondary"]
+    assert sum(len(group["schedule"]) for group in groups) == 3
+    assert len(schedule) == 2
     assert schedule[0]["kind"] == "baseline" and schedule[0]["mandatory"] is True
-    assert [item["parameters"] for item in schedule[1:]] == [{"threads": 8}, {"threads": 4}]
-    assert all(item["execution_authorized"] is False for item in schedule)
+    assert schedule[1]["parameters"] == {"threads": 8}
+    assert groups[1]["schedule"][0]["kind"] == "baseline"
+    assert all(item["execution_authorized"] is False for group in groups for item in group["schedule"])
+    selected = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[secondary, primary], role="fast_code", benchmark_suite={"max_experiments": 1},
+        schedule_candidate_id="secondary",
+    )
+    assert selected["benchmark"]["schedule"][0]["candidate_id"] == "secondary"
+    assert len(selected["benchmark"]["candidate_schedules"]) == 1
 
 
 def test_fallback_preserves_supplied_model_and_backend_provenance_without_claiming_proof():

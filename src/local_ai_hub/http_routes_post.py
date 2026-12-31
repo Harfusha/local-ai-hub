@@ -164,6 +164,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         benchmark_suite=payload.get("benchmark_suite"),
         priority=payload.get("priority", ("quality", "speed", "energy")),
         attempted_experiment_ids=attempted_experiment_ids,
+        schedule_candidate_id=payload.get("schedule_candidate_id"),
     )
     if "tuning_policy" in payload:
         from .recipe_autotuning import plan_recipe_tuning
@@ -226,7 +227,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         suite = payload.get("benchmark_suite")
         schedule_limit = suite.get("max_experiments", 8) if isinstance(suite, dict) else 8
     result["experiment_schedule_plan"] = plan_recipe_discovery_experiments(
-        store, result, max_experiments=schedule_limit,
+        store, result, max_experiments=schedule_limit, candidate_id=payload.get("schedule_candidate_id"),
     )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",

@@ -12,6 +12,42 @@ from local_ai_hub.recipe_experiment_scheduler import (
 )
 
 
+def test_scheduler_rejects_cross_runtime_baseline_before_admission(tmp_path):
+    import pytest
+    from local_ai_hub.recipe_experiment_scheduler import RecipeExperimentScheduleError
+
+    baseline = _candidate("baseline")
+    other = _candidate("other")
+    other["runtime_identity"] = {**other["runtime_identity"], "closure_sha256": "e" * 64}
+    spec = _spec()
+    calls = []
+    admit, run, verify = _callbacks(calls=calls)
+    with pytest.raises(RecipeExperimentScheduleError, match="comparison_mismatch"):
+        run_recipe_experiment_schedule(
+            RecipeCandidateStore(tmp_path),
+            [_item(baseline, spec, baseline=True), _item(other, spec)],
+            authorized_experiment_ids=[], max_experiments=2,
+            is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+        )
+    assert calls == []
+
+
+def test_select_independent_candidate_schedule(tmp_path):
+    from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
+
+    candidate, spec = _candidate("other"), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    plan = {"benchmark": {"schedule": [], "candidate_schedules": [
+        {"candidate_id": "other", "schedule": [{
+            "candidate_id": "other", "kind": "baseline", "experiment_id": identity,
+            "scheduler_input": {"candidate": candidate, "spec": spec},
+        }]},
+    ]}}
+    result = plan_recipe_discovery_experiments(RecipeCandidateStore(tmp_path), plan,
+                                               max_experiments=1, candidate_id="other")
+    assert result["results"][0]["candidate_id"] == "other"
+
+
 def test_concurrent_execution_claim_is_single_use(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 

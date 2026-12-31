@@ -98,7 +98,11 @@ def attach_stock_runtime_syntax(
     baseline_valid = (observation.get("command_error") is None
                       and isinstance(baseline_command, list) and bool(baseline_command)
                       and all(type(arg) is str for arg in baseline_command))
-    for item in plan.get("benchmark", {}).get("schedule", []):
+    benchmark = plan.get("benchmark", {})
+    groups = benchmark.get("candidate_schedules")
+    schedules = ([group["schedule"] for group in groups] if isinstance(groups, list)
+                 else [benchmark.get("schedule", [])])
+    for item in (item for schedule in schedules for item in schedule):
         if item.get("candidate_id") != candidate["id"]:
             continue
         command = (list(baseline_command) if baseline_valid else None) if item.get("kind") == "baseline" else commands.get(item.get("experiment_id"))

@@ -32,6 +32,11 @@ class RecipeExperimentScheduleError(ValueError):
     """Malformed schedule or caller authorization contract."""
 
 
+def _comparison_identity(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple:
+    return (_resolve_experiment_role(candidate, spec), candidate.get("model_identity"),
+            candidate.get("runtime_identity"), spec["workload"], spec["seed"], spec["methodology"])
+
+
 def run_recipe_experiment_schedule(
     store: RecipeCandidateStore,
     experiments: Sequence[Mapping[str, Any]],
@@ -97,11 +102,8 @@ def run_recipe_experiment_schedule(
         seen.add(identity)
         prepared.append((candidate, spec, baseline, identity))
 
-    def comparison(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple:
-        return (_resolve_experiment_role(candidate, spec), spec["workload"], spec["seed"], spec["methodology"])
-
-    baseline_comparison = comparison(prepared[0][0], prepared[0][1])
-    if any(comparison(candidate, spec) != baseline_comparison for candidate, spec, _, _ in prepared[1:]):
+    baseline_comparison = _comparison_identity(prepared[0][0], prepared[0][1])
+    if any(_comparison_identity(candidate, spec) != baseline_comparison for candidate, spec, _, _ in prepared[1:]):
         raise RecipeExperimentScheduleError("recipe_experiment_comparison_mismatch")
 
     results: list[dict[str, Any]] = []
@@ -227,6 +229,7 @@ def plan_recipe_experiment_schedule(
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     budgeted = 0
+    baseline_comparison = None
     for index, item in enumerate(experiments):
         if not isinstance(item, Mapping):
             raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
@@ -244,6 +247,11 @@ def plan_recipe_experiment_schedule(
             raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
         seen.add(identity)
 
+        comparison = _comparison_identity(candidate, spec)
+        if baseline:
+            baseline_comparison = comparison
+        elif comparison != baseline_comparison:
+            raise RecipeExperimentScheduleError("recipe_experiment_comparison_mismatch")
         existing = store.find_experiment(identity)
         if existing is not None:
             status = ("verified_result_exists" if existing.get("status") == "verified_result"
@@ -282,6 +290,7 @@ def plan_recipe_discovery_experiments(
     discovery_plan: Mapping[str, Any],
     *,
     max_experiments: int,
+    candidate_id: str | None = None,
 ) -> dict[str, Any]:
     """Bind generated discovery rows to exact scheduler identities without running them.
 
@@ -294,6 +303,14 @@ def plan_recipe_discovery_experiments(
         raise RecipeExperimentScheduleError("recipe_experiment_budget_invalid")
     benchmark = discovery_plan.get("benchmark")
     schedule = benchmark.get("schedule", []) if isinstance(benchmark, Mapping) else []
+    if candidate_id is not None:
+        groups = benchmark.get("candidate_schedules", []) if isinstance(benchmark, Mapping) else []
+        if not isinstance(candidate_id, str) or not isinstance(groups, Sequence):
+            raise RecipeExperimentScheduleError("recipe_discovery_candidate_schedule_invalid")
+        matches = [group for group in groups if isinstance(group, Mapping) and group.get("candidate_id") == candidate_id]
+        if len(matches) != 1:
+            raise RecipeExperimentScheduleError("recipe_discovery_candidate_schedule_missing")
+        schedule = matches[0].get("schedule", [])
     if not isinstance(schedule, Sequence) or isinstance(schedule, (str, bytes)):
         raise RecipeExperimentScheduleError("recipe_discovery_schedule_invalid")
 

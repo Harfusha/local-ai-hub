@@ -50,7 +50,8 @@ def test_http_experiment_plan_is_read_only_and_returns_missing_evidence(monkeypa
         "awaiting_explicit_authorization", "budget_exhausted",
     ]
     assert schedule["results"][0]["recipe"] == {"threads": 4}
-    assert "authenticated_runtime_closure_receipt_missing" in schedule["execution_blockers"]
+    assert "runtime_closure_receipt_missing" in schedule["execution_blockers"]
+    assert "task_run_origin_authentication_missing" in schedule["execution_blockers"]
     assert RecipeCandidateStore(tmp_path).list_versions() == []
 
 
@@ -80,7 +81,8 @@ def test_mcp_discovery_plan_uses_mcp_config_without_http_app(monkeypatch, tmp_pa
     request = {
         "role": "embedding",
         "candidate_catalog": "selected_stock_models",
-        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32}},
+        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32},
+                     "static_capabilities": {"os": "windows", "architecture": "amd64"}},
         "benchmark_suite": {
             "suite_id": "embed-v1", "data_sha256": "c" * 64, "seed": 7,
             "methodology": {"id": "quality-latency-v1"}, "max_experiments": 2,

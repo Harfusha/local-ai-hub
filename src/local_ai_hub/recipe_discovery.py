@@ -390,6 +390,7 @@ def build_recipe_discovery_plan(
     priority: Sequence[str] = ("quality", "speed", "energy"),
     trusted_measurements: bool = False,
     attempted_experiment_ids: Sequence[str] = (),
+    schedule_candidate_id: str | None = None,
 ) -> dict[str, Any]:
     """Return a serializable qualification plan. Never executes or activates a recipe.
 
@@ -609,29 +610,48 @@ def build_recipe_discovery_plan(
 
     baseline_id = None
     schedule: list[dict[str, Any]] = []
-    schedule_candidate = chosen or (qualification_candidates[0][0] if qualification_candidates else None)
-    if schedule_candidate is not None:
+    candidate_schedules: list[dict[str, Any]] = []
+    schedules_by_id: dict[str, list[dict[str, Any]]] = {}
+    # Reserve one baseline per candidate before spending the shared budget
+    # on optimizations. Each schedule can be executed independently.
+    schedule_candidates = list(experiment_candidates)
+    if schedule_candidate_id is not None:
+        selected = [entry for entry in schedule_candidates if entry[0]["id"] == schedule_candidate_id]
+        if len(selected) != 1:
+            raise ValueError("recipe_discovery_candidate_schedule_missing")
+        schedule_candidates = selected + [entry for entry in schedule_candidates if entry[0]["id"] != schedule_candidate_id]
+    for schedule_candidate, _ in schedule_candidates[:max_experiments]:
         recipe = schedule_candidate.get("recipe", {})
         baseline_option = {"id": "baseline", "parameters": dict(recipe), "requires": []}
-        baseline_id, baseline_identity_type, baseline_scheduler_input = _scheduled_experiment_identity(
+        current_id, identity_type, scheduler_input = _scheduled_experiment_identity(
             schedule_candidate, baseline_option, role=role, benchmark_suite=benchmark_suite,
         )
-        schedule.append({
-            "experiment_id": baseline_id,
+        if baseline_id is None:
+            baseline_id = current_id
+        rows = [{
+            "experiment_id": current_id,
             "candidate_id": schedule_candidate["id"],
             "candidate_qualification_status": schedule_candidate.get("qualification_status"),
-            "experiment_identity_type": baseline_identity_type,
-            "scheduler_input": baseline_scheduler_input,
+            "experiment_identity_type": identity_type,
+            "scheduler_input": scheduler_input,
             "kind": "baseline",
             "parameters": dict(recipe),
             "mandatory": True,
-            "status": ("already_measured" if baseline_id in qualified_experiment_ids else
-                       "attempted_unqualified" if baseline_id in completed_experiment_ids else
-                       "qualification_baseline_needed" if chosen is None else "planned"),
+            "status": ("already_measured" if current_id in qualified_experiment_ids else
+                       "attempted_unqualified" if current_id in completed_experiment_ids else
+                       "qualification_baseline_needed" if schedule_candidate.get("qualification_status") == "candidate" else "planned"),
             "execution_authorized": False,
-        })
-        remaining = max_experiments - 1
-        schedule.extend({
+        }]
+        schedules_by_id[schedule_candidate["id"]] = rows
+        candidate_schedules.append({"candidate_id": schedule_candidate["id"], "schedule": rows})
+    remaining = max_experiments - len(candidate_schedules)
+    for item in experiments:
+        if remaining <= 0:
+            break
+        rows = schedules_by_id.get(item["candidate_id"])
+        if rows is None:
+            continue
+        rows.append({
             "experiment_id": item["id"],
             "candidate_id": item["candidate_id"],
             "kind": "optimization",
@@ -642,7 +662,10 @@ def build_recipe_discovery_plan(
             "requires_approval": item["requires_approval"],
             "expected_gain": item["expected_gain"],
             "execution_authorized": False,
-        } for item in experiments[:remaining])
+        })
+        remaining -= 1
+    if candidate_schedules:
+        schedule = candidate_schedules[0]["schedule"]
 
     return {
         "schema": "hub-recipe-discovery-plan/1",
@@ -701,6 +724,7 @@ def build_recipe_discovery_plan(
             "available_comparison_keys": sorted(groups),
             "baseline_required": chosen is None or baseline_id not in qualified_experiment_ids,
             "schedule": schedule,
+            "candidate_schedules": candidate_schedules,
             "max_experiments": max_experiments,
             "comparison_rule": "Compare only equal comparison_key groups with completed, non-truncated, non-fallback measurements.",
             "required_metrics": list(_METRICS),
