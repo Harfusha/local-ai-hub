@@ -279,7 +279,8 @@ def test_synthetic_qualification_to_private_export_dry_run(tmp_path: Path, capsy
     for split in ("train", "dev", "test"):
         path = tmp_path / f"{split}.jsonl"
         path.write_text(json.dumps({
-            "id": f"{split}-1",
+            "id": "heldout-1" if split == "test" else f"{split}-1",
+            "label": "yes",
             "group_id": f"{split}-group",
             "source_sha256": hashlib.sha256(split.encode()).hexdigest(),
         }) + "\n", encoding="utf-8")

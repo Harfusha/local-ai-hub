@@ -242,11 +242,16 @@ def qualify_candidate(*, role: str, splits: dict[str, str | Path], baseline_repo
     dataset = validate_splits(splits)
     baseline = _validate_report(baseline_report, label="baseline", dataset_sha256=dataset["sha256"])
     candidate = _validate_report(candidate_report, label="candidate", dataset_sha256=dataset["sha256"])
-    if set(baseline["cases"]) != set(candidate["cases"]):
-        raise ValueError("baseline and candidate must cover identical test case IDs")
-    for case_id in baseline["cases"]:
-        if baseline["cases"][case_id]["expected"] != candidate["cases"][case_id]["expected"]:
-            raise ValueError(f"paired expected label mismatch for case {case_id}")
+    test_path = Path(splits["test"])
+    test_rows = _read_jsonl(test_path)
+    if _sha256(test_path) != dataset["splits"]["test"]["sha256"]:
+        raise ValueError("test split changed during qualification")
+    expected_by_id = {row["id"]: row.get("label", row.get("expected")) for row in test_rows}
+    if set(baseline["cases"]) != set(expected_by_id) or set(candidate["cases"]) != set(expected_by_id):
+        raise ValueError("reports must cover identical test case IDs from the verified split")
+    for case_id, expected in expected_by_id.items():
+        if expected is None or baseline["cases"][case_id]["expected"] != expected or candidate["cases"][case_id]["expected"] != expected:
+            raise ValueError(f"report expected label does not match test split for {case_id}")
     baseline_metrics, candidate_metrics = _metrics(baseline["cases"]), _metrics(candidate["cases"])
     checks = {}
     for metric, minimum in thresholds.items():

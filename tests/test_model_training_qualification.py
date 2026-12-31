@@ -19,7 +19,7 @@ def _splits(tmp_path):
     paths = {}
     for name in ("train", "dev", "test"):
         path = tmp_path / f"{name}.jsonl"
-        row = {"id": f"{name}-1", "group_id": f"{name}-group", "source_sha256": hashlib.sha256(name.encode()).hexdigest()}
+        row = {"id": f"{name}-1", "group_id": f"{name}-group", "label": "yes", "source_sha256": hashlib.sha256(name.encode()).hexdigest()}
         path.write_text(json.dumps(row) + "\n", encoding="utf-8")
         paths[name] = path
     return paths
@@ -67,6 +67,18 @@ def test_qualification_rejects_nonpaired_case_ids(tmp_path):
         qualify_candidate(role="intent", splits=splits, baseline_report=_report(digest),
                           candidate_report=_report(digest, candidate=True, case_id="other"),
                           thresholds={"accuracy": .5})
+
+
+def test_qualification_rejects_fabricated_heldout_evidence(tmp_path):
+    splits = _splits(tmp_path)
+    digest = validate_splits(splits)["sha256"]
+    for case_id, expected in (("invented", "yes"), ("test-1", "invented")):
+        baseline = _report(digest, case_id=case_id)
+        candidate = _report(digest, candidate=True, case_id=case_id)
+        baseline["cases"][0]["expected"] = candidate["cases"][0]["expected"] = expected
+        with pytest.raises(ValueError, match="test case IDs|expected label"):
+            qualify_candidate(role="intent", splits=splits, baseline_report=baseline,
+                              candidate_report=candidate, thresholds={"accuracy": .5})
 
 
 def test_threshold_failure_keeps_baseline(tmp_path):
