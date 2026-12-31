@@ -395,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     unresolved: set[str] = set()
     try:
         errors = violations(args.root.resolve(), args.directory.resolve(), unresolved=unresolved if args.import_report else None)
-    except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
+    except (OSError, EOFError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
         errors = [str(exc)]
     if args.import_report:
         print(json.dumps({"unresolved_count": len(unresolved), "sites": sorted(unresolved)[:256],

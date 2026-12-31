@@ -30,6 +30,52 @@ def test_source_release_requires_both_opencode_goal_entrypoints_and_shared_rpc()
         ]
 
 
+def test_cli_reports_truncated_sdist_as_validation_failure(tmp_path, monkeypatch, capsys):
+    import io
+    import json
+    import random
+    import tarfile
+    import zipfile
+    from tools import check_package_artifacts as checker
+
+    # These are inert synthetic archive bytes, never imported or extracted.
+    payload = b"# fixture\n# " + random.Random(42).randbytes(9216).hex().encode("ascii") + b"\n"
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        "[project]\nname='local-ai-hub'\nversion='8.2.1'\n", encoding="utf-8"
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    with zipfile.ZipFile(dist / "local_ai_hub-8.2.1-py3-none-any.whl", "w") as archive:
+        archive.writestr("local_ai_hub/example.py", payload)
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w:gz") as archive:
+        member = tarfile.TarInfo("local_ai_hub-8.2.1/src/local_ai_hub/example.py")
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+    complete = source.getvalue()
+    sdist = dist / "local_ai_hub-8.2.1.tar.gz"
+    sdist.write_bytes(complete)
+    monkeypatch.setattr(checker, "required_contents", lambda _root: (
+        {"local_ai_hub/example.py": payload}, {"src/local_ai_hub/example.py": payload}
+    ))
+    argv = [str(dist), "--root", str(root)]
+    assert checker.main([*argv, "--import-report"]) == 0
+    assert json.loads(capsys.readouterr().out)["errors"] == []
+
+    # A missing transfer tail is an ordinary validation failure, not a crash.
+    sdist.write_bytes(complete[:len(complete) // 2])
+    assert checker.main([*argv, "--import-report"]) == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert len(report["errors"]) == 1 and report["errors"][0]
+    assert captured.err == ""
+    assert checker.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.strip()
+
+
 def test_archive_rejects_stale_runtime_modules_and_assets():
     contents = {"local_ai_hub/current.py": b"current", "local_ai_hub/retired.py": b"old",
                 "local_ai_hub/data/retired.json": b"old", "dist-info/METADATA": b"metadata"}
