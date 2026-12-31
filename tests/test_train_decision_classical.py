@@ -9,6 +9,11 @@ import pytest
 from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from tools.model_training.orchestrator_adapters import (
+    enqueue_classical_decision,
+    register_classical_decision_trainer,
+    run_classical_decision,
+)
 from tools.model_training.train_decision_classical import (
     orchestrator_adapter,
     train_manifest,
@@ -86,6 +91,48 @@ def test_shared_orchestrator_runs_bound_decision_trainer_without_persisting_rows
     assert json.loads((tmp_path / "candidate.json").read_text())["role"] == "context_budget"
     assert json.loads((tmp_path / "training-report.json").read_text())["activation"] == "not_performed"
     assert orchestrator.run("decision-cpu-fixture")["reused"] is True
+
+
+def test_shared_adapter_runs_decision_through_sealed_queue_and_cpu_admission(tmp_path):
+    manifest = _manifest()
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    register_classical_decision_trainer(
+        orchestrator,
+        manifest=manifest,
+        role="context_budget",
+        artifact_path=tmp_path / "candidate.json",
+        report_path=tmp_path / "training-report.json",
+        output_root=tmp_path,
+    )
+    queued = enqueue_classical_decision(
+        orchestrator, "decision-role-adapter", manifest, role="context_budget",
+    )
+
+    with pytest.raises(ValueError, match="explicit resource admission"):
+        run_classical_decision(orchestrator, "decision-role-adapter", admit=None)
+    assert store.get_job("decision-role-adapter")["state"] == "queued"
+
+    result = run_classical_decision(
+        orchestrator, "decision-role-adapter", admit=lambda _recipe: True,
+    )
+
+    assert queued["state"] == "queued"
+    assert result["state"] == "complete"
+    assert result["qualification"] == "training_only_not_qualified"
+    assert result["activation"] == "not_performed"
+    assert "examples" not in store.get_job("decision-role-adapter")["checkpoint"]
+
+
+def test_shared_decision_enqueue_rejects_manifest_tampering(tmp_path):
+    manifest = _manifest()
+    manifest["examples"][0]["events"][0]["label"] = "changed-after-review"
+    orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "pipeline.sqlite"))
+
+    with pytest.raises(ValueError, match="SHA-256 seal is invalid"):
+        enqueue_classical_decision(orchestrator, "tampered-decision", manifest, role="context_budget")
+
+    assert orchestrator.store.get_job("tampered-decision") is None
 
 
 def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_path, monkeypatch):

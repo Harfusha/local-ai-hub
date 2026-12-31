@@ -100,6 +100,96 @@ def run_preprocessing_sft(
     return orchestrator.run(job_id, admit=admit)
 
 
+DECISION_CLASSICAL_TRAINER = "decision_classical"
+
+
+def _decision_job_recipe(role: str, seed: int) -> dict[str, Any]:
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("Decision trainer role must be non-empty")
+    if type(seed) is not int or seed < 0:
+        raise ValueError("Decision trainer seed must be a non-negative integer")
+    return {
+        "trainer": DECISION_CLASSICAL_TRAINER,
+        "kind": DECISION_CLASSICAL_TRAINER,
+        "role": role,
+        "seed": seed,
+        "trainer_version": 1,
+    }
+
+
+def _decision_manifest_identity(manifest: Mapping[str, Any], *, role: str) -> str:
+    if (not isinstance(manifest, Mapping)
+            or type(manifest.get("schema_version")) is not int
+            or manifest.get("schema_version") != 1):
+        raise ValueError("approved Decision manifest must be a version 1 object")
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("Decision manifest role must be non-empty")
+    if manifest.get("task_type") != role:
+        raise ValueError("Decision manifest task_type must match the selected role")
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    try:
+        canonical = json.dumps(
+            body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Decision manifest must be canonical JSON") from exc
+    digest = hashlib.sha256(canonical).hexdigest()
+    if manifest.get("sha256") != digest:
+        raise ValueError("Decision manifest SHA-256 seal is invalid")
+    return digest
+
+
+def register_classical_decision_trainer(
+    orchestrator: TrainingOrchestrator,
+    *,
+    manifest: Mapping[str, Any],
+    role: str,
+    artifact_path: str | Path,
+    report_path: str | Path,
+    seed: int = 17,
+    output_root: str | Path | None = None,
+) -> None:
+    """Register one sealed, role-bound CPU Decision trainer callback."""
+    _decision_job_recipe(role, seed)
+    _decision_manifest_identity(manifest, role=role)
+    from .train_decision_classical import orchestrator_adapter
+
+    orchestrator.register(DECISION_CLASSICAL_TRAINER, orchestrator_adapter(
+        manifest,
+        role=role,
+        artifact_path=artifact_path,
+        report_path=report_path,
+        seed=seed,
+        output_root=output_root,
+    ))
+
+
+def enqueue_classical_decision(
+    orchestrator: TrainingOrchestrator,
+    job_id: str,
+    manifest: Mapping[str, Any],
+    *,
+    role: str,
+    seed: int = 17,
+) -> dict[str, Any]:
+    """Queue only a sealed approved manifest; row content stays in the worker closure."""
+    digest = _decision_manifest_identity(manifest, role=role)
+    recipe = _decision_job_recipe(role, seed)
+    return orchestrator.enqueue(job_id, recipe, digest)
+
+
+def run_classical_decision(
+    orchestrator: TrainingOrchestrator,
+    job_id: str,
+    *,
+    admit: Callable[[Mapping[str, Any]], bool],
+) -> dict[str, Any]:
+    """Run Decision training only after caller supplies current CPU admission."""
+    if not callable(admit):
+        raise ValueError("an explicit resource admission callback is required")
+    return orchestrator.run(job_id, admit=admit)
+
+
 NOMIC_TRAINING_TASK = "embedding_nomic_contrastive"
 NOMIC_TRAINING_SCHEMA = "nomic_v2_moe_training_manifest.v1"
 
