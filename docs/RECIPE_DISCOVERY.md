@@ -4,6 +4,8 @@ Optimization rows depend on their own candidate's baseline experiment. Until a t
 
 Recipe discovery returns a deterministic qualification plan when supplied hardware and approved candidate records have no adequate qualified route. It does not install weights, run benchmarks, activate a recipe, or treat synthetic hardware as physical evidence.
 
+Automatic hardware snapshots separate static inventory from sampled resources. Accelerator rows omit names and serials, retain explicitly reported vendor/backend/family, integrated/shared-memory and reported-memory facts, and keep operation/precision support unknown when providers do not report it. Explicit NVIDIA compute capability can add an `sm_NN` capability; explicit GPU classification can add `igpu` or `dgpu`; an observed NPU list reports only `npu_device_present`. These facts do not prove runtime availability or device binding.
+
 When the selected stock catalog has no qualified path, `discovery_next_steps` ranks
 hardware-compatible candidates, lists exclusion reasons and links the upstream
 runtime documentation. `preferred_model_ids` can prioritize reuse in this list.

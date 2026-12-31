@@ -48,6 +48,54 @@ def _reported_backends(inventory: Mapping[str, Any]) -> list[str]:
     return sorted(found)
 
 
+def _reported_strings(value: Any) -> list[str] | None:
+    if not isinstance(value, list) or len(value) > 64:
+        return None
+    if any(not isinstance(item, str) or not item.strip() for item in value):
+        return None
+    return sorted(set(item.strip().casefold() for item in value))
+
+
+def _public_accelerator_rows(value: Any, kind: str) -> list[dict[str, Any]] | None:
+    """Keep device facts without names or identifiers; unknown stays unknown."""
+    if not isinstance(value, list) or len(value) > 64 or any(not isinstance(row, Mapping) for row in value):
+        return None
+    rows = []
+    for index, row in enumerate(value):
+        integrated = row.get("integrated") if type(row.get("integrated")) is bool else None
+        shared = row.get("shared_memory") if type(row.get("shared_memory")) is bool else None
+        memory_mib = row.get("vram_mb")
+        if type(memory_mib) is not int or memory_mib < 0:
+            memory_mib = None
+        family = row.get("family")
+        architecture = family.strip().casefold() if isinstance(family, str) and family.strip() else None
+        compute_cap = row.get("compute_cap")
+        if type(compute_cap) not in (int, float) or not math.isfinite(compute_cap) or compute_cap <= 0:
+            compute_cap = None
+        backend = row.get("backend")
+        backend = backend.strip().casefold() if isinstance(backend, str) and backend.strip() else None
+        vendor = row.get("vendor")
+        vendor = vendor.strip().casefold() if isinstance(vendor, str) and vendor.strip() else None
+        rows.append({
+            "inventory_index": index,
+            "kind": ("igpu" if integrated is True else "dgpu" if integrated is False else "gpu")
+                    if kind == "gpu" else "npu",
+            "vendor": vendor,
+            "backend": backend,
+            "architecture": architecture,
+            "compute_capability": compute_cap,
+            "integrated": integrated,
+            "shared_memory": shared,
+            "reported_memory_mib": memory_mib,
+            "memory_kind": "shared" if shared is True else "dedicated" if shared is False else "unknown",
+            "runtime_available": row.get("runtime_available") if type(row.get("runtime_available")) is bool else None,
+            "supported_operations": _reported_strings(row.get("supported_operations")),
+            "supported_precisions": _reported_strings(row.get("supported_precisions")),
+            "runtime_binding_verified": False,
+        })
+    return rows
+
+
 def _linux_cpu_isa(text: str) -> dict[str, bool]:
     """Use ISA flags common to every CPU record, safe for heterogeneous hosts."""
     records: list[set[str]] = []
@@ -210,6 +258,10 @@ def detect_recipe_discovery_hardware(
         "physical_memory_mib": physical_mib,
         "gpu_count": _reported_device_count(inventory.get("gpus")),
         "npu_count": _reported_device_count(inventory.get("npus")),
+        "accelerators": {
+            "gpus": _public_accelerator_rows(inventory.get("gpus"), "gpu"),
+            "npus": _public_accelerator_rows(inventory.get("npus"), "npu"),
+        },
         "reported_accelerator_backends": backends,
     }
     for key in ("gpu_count", "npu_count"):
@@ -222,6 +274,28 @@ def detect_recipe_discovery_hardware(
         **{backend: True for backend in backends},
         **{flag: True for flag in isa_flags},
     }
+    gpu_rows = inventory.get("gpus")
+    if isinstance(gpu_rows, list) and all(isinstance(row, Mapping) for row in gpu_rows):
+        integrated_flags = [row.get("integrated") for row in gpu_rows if type(row.get("integrated")) is bool]
+        if any(value is True for value in integrated_flags):
+            capabilities["igpu"] = True
+        elif len(integrated_flags) == len(gpu_rows):
+            capabilities["igpu"] = False
+        if any(value is False for value in integrated_flags):
+            capabilities["dgpu"] = True
+        elif len(integrated_flags) == len(gpu_rows):
+            capabilities["dgpu"] = False
+        for row in gpu_rows:
+            cap = row.get("compute_cap")
+            if (row.get("vendor") == "nvidia" and row.get("backend") == "cuda"
+                    and type(cap) in (int, float) and math.isfinite(cap) and cap > 0):
+                major = int(cap)
+                minor = round((cap - major) * 10)
+                if abs(cap - (major + minor / 10)) < 1e-6 and 0 <= minor <= 9:
+                    capabilities[f"sm_{major}{minor}"] = True
+    npu_rows = inventory.get("npus")
+    if isinstance(npu_rows, list) and all(isinstance(row, Mapping) for row in npu_rows):
+        capabilities["npu_device_present"] = bool(npu_rows)
     if not capabilities["cpu"]:
         unknowns.append("cpu.present: provider did not return CPU inventory")
     if isa_sample is None:

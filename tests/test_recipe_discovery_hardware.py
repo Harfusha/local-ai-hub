@@ -54,6 +54,7 @@ def test_reports_explicit_backend_hints_without_inventing_operation_precision_or
         "cpu": True,
         "reported_accelerator_backends": ["cuda"],
         "cuda": True,
+        "npu_device_present": True,
     }
     assert "cpu.isa: detector unavailable" in result["unknowns"]
     assert "device.supported_operations: not established by hardware inventory" in result["unknowns"]
@@ -119,6 +120,40 @@ def test_detected_cpu_isa_flags_become_static_capabilities():
     assert result["capabilities"]["avx2"] is True
     assert result["capabilities"].get("amx_int8") is None
     assert result["static_inventory"]["cpu"]["isa_flags"] == ["avx2"]
+
+
+def test_accelerator_snapshot_preserves_reported_architecture_and_memory_kind():
+    detector = {
+        "cpu": {"logical_cores": 8},
+        "gpus": [
+            {"vendor": "nvidia", "backend": "cuda", "compute_cap": 12.0,
+             "integrated": False, "shared_memory": False, "vram_mb": 16384, "name": "private"},
+            {"vendor": "intel", "backend": "oneapi", "integrated": True,
+             "shared_memory": True, "name": "private"},
+        ],
+        "npus": [{"vendor": "intel", "backend": "openvino", "kind": "npu",
+                   "runtime_available": True, "name": "private"}],
+    }
+    result, _ = _providers(detector=detector, isa={"avx2": True})
+
+    assert result["capabilities"]["sm_120"] is True
+    assert result["capabilities"]["dgpu"] is True
+    assert result["capabilities"]["igpu"] is True
+    assert result["capabilities"]["npu_device_present"] is True
+    assert result["static_inventory"]["accelerators"]["gpus"] == [
+        {"inventory_index": 0, "kind": "dgpu", "vendor": "nvidia", "backend": "cuda",
+         "architecture": None, "compute_capability": 12.0, "integrated": False,
+         "shared_memory": False, "reported_memory_mib": 16384, "memory_kind": "dedicated",
+         "runtime_available": None, "supported_operations": None,
+         "supported_precisions": None, "runtime_binding_verified": False},
+        {"inventory_index": 1, "kind": "igpu", "vendor": "intel", "backend": "oneapi",
+         "architecture": None, "compute_capability": None, "integrated": True,
+         "shared_memory": True, "reported_memory_mib": None, "memory_kind": "shared",
+         "runtime_available": None, "supported_operations": None,
+         "supported_precisions": None, "runtime_binding_verified": False},
+    ]
+    assert result["static_inventory"]["accelerators"]["npus"][0]["kind"] == "npu"
+    assert "name" not in result["static_inventory"]["accelerators"]["gpus"][0]
 
 
 def test_windows_cpu_isa_uses_documented_positive_feature_ids():
