@@ -89,6 +89,57 @@ def _malformed_candidate_reasons(candidate: Mapping[str, Any]) -> list[str]:
     return sorted(set(reasons))
 
 
+_IDENTITY_PROVENANCE_KEYS = {
+    "version", "revision", "sha256", "digest", "build",
+    "artifact_set_sha256", "model_version", "model_revision", "model_sha256",
+    "backend_version", "backend_build", "backend_sha256",
+    "runtime_version", "runtime_build", "runtime_sha256",
+    "manifest_version", "manifest_sha256",
+}
+_IDENTITY_PROVENANCE_GROUPS = {"model", "backend", "runtime", "manifest", "artifact", "artifact_set"}
+
+
+def _identity_scalar(value: Any) -> str | int | None:
+    if isinstance(value, str):
+        return value.strip() or None
+    if type(value) is int:
+        return value
+    return None
+
+
+def _identity_provenance(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return None
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            continue
+        if key in _IDENTITY_PROVENANCE_KEYS:
+            scalar = _identity_scalar(item)
+            if scalar is not None:
+                result[key] = scalar
+        elif key in _IDENTITY_PROVENANCE_GROUPS:
+            nested = _identity_provenance(item)
+            if nested:
+                result[key] = nested
+    return result or None
+
+
+def _versioned_identity(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    provenance = _provenance(candidate)
+    identity: dict[str, Any] = {}
+    for key, value in provenance.items():
+        if isinstance(value, Mapping):
+            filtered = _identity_provenance(value)
+            if filtered:
+                identity[key] = filtered
+        else:
+            scalar = _identity_scalar(value)
+            if scalar is not None:
+                identity[key] = scalar
+    return identity
+
+
 def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> str:
     predicate = {
         "requires": _requirements(candidate.get("requires")),
@@ -104,6 +155,12 @@ def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> s
         "parameters": option["parameters"],
         "capability_predicate": predicate,
     }
+    versioned_identity = _versioned_identity(candidate)
+    if versioned_identity:
+        identity["versioned_base"] = {
+            "recipe": candidate.get("recipe", {}),
+            "provenance": versioned_identity,
+        }
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
@@ -156,12 +213,14 @@ def _scheduled_experiment_identity(
 
 def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    for field in ("provenance", "model_provenance", "backend_provenance", "manifest_provenance"):
+    for field in (
+        "provenance", "model_provenance", "backend_provenance", "runtime_provenance", "manifest_provenance",
+    ):
         value = candidate.get(field)
         if isinstance(value, Mapping):
             result[field] = dict(value)
     for field in (
-        "model_version", "model_revision", "model_sha256", "backend_version", "backend_build",
+        "model_version", "model_revision", "model_sha256", "artifact_set_sha256", "backend_version", "backend_build",
         "backend_sha256", "runtime_version", "runtime_build", "runtime_sha256", "manifest_version", "manifest_sha256",
     ):
         if field in candidate:

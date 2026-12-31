@@ -1,4 +1,4 @@
-from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+from local_ai_hub.recipe_discovery import _experiment_id, build_recipe_discovery_plan
 from local_ai_hub.http_routes_post import build_recipe_discovery_response
 from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
 from local_ai_hub.recipe_experiment_scheduler import run_recipe_experiment_schedule
@@ -23,6 +23,50 @@ def _candidate(candidate_id="qwen-cpu", **updates):
     }
     value.update(updates)
     return value
+
+
+def test_legacy_recipe_experiment_id_stays_stable_without_version_identity():
+    candidate = _candidate()
+    option = candidate["experiment_options"][0]
+    legacy_id = _experiment_id(candidate, option)
+    assert legacy_id == "e5d22ef85efea5b6141c301a37170e21cb287606f97c597beaa728738c5e671d"
+
+    changed_base = _candidate(
+        recipe={"context_tokens": 8192},
+        provenance={"model": {"id": "different-id"}},
+        host_name="station-two",
+    )
+    assert _experiment_id(changed_base, changed_base["experiment_options"][0]) == legacy_id
+
+
+def test_versioned_recipe_experiment_id_binds_artifacts_and_base_recipe():
+    candidate = _candidate(model_version="rev1")
+    option = candidate["experiment_options"][0]
+    baseline = _experiment_id(candidate, option)
+
+    for field in ("artifact_set_sha256", "model_sha256", "runtime_sha256"):
+        changed = _candidate(model_version="rev1", **{field: "b" * 64})
+        assert _experiment_id(changed, changed["experiment_options"][0]) != baseline
+
+    changed_recipe = _candidate(model_version="rev1", recipe={"context_tokens": 8192})
+    assert _experiment_id(changed_recipe, changed_recipe["experiment_options"][0]) != baseline
+
+
+def test_versioned_recipe_identity_uses_provenance_fields_not_host_descriptions():
+    candidate = _candidate(provenance={"model": {"version": "rev1", "host": "station-one"}})
+    option = candidate["experiment_options"][0]
+    baseline = _experiment_id(candidate, option)
+
+    different_host = _candidate(provenance={"model": {"version": "rev1", "host": "station-two"}})
+    assert _experiment_id(different_host, different_host["experiment_options"][0]) == baseline
+
+    different_version = _candidate(provenance={"model": {"version": "rev2", "host": "station-one"}})
+    assert _experiment_id(different_version, different_version["experiment_options"][0]) != baseline
+
+    runtime = _candidate(runtime_provenance={"version": "runtime-1"})
+    runtime_id = _experiment_id(runtime, runtime["experiment_options"][0])
+    changed_runtime = _candidate(runtime_provenance={"version": "runtime-2"})
+    assert _experiment_id(changed_runtime, changed_runtime["experiment_options"][0]) != runtime_id
 
 
 def _measurement(measurement_id, candidate_id, comparison_key, **metrics):
