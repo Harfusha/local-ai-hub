@@ -1209,6 +1209,24 @@ impl Desktop {
                     && self.response_error.is_none()
                     && self.service != Some(false)
             });
+        if let Some(training) = snapshot.and_then(|data| data.get("model_training_status")) {
+            ui.group(|ui| {
+                ui.label(translations::text(self.locale, "Model training"));
+                if training["success"] != true {
+                    ui.label(translations::text(self.locale, "Not reported"));
+                    return;
+                }
+                if let Some(roles) = training["model_lifecycle"].as_object() {
+                    for (role, lifecycle) in roles {
+                        let status = |key: &str| lifecycle[key].as_str().unwrap_or("not_assessed");
+                        ui.label(format!("{role} · artifact={} · qualification={} · benchmark={} · hardware={} · activation={}",
+                            status("artifact_status"), status("qualification_status"),
+                            status("benchmark_status"), status("hardware_compatibility_status"),
+                            status("activation_status")));
+                    }
+                }
+            });
+        }
         let resident_view = self.view_cache.iter().rev().find(|(scope, view, cache)| {
             *scope == self.scope_id
                 && view == "Resident inventory"
