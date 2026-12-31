@@ -43,12 +43,15 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
             stats = code_index_progress_stats(
                 {"stats_json": values["stats_json"]} if "stats_json" in values else (current or {})
             )
-            if code_index_progress_stats(current or {}).get("inventory_size_gap"):
+            if current is not None and code_index_progress_stats(current).get("inventory_size_gap"):
                 retry_at = services_module.time.time() + 300.0
                 values.pop("last_complete_at", None)
                 values.pop("stats_json", None)
+                # Only park the snapshot we finished. A newer durable request
+                # must remain runnable even if it races this checkpoint write.
                 values.update(phase="inventory", status="waiting", last_error="inventory_incomplete:oversized_file",
-                              retry_after=retry_at, next_check_at=retry_at)
+                              retry_after=retry_at, next_check_at=retry_at,
+                              _expected_inventory_generation=int(current["inventory_completed_generation"] or 0))
             elif stats.get("code_index_deferred"):
                 # Keep the project visibly incomplete until the graph fits.
                 stats["code_index_retry"] = True
@@ -876,7 +879,13 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
             try:
                 def _queue_changed(con: sqlite3.Connection, r: str = root) -> None:
                     con.execute(
-                        "UPDATE projects SET status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,next_check_at=0 WHERE root=? AND paused=0", (r,)
+                        """UPDATE projects SET status='queued',
+                               phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,
+                               retry_after=CASE WHEN phase='inventory' AND status='waiting'
+                                   AND last_error='inventory_incomplete:oversized_file'
+                                   AND retry_after BETWEEN 0 AND 1.7976931348623157e308
+                                   THEN 0 ELSE retry_after END,
+                               next_check_at=0 WHERE root=? AND paused=0""", (r,)
                     )
                     self._rebalance_processing_slots(con, preferred_root=r)
                 self._write_retry(_queue_changed)

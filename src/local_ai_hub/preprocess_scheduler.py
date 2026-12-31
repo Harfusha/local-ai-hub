@@ -238,8 +238,13 @@ class PreprocessSchedulerMixin(PreprocessState):
 
             def recover_and_rebalance(con: sqlite3.Connection) -> dict[str, int]:
                 con.executemany(
-                    "UPDATE projects SET status='queued',phase='inventory',next_check_at=0 "
-                    "WHERE root=? AND paused=0 AND phase='complete' AND status='complete' AND retry_after<=?",
+                    """UPDATE projects SET status='queued',phase='inventory',next_check_at=0,
+                           retry_after=CASE WHEN phase='inventory' THEN 0 ELSE retry_after END
+                       WHERE root=? AND paused=0 AND (
+                           (phase='complete' AND status='complete' AND retry_after<=?)
+                           OR (phase='inventory' AND status='waiting'
+                               AND last_error='inventory_incomplete:oversized_file'
+                               AND retry_after BETWEEN 0 AND 1.7976931348623157e308))""",
                     dirty_roots,
                 )
                 if inventory_recovery_needed:
@@ -1437,7 +1442,8 @@ class PreprocessSchedulerMixin(PreprocessState):
                 retry_at = services_module.time.time() + 300.0
                 self._set_project(root, phase="inventory", status="waiting",
                                   last_error="inventory_incomplete:oversized_file",
-                                  retry_after=retry_at, next_check_at=retry_at)
+                                  retry_after=retry_at, next_check_at=retry_at,
+                                  _expected_inventory_generation=completed_generation)
                 return False
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),

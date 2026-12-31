@@ -189,6 +189,109 @@ def test_size_gap_keeps_eligible_progress_out_of_inventory_totals_until_recovery
     assert totals["inventory_unknown"] == 0 and totals["observed_inventory_files"] == 4
 
 
+@pytest.mark.parametrize("during", ["claim", "completion"])
+def test_new_inventory_request_survives_size_gap_wait(inventory_project, monkeypatch, during):
+    root, pre, tools = inventory_project
+    key = str(root)
+    tools.max_file_bytes = 8
+    (root / "small.py").write_bytes(b"x = 1")
+    large = root / "large.py"
+    large.write_bytes(b"x = 123456789")
+    assert step(pre, root)
+    pre._set_project(key, phase="modules", status="running")
+    monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+    from local_ai_hub.preprocess_storage import PreprocessStorageMixin
+
+    original = PreprocessStorageMixin._set_project
+    requested = []
+
+    def race(self, path, **kwargs):
+        # Commit a new request after the decision to wait, before its SQL write.
+        if self is pre and kwargs.get("last_error") == "inventory_incomplete:oversized_file":
+            requested.append(True)
+            large.write_bytes(b"x = 2")
+            assert pre.request_project_inventory(key, content_recheck=True)
+        return original(self, path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PreprocessStorageMixin, "_set_project", race)
+        if during == "claim":
+            assert not pre._step(dict(pre._project_row(key)))
+        else:
+            pre._set_project(key, phase="complete", status="complete")
+    assert requested
+    pending = pre._project_row(key)
+    assert pending["inventory_request_generation"] > pending["inventory_completed_generation"]
+    assert pending["status"] in {"queued", "running"} and pending["retry_after"] == 0
+    assert pre._step(dict(pending))
+    assert pre._project_row(key)["phase"] == "inventory"
+    assert step(pre, root)
+    assert refs(pre, root) == {"small.py", "large.py"}
+    assert pre._project_row(key)["inventory_completed_generation"] == pending["inventory_request_generation"]
+
+
+@pytest.mark.parametrize("lost_write", [False, True])
+def test_watcher_correction_wakes_size_gap_before_retry(inventory_project, monkeypatch, lost_write):
+    root, pre, tools = inventory_project
+    key = str(root)
+    tools.max_file_bytes = 8
+    (root / "small.py").write_bytes(b"x = 1")
+    large = root / "large.py"
+    large.write_bytes(b"x = 123456789")
+    assert step(pre, root)
+    pre._set_project(key, phase="complete", status="complete")
+    parked = pre._project_row(key)
+    assert parked["status"] == "waiting" and parked["retry_after"] > 0
+    monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+    large.write_bytes(b"x = 2")
+    with monkeypatch.context() as patch:
+        if lost_write:
+            def unavailable(*args, **kwargs):
+                raise TimeoutError("writer busy")
+            patch.setattr(pre, "_write_retry", unavailable)
+        assert pre.notify_path_changed(str(large), root_hint=key, watcher_event="modified")
+    assert pre._dirty_paths_pending(key)
+    if lost_write:
+        assert pre._project_row(key)["status"] == "waiting"
+        assert pre.notify_path_changed(str(large), root_hint=key, watcher_event="modified")
+    else:
+        assert pre._project_row(key)["retry_after"] == 0
+    selected = pre._next_cpu_project()
+    assert selected is not None and selected["root"] == key and selected["phase"] == "inventory"
+    assert pre._step(dict(selected))
+    assert refs(pre, root) == {"small.py", "large.py"}
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_retained_dirty_paths_preserve_other_backoff_and_operator_pause(inventory_project, paused):
+    import time
+
+    root, pre, _ = inventory_project
+    key = str(root)
+    deadline = time.time() + 300
+    reason = "inventory_incomplete:oversized_file" if paused else "inventory_incomplete:inventory_error"
+    pre._set_project(key, phase="inventory", status="waiting", paused=int(paused),
+                     last_error=reason, retry_after=deadline, next_check_at=deadline)
+    with pre._dirty_lock:
+        pre._dirty_paths[key] = {"small.py"}
+    assert pre._next_cpu_project() is None
+    row = pre._project_row(key)
+    assert row["retry_after"] == deadline and bool(row["paused"]) is paused
+    assert row["last_error"] == reason
+
+
+def test_watcher_cannot_clear_damaged_size_gap_deadline(inventory_project, monkeypatch):
+    root, pre, _ = inventory_project
+    key = str(root)
+    monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+    source = root / "small.py"
+    source.write_bytes(b"x = 1")
+    pre._set_project(key, phase="inventory", status="waiting",
+                     last_error="inventory_incomplete:oversized_file", retry_after="broken", next_check_at=0)
+    assert pre.notify_path_changed(str(source), root_hint=key, watcher_event="modified")
+    assert pre._project_row(key)["retry_after"] == "broken"
+
+
 def test_new_oversized_file_keeps_project_incomplete(inventory_project):
     root, pre, tools = inventory_project
     for name in ("a.py", "b.py", "c.py"):
