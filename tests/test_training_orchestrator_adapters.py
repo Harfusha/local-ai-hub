@@ -7,6 +7,7 @@ import pytest
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from tools.model_training import orchestrator_adapters
 from tools.model_training.train_nomic_v2_moe import _seal_manifest, build_training_manifest
 from tools.model_training.orchestrator_adapters import (
     enqueue_nomic_contrastive,
@@ -176,3 +177,89 @@ def test_nomic_job_rejects_changed_dataset_before_training(tmp_path) -> None:
     with pytest.raises(ValueError, match="dataset bytes do not match"):
         run_nomic_contrastive(orchestrator, "job-nomic-4", admit=lambda _recipe: True)
     assert calls == []
+
+
+def test_nomic_runner_rejects_manifest_replaced_between_digest_and_parse(tmp_path, monkeypatch) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    manifest_path = tmp_path / "nomic.json"
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    _nomic_manifest(manifest_path, dataset_path)
+    calls = []
+    register_nomic_contrastive_trainer(
+        orchestrator,
+        train=lambda *_args, **_kwargs: calls.append(True),
+    )
+    enqueue_nomic_contrastive(
+        orchestrator, "job-nomic-race", manifest_path, dataset_path=dataset_path,
+    )
+
+    load_manifest = orchestrator_adapters._load_nomic_manifest
+
+    def replace_before_parse(path):
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        body = {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+        body["training_seed"] = 23
+        path.write_text(json.dumps(_seal_manifest(body), sort_keys=True), encoding="utf-8")
+        return load_manifest(path)
+
+    monkeypatch.setattr(orchestrator_adapters, "_load_nomic_manifest", replace_before_parse)
+    with pytest.raises(ValueError, match="identity does not match"):
+        run_nomic_contrastive(orchestrator, "job-nomic-race", admit=lambda _recipe: True)
+    assert calls == []
+
+
+def test_preprocessing_runner_rechecks_manifest_before_training(tmp_path, monkeypatch) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    manifest_path = tmp_path / "run.json"
+    manifest_hash = _manifest(manifest_path)
+    calls = []
+    register_preprocessing_sft_trainer(
+        orchestrator,
+        train=lambda *_args, **_kwargs: calls.append(True),
+    )
+    enqueue_preprocessing_sft(orchestrator, "job-preprocess-race", manifest_path)
+
+    original_sha256 = orchestrator_adapters._sha256
+    changed = False
+
+    def replace_after_first_digest(path):
+        nonlocal changed
+        digest = original_sha256(path)
+        if path == manifest_path.resolve() and not changed:
+            changed = True
+            path.write_text(
+                '{"task_type":"preprocessing_sft","backend":"transformers_lora","training_seed":23}',
+                encoding="utf-8",
+            )
+        return digest
+
+    monkeypatch.setattr(orchestrator_adapters, "_sha256", replace_after_first_digest)
+    with pytest.raises(ValueError, match="changed during identity validation"):
+        run_preprocessing_sft(orchestrator, "job-preprocess-race", admit=lambda _recipe: True)
+    assert manifest_hash != original_sha256(manifest_path)
+    assert calls == []
+
+
+def test_preprocessing_runner_rejects_manifest_changed_during_train(tmp_path) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    manifest_path = tmp_path / "run.json"
+    _manifest(manifest_path)
+    calls = []
+
+    def mutate_during_train(path, *, allow_model_download):
+        calls.append((path, allow_model_download))
+        path.write_text(
+            '{"task_type":"preprocessing_sft","backend":"transformers_lora","training_seed":23}',
+            encoding="utf-8",
+        )
+        return {"task_type": "preprocessing_sft"}
+
+    register_preprocessing_sft_trainer(orchestrator, train=mutate_during_train)
+    enqueue_preprocessing_sft(orchestrator, "job-preprocess-mutated", manifest_path)
+    with pytest.raises(ValueError, match="changed while trainer was running"):
+        run_preprocessing_sft(orchestrator, "job-preprocess-mutated", admit=lambda _recipe: True)
+    assert calls == [(manifest_path.resolve(), False)]
+    assert store.get_job("job-preprocess-mutated")["state"] == "failed"

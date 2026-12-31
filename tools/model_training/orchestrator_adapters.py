@@ -51,9 +51,13 @@ def register_preprocessing_sft_trainer(
             raise ValueError("run manifest must target preprocessing_sft")
         if run_manifest.get("backend", "transformers_lora") != "transformers_lora":
             raise ValueError("preprocessing SFT requires the transformers_lora backend")
+        if _sha256(manifest_path) != expected:
+            raise ValueError("training run manifest changed during identity validation")
         receipt = train(manifest_path, allow_model_download=False)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != "preprocessing_sft":
             raise ValueError("trainer did not return a preprocessing_sft receipt")
+        if _sha256(manifest_path) != expected:
+            raise ValueError("training run manifest changed while trainer was running")
         return {
             "run_manifest_path": str(manifest_path),
             "run_manifest_sha256": expected,
@@ -103,13 +107,19 @@ def run_preprocessing_sft(
 DECISION_CLASSICAL_TRAINER = "decision_classical"
 
 
+def _decision_trainer_id(role: str) -> str:
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("Decision trainer role must be non-empty")
+    return f"{DECISION_CLASSICAL_TRAINER}:{role}"
+
+
 def _decision_job_recipe(role: str, seed: int) -> dict[str, Any]:
     if not isinstance(role, str) or not role.strip():
         raise ValueError("Decision trainer role must be non-empty")
     if type(seed) is not int or seed < 0:
         raise ValueError("Decision trainer seed must be a non-negative integer")
     return {
-        "trainer": DECISION_CLASSICAL_TRAINER,
+        "trainer": _decision_trainer_id(role),
         "kind": DECISION_CLASSICAL_TRAINER,
         "role": role,
         "seed": seed,
@@ -154,13 +164,15 @@ def register_classical_decision_trainer(
     _decision_manifest_identity(manifest, role=role)
     from .train_decision_classical import orchestrator_adapter
 
-    orchestrator.register(DECISION_CLASSICAL_TRAINER, orchestrator_adapter(
+    trainer_id = _decision_trainer_id(role)
+    orchestrator.register(trainer_id, orchestrator_adapter(
         manifest,
         role=role,
         artifact_path=artifact_path,
         report_path=report_path,
         seed=seed,
         output_root=output_root,
+        trainer_id=trainer_id,
     ))
 
 
@@ -199,8 +211,9 @@ def _load_nomic_manifest(path: str | Path) -> tuple[Path, dict[str, Any], str]:
     if not manifest_path.is_file():
         raise FileNotFoundError(manifest_path)
     try:
-        value = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw = manifest_path.read_bytes()
+        value = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read Nomic training manifest: {exc}") from exc
     if not isinstance(value, dict) or value.get("schema") != NOMIC_TRAINING_SCHEMA:
         raise ValueError("run manifest must target Nomic v2 MoE contrastive training")
@@ -227,7 +240,7 @@ def _load_nomic_manifest(path: str | Path) -> tuple[Path, dict[str, Any], str]:
     expected_internal = hashlib.sha256(canonical).hexdigest()
     if value.get("manifest_sha256") != expected_internal:
         raise ValueError("Nomic training manifest seal is invalid")
-    return manifest_path, value, _sha256(manifest_path)
+    return manifest_path, value, hashlib.sha256(raw).hexdigest()
 
 
 def _validate_nomic_dataset(path: str | Path, manifest: Mapping[str, Any]) -> Path:
@@ -283,6 +296,8 @@ def register_nomic_contrastive_trainer(
         if not manifest_path.is_file() or job.get("manifest_sha256") != _sha256(manifest_path):
             raise ValueError("Nomic training manifest identity does not match queued job")
         manifest_path, manifest, actual_hash = _load_nomic_manifest(manifest_path)
+        if actual_hash != job.get("manifest_sha256"):
+            raise ValueError("Nomic training manifest identity does not match queued job")
         if recipe.get("dataset_sha256") != manifest["dataset_input"]["sha256"]:
             raise ValueError("Nomic dataset identity does not match queued job recipe")
         if recipe.get("base_model_revision") != manifest["base_model_revision"]:
@@ -294,6 +309,8 @@ def register_nomic_contrastive_trainer(
         receipt = train(manifest_path, dataset_path=dataset_path, allow_model_download=False)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != NOMIC_TRAINING_TASK:
             raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")
+        if _sha256(manifest_path) != actual_hash:
+            raise ValueError("Nomic training manifest changed while trainer was running")
         return {
             "run_manifest_path": str(manifest_path),
             "run_manifest_sha256": actual_hash,
