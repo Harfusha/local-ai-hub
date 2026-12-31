@@ -167,7 +167,9 @@ training dashboards. Response includes role and per-role stage counts, approved
 group counts, example stage counts, teacher queue counts by status, training job
 counts by state, and an `open` job count for queued, running, and paused jobs.
 It never returns sample inputs, labels, teacher response bodies, local paths, or
-secrets. Qualification, artifact, and activation statuses stay
+secrets. Decision artifact integrity, contract version, qualification ID, SHA-256, and
+activation revision appear per role in `decision_artifacts` without local paths.
+Runtime execution and global qualification, artifact, and activation statuses stay
 `not_assessed` until an authoritative qualification or activation source is
 wired into this read model. The route is read-only and available in Gaming mode.
 If the pipeline store is unavailable, `storage_status` is `unavailable` and
