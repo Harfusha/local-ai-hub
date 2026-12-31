@@ -1209,7 +1209,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             }, requested, include_budget=True)
 
         project_summary_fields = frozenset({
-            "root", "project", "workspace", "root_available", "content_state", "content_ready",
+            "status_read_complete", "root", "project", "workspace", "root_available", "content_state", "content_ready",
             "content_coverage", "is_worktree", "status", "index_status", "phase", "paused", "waiting",
             "error_class", "error_code", "error_age_seconds", "recovery_action", "retry_after",
             "waiting_reason", "retry_in_seconds", "updated_at", "next_check_at", "next_check_in_seconds",
@@ -1308,7 +1308,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 # cursor; omitted optional totals must never look like zero.
                 fields = {"success", "scope", "inventory_revision", "revision_scope",
                           "registered_count", "invalid_count", "total_projects", "offset",
-                          "next_offset", "summary_scope", "summary_omitted"}
+                          "next_offset", "summary_scope", "summary_omitted", "status_read_complete"}
                 candidate = {key: item for key, item in value.items() if key in fields}
                 candidate["summary_fields_omitted"] = True
             else:
@@ -1378,7 +1378,11 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             if compact_projects != projects:
                 compact_page, _, _ = fit_prefix(compact_projects, upper=len(projects), compact=True, include_summary=True)
                 if compact_page is not None:
-                    return compact_page
+                    # Prefer shortening intact rows when compacting would also
+                    # discard the measured summaries the client needs.
+                    if all(not isinstance(value.get(key), dict) or isinstance(compact_page[1].get(key), dict)
+                           for key in ("queue_summary", "registered_content_summary")):
+                        return compact_page
             rows_only, required = projects_page(len(projects), include_summary=False)
             if rows_only is not None:
                 return rows_only
@@ -1400,7 +1404,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 return best
 
         essential = frozenset({
-            "root", "project", "workspace", "root_available", "status", "phase", "paused", "waiting",
+            "status_read_complete", "root", "project", "workspace", "root_available", "status", "phase", "paused", "waiting",
             "error_class", "error_code", "recovery_action", "waiting_reason", "retry_in_seconds",
             "phase_progress_pct", "overall_progress_pct", "index_progress_pct", "phase_progress_measured",
             "files", "hashed_files", "file_cards", "code_index_files", "rag_files", "rag_indexed_files",

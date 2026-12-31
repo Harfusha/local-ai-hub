@@ -31,6 +31,24 @@ def invoke(value,budget):
     assert json_tokens(wire)<=budget
     return result
 
+def test_interrupted_page_keeps_explicit_unknown_status_on_every_wire_prefix():
+    source = page(8, total=8)
+    source.update(status_read_complete=False, status_counts={"unknown": 8},
+                  queue_summary={"scope": "page"})
+    for key in ("registered_content_summary", "content_ready_projects", "empty_projects", "metadata_only_aliases"):
+        source.pop(key)
+    source["projects"] = [
+        {"root": f"C:/projects/example-{i}", "status": "unknown", "status_read_complete": False}
+        for i in range(8)
+    ]
+    for budget in (500, 600, 700, 1100):
+        result = invoke(source, budget)
+        assert result["success"] is True and result["status_read_complete"] is False
+        count = len(result["projects"])
+        assert count > 0 and result["projects"] == source["projects"][:count]
+        assert result["next_offset"] == (count if count < 8 else None)
+
+
 def test_full_page_retains_truthful_server_summary():
     source=page(2)
     result=invoke(source,4000)
