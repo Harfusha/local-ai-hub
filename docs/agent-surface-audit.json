@@ -8765,8 +8765,8 @@
     "POST /api/model-training/teacher/run": {
       "decision": "retain",
       "role": "operator_control",
-      "reason": "Schedule a teacher queue item.",
-      "response_policy": "Retain scheduling identity, admission errors and retry state. Do not equate admission with completion or retry an uncertain write.",
+      "reason": "Schedule a teacher queue item, explicit batch or bounded selection from the queue.",
+      "response_policy": "Retain selection and window metadata, per-item scheduling identities, errors, counts and retry state. An empty selection schedules nothing. Check each outcome for partial admission. Never infer completion or training approval from admission or retry an uncertain write.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_model_training_teacher_run_1",
@@ -8778,6 +8778,8 @@
         ],
         "response_producers": [
           "local:result",
+          "schedule_teacher_next_batch",
+          "schedule_teacher_queue_batch",
           "schedule_teacher_queue_item"
         ],
         "action_literals": []
