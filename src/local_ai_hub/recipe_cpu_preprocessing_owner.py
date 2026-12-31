@@ -36,6 +36,7 @@ class CpuPreprocessingOwner:
     def __init__(
         self, *, scheduler: Any, stages: Mapping[str, Any], authorized_ids: frozenset[str],
         hardware_sha256: str, memory_limit_mib: int, authority_current: Callable[[], bool],
+        power_sampler: Callable[[], float] | None = None,
         startup_timeout: int = 60, request_timeout: int = 120,
     ) -> None:
         if (type(memory_limit_mib) is not int or not 1 <= memory_limit_mib <= 65536
@@ -45,6 +46,7 @@ class CpuPreprocessingOwner:
         self.scheduler, self.stages = scheduler, dict(stages)
         self.authorized_ids, self.hardware_sha256 = authorized_ids, hardware_sha256
         self.memory_limit_mib, self.authority_current = memory_limit_mib, authority_current
+        self.power_sampler = power_sampler
         self.startup_timeout, self.request_timeout = startup_timeout, request_timeout
         self._lock = threading.RLock()
         self._lease = self._process = self._born = self._identity = None
@@ -200,7 +202,8 @@ class CpuPreprocessingOwner:
             result = measure_owned_llama_chat(
                 port=self._port, model_alias=self._alias, identity=self._identity, prompt=prompt,
                 seed=self._seed, max_tokens=512, timeout_seconds=self.request_timeout,
-                current=lambda: self.current(experiment_id), sample_memory=self._sample,
+                    current=lambda: self.current(experiment_id), sample_memory=self._sample,
+                    sample_power=self.power_sampler,
             )
             if not self._listener_owned():
                 raise RuntimeError("recipe_cpu_owner_listener_lost")
