@@ -78,6 +78,38 @@ def test_cli_keeps_json_stdin_discovery_behavior():
     assert output["execution"]["performed"] is False
 
 
+def test_cli_persists_unverified_experiment_attempt_and_reads_it_back(tmp_path):
+    candidate = {
+        "id": "new-cpu-recipe",
+        "qualification_status": "candidate",
+        "role": "embedding",
+        "model_identity": {"id": "approved/nomic", "revision": "rev-1", "sha256": "a" * 64},
+        "runtime_identity": {"id": "llama-cpu", "version": "b13584", "closure_sha256": "b" * 64},
+        "capability_predicates": {"requires": ["avx2"]},
+        "recipe": {"threads": 4},
+    }
+    request = {
+        "candidate": candidate,
+        "spec": {
+            "workload": {"suite_id": "embedding-smoke-v1", "data_sha256": "c" * 64},
+            "seed": 11,
+            "methodology": {"id": "fixed-embedding-quality-v1"},
+        },
+    }
+    input_path = tmp_path / "attempt.json"
+    input_path.write_text(json.dumps(request), encoding="utf-8")
+
+    recorded = _run("--record-attempt", str(input_path), "--state-dir", str(tmp_path))
+    assert recorded.returncode == 0, recorded.stderr
+    record = json.loads(recorded.stdout)["experiment"]
+    assert record["status"] == "unverified_attempt"
+    assert json.loads(recorded.stdout)["execution"] == {"performed": False, "activation_performed": False}
+
+    loaded = _run("--get-attempt", record["experiment_id"], "--state-dir", str(tmp_path))
+    assert loaded.returncode == 0, loaded.stderr
+    assert json.loads(loaded.stdout)["experiment"]["record_id"] == record["record_id"]
+
+
 def test_cli_auto_detects_hardware_when_json_omits_it(monkeypatch):
     spec = importlib.util.spec_from_file_location("recipe_discovery_cli_under_test", _CLI)
     assert spec and spec.loader

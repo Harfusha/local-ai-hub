@@ -87,6 +87,31 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
     return result
 
 
+def _record_attempt(input_path: str, state_dir: str) -> dict[str, Any]:
+    state_path = Path(state_dir)
+    if not state_path.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    raw = sys.stdin.read() if input_path == "-" else Path(input_path).read_text(encoding="utf-8")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("experiment input must be a JSON object")
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+    record = RecipeCandidateStore(state_path).record_experiment(
+        value.get("candidate"), value.get("spec"), outcome=value.get("outcome"),
+    )
+    return {"experiment": record, "execution": {"performed": False, "activation_performed": False}}
+
+
+def _get_attempt(experiment_id: str, state_dir: str) -> dict[str, Any]:
+    state_path = Path(state_dir)
+    if not state_path.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+    return {"experiment": RecipeCandidateStore(state_path).find_experiment(experiment_id)}
+
+
 def _list_candidates(state_dir: str) -> dict[str, Any]:
     state_path = Path(state_dir)
     if not state_path.is_absolute():
@@ -106,7 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--input", default="-", help="JSON input file, or - for stdin (default: -)")
     mode.add_argument("--list-candidates", action="store_true", help="list persisted recipe candidate versions")
-    parser.add_argument("--state-dir", help="absolute Hub state directory (listing or persisted attempt suppression)")
+    mode.add_argument("--record-attempt", metavar="JSON", help="persist an experiment attempt from JSON file or stdin")
+    mode.add_argument("--get-attempt", metavar="SHA256", help="read an experiment by portable identity")
+    parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
     try:
@@ -114,6 +141,14 @@ def main(argv: list[str] | None = None) -> int:
             if not args.state_dir:
                 parser.error("--state-dir is required with --list-candidates")
             result = _list_candidates(args.state_dir)
+        elif args.record_attempt is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --record-attempt")
+            result = _record_attempt(args.record_attempt, args.state_dir)
+        elif args.get_attempt is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --get-attempt")
+            result = _get_attempt(args.get_attempt, args.state_dir)
         else:
             result = _read_input(args.input, state_dir=args.state_dir)
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
