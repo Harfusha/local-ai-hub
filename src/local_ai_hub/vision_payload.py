@@ -28,6 +28,7 @@ def vision_success_payload(
     image_artifact_id: str | None,
     bundle_artifact_id: str | None,
     raw_output_artifact_id: str | None,
+    identity_verified: bool = False,
 ) -> dict[str, Any]:
     """Assemble the successful vision response without provider side effects."""
     raw = str(raw_output or "") if raw_output is not None else ""
@@ -48,4 +49,12 @@ def vision_success_payload(
     }
     if custom_schema_output:
         result["structured_output"] = custom_output
+    if identity_verified:
+        result.update(
+            requested_model_id=str(model or ""),
+            model_id=str(model or ""),
+            identity_verified=True,
+            model_identity_verified=True,
+            resident_dispatch="VERIFIED_MANAGED_NATIVE",
+        )
     return result

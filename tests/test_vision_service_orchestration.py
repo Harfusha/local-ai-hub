@@ -354,6 +354,11 @@ def test_managed_vision_requires_scheduler_and_exact_image_metadata(tmp_path, st
     result = service.run({"image": "data:image/png;base64,ZmFrZQ=="})
     if state in {"cold", "warm"}:
         assert result["success"] is True
+        assert result["requested_model_id"] == model
+        assert result["model_id"] == model
+        assert result["identity_verified"] is True
+        assert result["model_identity_verified"] is True
+        assert result["resident_dispatch"] == "VERIFIED_MANAGED_NATIVE"
         assert calls == ["scheduler_prepare", "native_inventory", "native_metadata", "/api/generate"]
     elif state == "unowned":
         assert result["success"] is False and result["operation_not_started"] is True
