@@ -65,6 +65,20 @@ def test_tuning_requires_stable_baseline_and_combines_only_measured_improvements
     assert len(frontier["pareto_frontier"]) == 1
 
 
+def test_unchanged_parameters_do_not_schedule_redundant_experiments(tmp_path):
+    candidate, spec = inputs()
+    candidate["experiment_options"] = [
+        {"parameters": {"threads": 4}},
+        {"parameters": {"threads": 4, "threads_batch": 2}},
+        {"parameters": {"threads_batch": 2}},
+    ]
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    proposals = plan(store, candidate, spec)["proposals"]
+    assert len(proposals) == 1
+    assert proposals[0]["scheduler_input"]["spec"]["config"] == {"threads_batch": 2}
+
+
 def test_energy_priority_combines_measured_energy_improvements(tmp_path):
     candidate, spec = inputs()
     store = RecipeCandidateStore(tmp_path)
