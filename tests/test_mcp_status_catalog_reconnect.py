@@ -51,7 +51,7 @@ assert warming['success'] is True and warming['snapshot_warming'] is True and 'c
 observed = [warming]
 gets = []
 def get(path, **kwargs):
-    assert path == '/api/live/status?light=1'
+    assert path == '/api/live/status?light=1&health_only=true'
     gets.append(path)
     return copy.deepcopy(observed[0])
 

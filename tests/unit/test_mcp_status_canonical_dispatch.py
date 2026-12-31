@@ -13,7 +13,7 @@ def test_readiness_uses_light_status_and_omits_internal_runtime_stats(monkeypatc
     monkeypatch.setattr(mcp_server.CLIENT, "get", get)
     monkeypatch.setattr(mcp_server, "_compact", lambda value, *args, **kwargs: value)
     result = mcp_server.local_ai_status.__wrapped__(detail="brief")
-    assert paths == ["/api/live/status?light=1"]
+    assert paths == ["/api/live/status?light=1&health_only=true"]
     assert result["success"] is True
     assert result["version"] == "test"
     assert "runtime_stats" not in result
@@ -83,7 +83,7 @@ def test_minimal_status_profile_preserves_declared_readiness_identity(monkeypatc
         "hardware_profile": "integrated",
         "gpu_admission_state": "available",
         "vram_pressure": "high",
-        "scheduler": {"active_model": None},
+        "scheduler": {"active_model": None, "gpu_admission_state": "available"},
         "capabilities": {
             "search_summaries": {"available": False, "state": "amber", "operational_state": "profile_blocked",
                                   "minimum_profile": "balanced", "reason": "requires_balanced_profile"},
@@ -116,7 +116,7 @@ def test_rate_limit_preserves_server_retry_after(monkeypatch, delay):
     monkeypatch.setattr(mcp_server.CLIENT, "get", get)
     result = mcp_server.local_ai_status.__wrapped__(detail="brief")
 
-    assert routes == ["/api/live/status?light=1"]
+    assert routes == ["/api/live/status?light=1&health_only=true"]
     assert result["success"] is False
     assert result["status_code"] == 429
     assert result["retryable"] is True
@@ -148,7 +148,7 @@ def test_compact_status_preserves_retry_delay(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: pytest.fail("unexpected network request"))
     result = mcp_server.local_ai_status(detail="brief", max_response_tokens=1150, response_profile="compact")
 
-    assert routes == ["/api/live/status?light=1"]
+    assert routes == ["/api/live/status?light=1&health_only=true"]
     assert result["status_code"] == 429
     assert result["retryable"] is True
     assert result["retry_after_seconds"] == 10

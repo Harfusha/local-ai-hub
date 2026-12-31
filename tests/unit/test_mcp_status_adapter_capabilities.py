@@ -186,6 +186,14 @@ def test_status_freshness_metadata_is_operational_over_mcp_wire(monkeypatch, dia
     monkeypatch.setattr(mcp_server.CLIENT, "get", lambda *_a, **_kw: {
         "success": True, "hub_online": True, "version": "fixture", "degraded": False,
         "capabilities": features.capability_status(),
+        "gpu_admission_state": "available",
+        "scheduler": {"active_model": None, "gpu_admission_state": "available"},
+        "vram_pressure": "nominal",
+        "vram_balancer": {
+            "available": False, "telemetry_error": "sample_pending",
+            "telemetry_sampling": True, "telemetry_stale": True,
+            "telemetry_wait_timed_out": False,
+        },
         "snapshot_cached": True, "snapshot_stale": False, "status_age_ms": 250,
     })
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {"success": True})
@@ -195,8 +203,16 @@ def test_status_freshness_metadata_is_operational_over_mcp_wire(monkeypatch, dia
     assert result["snapshot_cached"] is True
     assert result["snapshot_stale"] is False
     assert result["status_age_ms"] == 250
+    assert result["active_model"] is None
     assert result["active_model_source"] == "scheduler"
     assert result["active_model_is_residency_proof"] is False
+    assert result["gpu_admission_state"] == "available"
+    assert result["vram_pressure"] == "nominal"
+    assert result["vram_telemetry"] == {
+        "available": False, "error": "sample_pending", "sampling": True,
+        "stale": True, "wait_timed_out": False,
+    }
+    assert {"active_model_source", "active_model_is_residency_proof"} <= set(mcp_server._STATUS_PROTECTED_KEYS)
 
 
 @pytest.mark.parametrize("metadata", [

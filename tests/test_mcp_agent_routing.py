@@ -262,7 +262,7 @@ def test_status_can_expose_compact_endpoint_stats_on_request(monkeypatch) -> Non
 
     result = local_ai_mcp.local_ai_status(extra_fields=["endpoint_stats"])
 
-    assert calls == ["/api/live/status?light=1", "/api/telemetry/endpoint-stats?scope=active&buckets=0"]
+    assert calls == ["/api/live/status?light=1&health_only=true", "/api/telemetry/endpoint-stats?scope=active&buckets=0"]
     assert len(result["endpoint_stats"]["items"]) == 8
     assert result["endpoint_stats"]["items"][0]["name"] == "/api/slow/0"
     assert "projects" not in result["endpoint_stats"]
