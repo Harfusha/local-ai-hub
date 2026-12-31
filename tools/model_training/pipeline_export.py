@@ -67,11 +67,29 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
                     or chosen.get("task") != "preprocessing"
                     or not validate_teacher_proposal(chosen, source_text=source_text).verified):
                 raise ValueError(f"{prefix} approved proposal is not bound to verified review")
-            candidate = {**chosen, "validator_version": candidate.get("validator_version")}
+            candidate = {**chosen, "proposal_schema_version": chosen.get("schema_version"),
+                         "validator_version": candidate.get("validator_version")}
         if candidate.get("task") != "preprocessing":
             raise ValueError(f"{prefix} teacher correction belongs to another task or lacks task identity")
+        from local_ai_hub.training_teacher import validate_teacher_proposal
+
+        proposal = {"schema_version": candidate.get("proposal_schema_version"),
+                    "example_id": example.get("record_id"), "task": candidate.get("task"),
+                    **{key: candidate.get(key) for key in ("input", "raw_output", "ideal_output", "label",
+                                                           "reason", "confidence", "teacher", "evidence")}}
+        if (not validate_teacher_proposal(proposal, source_text=source_text).verified
+                or proposal["input"].get("contract_version") != sample.get("contract_version")):
+            raise ValueError(f"{prefix} fails source-bound teacher validation")
         if candidate.get("label") != approved_label:
             raise ValueError(f"{prefix} approved label differs from selected proposal")
+        from local_ai_hub.preprocessing_paired_benchmark import _strict_json
+
+        try:
+            output_label = _strict_json(candidate.get("ideal_output"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{prefix} corrected output must be strict JSON") from exc
+        if output_label != approved_label:
+            raise ValueError(f"{prefix} corrected output differs from approved label")
         if isinstance(candidate.get("input"), Mapping) and candidate["input"].get("source") != source_text:
             raise ValueError(f"{prefix} approved input differs from captured source")
         ideal_output = candidate.get("ideal_output")

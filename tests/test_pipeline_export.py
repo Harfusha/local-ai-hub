@@ -35,6 +35,10 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
             {
                 "stage": "candidate",
                 "task": "preprocessing",
+                "proposal_schema_version": 1,
+                "input": {"source": source, "contract_version": "card-v1"},
+                "raw_output": "synthetic raw output",
+                "reason": "Synthetic source checked.",
                 "teacher_verified": True,
                 "validator_version": "teacher-validation-v1",
                 "teacher": {"model": "local-teacher", "revision": "teacher-r1"},
@@ -47,6 +51,22 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
              "label": '{"name":"card"}'},
         ],
     }
+
+
+@pytest.mark.parametrize("change", ["contract", "source", "schema", "output"])
+def test_preprocessing_export_revalidates_teacher_proposal(change):
+    example = _example("rec", "train", "Source contains the approved card fields.")
+    candidate = example["events"][0]
+    if change == "contract":
+        candidate["input"]["contract_version"] = "different"
+    elif change == "source":
+        candidate["input"]["source"] = "Different source."
+    elif change == "schema":
+        candidate["proposal_schema_version"] = 2
+    else:
+        candidate["ideal_output"] = '{"name":"different"}'
+    with pytest.raises(ValueError):
+        export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
 @pytest.mark.parametrize("task", ["embedding", "decision", None])
@@ -123,7 +143,7 @@ def test_export_does_not_accept_fabricated_evidence() -> None:
     example = _example("rec-a", "train", "class Alpha has grounded fields.")
     example["events"][0]["evidence"][0]["quote"] = "different text"
     manifest = {"task_type": "preprocessing", "examples": [example]}
-    with pytest.raises(ValueError, match="evidence does not match"):
+    with pytest.raises(ValueError, match="source-bound teacher validation"):
         export_preprocessing_sft_rows(manifest)
 
 
