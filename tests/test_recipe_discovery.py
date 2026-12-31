@@ -104,6 +104,25 @@ def test_unqualified_candidate_with_unknown_hard_capability_gets_no_experiment()
     assert result["rejected_candidates"][0]["reasons"] == ["candidate_not_qualified", "missing_capability:cuda"]
 
 
+def test_unqualified_baseline_uses_explicit_manifest_priority_not_candidate_id():
+    long = _candidate("qwen-cuda-long", qualification_status="candidate", requires=[])
+    long["qualification_baseline_priority"] = 1
+    short = _candidate("qwen-cuda-short", qualification_status="candidate", requires=[])
+    short["qualification_baseline_priority"] = 0
+
+    first = build_recipe_discovery_plan(
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        candidates=[long, short], role="fast_code",
+    )
+    second = build_recipe_discovery_plan(
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        candidates=[short, long], role="fast_code",
+    )
+
+    assert first["benchmark"]["schedule"][0]["candidate_id"] == "qwen-cuda-short"
+    assert second["benchmark"]["schedule"][0]["candidate_id"] == "qwen-cuda-short"
+
+
 def test_rejected_recipe_is_not_reintroduced_as_a_qualification_candidate():
     candidate = _candidate("rejected", qualification_status="rejected")
     result = build_recipe_discovery_plan(

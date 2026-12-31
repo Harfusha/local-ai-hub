@@ -364,7 +364,13 @@ def build_recipe_discovery_plan(
 
     compatible.sort(key=rank)
     chosen = compatible[0][0] if compatible else None
-    qualification_candidates.sort(key=lambda item: (-len(item[1]), item[0]["id"]))
+    def qualification_rank(item: tuple[Mapping[str, Any], list[str]]) -> tuple[int, int, int, str]:
+        candidate, preferred = item
+        priority = candidate.get("qualification_baseline_priority")
+        explicit = type(priority) is int and priority >= 0
+        return (0 if explicit else 1, priority if explicit else 0, -len(preferred), candidate["id"])
+
+    qualification_candidates.sort(key=qualification_rank)
     experiment_candidates = [*compatible, *qualification_candidates]
     candidate_rank = {candidate["id"]: index for index, (candidate, _) in enumerate(experiment_candidates)}
     completed_experiment_ids = set(attempted_experiment_ids)
