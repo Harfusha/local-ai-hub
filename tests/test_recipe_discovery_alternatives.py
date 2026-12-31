@@ -13,7 +13,7 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     candidates = [
         {"id": "cpu", "model_id": "existing", "backend_id": "llama_cpp:rev:cpu",
          "artifact_provenance": [{"size_bytes": 100}], "min_resources": {"ram_gib": 8},
-         "recipe": {"threads": 4}},
+         "runtime_supported_parameters": ["threads"], "recipe": {"threads": 4}},
         {"id": "gpu", "backend_id": "llama_cpp:rev:cuda"},
         {"id": "vk", "backend_id": "llama_cpp:rev:vulkan"},
         {"id": "other", "model_id": "other", "backend_id": "llama_cpp:rev:cpu",
@@ -31,6 +31,7 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     assert result["alternatives"][0]["resource_estimate"] == {
         "artifact_bytes": 100, "ram_bytes": None, "vram_bytes": None, "status": "artifact_size_only"}
     assert result["alternatives"][0]["minimum_requirements"] == {"ram_gib": 8}
+    assert result["alternatives"][0]["runtime_parameter_evidence"] == "candidate_declared_unverified"
     assert result["alternatives"][0]["documentation"]
     assert result["installation_authorized"] is False
 

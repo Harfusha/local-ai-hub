@@ -94,6 +94,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             if isinstance(candidate.get("min_resources", {}), Mapping) else {},
             "recipe": dict(candidate.get("recipe", {})),
             "runtime_supported_parameters": list(candidate.get("runtime_supported_parameters", [])),
+            "runtime_parameter_evidence": "candidate_declared_unverified",
             "next_actions": ["verify_runtime_and_device_capabilities", "estimate_peak_memory",
                              "obtain_artifact_and_execution_approval", "measure_repeated_baseline"],
         })
