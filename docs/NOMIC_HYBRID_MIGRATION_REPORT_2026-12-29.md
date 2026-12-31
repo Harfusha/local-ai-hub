@@ -130,6 +130,14 @@ Keep CPU and CUDA indexes isolated by runtime fingerprint, retain BGE until
 both routes have their own held-out query/document evidence and exact shadow
 coverage, and do not infer a production switch from synthetic owner measurements.
 
+**CPU candidate source update (2026-12-31):** the explicit runtime-candidate
+hook now has a CPU-only branch through the existing Nomic owner and scheduler
+capacity lease. It requires the exact local CPU model declaration and verified
+runtime manifest, and returns candidate vectors only after typed owner cleanup.
+It does not require or create a production qualification, space ID, fallback,
+or route activation. Synthetic owner tests cover this branch; no NTB native
+runtime or held-out relevance evaluation was run by this source change.
+
 **Later notebook owner handoff:** it also listed `nomic-runtime-manifest.json`
 and `nomic-launch-smoke.json` under the same benchmark directory, reporting a
 standalone CPU t4/np1/context512 launch, `/health` success and a finite 768D
