@@ -184,6 +184,54 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
     corpus, index, roster = (json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
                              for raw in (dataset, identities, history))
     dataset_sha = hashlib.sha256(dataset).hexdigest()
+    if index.get("schema") == "nomic_disjoint_identity_projection.v1":
+        if (index.get("input_sha256") != dataset_sha
+                or roster.get("query_group_encoding") != "SHA256(UTF8(exact query_group_id))"
+                or set(roster.get("splits", {})) != {"train", "validation", "holdout"}):
+            raise ValueError("projection identity contract mismatch")
+        sets = index.get("identity_sets")
+        if not isinstance(sets, dict):
+            raise ValueError("invalid projection identity sets")
+        documents = corpus.get("documents")
+        cases = corpus.get("cases")
+        counts = index.get("counts")
+        if (not isinstance(documents, list) or not 1 <= len(documents) <= 80
+                or not isinstance(cases, list) or not 1 <= len(cases) <= 80
+                or counts != {"document": len(documents), "query": len(cases)}):
+            raise ValueError("invalid projection corpus counts")
+        for key in ("source_sha256", "query_group_id_sha256", "group_id_sha256",
+                    "repo_id_sha256", "normalized_text_sha256"):
+            values = sets.get(key)
+            if not isinstance(values, list) or len(values) != len(set(values)):
+                raise ValueError("invalid projection identity list")
+            for value in values:
+                _digest(value)
+        sources = set()
+        groups = set()
+        for split in roster["splits"].values():
+            for project in split.get("projects", {}).values():
+                sources.update(_hashes(project["sources"]))
+                groups.update(_hashes(project["query_groups"]))
+        overlaps = {
+            "source_sha256": len(set(sets["source_sha256"]) & sources),
+            "query_group_id_sha256": len(set(sets["query_group_id_sha256"]) & groups),
+            "group_id_sha256": len(set(sets["group_id_sha256"]) & groups),
+        }
+        missing = index.get("missing_metadata_counts", {})
+        if not isinstance(missing, dict) or any(type(value) is not int or value < 0 for value in missing.values()):
+            raise ValueError("invalid projection missing metadata counts")
+        return {
+            "status": "overlap" if any(overlaps.values()) else "inconclusive",
+            "dataset_sha256": dataset_sha,
+            "history_sha256": history_sha,
+            "projection_sha256": hashlib.sha256(identities).hexdigest(),
+            "projection_identity_counts": {key: len(value) for key, value in sets.items()
+                                            if isinstance(value, list)},
+            "projection_historical_overlaps": overlaps,
+            "missing_metadata_counts": missing,
+            "independence_verified": False,
+            "activation_allowed": False,
+        }
     if (index["schema"] != "nomic_exclusion_inputs.v1" or index["dataset_sha256"] != dataset_sha
             or roster["query_group_encoding"] != "SHA256(UTF8(exact query_group_id))"
             or set(roster["splits"]) != {"train", "validation", "holdout"}):

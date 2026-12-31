@@ -7,12 +7,46 @@ import unicodedata
 
 import pytest
 
-from tools.check_nomic_exclusions import main
+from tools.check_nomic_exclusions import main, screen
 
 
 def _normalized_digest(value):
     normalized = " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def test_v2_projection_screen_reports_missing_groups_as_inconclusive():
+    dataset = {"documents": [{"document_id": "doc", "text": "source"}],
+               "cases": [{"case_id": "query", "text": "question"}]}
+    dataset_raw = json.dumps(dataset, separators=(",", ":")).encode()
+    projection = {
+        "schema": "nomic_disjoint_identity_projection.v1",
+        "input_sha256": hashlib.sha256(dataset_raw).hexdigest(),
+        "counts": {"document": 1, "query": 1},
+        "identity_sets": {"source_sha256": ["1" * 64], "query_group_id_sha256": [],
+                          "group_id_sha256": [], "repo_id_sha256": [],
+                          "normalized_text_sha256": ["2" * 64]},
+        "missing_metadata_counts": {"authored_group": 2, "authored_query_group": 1},
+    }
+    roster = {"query_group_encoding": "SHA256(UTF8(exact query_group_id))",
+              "splits": {name: {"projects": {"sample": {
+                  "sources": [digit * 64], "query_groups": [group * 64]}}}
+                         for name, digit, group in (("train", "3", "4"),
+                                                    ("validation", "5", "6"),
+                                                    ("holdout", "7", "8"))}}
+    history = json.dumps(roster).encode()
+    result = screen(dataset_raw, json.dumps(projection).encode(), history,
+                    hashlib.sha256(history).hexdigest())
+    assert result["status"] == "inconclusive"
+    assert result["projection_historical_overlaps"] == {
+        "source_sha256": 0, "query_group_id_sha256": 0, "group_id_sha256": 0}
+    assert result["missing_metadata_counts"] == {"authored_group": 2, "authored_query_group": 1}
+    assert result["independence_verified"] is result["activation_allowed"] is False
+    projection["identity_sets"]["source_sha256"] = ["3" * 64]
+    result = screen(dataset_raw, json.dumps(projection).encode(), history,
+                    hashlib.sha256(history).hexdigest())
+    assert result["status"] == "overlap"
+    assert result["projection_historical_overlaps"]["source_sha256"] == 1
 
 
 def _text_history_fixture(tmp_path, kind):
