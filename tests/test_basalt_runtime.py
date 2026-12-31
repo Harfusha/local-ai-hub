@@ -467,3 +467,36 @@ def test_provider_reports_transport_owner_replacement_as_known_unsent():
     assert result["error_code"] == "model_identity_changed"
     assert result["operation_not_started"] and result["request_not_sent"]
     assert result["outcome_unknown"] is False and result["retryable"] is False
+
+
+def test_start_resource_commit_refusal_before_spawn_is_known_not_started():
+    runtime = BasaltRuntime(config())
+    refusal = RuntimeError("Basalt resource admission: system_commit_reserve_low")
+    with patch.object(runtime, "_validate_config"), patch.object(runtime, "_plan", return_value=plan()), \
+            patch.object(runtime, "_prepare_resource_guard", side_effect=refusal), \
+            patch.object(runtime, "_spawn") as spawn:
+        with pytest.raises(RuntimeError) as raised:
+            runtime.start(timeout=10)
+        spawn.assert_not_called()
+    assert raised.value.preparation_stage == "resource_admission"
+    assert raised.value.preparation_reason == "system_commit_reserve_low"
+    assert raised.value.operation_not_started is True
+
+
+def test_start_readiness_commit_failure_keeps_uncertain_outcome():
+    runtime = BasaltRuntime(config())
+    process = Mock(pid=321)
+    process.poll.return_value = None
+    with patch.object(runtime, "_validate_config"), patch.object(runtime, "_plan", return_value=plan()), \
+            patch.object(runtime, "_prepare_resource_guard", return_value=_fresh_guard()), \
+            patch.object(runtime, "_spawn", return_value=process) as spawn, \
+            patch.object(runtime, "_capture_process_identity"), patch.object(runtime, "_start_resource_guard"), \
+            patch.object(runtime, "_check_resource_guard", side_effect=RuntimeError(
+                "Basalt resource guard: system_commit_reserve_low")), \
+            patch("local_ai_hub.basalt_runtime.terminate_tree", return_value=True):
+        with pytest.raises(RuntimeError) as raised:
+            runtime.start(timeout=10)
+        spawn.assert_called_once()
+    assert raised.value.preparation_stage == "native_readiness"
+    assert raised.value.preparation_reason == "system_commit_reserve_low"
+    assert not getattr(raised.value, "operation_not_started", False)

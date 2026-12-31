@@ -1028,9 +1028,11 @@ class BasaltRuntime:
                 # observations for at most two seconds; retain that bound.
                 if capacity_grant is not None and not 0 <= now - admitted_baseline.sampled_at <= 2.0:
                     raise ResourceTelemetryError("Basalt GPU resource measurement expired")
+                stage = "native_launch"
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)],
                                              subprocess.PIPE if capacity_grant is not None else subprocess.DEVNULL)
+                stage = "native_readiness"
                 if capacity_grant is not None:
                     startup_output = _NativeStartupOutput(getattr(self._process, 'stdout', None))
                 try:
@@ -1040,7 +1042,6 @@ class BasaltRuntime:
                         raise RuntimeError(startup_output.failure_detail()) from None
                     raise
                 self._start_resource_guard(guard)
-                stage = "native_readiness"
                 while self._process.poll() is None:
                     self._check_resource_guard()
                     self._check(deadline, cancelled)
@@ -1091,9 +1092,9 @@ class BasaltRuntime:
                     raise _safe_preparation_error("cleanup", cleanup) from None
                 if isinstance(exc, Exception):
                     error = _safe_preparation_error(stage, exc)
-                    # The native plan runs with --gpu-plan only. No inference
-                    # server has been launched, and close confirmed cleanup.
-                    if stage == "native_plan":
+                    # These stages finish before process creation. Later startup
+                    # failures retain outcome uncertainty even when no generation ran.
+                    if stage in {"configuration", "native_plan", "resource_admission"}:
                         setattr(error, "operation_not_started", True)
                     raise error from None
                 raise
