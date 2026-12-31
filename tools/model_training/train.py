@@ -384,6 +384,9 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         "elapsed_seconds": round(time.time() - run_started, 2),
         "repository_revision": _git_revision(),
     }
+    if config["task_type"] == "preprocessing_sft":
+        from .artifact_identity import artifact_sha256_map
+        record["adapter_sha256"] = artifact_sha256_map(output_dir)
     (output_dir / "training_run.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     del model, tokenizer, optimizer, train_rows, encoded
     gc.collect()
