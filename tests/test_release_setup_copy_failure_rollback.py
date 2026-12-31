@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -102,3 +103,75 @@ def test_setup_rollback_reports_locked_file_and_continues(release_dirs, monkeypa
         setup.copy_setup_release(source, destination, "revision-a")
     locked.unlink()
     assert_clean_retry(source, destination)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory file descriptors keep writes on original directory")
+def test_setup_copy_keeps_writing_to_pinned_directory_after_parent_swap(release_dirs, monkeypatch):
+    source, destination = release_dirs
+    parent = destination.parent
+    outside = parent.parent / "outside-target"
+    moved = parent.with_name(parent.name + "-original")
+    outside.mkdir()
+    copied = setup.shutil.copyfileobj
+    swapped = False
+
+    def swap_after_create(copy_source, target):
+        nonlocal swapped
+        copied(copy_source, target)
+        if not swapped:
+            parent.rename(moved)
+            os.symlink(outside, parent, target_is_directory=True)
+            swapped = True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.shutil, "copyfileobj", swap_after_create)
+        setup.copy_setup_release(source, destination, "revision-a")
+
+    assert swapped
+    assert parent.is_symlink()
+    assert list(outside.iterdir()) == []
+    assert {path.name for path in (moved / destination.name).iterdir()} == {
+        "LocalAIHub-Setup.exe", "windows-setup-signing.json", "windows-setup-acceptance.json",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-follow capability check")
+def test_setup_copy_fails_closed_without_nofollow_primitive(release_dirs, monkeypatch):
+    source, destination = release_dirs
+    monkeypatch.delattr(setup.os, "O_NOFOLLOW", raising=False)
+
+    with pytest.raises(RuntimeError, match="requires POSIX O_NOFOLLOW"):
+        setup.copy_setup_release(source, destination, "revision-a")
+
+    assert {path.name for path in destination.iterdir()} == {"keep.txt"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows no-delete-share directory handles")
+def test_windows_setup_copy_blocks_parent_junction_swap_after_create(release_dirs, monkeypatch):
+    source, destination = release_dirs
+    parent = destination.parent
+    outside = parent.parent / "outside-target"
+    moved = parent.with_name(parent.name + "-original")
+    outside.mkdir()
+    copied = setup.shutil.copyfileobj
+    swap_blocked = False
+
+    def attempt_swap_after_create(copy_source, target):
+        nonlocal swap_blocked
+        copied(copy_source, target)
+        if not swap_blocked:
+            try:
+                parent.rename(moved)
+            except OSError:
+                swap_blocked = True
+            else:
+                os.symlink(outside, parent, target_is_directory=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.shutil, "copyfileobj", attempt_swap_after_create)
+        setup.copy_setup_release(source, destination, "revision-a")
+
+    assert swap_blocked
+    assert parent.is_dir() and not parent.is_symlink()
+    assert not moved.exists()
+    assert list(outside.iterdir()) == []
