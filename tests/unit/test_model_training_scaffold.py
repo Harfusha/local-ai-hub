@@ -1061,6 +1061,27 @@ def test_retired_preprocessing_training_entrypoints_reject_without_writes(tmp_pa
     assert not output.exists()
 
 
+@pytest.mark.parametrize("backend", ["laya", "transformers_lora"])
+@pytest.mark.parametrize("loader_name", ["run", "matrix"])
+def test_neural_decision_training_manifests_are_retired(backend: str, loader_name: str, tmp_path: Path) -> None:
+    from tools.model_training.manifest import load_run_manifest
+    from tools.model_training.run_matrix import load_matrix_manifest
+
+    config = {
+        "schema_version": 1,
+        "name": "retired-neural-decision",
+        "backend": backend,
+        "task_type": "decision_model",
+    }
+    path = tmp_path / f"{backend}-{loader_name}.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    loader = load_run_manifest if loader_name == "run" else load_matrix_manifest
+
+    with pytest.raises(ValueError, match="neural Decision fine-tuning is retired"):
+        loader(path)
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_embedding_export_does_not_depend_on_raw_source_index(tmp_path: Path) -> None:
     from tools.model_training.existing_cards import export_existing_cards, list_existing_card_candidates
 

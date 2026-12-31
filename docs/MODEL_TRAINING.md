@@ -251,7 +251,9 @@ The associated historical existing-card embedding export contained 20,774 rows f
 
 Laya training examples may be recorded from actual outcomes of active typed advisory/runtime decisions when capture is enabled. Ordinary context retrieval does not run Laya in the background. Candidate content stays scoped and out of general telemetry, with labels and export governed by the existing evidence/provenance checks.
 
-## Laya Decision Model Run
+## Archived Laya Decision training
+
+Laya neural Decision fine-tuning is retired. Supported run and matrix loaders reject legacy `decision_model` manifests and the `laya` backend. Use the classical CPU Decision trainer documented above. Historical manifests remain under `tools/model_training/archive/legacy_neural_decision/`.
 
 Laya is a typed-decision classifier, not a causal language model. Its backend calls the pinned `laya==0.4.30` training API, including Laya's calibration, and writes a native checkpoint that `laya.load()` can open. It defaults to a PEFT LoRA adapter merged into that native checkpoint; set the manifest's `lora` field to `null` only when existing independent paired evaluation shows a material full fine-tuning quality gain. It does not use the generic LoRA trainer. The dedicated training environment pins `laya==0.4.30` in `tools/model_training/requirements-laya.txt`; Hub inference uses the separate `laya-runtime` extra, pinned to `laya==0.4.31`. These pins do not prove either package is installed. The example pins `convaiinnovations/laya-multilingual` to revision `1720e3e3357cfe1e281542e223f8273b0890ca34`.
 
@@ -277,18 +279,16 @@ Create a manifest for a verified Laya train export using the same snapshot ID. T
   --evaluation-fraction 0.2 --seed 20261110
 
 & .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli run-matrix `
-  --manifest tools/model_training/examples/laya-decision-matrix.example.json
+  --manifest tools/model_training/archive/legacy_neural_decision/laya-decision-matrix.example.json
 ```
 
-Edit the example paths first. The run evaluates the pinned base on the held-out split, fine-tunes Laya on CUDA, then evaluates the saved checkpoint on that same split and records per-metric deltas. CUDA is the default and no CPU fallback is accepted. A missing base checkpoint stays local-cache-only unless `--allow-model-download` is explicitly supplied. The run does not publish, promote, or alter Hub routing.
-
-The saved `checkpoint/` uses Laya's native format and loads with `laya.load(path)`; a LoRA run merges its adapter into that checkpoint. `run-matrix` does not convert it to ONNX or install runtime providers. The separate [export_laya_onnx.py](../tools/model_training/export_laya_onnx.py) utility exports the encoder's `last_hidden_state`, not the complete typed-decision router, calibration or an installed Hub provider. Its existence does not establish equivalent decisions or device acceleration. Any exported artifact needs output-parity and task-quality checks before runtime adoption.
+The archived invocation above is not supported. The original Laya training path required CUDA and produced a neural Decision checkpoint; Hub training and benchmark entry points now reject it. The archival manifests preserve experiment metadata, not approved training data or qualification evidence.
 
 ## GPU Behavior
 
 - CUDA is required by default. A CUDA request never falls back silently to CPU; set `training.device` to `cpu` only when CPU training is intentional.
 - CUDA precision selects BF16 when supported, otherwise FP16. Built-in SDPA and fused AdamW are used when available and recorded in the run receipt.
-- Gradient checkpointing and configurable micro-batches/accumulation limit VRAM use. `training.quantization` must be `4bit` NF4 for QLoRA. Laya uses adapter-based LoRA without quantization; use full fine-tuning only for a documented quality exception.
+- Gradient checkpointing and configurable micro-batches/accumulation limit VRAM use. `training.quantization` must be `4bit` NF4 for QLoRA. Preprocessing QLoRA is separate from classical Decision training.
 - The Transformers QLoRA runner selects model class from the local checkpoint's `config.architectures`. Qwen3.5 uses `Qwen3_5ForConditionalGeneration`; other architectures keep the causal-LM auto class. This class selection is CPU-testable and does not prove that the local Transformers/PEFT/bitsandbytes versions can train that checkpoint. No Qwen3.5 training or GPU allocation is part of the CPU smoke.
 - Models run sequentially to avoid competing for the same GPU. The scaffold does not manage or terminate other GPU processes.
 

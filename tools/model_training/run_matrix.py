@@ -11,7 +11,8 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .benchmark import benchmark_from_manifest
-from .manifest import SUPPORTED_TASK_TYPES, validate_dataset_pair, validate_run_options
+from .manifest import (SUPPORTED_TASK_TYPES, _reject_neural_decision_manifest,
+                       validate_dataset_pair, validate_run_options)
 from .train import train_from_manifest
 
 
@@ -48,10 +49,7 @@ def load_matrix_manifest(path: Path | str) -> dict[str, Any]:
         raise ValueError(f"cannot read matrix manifest: {exc}") from exc
     if not isinstance(config, dict):
         raise ValueError("matrix manifest must be a JSON object")
-    if config.get("backend", "transformers_lora") == "laya":
-        from .laya_backend import load_laya_matrix_manifest
-
-        return load_laya_matrix_manifest(manifest_path)
+    _reject_neural_decision_manifest(config)
     if config.get("backend", "transformers_lora") != "transformers_lora":
         raise ValueError(f"unsupported model-training backend: {config.get('backend')}")
     required = ("schema_version", "name", "task_type", "train_file", "evaluation_file", "output_root", "output_schema", "models")

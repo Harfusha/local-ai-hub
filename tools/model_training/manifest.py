@@ -11,7 +11,14 @@ from jsonschema import Draft202012Validator
 
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-SUPPORTED_TASK_TYPES = frozenset({"decision_model", "preprocessing_sft"})
+SUPPORTED_TASK_TYPES = frozenset({"preprocessing_sft"})
+
+
+def _reject_neural_decision_manifest(config: dict[str, Any]) -> None:
+    if config.get("task_type") == "decision_model" or config.get("backend") == "laya":
+        raise ValueError(
+            "neural Decision fine-tuning is retired; use the classical Decision training pipeline"
+        )
 _MAX_PREPROCESS_SOURCE_CHARS = 32_768
 _MAX_PREPROCESS_SHINGLES = 1_000_000
 _MAX_PREPROCESS_COMPARISONS = 250_000
@@ -299,11 +306,8 @@ def load_run_manifest(path: Path | str) -> dict[str, Any]:
         raise ValueError(f"cannot read run manifest: {exc}") from exc
     if not isinstance(config, dict):
         raise ValueError("run manifest must be a JSON object")
+    _reject_neural_decision_manifest(config)
     backend = config.get("backend", "transformers_lora")
-    if backend == "laya":
-        from .laya_backend import load_laya_run_manifest
-
-        return load_laya_run_manifest(manifest_path)
     if backend != "transformers_lora":
         raise ValueError(f"unsupported model-training backend: {backend}")
     required = ("schema_version", "name", "task_type", "base_model", "train_file", "evaluation_file", "output_dir", "system_prompt", "output_schema")
