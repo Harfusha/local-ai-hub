@@ -56,6 +56,7 @@ def test_scoped_project_recovery_survives_wire_pressure(tmp_path, monkeypatch):
         "root": root, "workspace": "fixture", "phase": "inventory", "status": "error",
         "error_code": "inventory_incomplete", "recovery_action": "wait_for_retry",
         "retry_in_seconds": 21, "paused": False, "root_available": True, "files": 0,
+        "inventory_size_gap": True,
         "waiting_reason": "Inventory incomplete (time_limit); automatic retry scheduled",
         "stats": {"other": "private_fixture" * 1000},
     }
@@ -84,7 +85,7 @@ def test_scoped_project_recovery_survives_wire_pressure(tmp_path, monkeypatch):
         assert len(result["projects"]) == 1
         project = result["projects"][0]
         for field in ("root", "workspace", "phase", "status", "error_code", "recovery_action",
-                      "retry_in_seconds", "paused", "root_available"):
+                      "retry_in_seconds", "paused", "root_available", "inventory_size_gap"):
             assert project[field] == row[field]
         if limit == 950:
             assert project["files"] == 0 and project["waiting_reason"] == row["waiting_reason"]
@@ -189,6 +190,7 @@ def test_realistic_project_summary_fits_tight_wire_budget():
     row = {
         "root": "C:/projects/example", "project": "example", "workspace": "example",
         "status": "waiting", "phase": "file_cards", "paused": False, "waiting": True,
+        "inventory_size_gap": True,
         "index_progress_pct": 75, "rag_indexed_files": 12, "rag_chunked_files": 9, "rag_chunks": 34,
         "error_code": "backend_outcome_unknown", "recovery_action": "inspect_unknown_outcome",
         "content_coverage": {f"coverage_{i}": "not_measured" for i in range(24)},
@@ -211,6 +213,7 @@ def test_realistic_project_summary_fits_tight_wire_budget():
     assert (projected["registered_count"], projected["invalid_count"]) == (3, 2)
     assert "status_counts" not in projected
     assert projected["projects"][0]["recovery_action"] == "inspect_unknown_outcome"
+    assert projected["projects"][0]["inventory_size_gap"] is True
     assert projected["projects"][0]["rag_chunks"] == 34
     assert json_tokens(_mcp_wire_view(projected, structured=True)) <= 1200
     assert _preprocess_projects_page(projected, 0, 100, None)["success"] is True

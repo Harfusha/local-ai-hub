@@ -6,7 +6,7 @@ Use the active installation and its Python environment for operator commands. Th
 
 ## Oversized files during preprocessing
 
-If an oversized file prevents a safe inventory update, the Hub keeps the previous file references and reports `inventory_incomplete:oversized_file`. The project waits without a timed retry. Reduce the file size or adjust the project limits, then refresh the project. A filesystem notification can also trigger a new scan. When a partial scan is safe, eligible files can still be indexed.
+If an oversized file prevents a safe inventory update, the Hub keeps the previous file references and reports `inventory_incomplete:oversized_file`. The project waits without a timed retry. Reduce the file size or adjust the project limits, then refresh the project. A filesystem notification can also trigger a new scan. When a partial scan is safe, eligible files can still be indexed. During this work, `inventory_size_gap=true` marks the partial project. The `files` count describes retained references. The coverage summary reports `inventory_state=unknown` and excludes that count from `observed_inventory_files`. Project synthesis waits for a complete inventory. After correcting the file size, refresh the project and check that the size gap clears.
 
 ## Everyday commands
 

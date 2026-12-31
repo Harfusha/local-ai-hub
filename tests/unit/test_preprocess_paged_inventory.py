@@ -142,6 +142,53 @@ def test_oversized_and_file_limit_preserve_old_refs_during_change(inventory_proj
     assert queued["inventory_request_generation"] > row["inventory_request_generation"]
 
 
+@pytest.mark.parametrize("max_files", [2, 20])
+def test_size_gap_keeps_eligible_progress_out_of_inventory_totals_until_recovery(inventory_project, max_files):
+    from local_ai_hub.preprocess_status import _derive_preprocess_status
+
+    root, pre, tools = inventory_project
+    tools.max_files = max_files
+    tools.max_file_bytes = 8
+    for name in ("a.py", "b.py", "c.py"):
+        (root / name).write_bytes(b"x = 1")
+    large = root / "large.py"
+    large.write_bytes(b"x = 123456789")
+
+    def inventory():
+        for _ in range(12):
+            assert step(pre, root)
+            if pre._project_row(str(root))["phase"] == "hash":
+                break
+        result = _derive_preprocess_status(pre, selected_roots=(str(root),), include_global_metrics=False)
+        return result["projects"][0], result["registered_content_summary"]
+
+    partial, totals = inventory()
+    assert partial["phase"] == "hash" and partial["files"] == 3
+    assert partial["content_coverage"]["inventory_state"] == "unknown"
+    assert partial["inventory_size_gap"] is True and not partial["content_ready"]
+    assert totals["inventory_unknown"] == 1
+    assert totals["observed_inventory_files"] is None
+
+    # A restored, contradictory checkpoint must not certify the retained subset.
+    with closing(pre._connect()) as db, db:
+        db.execute("UPDATE projects SET status='complete',phase='complete' WHERE root=?", (str(root),))
+        db.execute("UPDATE file_refs SET needs_hash=0,content_hash='old',card_key='old' WHERE root=?", (str(root),))
+    restored = _derive_preprocess_status(pre, selected_roots=(str(root),), include_global_metrics=False)
+    project = restored["projects"][0]
+    assert project["status"] == "stale" and project["content_ready"] is False
+    assert project["error_code"] == "inventory_incomplete"
+    assert restored["registered_content_summary"]["configured_phases_complete"] == 0
+
+    pre._set_project(str(root), phase="complete", status="complete")
+    assert pre._project_row(str(root))["phase"] == "inventory"
+    large.write_bytes(b"x = 2")
+    assert pre.request_project_inventory(str(root), content_recheck=True)
+    recovered, totals = inventory()
+    assert not recovered.get("inventory_size_gap")
+    assert recovered["content_coverage"]["inventory_state"] == "known_nonempty"
+    assert totals["inventory_unknown"] == 0 and totals["observed_inventory_files"] == 4
+
+
 def test_new_oversized_file_keeps_project_incomplete(inventory_project):
     root, pre, tools = inventory_project
     for name in ("a.py", "b.py", "c.py"):

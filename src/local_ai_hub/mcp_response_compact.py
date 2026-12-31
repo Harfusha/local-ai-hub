@@ -74,7 +74,7 @@ def _scoped_preprocess_summary(status: dict[str, Any]) -> dict[str, Any]:
         "retry_in_seconds", "waiting_reason", "updated_at", "content_state",
         "content_ready", "files", "hashed_files", "file_cards", "rag_files",
         "rag_coverage_state", "rag_vector_coverage_state", "overall_progress_pct",
-        "phase_progress_measured", "status_read_complete",
+        "phase_progress_measured", "status_read_complete", "inventory_size_gap",
     )
     summary = {k: status[k] for k in (
         "success", "enabled", "paused", "request_id", "snapshot_at", "degraded",
@@ -476,7 +476,8 @@ def _compact(
             compacted = _scoped_preprocess_summary(projected)
             if services_module.json_tokens(services_module._mcp_wire_view(compacted, structured=True)) > requested:
                 essential = ("root", "workspace", "root_available", "status", "phase", "paused",
-                             "error_code", "recovery_action", "retry_in_seconds", "status_read_complete")
+                             "error_code", "recovery_action", "retry_in_seconds", "status_read_complete",
+                             "inventory_size_gap")
                 compacted["projects"] = [
                     {k: row[k] for k in essential if k in row} for row in compacted["projects"]
                 ]

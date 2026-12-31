@@ -1317,8 +1317,17 @@ def _derive_preprocess_status(
             effective_file_cards = max(0, file_cards - pending_stub_cards - unknown_cards - terminal_cards)
             hashed_files = min(total_files, int(counts[2] or 0))
             rag_files = min(total_files, int(counts[3] or 0))
-            inventory_incomplete = status_str == "complete" and total_files > 0 and (
-                hashed_files < total_files or file_cards < total_files
+            try:
+                project_stats = json.loads(row["stats_json"] or "{}")
+            except (TypeError, ValueError):
+                project_stats = None
+            stats_unreadable = not isinstance(project_stats, dict)
+            # Per-file work may advance while a size exclusion still prevents
+            # this inventory from certifying the entire project.
+            size_gap = (isinstance(project_stats, dict) and bool(project_stats.get("inventory_size_gap"))
+                        or row["last_error"] == "inventory_incomplete:oversized_file")
+            inventory_incomplete = status_str == "complete" and (
+                size_gap or (total_files > 0 and (hashed_files < total_files or file_cards < total_files))
             )
             if inventory_incomplete:
                 # A restored status row cannot certify missing derived inventory.
@@ -1583,11 +1592,6 @@ def _derive_preprocess_status(
                 active_detail = active_detail.replace("100% ready · Real-time file sync", "Index complete")
                 waiting_reason = waiting_reason.replace("100% complete and up to date", "Index complete")
 
-            try:
-                project_stats = json.loads(row["stats_json"] or "{}")
-            except (TypeError, ValueError):
-                project_stats = None
-            stats_unreadable = not isinstance(project_stats, dict)
             if isinstance(project_stats, dict):
                 changed_paths = project_stats.pop("changed_paths", None)
                 if isinstance(changed_paths, list):
@@ -1709,7 +1713,7 @@ def _derive_preprocess_status(
 
             content_coverage = _passive_content_coverage(
                 row, root_available, metadata_only, status_str, inventory_observations,
-                checkpoint_readable=not stats_unreadable,
+                checkpoint_readable=not stats_unreadable and not size_gap,
             )
             measured = observed_progress if root_available is True and not metadata_only and not stats_unreadable else None
             if root_available is not True or metadata_only:
@@ -1723,6 +1727,7 @@ def _derive_preprocess_status(
                 **({"filesystem_identity_state": "deferred", **recorded_progress} if light_status else {}),
                 "content_state": content_state, "content_ready": content_state == "indexed",
                 "content_coverage": content_coverage,
+                **({"inventory_size_gap": True} if size_gap else {}),
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": projected_status, "index_status": status_str, "phase": phase_str,
                 "paused": is_paused_row, "waiting": is_waiting_row or projected_status == "waiting",

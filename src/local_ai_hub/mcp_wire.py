@@ -1210,7 +1210,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 
         project_summary_fields = frozenset({
             "status_read_complete", "root", "project", "workspace", "root_available", "content_state", "content_ready",
-            "content_coverage", "is_worktree", "status", "index_status", "phase", "paused", "waiting",
+            "content_coverage", "inventory_size_gap", "is_worktree", "status", "index_status", "phase", "paused", "waiting",
             "error_class", "error_code", "error_age_seconds", "recovery_action", "retry_after",
             "waiting_reason", "retry_in_seconds", "updated_at", "next_check_at", "next_check_in_seconds",
             "step_activity", "phase_index", "total_phases", "phase_progress_pct", "overall_progress_pct", "index_progress_pct",
@@ -1404,7 +1404,8 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 return best
 
         essential = frozenset({
-            "status_read_complete", "root", "project", "workspace", "root_available", "status", "phase", "paused", "waiting",
+            "status_read_complete", "inventory_size_gap", "root", "project", "workspace", "root_available",
+            "status", "phase", "paused", "waiting",
             "error_class", "error_code", "recovery_action", "waiting_reason", "retry_in_seconds",
             "phase_progress_pct", "overall_progress_pct", "index_progress_pct", "phase_progress_measured",
             "files", "hashed_files", "file_cards", "code_index_files", "rag_files", "rag_indexed_files",
