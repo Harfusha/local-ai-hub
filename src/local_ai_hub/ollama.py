@@ -515,7 +515,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return unstarted("invalid_request", "Resident vision requires a positive context.")
 
         def request_identity() -> tuple[Any, ...] | None:
-            return self._managed_vision_identity(model)
+            return self._managed_vision_identity(model, require_explicit_load=strict)
 
         if self.managed_vision_candidate(model) != candidate:
             return unstarted("managed_vision_identity_invalid", "Managed vision route changed before dispatch.")

@@ -21,6 +21,19 @@ IMAGE = 'data:image/png;base64,ZmFrZQ=='
 CAPS = frozenset({'--no-models-autoload', '--models-autoload'})
 
 
+def test_strict_preflight_requires_explicit_generation():
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.llama_cpp_managed = SimpleNamespace()
+    candidate = {"model": MODEL}
+    with patch.object(runtime, "managed_vision_candidate", return_value=candidate), \
+         patch.object(runtime, "_managed_vision_identity", return_value=None) as verify:
+        result = runtime.managed_vision_preflight(MODEL, candidate, resident_context_tokens=CONTEXT)
+    verify.assert_called_once_with(MODEL, require_explicit_load=True)
+    assert result["error_code"] == "resident_vision_unsupported"
+    assert result["operation_not_started"] is True
+
+
+
 def _explicit_config(config):
     llama = config['llama_cpp']
     llama.update(explicit_model_loads=True, lazy_load_models=True,
