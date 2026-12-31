@@ -801,8 +801,12 @@ def _dataset_metrics(dataset: dict[str, Any], ranked: dict[str, list[str]]) -> t
     cases = dataset["cases"]
     if dataset.get("label_scope") == "file":
         paths = {document["document_id"]: document["path"] for document in dataset["documents"]}
-        cases = [{**case, "relevant_document_ids": case["expected_paths"]}
-                 for case in cases if not case["negative"]]
+        cases = [{
+            **case,
+            "relevant_document_ids": case["expected_paths"],
+            "judged_negative_document_ids": case.get("judged_negative_paths"),
+            "unjudged_document_ids": case.get("unjudged_paths", []),
+        } for case in cases if not case["negative"]]
         # A file's first chunk in descending cosine order defines its rank.
         ranked = {case["case_id"]: list(dict.fromkeys(paths[item] for item in ranked[case["case_id"]]))
                   for case in cases}

@@ -1043,6 +1043,38 @@ def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metric
     assert by_language == {"en": metrics}
 
 
+def test_file_ranking_preserves_all_judgment_labels_after_path_projection(monkeypatch):
+    dataset = {
+        "label_scope": "file",
+        "documents": [
+            {"document_id": "a#0", "path": "a"},
+            {"document_id": "b#0", "path": "b"},
+            {"document_id": "c#0", "path": "c"},
+        ],
+        "cases": [{
+            "case_id": "positive", "language": "en", "expected_paths": ["a"],
+            "judged_negative_paths": ["b"], "unjudged_paths": ["c"], "negative": False,
+        }],
+    }
+    captured = {}
+
+    def metrics(cases, ranked, *, full_relevance):
+        captured["cases"] = cases
+        captured["ranked"] = ranked
+        captured["full_relevance"] = full_relevance
+        return {}
+
+    monkeypatch.setattr(qualification, "_retrieval_metrics", metrics)
+    monkeypatch.setattr(qualification, "_metrics_by_language", lambda *args, **kwargs: {})
+    qualification._dataset_metrics(dataset, {"positive": ["c#0", "a#0", "b#0"]})
+    case = captured["cases"][0]
+    assert case["relevant_document_ids"] == ["a"]
+    assert case["judged_negative_document_ids"] == ["b"]
+    assert case["unjudged_document_ids"] == ["c"]
+    assert captured["ranked"]["positive"] == ["c", "a", "b"]
+    assert captured["full_relevance"] is False
+
+
 def test_prepare_calibration_preserves_role_and_verifies_source_anchors_and_absent_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
