@@ -81,7 +81,8 @@ def test_stage_rejects_nonmatching_driver_device_or_runtime(monkeypatch, tmp_pat
         )
 
 
-def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypatch, tmp_path):
+@pytest.mark.parametrize("owner_state", ["active", "unknown"])
+def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypatch, tmp_path, owner_state):
     pack = _pack(monkeypatch)
     profile, data = _fake_profile()
     sources = {}
@@ -102,11 +103,19 @@ def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypat
     assert receipt.prior_active_revision == "revision-before-stage"
     receipt_raw, receipt_sha = install.serialize_stage_receipt(receipt)
     receipt = install.parse_stage_receipt(receipt_raw, expected_sha256=receipt_sha)
+
+    current_owner_state = owner_state
+
+    def owner_idle():
+        return current_owner_state == "idle"
+
     with pytest.raises(install.PortablePackError, match="portable_rollback_owner_not_idle"):
         install.rollback_portable_stage(receipt, model_root=str(models), runtime_root=str(runtime),
-                                        owner_idle=lambda: False)
+                                        owner_idle=owner_idle)
+    assert all(Path(row.destination).exists() for row in receipt.members)
+    current_owner_state = "idle"
     removed = install.rollback_portable_stage(
-        receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True,
+        receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=owner_idle,
     )
     assert len(removed) == 3
     assert not list(models.glob("*")) and not list(runtime.glob("*"))
