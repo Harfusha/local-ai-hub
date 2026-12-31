@@ -41,8 +41,11 @@ def staged(tmp_path, monkeypatch):
     return candidate, raw, args, model
 
 
-def test_real_catalog_manifest_binds_candidate_and_entire_roster(tmp_path, monkeypatch):
-    candidate = packs.selected_stock_recipe_candidates("embedding")[0]
+@pytest.mark.parametrize("role", ["embedding", "preprocessing"])
+def test_real_catalog_manifest_binds_candidate_and_entire_roster(tmp_path, monkeypatch, role):
+    candidates = packs.selected_stock_recipe_candidates(role)
+    candidate = (next(c for c in candidates if c["id"] == "gemma-cpu-short-4k")
+                 if role == "preprocessing" else candidates[0])
     pack = packs.compose_portable_stock_pack(candidate["source_profile_id"])
     roots = {kind: tmp_path / kind for kind in ("model", "runtime")}
     for root in roots.values():
@@ -67,6 +70,18 @@ def test_real_catalog_manifest_binds_candidate_and_entire_roster(tmp_path, monke
                                          model_root=str(roots["model"]), runtime_root=str(roots["runtime"]))
     assert result["verified_members"] == len(pack.members)
     assert result["runtime_identity"] == candidate["runtime_identity"]
+    if role == "preprocessing":
+        variant = next(o["parameters"] for o in candidate["experiment_options"]
+                       if set(o["parameters"]) == {"threads"})
+        projected = {**candidate, "recipe": {**candidate["recipe"], **variant}}
+        result = evidence.verify_recipe_pack(projected, raw, receipt_sha256=digest,
+            manifest_bytes=pack.manifest_bytes, model_root=str(roots["model"]), runtime_root=str(roots["runtime"]))
+        assert result["recipe_variant"] == variant
+        assert result["activation_verified"] is False
+        with pytest.raises(packs.PortablePackError, match="candidate_mismatch"):
+            evidence.verify_recipe_pack({**projected, "recipe": {**projected["recipe"], "threads": 999}}, raw,
+                receipt_sha256=digest, manifest_bytes=pack.manifest_bytes,
+                model_root=str(roots["model"]), runtime_root=str(roots["runtime"]))
 
 
 def test_staged_files_are_verified_without_runtime_admission(staged):

@@ -346,7 +346,12 @@ def install_qualified_stock_recipe(
     def recorded_smoke(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
         raw, digest = serialize_stage_receipt(stage)
         _record_evidence(state_dir, "stage", raw, digest)
-        return native_smoke(stage, timeout_seconds)
+        result = native_smoke(stage, timeout_seconds)
+        if qualified_candidate is not None and isinstance(result, Mapping) and result.get("status") == "passed":
+            recipe_sha = hashlib.sha256(json.dumps(plan["recipe"], sort_keys=True,
+                ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            return {**result, "qualified_version": plan["qualified_version"], "recipe_sha256": recipe_sha}
+        return result
 
     receipt = install_managed_stock_pack_from_store(
         pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,

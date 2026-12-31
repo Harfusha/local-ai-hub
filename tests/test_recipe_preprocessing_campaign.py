@@ -142,9 +142,9 @@ def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     calls = []
     from types import SimpleNamespace
     from local_ai_hub import recipe_stock_command as commands, selected_stock_packs as stock
-    digest = stock._profile(base["id"])["runtime"]["executable_sha256"]
+    runtime_digest = stock._profile(base["id"])["runtime"]["executable_sha256"]
     stage = SimpleNamespace(profile_id=base["id"], members=[
-        SimpleNamespace(kind="runtime", sha256=digest, destination="server.exe")])
+        SimpleNamespace(kind="runtime", sha256=runtime_digest, destination="server.exe")])
     def smoke_factory(executable, candidate, spec, identity, **kwargs):
         assert executable == "server.exe" and candidate["recipe"]["threads"] == 2
         assert spec["config"] == candidate["recipe"]
@@ -154,7 +154,9 @@ def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     monkeypatch.setattr(packs, "serialize_stage_receipt", lambda _: (b"stage", "a" * 64))
     monkeypatch.setattr(installation, "_record_evidence", lambda *_: None)
     def install_stub(_raw, **kwargs):
-        assert kwargs["smoke"](stage, 30) == {"status": "passed", "timeout": 30}
+        smoke = kwargs["smoke"](stage, 30)
+        assert smoke == {"status": "passed", "timeout": 30, "qualified_version": version,
+                         "recipe_sha256": digest(plan["recipe"])}
         calls.append(kwargs["register"]("stage"))
         assert kwargs["qualified_version"] == version
         return "receipt"

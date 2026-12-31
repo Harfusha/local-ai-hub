@@ -31,11 +31,20 @@ def verify_recipe_pack(
     role = roles[0]
     matches = [item for item in packs.selected_stock_recipe_candidates(role)
                if item.get("id") == candidate.get("id")]
-    keys = ("model_identity", "runtime_identity", "recipe", "capability_predicates")
+    keys = ("model_identity", "runtime_identity", "capability_predicates")
     if (len(matches) != 1 or any(candidate.get(key) != matches[0].get(key) for key in keys)
             or matches[0].get("source_profile_id") != receipt.profile_id
             or any(not isinstance(candidate.get(key), Mapping) for key in keys[:2])):
         raise packs.PortablePackError("recipe_pack_candidate_mismatch")
+    variant = {}
+    if candidate.get("recipe") != matches[0].get("recipe"):
+        from .recipe_stock_command import catalog_recipe_variant
+        if role != "preprocessing":
+            raise packs.PortablePackError("recipe_pack_candidate_mismatch")
+        try:
+            variant = catalog_recipe_variant(matches[0], candidate.get("recipe"))
+        except ValueError as exc:
+            raise packs.PortablePackError("recipe_pack_candidate_mismatch") from exc
     roots = {}
     for kind, raw in (("model", model_root), ("runtime", runtime_root)):
         if not isinstance(raw, str) or not raw or "\0" in raw:
@@ -79,4 +88,5 @@ def verify_recipe_pack(
         "verified_members": len(seen),
         "runtime_admitted": False,
         "activation_verified": False,
+        **({"recipe_variant": variant} if variant else {}),
     }

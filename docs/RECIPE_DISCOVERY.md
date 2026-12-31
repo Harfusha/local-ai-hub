@@ -160,8 +160,12 @@ store. Registry and owner-admission callbacks must be supplied by the owning
 integration. For preprocessing, the plan also binds the exact recipe settings.
 The installation requires a `register_qualified(stage, candidate, version)`
 adapter that registers those settings and returns the model, runtime and recipe
-IDs. The bounded native smoke uses the same settings. No download or activation
-occurs during planning. The local
+IDs. The bounded native smoke uses the same settings and binds their digest and
+qualified version into the installation receipt. The read-only
+`preprocessing_install_binding` rechecks the signed plan, receipt, smoke binding
+and every staged file before exposing a pending runtime contract. It does not
+prove live runtime ownership or activation. No download or activation occurs
+during planning. The local
 installer verifies the signed recipe against the exact stock model, runtime
 and settings before preparing artifacts.
 
