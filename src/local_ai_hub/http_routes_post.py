@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .delivery import HTTP_DELIVERY_ACTIONS, transient_request
 from .http_server_proxy import services_module
+from .recipe_discovery import build_recipe_discovery_plan
 from .search_modes import (RAG_CALLER_TIMEOUT_HEADER, adaptive_rag_search_timeout, rag_search_deadlines,
                            rag_failure_metadata, run_rag_search_with_fallback)
 
@@ -25,7 +26,7 @@ _READ_ONLY_POST_WITHOUT_JOURNAL = frozenset({
     "/api/repo/structural_search", "/api/repo/context_budget",
     "/api/repo/investigate", "/api/repo/knowledge/query", "/api/search", "/api/rag/search",
     "/api/artifact/get", "/api/artifact/list", "/api/evidence/get", "/api/evidence/verify",
-    "/api/refactor_impact", "/api/resolve_imports",
+    "/api/refactor_impact", "/api/resolve_imports", "/api/recipe-discovery",
     "/api/repo/topology", "/api/repo/affected_tests", "/api/test_matrix",
     "/api/security_audit", "/api/db/query",
     "/api/bundle/export",
@@ -55,6 +56,24 @@ def _proxy_result_status(result: Any) -> int:
     if result.get("success") is False or result.get("error") or result.get("done") is False:
         return 503 if result.get("retryable") is True else 502
     return 200
+
+
+def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
+    """Use trusted selected-model catalog through existing discovery API."""
+    if not isinstance(payload, dict):
+        raise ValueError("recipe discovery payload must be an object")
+    candidates = payload.get("candidates")
+    if payload.get("candidate_catalog") is not None:
+        if payload.get("candidate_catalog") != "selected_stock_models" or candidates is not None:
+            raise ValueError("candidate_catalog must be selected_stock_models and cannot be combined with caller candidates")
+        from .selected_pack_installer import selected_stock_recipe_candidates
+        candidates = selected_stock_recipe_candidates(payload.get("role"))
+    return build_recipe_discovery_plan(
+        hardware=payload.get("hardware"), candidates=candidates,
+        role=payload.get("role"), measurements=payload.get("measurements", ()),
+        benchmark_suite=payload.get("benchmark_suite"),
+        priority=payload.get("priority", ("quality", "speed", "energy")),
+    )
 
 
 def _post_needs_recovery_claim(path: str, payload: Any) -> bool:
@@ -1310,6 +1329,14 @@ class HTTPPostRoutesMixin:
                             "terminal": True,
                             "retryable": False,
                         })
+                return
+            if 'post_recipe_discovery_1' in post_route_ids:
+                try:
+                    result = build_recipe_discovery_response(payload)
+                except (TypeError, ValueError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+                    return
+                self._send(200, result)
                 return
             if 'post_benchmark_1' in post_route_ids:
                 self._send(200, services_module.APP.services.benchmark()); return

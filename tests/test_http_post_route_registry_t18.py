@@ -261,6 +261,7 @@ _CURRENT_ADDED_ROUTES = {
  'post_coord_plan_board_view_1': {'paths': ['/api/coord/plan_board_view'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_bind_task_1': {'paths': ['/api/coord/plan_bind_task'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_reconcile_steering_1': {'paths': ['/api/coord/plan_reconcile_steering'], 'before': 'post_benchmark_run_1'},
+ 'post_recipe_discovery_1': {'paths': ['/api/recipe-discovery'], 'before': 'post_benchmark_run_1'},
  'post_gpu_reservation_1': {'paths': ['/api/gpu-reservation'], 'before': 'post_delegate_repo_1'},
  'post_repo_patch_1': {'paths': ['/api/repo/patch'], 'before': 'post_implementations_1'},
  'post_repo_knowledge_query_1': {'paths': ['/api/repo/knowledge/query'], 'before': 'post_repo_deterministic_1'},
