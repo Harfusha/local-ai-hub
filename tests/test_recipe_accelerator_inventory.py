@@ -1,0 +1,89 @@
+import pytest
+
+from local_ai_hub.recipe_accelerator_inventory import (
+    MAX_ACCELERATORS,
+    match_portable_capability,
+    normalize_accelerator_inventory,
+)
+
+
+TARGET = {
+    "platform": "windows", "architecture": "x86_64", "backend": "cuda",
+    "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580,
+}
+
+
+def gpu(cap=12.0, driver="581.42"):
+    return {"vendor": "nvidia", "backend": "cuda", "compute_cap": cap,
+            "driver": driver, "name": "private name", "uuid": "private id"}
+
+
+def host(*devices):
+    return {"platform": "win32", "arch": "AMD64", "gpus": list(devices)}
+
+
+def test_single_device_matches_hardware_only():
+    result = match_portable_capability(TARGET, host(gpu()))
+    assert result == {"status": "compatible", "reason": "cuda_hardware_matches",
+                      "inventory_index": 0, "runtime_binding_verified": False}
+    inventory = normalize_accelerator_inventory(host(gpu()))
+    assert inventory["devices"] == [{"inventory_index": 0, "vendor": "nvidia",
+                                     "backend": "cuda", "family": "blackwell", "driver_major": 581}]
+
+
+def test_multiple_devices_require_explicit_snapshot_index():
+    hardware = host(gpu(8.9), gpu(12.0))
+    assert match_portable_capability(TARGET, hardware)["reason"] == "device_selection_required"
+    assert match_portable_capability(TARGET, hardware, inventory_index=0)["status"] == "incompatible"
+    chosen = match_portable_capability(TARGET, hardware, inventory_index=1)
+    assert chosen["status"] == "compatible"
+    assert chosen["inventory_index"] == 1
+    assert chosen["runtime_binding_verified"] is False
+
+
+@pytest.mark.parametrize("index", [-1, 2, True, "1", 1.0])
+def test_invalid_selection_fails_closed(index):
+    assert match_portable_capability(TARGET, host(gpu(), gpu()), inventory_index=index)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("cap,driver,status", [
+    (10.0, "580.1", "compatible"), (12.0, "579.9", "incompatible"),
+    (8.9, "581.0", "incompatible"), (13.0, "581.0", "unknown"),
+    (None, "581", "unknown"), (float("nan"), "581", "unknown"),
+    (True, "581", "unknown"), ("12.0", "581", "unknown"),
+    (12.0, None, "unknown"), (12.0, "580garbage", "unknown"),
+])
+def test_capability_requires_evidence(cap, driver, status):
+    assert match_portable_capability(TARGET, host(gpu(cap, driver)))["status"] == status
+
+
+def test_unknown_rows_cannot_hide_implicit_ambiguity():
+    hardware = host(gpu(), None)
+    assert match_portable_capability(TARGET, hardware)["status"] == "unknown"
+    assert match_portable_capability(TARGET, hardware, inventory_index=0)["status"] == "compatible"
+    assert match_portable_capability(TARGET, hardware, inventory_index=1)["status"] == "unknown"
+
+
+def test_inventory_is_never_silently_truncated():
+    assert match_portable_capability(TARGET, host(*[gpu()] * (MAX_ACCELERATORS + 1)))["status"] == "unknown"
+    assert match_portable_capability(TARGET, {"platform": "win32", "arch": "AMD64"})["status"] == "unknown"
+    assert match_portable_capability(TARGET, host())["status"] == "incompatible"
+
+
+def test_host_identity_and_cpu_target():
+    cpu = {**TARGET, "backend": "cpu", "vendor": "cpu", "family": "x86_64", "driver_min_major": None}
+    assert match_portable_capability(cpu, host())["status"] == "compatible"
+    assert match_portable_capability(cpu, host(), inventory_index=0)["status"] == "unknown"
+    assert match_portable_capability(TARGET, {**host(gpu()), "platform": "linux"})["status"] == "incompatible"
+    assert match_portable_capability(TARGET, {**host(gpu()), "arch": None})["status"] == "unknown"
+
+
+def test_non_cuda_device_does_not_count_as_cuda():
+    hardware = host({"vendor": "intel", "backend": "openvino"}, gpu())
+    assert match_portable_capability(TARGET, hardware)["inventory_index"] == 1
+    assert match_portable_capability(TARGET, hardware, inventory_index=0)["status"] == "incompatible"
+
+
+def test_unsupported_target_cannot_qualify():
+    assert match_portable_capability({**TARGET, "driver_min_major": True}, host(gpu()))["status"] == "unknown"
+    assert match_portable_capability({**TARGET, "family": "future"}, host(gpu()))["status"] == "unknown"
