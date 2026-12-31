@@ -221,24 +221,25 @@ def test_preprocessing_runner_rechecks_manifest_before_training(tmp_path, monkey
     )
     enqueue_preprocessing_sft(orchestrator, "job-preprocess-race", manifest_path)
 
-    original_sha256 = orchestrator_adapters._sha256
+    path_type = type(manifest_path)
+    original_read_bytes = path_type.read_bytes
     changed = False
 
-    def replace_after_first_digest(path):
+    def replace_after_single_read(path):
         nonlocal changed
-        digest = original_sha256(path)
-        if path == manifest_path.resolve() and not changed:
+        raw = original_read_bytes(path)
+        if path.resolve() == manifest_path.resolve() and not changed:
             changed = True
             path.write_text(
                 '{"task_type":"preprocessing_sft","backend":"transformers_lora","training_seed":23}',
                 encoding="utf-8",
             )
-        return digest
+        return raw
 
-    monkeypatch.setattr(orchestrator_adapters, "_sha256", replace_after_first_digest)
+    monkeypatch.setattr(path_type, "read_bytes", replace_after_single_read)
     with pytest.raises(ValueError, match="changed during identity validation"):
         run_preprocessing_sft(orchestrator, "job-preprocess-race", admit=lambda _recipe: True)
-    assert manifest_hash != original_sha256(manifest_path)
+    assert manifest_hash != orchestrator_adapters._sha256(manifest_path)
     assert calls == []
 
 
@@ -263,3 +264,31 @@ def test_preprocessing_runner_rejects_manifest_changed_during_train(tmp_path) ->
         run_preprocessing_sft(orchestrator, "job-preprocess-mutated", admit=lambda _recipe: True)
     assert calls == [(manifest_path.resolve(), False)]
     assert store.get_job("job-preprocess-mutated")["state"] == "failed"
+
+
+def test_preprocessing_manifest_hashes_the_exact_bytes_it_parses(tmp_path, monkeypatch) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    manifest_path = tmp_path / "run.json"
+    _manifest(manifest_path)
+    calls = []
+    register_preprocessing_sft_trainer(
+        orchestrator,
+        train=lambda *_args, **_kwargs: calls.append(True),
+    )
+    enqueue_preprocessing_sft(orchestrator, "job-preprocess-byte-race", manifest_path)
+
+    path_type = type(manifest_path)
+    original_read_bytes = path_type.read_bytes
+    substituted = b'{"task_type":"preprocessing_sft","backend":"transformers_lora","training_seed":23}'
+
+    def read_substituted(path):
+        if path.resolve() == manifest_path.resolve():
+            return substituted
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(path_type, "read_bytes", read_substituted)
+    with pytest.raises(ValueError, match="identity does not match"):
+        run_preprocessing_sft(orchestrator, "job-preprocess-byte-race", admit=lambda _recipe: True)
+    assert calls == []
+    assert store.get_job("job-preprocess-byte-race")["state"] == "failed"

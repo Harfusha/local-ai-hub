@@ -41,11 +41,14 @@ def register_preprocessing_sft_trainer(
         if not isinstance(manifest_value, str) or not manifest_value.strip():
             raise ValueError("job recipe needs an exact run_manifest_path")
         manifest_path = Path(manifest_value).resolve()
-        if not manifest_path.is_file() or not isinstance(expected, str) or _sha256(manifest_path) != expected:
+        if not manifest_path.is_file() or not isinstance(expected, str):
             raise ValueError("training run manifest identity does not match queued job")
         try:
-            run_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw_manifest = manifest_path.read_bytes()
+            if hashlib.sha256(raw_manifest).hexdigest() != expected:
+                raise ValueError("training run manifest identity does not match queued job")
+            run_manifest = json.loads(raw_manifest.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"cannot read preprocessing SFT run manifest: {exc}") from exc
         if not isinstance(run_manifest, dict) or run_manifest.get("task_type") != "preprocessing_sft":
             raise ValueError("run manifest must target preprocessing_sft")
