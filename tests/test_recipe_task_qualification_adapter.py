@@ -1,0 +1,105 @@
+from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+from local_ai_hub.recipe_task_qualification_adapter import inspect_task_qualification_for_recipe
+
+
+def _candidate():
+    return {
+        "id": "candidate-nomic-cpu",
+        "qualification_status": "candidate",
+        "role": "embedding",
+        "model_identity": {"id": "approved/nomic", "revision": "q5-r1", "sha256": "a" * 64},
+        "runtime_identity": {"id": "llama-cpp", "version": "b13584", "closure_sha256": "b" * 64},
+        "capability_predicates": {"requires": ["avx2"], "min_ram_gib": 8},
+        "recipe": {"threads": 4, "context": 4096},
+    }
+
+
+def _spec():
+    return {
+        "workload": {"suite_id": "embedding-heldout-v1", "data_sha256": "c" * 64},
+        "seed": 13,
+        "methodology": {"id": "task-quality-latency-v1"},
+    }
+
+
+def test_missing_records_produce_only_unverified_refusal():
+    candidate, spec = _candidate(), _spec()
+
+    result = inspect_task_qualification_for_recipe(candidate, spec, None, None)
+
+    assert result["experiment_id"] == canonical_experiment_identity(candidate, spec)
+    assert result["status"] == "unverified_attempt"
+    assert result["trusted_measurements"] == []
+    assert result["evidence_origin_authenticated"] is False
+    assert "task_qualification_run_missing" in result["reasons"]
+    assert "task_qualification_receipt_missing" in result["reasons"]
+
+
+def test_caller_claimed_success_cannot_clear_recipe_proof_gaps():
+    candidate, spec = _candidate(), _spec()
+    run = {
+        "schema": "task_qualification_run.v1",
+        "run_id": "run-1",
+        "complete": True,
+        "identity_recheck": "matched",
+        "measurement_mode": "live",
+        "suite_version": spec["workload"]["suite_id"],
+        "inventory": {
+            "model": candidate["model_identity"]["id"],
+            "model_digest": candidate["model_identity"]["sha256"],
+            "provider": candidate["runtime_identity"]["id"],
+            "runtime_version": candidate["runtime_identity"]["version"],
+        },
+        "scope": {"task_kind": "embedding"},
+        "host_measurements": [{"device_kind": "cpu", "measured": True}],
+        # Deliberately hostile input claims every required recipe flag.
+        "native_execution": True,
+        "physical_device_placement": True,
+        "cleanup_confirmed": True,
+        "runtime_closure_sha256": candidate["runtime_identity"]["closure_sha256"],
+    }
+    qualification = {
+        "receipt_id": "task-eval-run-1",
+        "run_id": "run-1",
+        "suite_version": spec["workload"]["suite_id"],
+        "dataset_hash": spec["workload"]["data_sha256"],
+        "evidence_artifact_id": "art_run",
+        "passed": True,
+        "operator_reviewed": True,
+        "physical_device_placement": True,
+        "cleanup_confirmed": True,
+        "runtime_closure_sha256": candidate["runtime_identity"]["closure_sha256"],
+    }
+
+    result = inspect_task_qualification_for_recipe(
+        candidate, spec, run, qualification, run_artifact_id="art_run",
+    )
+
+    assert result["status"] == "unverified_attempt"
+    assert result["trusted_measurements"] == []
+    assert "task_qualification_origin_unattested" in result["reasons"]
+    assert "runtime_closure_sha256_unattested" in result["reasons"]
+    assert "cleanup_receipt_unattested" in result["reasons"]
+
+
+def test_mismatched_artifact_link_is_reported_without_elevating_evidence():
+    candidate, spec = _candidate(), _spec()
+    run = {"schema": "task_qualification_run.v1", "run_id": "run-1"}
+    qualification = {"run_id": "run-1", "evidence_artifact_id": "art-other"}
+
+    result = inspect_task_qualification_for_recipe(
+        candidate, spec, run, qualification, run_artifact_id="art-run",
+    )
+
+    assert result["status"] == "unverified_attempt"
+    assert result["trusted_measurements"] == []
+    assert "persisted_run_artifact_link_mismatch" in result["reasons"]
+
+
+def test_invalid_candidate_identity_does_not_issue_recipe_evidence():
+    result = inspect_task_qualification_for_recipe({}, {}, {}, {})
+
+    assert result["experiment_id"] is None
+    assert result["status"] == "unverified_attempt"
+    assert result["trusted_measurements"] == []
+    assert "recipe_experiment_identity_invalid" in result["reasons"]
