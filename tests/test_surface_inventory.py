@@ -265,6 +265,17 @@ def inspect_command():
 
 ROOT_TASK_ID = MODULE._coverage_task_id((ROOT / "docs" / "API_COVERAGE.md").read_text(encoding="utf-8"))
 ROOT_INVENTORY = MODULE.collect_inventory(ROOT)
+
+
+def test_recipe_candidate_mcp_module_is_included_in_source_inventory():
+    inventory = MODULE.collect_inventory(ROOT)
+    assert not any(
+        drift in {
+            "generated MCP schema local_ai_recipe_candidates has no source tool registration",
+            "missing MCP action handler local_ai_recipe_candidates:list",
+        }
+        for drift in inventory["drift"]
+    )
 ROOT_COVERAGE_ROWS = MODULE.coverage_rows(
     MODULE._findings(ROOT_INVENTORY),
     task_id=ROOT_TASK_ID,

@@ -209,7 +209,9 @@ def _mcp_action_handlers(
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     if "action" not in {item.arg for item in function.args.args}:
-        return {"actions": [], "action_literals": [], "detail_literals": [], "default_actions": [], "prefixes": [], "symbols": [function.name], "delegated": False, "targets": [], "action_alias_parameters": []}
+        return {"actions": [], "action_literals": [], "detail_literals": [], "default_actions": [],
+                "default_action": None, "prefixes": [], "symbols": [function.name], "delegated": False,
+                "targets": [], "action_alias_parameters": []}
 
     handlers = [function]
     symbols = [function.name]
@@ -288,6 +290,23 @@ def _mcp_action_handlers(
     }
     action_parameter = next(arg for arg in function.args.args if arg.arg == "action")
     declared_actions = _annotation_values(action_parameter.annotation, type_aliases) if action_parameter.annotation else set()
+    positional = [*function.args.posonlyargs, *function.args.args]
+    positional_defaults = dict(zip(
+        (argument.arg for argument in positional[-len(function.args.defaults):]),
+        function.args.defaults,
+    )) if function.args.defaults else {}
+    keyword_defaults = {
+        argument.arg: default
+        for argument, default in zip(function.args.kwonlyargs, function.args.kw_defaults)
+        if default is not None
+    }
+    action_default = positional_defaults.get("action", keyword_defaults.get("action"))
+    default_action = (
+        action_default.value
+        if isinstance(action_default, ast.Constant)
+        and isinstance(action_default.value, str)
+        else None
+    )
     has_explicit_fallback = any(
         isinstance(statement, ast.Return)
         and statement.value is not None
@@ -306,6 +325,7 @@ def _mcp_action_handlers(
         "action_literals": sorted(runtime_action_literals),
         "detail_literals": sorted(runtime_detail_literals),
         "default_actions": sorted(default_actions),
+        "default_action": default_action,
         "prefixes": sorted(prefixes),
         "symbols": sorted(symbols),
         "delegated": action_payload and bool(
@@ -352,7 +372,9 @@ def _extract_mcp(
         )
         if decorator is None and not (
             include_undecorated
-            and node.name in {"local_ai_repo", "local_ai_rag", "local_ai_coord", "local_ai_task", "local_ai_artifact", "local_ai_status", "local_ai_work"}
+            and node.name in {"local_ai_repo", "local_ai_rag", "local_ai_coord", "local_ai_task",
+                              "local_ai_artifact", "local_ai_status", "local_ai_work",
+                              "local_ai_recipe_candidates"}
             and ("action" in {arg.arg for arg in node.args.args}
                  or node.name == "local_ai_status" and "detail" in {arg.arg for arg in node.args.args})
         ):
@@ -384,6 +406,7 @@ def _extract_mcp(
             "action_literals": handler_analysis["action_literals"],
             "detail_literals": handler_analysis["detail_literals"],
             "default_actions": handler_analysis["default_actions"],
+            "default_action": handler_analysis["default_action"],
             "dispatch_prefixes": handler_analysis["prefixes"],
             "delegated_dispatch": handler_analysis["delegated"],
             "action_alias_parameters": handler_analysis["action_alias_parameters"],
@@ -2740,7 +2763,9 @@ def collect_inventory(root: Path | str) -> dict[str, Any]:
     source_mcp_tools, mcp_action_aliases, conditional_mcp_actions = _extract_mcp(
         modules["mcp"][1], SOURCE_FILES["mcp"], contract_aliases
     )
-    for module_name in ("mcp_tools_repo.py", "mcp_tools_rag.py", "mcp_tools_coord.py", "mcp_tools_task.py", "mcp_tools_artifact.py", "mcp_tools_status.py", "mcp_tools_work.py"):
+    for module_name in ("mcp_tools_repo.py", "mcp_tools_rag.py", "mcp_tools_coord.py", "mcp_tools_task.py",
+                        "mcp_tools_artifact.py", "mcp_tools_status.py", "mcp_tools_work.py",
+                        "mcp_tools_recipe_candidates.py"):
         module_path = root / "src" / "local_ai_hub" / module_name
         if not module_path.is_file():
             continue
@@ -2842,6 +2867,10 @@ def collect_inventory(root: Path | str) -> dict[str, Any]:
                     ) or source_tool.get("delegated_dispatch") or action in source_tool.get("default_actions", []) or any(
                         action in variants.get(parameter, [])
                         for parameter in source_tool.get("action_alias_parameters", [])
+                    ) or (
+                        parameter == "action"
+                        and len(variants.get(parameter, [])) == 1
+                        and source_tool.get("default_action") == action
                     )
                     if parameter == "action" and not handled:
                         drift.append(f"missing MCP action handler {name}:{action}")
