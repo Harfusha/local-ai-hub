@@ -28,9 +28,9 @@ _STAGE_EDGES = {
 }
 _JOB_STATES = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
 _JOB_STATE_EDGES = {
-    "queued": frozenset({"running", "cancelled"}),
+    "queued": frozenset({"running", "paused", "cancelled"}),
     "running": frozenset({"paused", "failed", "complete", "cancelled"}),
-    "paused": frozenset({"running", "cancelled"}),
+    "paused": frozenset({"queued", "running", "failed", "cancelled"}),
     "failed": frozenset({"queued", "cancelled"}),
     "complete": frozenset(),
     "cancelled": frozenset(),
@@ -746,11 +746,120 @@ class ModelPipelineStore:
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._connect() as db:
             row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            latest = db.execute(
+                "SELECT event_json FROM job_events WHERE job_id=? ORDER BY revision DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
         if row is None:
             return None
+        event = json.loads(latest["event_json"]) if latest is not None else {}
         return {"job_id": row["job_id"], "recipe": json.loads(row["recipe"]),
                 "manifest_sha256": row["manifest_sha256"], "state": row["state"],
-                "revision": row["revision"], "checkpoint": json.loads(row["checkpoint_json"])}
+                "revision": row["revision"], "checkpoint": json.loads(row["checkpoint_json"]),
+                "control_request": event.get("control_request"),
+                "checkpoint_acknowledged": event.get("checkpoint_acknowledged") is True}
+
+    def checkpoint_job(self, job_id: str, checkpoint: Mapping[str, Any], *, expected_revision: int) -> dict[str, Any]:
+        """Durably record a cooperative checkpoint while keeping the worker state truthful."""
+        if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
+            raise ValueError("job_id must be a valid identifier")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValueError("expected_revision must be a positive integer")
+        if not isinstance(checkpoint, Mapping):
+            raise ValueError("training checkpoint must be an object")
+        checkpoint_json = _json(dict(checkpoint))
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row is None:
+                raise KeyError(job_id)
+            if row["revision"] != expected_revision:
+                raise ValueError("job revision changed; reload before checkpointing")
+            if row["state"] != "running":
+                raise ValueError("checkpoint requires a running job")
+            event_row = db.execute(
+                "SELECT event_json FROM job_events WHERE job_id=? ORDER BY revision DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            latest = json.loads(event_row["event_json"]) if event_row else {}
+            request = latest.get("control_request") or "pause"
+            revision = expected_revision + 1
+            db.execute("UPDATE jobs SET checkpoint_json=?, revision=?, updated_at=? WHERE job_id=? AND revision=?",
+                       (checkpoint_json, revision, now, job_id, expected_revision))
+            db.execute(
+                "INSERT INTO job_events(job_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                (job_id, revision, _json({"state": "running", "control_request": request,
+                                          "checkpoint_acknowledged": True, "checkpoint": dict(checkpoint)}), now),
+            )
+        return {"job_id": job_id, "state": "running", "revision": revision,
+                "checkpoint": dict(checkpoint), "control_request": request,
+                "checkpoint_acknowledged": True}
+
+    def request_job_control(self, job_id: str, operation: str, *, expected_revision: int) -> dict[str, Any]:
+        """Persist a revision-fenced job control request without pretending to stop a worker."""
+        if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
+            raise ValueError("job_id must be a valid identifier")
+        if not isinstance(operation, str) or operation not in {"pause", "resume", "cancel"}:
+            raise ValueError("unsupported training job control operation")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValueError("expected_revision must be a positive integer")
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row is None:
+                raise KeyError(job_id)
+            if row["revision"] != expected_revision:
+                raise ValueError("job revision changed; reload before control")
+            event_row = db.execute(
+                "SELECT event_json FROM job_events WHERE job_id=? ORDER BY revision DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            latest_event = json.loads(event_row["event_json"]) if event_row else {}
+            control_request = latest_event.get("control_request")
+            state = row["state"]
+            next_state = state
+            next_request = None
+            if operation == "pause":
+                if state == "queued":
+                    next_state = "paused"
+                elif state == "running":
+                    if control_request == "cancel":
+                        raise ValueError("job cancellation is already requested")
+                    next_request = "pause"
+                else:
+                    raise ValueError(f"job cannot pause from state {state}")
+            elif operation == "resume":
+                if state not in {"paused", "failed"}:
+                    raise ValueError(f"job cannot resume from state {state}")
+                next_state = "queued"
+            elif state == "running":
+                next_request = "cancel"
+            elif state in {"queued", "paused", "failed"}:
+                next_state = "cancelled"
+            else:
+                raise ValueError(f"job cannot cancel from state {state}")
+
+            if next_state == state and next_request == control_request:
+                return {"job_id": job_id, "state": state, "revision": expected_revision,
+                        "control_request": control_request, "reused": True}
+            revision = expected_revision + 1
+            checkpoint = json.loads(row["checkpoint_json"])
+            db.execute(
+                "UPDATE jobs SET state=?, revision=?, updated_at=? WHERE job_id=? AND revision=?",
+                (next_state, revision, now, job_id, expected_revision),
+            )
+            event = {"state": next_state, "control_request": next_request,
+                     "checkpoint_acknowledged": state == "running"
+                     and latest_event.get("checkpoint_acknowledged") is True,
+                     "operation": operation, "checkpoint": checkpoint}
+            db.execute(
+                "INSERT INTO job_events(job_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                (job_id, revision, _json(event), now),
+            )
+        return {"job_id": job_id, "state": next_state, "revision": revision,
+                "control_request": next_request, "reused": False}
 
     def enqueue_teacher(self, record_id: str, task: str, *, capture_authorized: bool) -> dict[str, Any]:
         """Idempotently queue one teacher proposal for an already captured record."""

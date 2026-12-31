@@ -41,7 +41,7 @@ class TrainingOrchestrator:
     def checkpoint_running_job(
         self, job_id: str, checkpoint: Mapping[str, Any], *, expected_revision: int
     ) -> dict[str, Any]:
-        """Persist a cooperative pause checkpoint against the running revision."""
+        """Persist a checkpoint and acknowledge a cooperative pause request."""
         if not isinstance(checkpoint, Mapping):
             raise ValueError("training checkpoint must be an object")
         current = self.store.get_job(job_id)
@@ -51,14 +51,52 @@ class TrainingOrchestrator:
             raise ValueError("job revision changed; reload before checkpointing")
         if current["state"] != "running":
             raise ValueError("checkpoint requires a running job")
-        revision = self.store.save_job(
-            job_id, current["recipe"], current["manifest_sha256"], "paused",
-            checkpoint, expected_revision=expected_revision,
-        )
-        return {
-            "job_id": job_id, "state": "paused", "revision": revision,
-            "checkpoint": dict(checkpoint),
-        }
+        if current.get("control_request") == "cancel":
+            raise ValueError("job cancellation is requested; return from the trainer")
+        return self.store.checkpoint_job(job_id, checkpoint, expected_revision=expected_revision)
+
+    def request_control(self, job_id: str, operation: str, *, expected_revision: int) -> dict[str, Any]:
+        """Persist a fenced control request; this never starts or interrupts a trainer."""
+        return self.store.request_job_control(job_id, operation, expected_revision=expected_revision)
+
+    def resume(self, job_id: str, *, expected_revision: int) -> dict[str, Any]:
+        """Requeue a paused or failed job without starting its trainer."""
+        return self.request_control(job_id, "resume", expected_revision=expected_revision)
+
+    def _finish_worker(self, job_id: str, checkpoint: Mapping[str, Any], *, error: Exception | None = None) -> dict[str, Any]:
+        for _ in range(8):
+            current = self.store.get_job(job_id)
+            if current is None:
+                raise KeyError(job_id)
+            state = current["state"]
+            if state == "complete" or state == "cancelled" or (state == "paused" and error is None):
+                return {**current["checkpoint"], "job_id": job_id, "state": state,
+                        "revision": current["revision"], "reused": False}
+            if state not in {"running", "paused"}:
+                raise ValueError(f"job changed while trainer was running: {state}")
+            request = current.get("control_request") if state == "running" else None
+            if error is not None:
+                target = "cancelled" if request == "cancel" else "failed"
+                saved_checkpoint = current["checkpoint"] or {"error_type": type(error).__name__}
+            else:
+                target = "cancelled" if request == "cancel" else "paused" if request == "pause" or state == "paused" else "complete"
+                saved_checkpoint = (
+                    current["checkpoint"] if target in {"paused", "cancelled"}
+                    and current.get("checkpoint_acknowledged") else dict(checkpoint)
+                )
+            try:
+                revision = self.store.save_job(
+                    job_id, current["recipe"], current["manifest_sha256"], target,
+                    saved_checkpoint, expected_revision=current["revision"],
+                )
+            except ValueError:
+                latest = self.store.get_job(job_id)
+                if latest is not None and latest["revision"] != current["revision"]:
+                    continue
+                raise
+            return {**saved_checkpoint, "job_id": job_id, "state": target,
+                    "revision": revision, "reused": False}
+        raise ValueError("job changed repeatedly while trainer was returning")
 
     def run(self, job_id: str, *, admit: Callable[[Mapping[str, Any]], bool] | None = None) -> dict[str, Any]:
         current = self.store.get_job(job_id)
@@ -69,7 +107,9 @@ class TrainingOrchestrator:
                     "revision": current["revision"], "reused": True}
         if current["state"] == "running":
             raise ValueError("job is already running; inspect its receipt before retrying")
-        if current["state"] not in {"queued", "paused", "failed"}:
+        if current["state"] != "queued":
+            if current["state"] in {"paused", "failed"}:
+                raise ValueError("resume must requeue a paused or failed job before run")
             raise ValueError(f"job cannot run from state {current['state']}")
         trainer_id = current["recipe"].get("trainer")
         trainer = self._trainers.get(trainer_id) if isinstance(trainer_id, str) else None
@@ -77,67 +117,42 @@ class TrainingOrchestrator:
             raise ValueError(f"no trainer adapter registered for {trainer_id!r}")
         if admit is not None and admit(current["recipe"]) is not True:
             raise ValueError("training resource admission denied")
-        revision = current["revision"]
-        if current["state"] == "failed":
-            revision = self.store.save_job(job_id, current["recipe"], current["manifest_sha256"],
-                                           "queued", current["checkpoint"], expected_revision=revision)
-        elif current["state"] not in {"queued", "paused"}:
-            raise ValueError(f"job cannot run from state {current['state']}")
         revision = self.store.save_job(job_id, current["recipe"], current["manifest_sha256"],
-                                       "running", current["checkpoint"], expected_revision=revision)
-        active_revision = revision
+                                       "running", current["checkpoint"], expected_revision=current["revision"])
 
         def checkpoint_writer(checkpoint: Mapping[str, Any], *, expected_revision: int) -> dict[str, Any]:
-            nonlocal active_revision
             saved = self.checkpoint_running_job(
                 job_id, checkpoint, expected_revision=expected_revision
             )
-            active_revision = saved["revision"]
-            running["revision"] = active_revision
-            running["state"] = "paused"
+            running["revision"] = saved["revision"]
+            running["state"] = "running"
             running["checkpoint"] = dict(checkpoint)
+            running["control_request"] = saved["control_request"]
+            running["checkpoint_acknowledged"] = True
             return saved
+
+        def control_status() -> dict[str, Any]:
+            latest = self.store.get_job(job_id)
+            if latest is None:
+                raise KeyError(job_id)
+            return {"state": latest["state"], "revision": latest["revision"],
+                    "control_request": latest.get("control_request"),
+                    "checkpoint_acknowledged": latest.get("checkpoint_acknowledged", False)}
 
         running = {
             **current,
             "state": "running",
             "revision": revision,
             "checkpoint_writer": checkpoint_writer,
+            "control_status": control_status,
         }
         try:
             checkpoint = trainer(running)
             if not isinstance(checkpoint, Mapping):
                 raise ValueError("trainer adapter must return a checkpoint object")
-            latest = self.store.get_job(job_id)
-            if latest is None:
-                raise KeyError(job_id)
-            if latest["state"] == "paused":
-                if latest["revision"] != active_revision:
-                    raise ValueError("job changed while trainer was running")
-                return {
-                    **latest["checkpoint"],
-                    "job_id": job_id, "state": "paused", "revision": latest["revision"],
-                    "reused": False,
-                }
-            if latest["state"] != "running" or latest["revision"] != revision:
-                raise ValueError("job changed while trainer was running")
-            revision = self.store.save_job(job_id, current["recipe"], current["manifest_sha256"],
-                                           "complete", checkpoint, expected_revision=revision)
         except Exception as exc:
-            latest = self.store.get_job(job_id)
-            if (latest is not None and latest["state"] in {"running", "paused"}
-                    and latest["revision"] == active_revision):
-                failed_checkpoint = latest["checkpoint"] or {"error_type": type(exc).__name__}
-                failure_revision = latest["revision"]
-                if latest["state"] == "paused":
-                    failure_revision = self.store.save_job(
-                        job_id, latest["recipe"], latest["manifest_sha256"], "running",
-                        failed_checkpoint, expected_revision=failure_revision,
-                    )
-                self.store.save_job(
-                    job_id, latest["recipe"], latest["manifest_sha256"], "failed",
-                    failed_checkpoint, expected_revision=failure_revision,
-                )
+            finished = self._finish_worker(job_id, {}, error=exc)
+            if finished["state"] == "cancelled":
+                return finished
             raise
-        return {**dict(checkpoint), "job_id": job_id, "state": "complete",
-                "revision": revision, "reused": False}
+        return self._finish_worker(job_id, checkpoint)
