@@ -111,6 +111,41 @@ def _training_count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _training_decision_artifacts(value: Any) -> dict[str, Any]:
+    """Return bounded artifact identity and activation state without local paths."""
+    if (not isinstance(value, dict) or value.get("status") != "available"
+            or _training_count(value.get("revision")) is None or not isinstance(value.get("roles"), dict)):
+        return {"status": "unavailable", "revision": None, "roles": {},
+                "runtime_execution": "not_assessed"}
+    roles: dict[str, dict[str, Any]] = {}
+    for role, entry in value["roles"].items():
+        if (not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", role)
+                or not isinstance(entry, dict)):
+            continue
+        artifact_status = entry.get("status")
+        summary: dict[str, Any] = {
+            "status": artifact_status if isinstance(artifact_status, str)
+            and artifact_status in {"files_verified", "unverified"} else "unknown"
+        }
+        for key in ("contract_version", "qualification_id"):
+            item = entry.get(key)
+            if isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", item):
+                summary[key] = item
+        artifact_sha256 = entry.get("artifact_sha256")
+        if isinstance(artifact_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_sha256):
+            summary["artifact_sha256"] = artifact_sha256
+        activated_revision = _training_count(entry.get("activated_revision"))
+        if activated_revision is not None:
+            summary["activated_revision"] = activated_revision
+        roles[role] = summary
+    runtime_execution = value.get("runtime_execution")
+    if (not isinstance(runtime_execution, str)
+            or runtime_execution not in {"not_assessed", "verified", "unverified"}):
+        runtime_execution = "not_assessed"
+    return {"status": "available", "revision": value["revision"], "roles": dict(sorted(roles.items())),
+            "runtime_execution": runtime_execution}
+
+
 class HttpGetMixin:
     def _handle_get_model_training_status(self, query: dict[str, list[str]]) -> None:
         if query:
@@ -122,10 +157,17 @@ class HttpGetMixin:
 
         app = services_module.APP
         status_reader = getattr(app, "_model_training_pipeline_status", None)
+        decision_reader = getattr(app, "_decision_artifact_status", None)
         try:
             status = status_reader() if callable(status_reader) else None
         except Exception:
             status = None
+        try:
+            decision_artifacts = _training_decision_artifacts(
+                decision_reader() if callable(decision_reader) else None
+            )
+        except Exception:
+            decision_artifacts = _training_decision_artifacts(None)
         if not isinstance(status, dict) or status.get("storage_status") != "available":
             self._send(200, {
                 "success": True,
@@ -137,6 +179,7 @@ class HttpGetMixin:
                 "qualification_status": "not_assessed",
                 "artifact_status": "not_assessed",
                 "activation_status": "not_assessed",
+                "decision_artifacts": decision_artifacts,
             })
             return
 
@@ -190,6 +233,7 @@ class HttpGetMixin:
             ),
             "artifact_status": "not_assessed",
             "activation_status": "not_assessed",
+            "decision_artifacts": decision_artifacts,
         })
 
     def _handle_host_stop_decision(self, root: str, query: dict[str, list[str]]) -> None:

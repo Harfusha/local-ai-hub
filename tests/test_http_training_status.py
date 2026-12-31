@@ -81,6 +81,71 @@ def test_training_status_is_aggregate_only_and_gaming_read(monkeypatch) -> None:
         assert private_value not in serialized
 
 
+def test_training_status_exposes_sanitized_decision_artifact_state(monkeypatch) -> None:
+    status = {
+        "storage_status": "available",
+        "example_count": 0,
+        "by_stage": {},
+        "by_task_type": {},
+        "teacher_queue_count": 0,
+        "teacher_queue_by_status": {},
+        "training_job_count": 0,
+        "training_jobs_by_status": {},
+        "role_review": {"status": "available", "qualification": "not_assessed", "roles": {}},
+    }
+    artifact_status = {
+        "status": "available",
+        "revision": 4,
+        "runtime_execution": [],
+        "roles": {
+            "decision": {
+                "status": "files_verified",
+                "contract_version": "laya-decision-v1",
+                "qualification_id": "qual-4",
+                "artifact_sha256": "a" * 64,
+                "activated_revision": 3,
+                "artifact_path": "C:/private/weights/decision.json",
+            },
+            "bad/path": {"status": "files_verified", "artifact_sha256": "b" * 64},
+            "preprocessing": {"status": []},
+        },
+        "private": "C:/private/state.sqlite",
+    }
+    monkeypatch.setattr(
+        http_api_get.services_module,
+        "APP",
+        type("App", (), {
+            "_model_training_pipeline_status": staticmethod(lambda: status),
+            "_decision_artifact_status": staticmethod(lambda: artifact_status),
+        })(),
+    )
+    handler = _CaptureHandler()
+
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+
+    assert handler.sent is not None
+    code, body = handler.sent
+    assert code == 200
+    assert body["decision_artifacts"] == {
+        "status": "available",
+        "revision": 4,
+        "roles": {
+            "decision": {
+                "status": "files_verified",
+                "contract_version": "laya-decision-v1",
+                "qualification_id": "qual-4",
+                "artifact_sha256": "a" * 64,
+                "activated_revision": 3,
+            },
+            "preprocessing": {"status": "unknown"},
+        },
+        "runtime_execution": "not_assessed",
+    }
+    serialized = json.dumps(body)
+    assert "C:/private/weights/decision.json" not in serialized
+    assert "C:/private/state.sqlite" not in serialized
+
+
 def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) -> None:
     monkeypatch.setattr(
         http_api_get.services_module,
@@ -99,6 +164,7 @@ def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) ->
     assert body["examples"] is None
     assert body["teacher_queue"] is None
     assert body["training_jobs"] is None
+    assert body["decision_artifacts"]["status"] == "unavailable"
     assert body["qualification_status"] == "not_assessed"
     assert body["artifact_status"] == "not_assessed"
     assert body["activation_status"] == "not_assessed"
