@@ -264,10 +264,13 @@ class AppLayaObservationMixin:
             self.logger.warning("Laya capture telemetry failed: %s", type(exc).__name__)
             return False
 
-    def _laya_inference_enabled(self) -> bool:
+    def _decision_inference_enabled(self) -> bool:
+        """Gate typed decision routes independently from the retired Laya model."""
         config = getattr(self, "config", {})
-        laya_cfg = config.get("laya", {}) if isinstance(config, Mapping) else {}
-        return not (isinstance(laya_cfg, Mapping) and laya_cfg.get("enabled", True) is False)
+        if not isinstance(config, Mapping) or "decision_ml" not in config:
+            return True
+        decision_cfg = config.get("decision_ml")
+        return isinstance(decision_cfg, Mapping) and decision_cfg.get("enabled", True) is True
 
 # Import shared app globals after defining the mixin so either module can be imported first.
 from .app import (

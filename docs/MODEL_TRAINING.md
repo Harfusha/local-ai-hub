@@ -1,6 +1,6 @@
 # Local Model Fine-Tuning
 
-Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing-model fine-tuning is retired; the preprocessing pipeline uses ordinary selected inference models. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime now accepts only qualified compact CPU artifacts; legacy Laya checkpoints produced by its trainer are no longer used for those requests. The shared store and trainer foundations do not yet provide a connected end-to-end job path.
+Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing-model fine-tuning is retired; the preprocessing pipeline uses ordinary selected inference models. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime accepts only qualified compact CPU artifacts and no longer consults `laya.enabled`; optional `decision_ml.enabled = false` disables the route. Without an activated qualified artifact, it preserves the deterministic server baseline. Legacy Laya checkpoints produced by its trainer are not used for those requests. The shared store and trainer foundations do not yet provide a connected end-to-end job path.
 
 ## Fine-tuning default and selection rule
 

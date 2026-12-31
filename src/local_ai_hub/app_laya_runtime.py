@@ -525,7 +525,7 @@ class AppLayaRuntimeMixin:
         baseline: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run one typed context-source decision and capture its runtime outcome."""
-        if not self._laya_inference_enabled():
+        if not self._decision_inference_enabled():
             raise RuntimeError("typed decision inference is disabled")
         if type(operation) is not dict or set(operation) not in (
             {"action", "evidence"},
@@ -650,8 +650,8 @@ class AppLayaRuntimeMixin:
         root: str,
         _server_baseline: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Run a scoped typed Laya advisory decision."""
-        if not self._laya_inference_enabled():
+        """Run a scoped typed Decision advisory using the classical CPU route."""
+        if not self._decision_inference_enabled():
             raise RuntimeError("typed decision inference is disabled")
         if type(operation) is not dict or set(operation) not in (
             {"action", "decision"}, {"action", "task_id", "decision"},

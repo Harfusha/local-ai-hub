@@ -51,9 +51,9 @@ def test_laya_runtime_adapter_is_cached_once_across_concurrent_requests(monkeypa
     assert len(constructed) == 1
 
 
-def test_typed_laya_entrypoint_respects_explicit_disable_without_checkpoint_lookup():
+def test_typed_decision_entrypoint_respects_explicit_disable_without_checkpoint_lookup():
     app = LocalAIApp.__new__(LocalAIApp)
-    app.config = {"laya": {"enabled": False}}
+    app.config = {"decision_ml": {"enabled": False}}
     operation = {
         "action": "evaluate_context_source",
         "task_id": "task-1",
@@ -203,6 +203,16 @@ def pinned_test_checkpoint(tmp_path):
         path.write_bytes(payload)
         manifest[relative] = hashlib.sha256(payload).hexdigest()
     return {"checkpoint_path": str(checkpoint), "revision": checkpoint.name, "expected_sha256": manifest}
+
+
+def test_decision_gate_ignores_legacy_laya_model_toggle():
+    app = LocalAIApp.__new__(LocalAIApp)
+    app.config = {"laya": {"enabled": False}, "decision_ml": {"enabled": True}}
+    assert app._decision_inference_enabled() is True
+    app.config = {"laya": {"enabled": True}, "decision_ml": {"enabled": False}}
+    assert app._decision_inference_enabled() is False
+    app.config = {"laya": {"enabled": False}}
+    assert app._decision_inference_enabled() is True
 
 
 def test_typed_laya_decision_rejects_missing_server_baseline_before_inference(tmp_path, monkeypatch, pinned_test_checkpoint):
