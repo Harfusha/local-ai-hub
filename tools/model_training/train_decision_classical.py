@@ -311,6 +311,80 @@ def write_report(path: str | Path, report: Mapping[str, Any]) -> str:
     return _write_once(path, report, max_bytes=_MAX_REPORT_BYTES)
 
 
+def orchestrator_adapter(
+    manifest: Mapping[str, Any], *, role: str, artifact_path: str | Path,
+    report_path: str | Path, seed: int = 17, output_root: str | Path | None = None,
+):
+    """Bind an approved manifest to the shared durable CPU training runner.
+
+    The manifest stays in the worker closure, not in the persisted job recipe.
+    Existing identical outputs are reused after a partial write; changed outputs
+    fail closed. The adapter returns metrics and file digests, never row content.
+    """
+    if not isinstance(manifest, Mapping):
+        raise ValueError("approved decision manifest must be an object")
+    manifest_snapshot = json.loads(_canonical(dict(manifest)).decode("utf-8"))
+    artifact_target = Path(artifact_path)
+    report_target = Path(report_path)
+    output_root_path = Path(output_root).resolve() if output_root is not None else None
+    if artifact_target.resolve() == report_target.resolve():
+        raise ValueError("artifact and report output paths must differ")
+    if output_root_path is not None:
+        try:
+            artifact_target.resolve().relative_to(output_root_path)
+            report_target.resolve().relative_to(output_root_path)
+        except ValueError as exc:
+            raise ValueError("training outputs must remain under output_root") from exc
+    expected_manifest_sha = manifest_snapshot.get("sha256")
+    if not isinstance(expected_manifest_sha, str):
+        raise ValueError("approved decision manifest needs its canonical sha256")
+
+    def persist(path: Path, value: Mapping[str, Any], writer, max_bytes: int) -> str:
+        expected = _canonical(dict(value)) + b"\n"
+        if len(expected) > max_bytes:
+            raise ValueError(f"serialized output exceeds {max_bytes}-byte limit")
+        if path.is_symlink():
+            raise ValueError("training output cannot be a symlink")
+        if path.exists():
+            raw = path.read_bytes()
+            if raw != expected:
+                raise FileExistsError(f"training output differs from deterministic retry: {path.name}")
+            return _sha256(raw)
+        return writer(path, value)
+
+    def run(job: Mapping[str, Any]) -> dict[str, Any]:
+        if job.get("manifest_sha256") != expected_manifest_sha:
+            raise ValueError("orchestrator job manifest digest does not match bound approved data")
+        recipe = job.get("recipe")
+        expected_recipe = {
+            "trainer": "decision_classical", "kind": "decision_classical",
+            "role": role, "seed": seed, "trainer_version": 1,
+        }
+        if not isinstance(recipe, Mapping) or dict(recipe) != expected_recipe:
+            raise ValueError("orchestrator recipe does not match bound Decision trainer")
+        artifact, report = train_manifest(manifest_snapshot, role=role, seed=seed)
+        artifact_file_sha = persist(artifact_target, artifact, write_artifact, _MAX_RUNTIME_ARTIFACT_BYTES)
+        report["artifact_sha256"] = artifact_file_sha
+        report_file_sha = persist(report_target, report, write_report, _MAX_REPORT_BYTES)
+        artifact_display = str(artifact_target.resolve().relative_to(output_root_path)) if output_root_path else artifact_target.name
+        report_display = str(report_target.resolve().relative_to(output_root_path)) if output_root_path else report_target.name
+        return {
+            "artifact": artifact_display,
+            "report": report_display,
+            "example_count": sum(report["split_counts"].values()),
+            "dataset_manifest_sha256": expected_manifest_sha,
+            "artifact_sha256": artifact_file_sha,
+            "artifact_file_sha256": artifact_file_sha,
+            "report_sha256": report_file_sha,
+            "report_file_sha256": report_file_sha,
+            "test": report["test"],
+            "qualification": report["qualification"],
+            "activation": report["activation"],
+        }
+
+    return run
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)

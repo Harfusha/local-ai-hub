@@ -18,13 +18,13 @@ from typing import Any, Sequence
 try:
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
-    from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
+    from tools.model_training.train_decision_classical import orchestrator_adapter
     from local_ai_hub.training_orchestrator import TrainingOrchestrator
 except ImportError:  # Running the module from a source checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
-    from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
+    from tools.model_training.train_decision_classical import orchestrator_adapter
     from local_ai_hub.training_orchestrator import TrainingOrchestrator
 
 
@@ -173,31 +173,14 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
     if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
            for path in (artifact_path, report_path)):
         raise ValueError("job artifacts cannot be symlinks or junctions")
-    def run_decision(job: Mapping[str, Any]) -> Mapping[str, Any]:
-        artifact, report = train_manifest(manifest, role=task_type, seed=seed)
-        if artifact_path.exists():
-            existing_artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-            if existing_artifact != artifact:
-                raise ValueError("existing job artifact does not match deterministic rerun")
-            artifact_sha = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
-        else:
-            artifact_sha = write_artifact(artifact_path, artifact)
-        report["artifact_sha256"] = artifact_sha
-        if report_path.exists():
-            existing_report = json.loads(report_path.read_text(encoding="utf-8"))
-            if existing_report != report:
-                raise ValueError("existing job report does not match deterministic rerun")
-        else:
-            write_report(report_path, report)
-        return {
-            "artifact": str(artifact_path.relative_to(state_dir)),
-            "artifact_sha256": artifact_sha,
-            "report": str(report_path.relative_to(state_dir)),
-            "report_sha256": hashlib.sha256(report_path.read_bytes()).hexdigest(),
-            "qualification": report.get("qualification"),
-            "example_count": sum(report.get("split_counts", {}).values()),
-        }
-
+    run_decision = orchestrator_adapter(
+        manifest,
+        role=task_type,
+        seed=seed,
+        artifact_path=artifact_path,
+        report_path=report_path,
+        output_root=state_dir,
+    )
     orchestrator = TrainingOrchestrator(store)
     orchestrator.register("decision_classical", run_decision)
     orchestrator.enqueue(job_id, recipe, manifest_sha)

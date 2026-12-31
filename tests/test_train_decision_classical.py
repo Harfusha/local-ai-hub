@@ -7,7 +7,14 @@ import json
 import pytest
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
-from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from tools.model_training.train_decision_classical import (
+    orchestrator_adapter,
+    train_manifest,
+    write_artifact,
+    write_report,
+)
 
 
 def _manifest() -> dict:
@@ -46,6 +53,79 @@ def _resign(manifest: dict) -> None:
     manifest["sha256"] = hashlib.sha256(json.dumps(
         body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode()).hexdigest()
+
+
+def test_shared_orchestrator_runs_bound_decision_trainer_without_persisting_rows(tmp_path):
+    manifest = _manifest()
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    trainer_id = "decision_classical"
+    orchestrator.register(trainer_id, orchestrator_adapter(
+        manifest,
+        role="context_budget",
+        artifact_path=tmp_path / "candidate.json",
+        report_path=tmp_path / "training-report.json",
+        output_root=tmp_path,
+    ))
+    recipe = {
+        "trainer": trainer_id, "kind": trainer_id,
+        "role": "context_budget", "seed": 17, "trainer_version": 1,
+    }
+    queued = orchestrator.enqueue("decision-cpu-fixture", recipe, manifest["sha256"])
+
+    receipt = orchestrator.run("decision-cpu-fixture")
+    stored = store.get_job("decision-cpu-fixture")
+
+    assert queued["state"] == "queued"
+    assert receipt["state"] == "complete"
+    assert receipt["dataset_manifest_sha256"] == manifest["sha256"]
+    assert receipt["qualification"] == "training_only_not_qualified"
+    assert receipt["activation"] == "not_performed"
+    assert "examples" not in stored["checkpoint"]
+    assert "record-0" not in json.dumps(stored["checkpoint"])
+    assert json.loads((tmp_path / "candidate.json").read_text())["role"] == "context_budget"
+    assert json.loads((tmp_path / "training-report.json").read_text())["activation"] == "not_performed"
+    assert orchestrator.run("decision-cpu-fixture")["reused"] is True
+
+
+def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_path, monkeypatch):
+    import tools.model_training.train_decision_classical as trainer_module
+
+    manifest = _manifest()
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    artifact_path = tmp_path / "candidate.json"
+    report_path = tmp_path / "training-report.json"
+    orchestrator.register("decision_classical", trainer_module.orchestrator_adapter(
+        manifest,
+        role="context_budget",
+        artifact_path=artifact_path,
+        report_path=report_path,
+        output_root=tmp_path,
+    ))
+    recipe = {
+        "trainer": "decision_classical", "kind": "decision_classical",
+        "role": "context_budget", "seed": 17, "trainer_version": 1,
+    }
+    orchestrator.enqueue("decision-cpu-retry", recipe, manifest["sha256"])
+    original_write_report = trainer_module.write_report
+
+    def fail_once(*_args, **_kwargs):
+        raise OSError("synthetic report write interruption")
+
+    monkeypatch.setattr(trainer_module, "write_report", fail_once)
+    with pytest.raises(OSError, match="synthetic report write interruption"):
+        orchestrator.run("decision-cpu-retry")
+    assert store.get_job("decision-cpu-retry")["state"] == "failed"
+    assert artifact_path.exists()
+    assert not report_path.exists()
+
+    monkeypatch.setattr(trainer_module, "write_report", original_write_report)
+    receipt = orchestrator.run("decision-cpu-retry")
+
+    assert receipt["state"] == "complete"
+    assert report_path.exists()
+    assert receipt["activation"] == "not_performed"
 
 
 def test_trains_matching_runtime_artifact_and_reports_only_final_test_metrics():
