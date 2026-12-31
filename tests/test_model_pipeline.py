@@ -173,6 +173,7 @@ def test_durable_teacher_queue_recovers_expired_worker_and_waits_for_human_revie
     })
     assert restarted_store.summary()["by_stage"]["approved"] == 1
 
+
     second = restarted_store.record({**_sample(21), "role": "routing"}, capture_authorized=True)
     second_queue = restarted_store.enqueue_teacher(second["record_id"], "decision", capture_authorized=True)
     second_claim = restarted_store.claim_teacher_job(second_queue["queue_id"], "teacher-a")
@@ -188,6 +189,13 @@ def test_durable_teacher_queue_recovers_expired_worker_and_waits_for_human_revie
     assert final["status"] == "cancelled" and final["revision"] == cancelled_revision
     with pytest.raises(ValueError, match="not available for claim"):
         restarted_store.claim_teacher_job(second_queue["queue_id"], "teacher-c")
+
+
+def test_near_duplicate_shingle_scan_rejects_oversize_text_before_materialization():
+    from local_ai_hub.model_pipeline import _MAX_SPLIT_SHINGLES, _char_shingles
+
+    with pytest.raises(ValueError, match="bounded shingle limit"):
+        _char_shingles("x" * (_MAX_SPLIT_SHINGLES + 4))
 
 
 def test_rejected_example_cannot_be_promoted_and_is_not_exported(tmp_path):
