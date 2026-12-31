@@ -204,6 +204,16 @@ Run `python tools/check_nomic_exclusions.py --dataset draft.json --identities in
 offline. A draft needs only the document and case IDs in the usual arrays.
 Keep the separate identity file outside Git and outside the operator request.
 
+For `nomic_disjoint_identity_projection.v1`, pass its `identity_sets` JSON as
+the identity file. The report compares available source and query-group hashes
+and reports the projection's missing metadata counts. With `--text-history`
+and `--text-history-sha256`, it also screens normalized document and query
+text. This projection-only report never verifies independence or permits
+activation. It cannot check training rows because the projection has no
+per-row identity mapping. A source overlap is reported as `overlap`; no
+observed overlap remains `inconclusive` because the projection alone cannot
+establish independence.
+
 ```json
 {
   "schema": "nomic_exclusion_inputs.v1",
