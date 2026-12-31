@@ -49,15 +49,37 @@ def _read_input(path: str) -> dict[str, Any]:
     )
 
 
+def _list_candidates(state_dir: str) -> dict[str, Any]:
+    state_path = Path(state_dir)
+    if not state_path.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+    return {
+        "candidate_versions": RecipeCandidateStore(state_path).list_versions(),
+        "execution": {"performed": False, "activation_performed": False},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Create a deterministic recipe discovery plan from supplied hardware and qualification evidence."
+        description="Create recipe discovery plans or list persisted portable recipe candidates."
     )
-    parser.add_argument("--input", default="-", help="JSON input file, or - for stdin (default: -)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--input", default="-", help="JSON input file, or - for stdin (default: -)")
+    mode.add_argument("--list-candidates", action="store_true", help="list persisted recipe candidate versions")
+    parser.add_argument("--state-dir", help="absolute Hub state directory (required with --list-candidates)")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
     try:
-        result = _read_input(args.input)
+        if args.list_candidates:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --list-candidates")
+            result = _list_candidates(args.state_dir)
+        else:
+            if args.state_dir:
+                parser.error("--state-dir requires --list-candidates")
+            result = _read_input(args.input)
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         if args.output:
             Path(args.output).write_text(output, encoding="utf-8")

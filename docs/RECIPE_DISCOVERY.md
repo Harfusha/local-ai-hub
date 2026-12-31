@@ -4,8 +4,10 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 
 ## Interfaces
 
-- CLI: `python tools/recipe_discovery.py --input request.json`
-- HTTP: authenticated `POST /api/recipe-discovery` with a JSON request body
+- CLI planning: `python tools/recipe_discovery.py --input request.json`
+- CLI read-only listing: `python tools/recipe_discovery.py --list-candidates --state-dir <state-dir>`
+- HTTP planning: authenticated `POST /api/recipe-discovery` with a JSON request body
+- HTTP read-only listing: authenticated `GET /api/recipe-candidates` (no query parameters)
 
 Both accept `hardware`, `candidates`, and `role`, with optional `measurements`, `benchmark_suite`, and `priority`. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
 
@@ -13,8 +15,8 @@ The result uses schema `hub-recipe-discovery-plan/1`. It reports compatible and 
 
 Callers are expected to source candidate records from an approved model/runtime catalog. The planner preserves supplied model, backend, version, revision, and digest provenance, but marks caller-supplied qualification claims and experiment support unverified until receipts are checked. It does not infer support from device names or theoretical throughput.
 
-HTTP and CLI inputs are untrusted. Submitted measurements and their claimed IDs are ignored for ranking, baseline satisfaction, Pareto calculation, and repeat suppression. Internal callers may pass `trusted_measurements=True` only after verifying immutable receipts and may supply `attempted_experiment_ids` from the trusted attempt registry to suppress exact repeats. A completed attempt cannot satisfy its baseline. Each accepted measurement must include exact completion/truncation/fallback/synthetic flags, native execution and physical placement, confirmed cleanup, measurement and experiment IDs, comparison key, receipt SHA-256, quality score, and duration. Optional energy and memory values must be finite nonnegative numbers when present. Null optional metrics remain unknown and never rank as zero.
+HTTP and CLI planning inputs are untrusted. Submitted measurements and their claimed IDs are ignored for ranking, baseline satisfaction, Pareto calculation, and repeat suppression. The planner has an internal `trusted_measurements` switch, but this repository currently has no receipt verifier or trusted attempt registry wired to it. Do not treat caller-supplied receipt fields or the switch itself as proof. Null optional metrics remain unknown and never rank as zero.
 
 ## Evidence boundary
 
-This interface currently plans from caller-supplied records. It does not yet collect live hardware, enumerate the installed qualified registry, schedule or execute experiments, persist benchmark receipts, or publish a candidate recipe. Physical placement and runtime compatibility remain explicit evidence gaps until verified by the managed runtime. A source route and source tests do not prove that the installed service exposes this endpoint; the live AdamPC Hub returned HTTP 404 on port 11435 during the 2026-12-31 check.
+The planner still uses caller-supplied hardware and candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only; there is no integrated qualification runner, receipt verifier, or candidate publisher. The store records a trusted-caller evidence assertion but does not authenticate its author. Live hardware discovery, experiment scheduling/execution, physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.

@@ -7,6 +7,8 @@ from .http_server_proxy import services_module
 from .preprocess_status import project_directory_available
 from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 from .repo_plan.schema_validation import RepoPlanValidationError
+from .recipe_candidate_store import RecipeCandidateStore, RecipeCandidateStoreError
+from .state_paths import configured_state_dir
 
 _OPERATIONAL_PAGE_LIMIT = 100
 _OPERATIONAL_MAX_OFFSET = 100_000
@@ -200,6 +202,32 @@ class HttpGetMixin:
                              "error_code": "operation_inventory_unavailable", "retryable": True})
             return
         self._send(200, result)
+
+    def _handle_get_recipe_candidates(self, query: dict[str, list[str]]) -> None:
+        if query:
+            self._send(400, {
+                "success": False,
+                "error_code": "invalid_recipe_candidate_query",
+                "terminal": True,
+                "retryable": False,
+            })
+            return
+        try:
+            state_dir = configured_state_dir(services_module.APP.config, create=False)
+            versions = RecipeCandidateStore(state_dir).list_versions()
+        except RecipeCandidateStoreError:
+            self._send(503, {
+                "success": False,
+                "error_code": "recipe_candidate_store_unavailable",
+                "terminal": True,
+                "retryable": False,
+            })
+            return
+        self._send(200, {
+            "success": True,
+            "candidate_versions": versions,
+            "execution": {"performed": False, "activation_performed": False},
+        })
 
     def _handle_get_task_daemons(self, query: dict[str, list[str]]) -> None:
         if set(query) - {"root", "task_id", "daemon_id", "limit", "offset"} or any(len(values) != 1 for values in query.values()):

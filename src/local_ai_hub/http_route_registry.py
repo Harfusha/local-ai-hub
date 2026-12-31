@@ -281,6 +281,7 @@ GET_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
     "/api/operations/inventory": "_handle_get_registered_operations",
     "/api/live": "_handle_get_live",
     "/api/live/status": "_handle_get_live_status",
+    "/api/recipe-candidates": "_handle_get_recipe_candidates",
 })
 
 # Exact, non-parameterized GET labels safe to retain in telemetry. Dynamic
