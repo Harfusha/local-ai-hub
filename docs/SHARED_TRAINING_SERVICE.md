@@ -20,3 +20,11 @@ check. Do not use a constant approval callback for real jobs.
 Synthetic and operator-reviewed datasets retain distinct `data_class` values.
 Completed training jobs remain unqualified and inactive. Export, runtime
 measurement and activation are separate operations.
+
+The local queue interface is available through
+`python -m tools.model_training.shared_training_cli --help`. Supply an absolute
+`--state-dir` to enqueue Nomic or preprocessing jobs and inspect a job's
+redacted status. `run-nomic-cpu JOB --allow-cpu-training` explicitly permits a
+CPU Nomic run on the local machine. This command never grants GPU admission.
+GPU jobs must be run through a host-owned service with resource admission.
+
