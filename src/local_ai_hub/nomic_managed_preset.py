@@ -169,11 +169,16 @@ def managed_nomic_embedding_space(config: dict[str, Any], preset: NomicManagedPr
     loaded. Callers must still validate each actual owner receipt before use.
     """
     validate_managed_nomic_space(config, preset)
+    return nomic_cuda_embedding_space(preset.logical)
+
+
+def nomic_cuda_embedding_space(model: str) -> dict[str, Any]:
+    """Describe the CUDA space for configuration and offline evidence comparison."""
     from .cache import stable_hash
 
     identity = {
         "space_contract": "nomic-q5-k-m-256-normalized-v1",
-        "model": preset.logical,
+        "model": model,
         "backend": "llama_cpp",
         "device": "cuda:0",
         "model_digest": NOMIC_Q5_SHA256,

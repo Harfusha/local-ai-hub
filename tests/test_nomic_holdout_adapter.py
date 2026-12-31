@@ -34,7 +34,7 @@ def _holdout_bytes() -> bytes:
 
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
                                            "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count"])
-def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case):
+def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case, tmp_path):
     class FakeEmbeddingModel:
         def __init__(self, config):
             self.config = config
@@ -53,11 +53,13 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     service._run_embedding_route = run_route
     raw = _holdout_bytes()
     dataset_sha = hashlib.sha256(raw).hexdigest()
+    now = datetime.now(timezone.utc)
+    valid_until = (now + timedelta(minutes=10)).isoformat()
     attestation = {
         "schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
         "dataset_sha256": dataset_sha, "held_out_confirmed": True,
         "label_provenance": "Fixture assertion for adapter contract tests",
-        "attested_at": "2026-12-30T00:00:00+00:00", "valid_until": "2030-01-01T00:00:00+00:00",
+        "attested_at": now.isoformat(), "valid_until": valid_until,
     }
     returned_vectors = []
     captured = {}
@@ -161,7 +163,7 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
                     "owner_receipt": receipt, "planned_requests": planned, "observation": observation, "terminal": terminal,
                     "observation_sha256": canonical_digest(observation), "terminal_sha256": canonical_digest(terminal),
                     "host_fingerprint": "c" * 64, "started_at": (measured_at - timedelta(seconds=1)).isoformat(),
-                    "valid_until": ("2031-01-01T00:00:00+00:00" if producer_case == "wrong_expiry"
+                    "valid_until": ((now + timedelta(hours=1)).isoformat() if producer_case == "wrong_expiry"
                                     else kwargs["valid_until"]),
                     "operator_attestation": producer},
                 "rankings_vectors": returned_vectors}
@@ -206,6 +208,71 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     assert len(captured["requests"]) == 80
     assert all(not request["text"] for request in captured["requests"])
     assert all(not row["embedding"] for row in returned_vectors)
+
+    from copy import deepcopy
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+    from tools import qualify_embedding_retrieval as qualification
+
+    dataset_path, candidate, policy_path = (tmp_path / name for name in ("dataset", "candidate", "policy"))
+    dataset_path.write_bytes(raw)
+    measurement = result["candidate_measurement"]
+    policy = {
+        "schema": "embedding_retrieval_reviewer_policy.v1", "decision": "approve_candidate",
+        "reviewer_id": "reviewer", "expires_at": valid_until,
+        "bindings": {**measurement["producer"], "dataset_sha256": dataset_sha,
+                     "candidate_report_sha256": "", "run_id": "a" * 32,
+                     "model_tree_sha256": NOMIC_Q5_SHA256, "host_fingerprint": "c" * 64,
+                     **{key: measurement[key] for key in ("observation_sha256", "terminal_sha256",
+                         "operator_attestation_sha256", "runtime_manifest_sha256")}},
+        "dataset_review": {"operator_id": "operator-1", "held_out_confirmed": True, "label_provenance": "fixture"},
+        "quality_thresholds_by_language": {
+            lang: {"min_case_count": 20, "minimums": dict.fromkeys(qualification.RETRIEVAL_METRICS, 0.1)}
+            for lang in ("cs", "en")},
+        "candidate_measurement_limits": {"max_query_embedding_p95_ms": 10, "max_retained_job_peak_bytes": 4096},
+    }
+
+    def review(report):
+        candidate.write_text(json.dumps(report), encoding="utf-8")
+        policy["bindings"]["candidate_report_sha256"] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        return qualification.review_candidate_report(candidate, dataset_path, policy_path)
+
+    checked = review(result)
+    assert checked["review_result"] == "candidate_review_passed", checked["reasons"]
+    assert checked["activation_allowed"] is False
+    assert checked["observations"]["query_samples"] == 40
+    assert checked["observations"]["query_embedding_p95_ms"] == 2.0
+    assert checked["observations"]["retained_job_peak_bytes"] == 1024
+    policy["reviewer_id"] = " OPERATOR-1 "
+    assert "independent_reviewer_required" in review(result)["reasons"]
+    policy["reviewer_id"] = "reviewer"
+    for key in ("terminal_sha256", "observation_sha256", "operator_attestation_sha256", "runtime_manifest_sha256"):
+        policy["bindings"][key] = "0" * 64
+        assert f"review_binding_mismatch:{key}" in review(result)["reasons"]
+        policy["bindings"][key] = measurement[key]
+    policy["candidate_measurement_limits"]["max_query_embedding_p95_ms"] = 1
+    assert review(result)["review_result"] == "candidate_review_failed"
+    policy["candidate_measurement_limits"]["max_query_embedding_p95_ms"] = 10
+    for tamper in ("latency", "plan_digest", "cleanup", "activation", "metric", "expiry", "synthetic", "run"):
+        changed = deepcopy(result)
+        if tamper == "latency":
+            changed["requests"][0]["latency_ms"] += 1
+        elif tamper == "plan_digest":
+            changed["candidate_measurement"]["cuda_session"]["planned_requests"][0]["input_sha256"] = "0" * 64
+        elif tamper == "cleanup":
+            changed["cleanup_confirmed"] = False
+        elif tamper == "activation":
+            changed["activation_allowed"] = True
+        elif tamper == "synthetic":
+            changed["synthetic_only"] = True
+        elif tamper == "run":
+            changed["run_id"] = "b" * 32
+        elif tamper == "metric":
+            changed["retrieval_metrics"]["recall_at_5"] = 0.0
+        else:
+            changed["candidate_measurement"]["cuda_session"]["valid_until"] = (now - timedelta(seconds=1)).isoformat()
+        checked = review(changed)
+        assert checked["review_result"] == "candidate_review_incomplete", (tamper, checked)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])

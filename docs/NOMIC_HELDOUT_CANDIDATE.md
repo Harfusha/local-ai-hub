@@ -160,7 +160,7 @@ Review before the attested expiry. The collector rechecks the owner, request
 digests, timings and terminal cleanup. Its four groups describe timing and
 memory only. A draft cannot authorize a route or replace relevance review.
 
-## Offline review of CPU service output
+## Offline relevance review of registered CPU and CUDA results
 
 Pass the saved successful `nomic_embedding_retrieval_candidate.v1` service
 result directly to `tools/qualify_embedding_retrieval.py --candidate-report`
@@ -169,6 +169,17 @@ Use all three hashes in `candidate_measurement.producer` as policy bindings
 alongside the run, host, dataset, model and report hashes. These identify
 the execution, ranking and service files on disk around the measurement.
 They do not attest the installed process.
+
+For CUDA, also copy the independently checked `observation_sha256`,
+`terminal_sha256`, `operator_attestation_sha256` and `runtime_manifest_sha256`
+from `candidate_measurement` into the review policy's `bindings`. Use a reviewer
+distinct from the dataset operator. The tool checks the claimed IDs but cannot
+authenticate people or establish that a review was blind. It replays the
+unexpired CUDA session, reconstructs the ordered request IDs and input hashes
+from the supplied dataset, checks public latencies and cleanup against that
+session, then recomputes relevance from the reported rankings. It cannot
+reproduce the ranking from vectors because the service discards them.
+Older CUDA reports containing only digests cannot pass this review.
 
 Set `max_query_embedding_p95_ms` and `max_retained_job_peak_bytes` in
 `candidate_measurement_limits`. The query timing excludes ranking. The Job

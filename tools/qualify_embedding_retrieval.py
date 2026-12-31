@@ -885,6 +885,74 @@ def _review_base(candidate_sha256: str | None = None, dataset_sha256: str | None
     }
 
 
+def _holdout_request_identities(dataset, run_id):
+    from local_ai_hub.nomic_candidate_measurements import canonical_digest
+    from local_ai_hub.nomic_managed_preset import NomicHoldoutInputs
+
+    inputs = NomicHoldoutInputs()
+    expected = {}
+    for role, records, id_key in (("document", dataset.get("documents", []), "document_id"),
+                                  ("query", dataset.get("cases", []), "case_id")):
+        for record in records:
+            source = json.dumps({"role": role, "language": record["language"], "text": record["text"]},
+                                sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            source_sha = hashlib.sha256(source).hexdigest()
+            request_id = hashlib.sha256(
+                f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
+            prefix = inputs.add(record["text"], query=role == "query", language=record["language"])
+            input_sha = canonical_digest([prefix])
+            expected[request_id] = (role, record["language"], input_sha)
+    return expected
+
+
+def _validated_cuda_session(result, dataset, digest):
+    """Replay the exact owner evidence, then bind it to the supplied document pool."""
+    from local_ai_hub.nomic_candidate_measurements import (
+        RUNTIME_ROSTER_SHA, canonical_digest, collect_candidate_session,
+    )
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+
+    measurement = result["candidate_measurement"]
+    packet = measurement["cuda_session"]
+    session = collect_candidate_session(**packet, now=datetime.now(timezone.utc).isoformat())
+    run_id = session["run_id"]
+    if (not re.fullmatch(r"[a-f0-9]{32}", run_id)
+            or result.get("run_id", run_id) != run_id or result.get("synthetic_only", False) is not False
+            or "cpu_terminal_receipt" in measurement or "cpu_runtime_receipt" in measurement
+            or type(result["request_count"]) is not int
+            or session["dataset_sha256"] != digest or result["model_digest"] != NOMIC_Q5_SHA256
+            or measurement["runtime_manifest_sha256"] != RUNTIME_ROSTER_SHA
+            or any(session[key] != result[key] for key in ("host_fingerprint", "runtime_fingerprint"))
+            or any(session[key] != measurement[key] for key in (
+                "owner_identity_sha256", "terminal_sha256", "observation_sha256",
+                "cold_load_ms", "peak_memory_bytes", "peak_memory_basis"))
+            or type(measurement["peak_memory_bytes"]) is not int
+            or not _finite_number(measurement["cold_load_ms"])):
+        raise ValueError("CUDA session identity mismatch")
+
+    expected = _holdout_request_identities(dataset, run_id)
+    if list(expected) != [row["request_id"] for row in session["requests"]]:
+        raise ValueError("CUDA request order mismatch")
+    counts = {(role, lang): 0 for role in ("document", "query") for lang in ("cs", "en")}
+    public = []
+    for row in session["requests"]:
+        role, language, input_sha = expected[row["request_id"]]
+        if (row["item_count"] != 1 or (row["role"], row["language"], row["input_sha256"])
+                != (role, language, input_sha)):
+            raise ValueError("CUDA request identity mismatch")
+        counts[role, language] += 1
+        public.append({
+            "request_id": row["request_id"], "role": role, "language": language,
+            "input_sha256": input_sha, "latency_ms": row["total_ms"],
+            "owner_identity_sha256": session["owner_identity_sha256"],
+            "runtime_fingerprint": session["runtime_fingerprint"],
+            "cleanup_confirmed": True, "cleanup_receipt_id": None,
+        })
+    if min(counts.values()) < 20 or canonical_digest(public) != canonical_digest(result["requests"]):
+        raise ValueError("CUDA public request evidence mismatch")
+    return session
+
+
 def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                                dataset_sha256: str) -> list[str]:
     """Verify exported registered-owner CPU evidence without starting a runtime."""
@@ -894,7 +962,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
             canonical_digest, cpu_heldout_owner_identity, nomic_cpu_capability_fingerprint,
         )
         from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
-        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256, NomicHoldoutInputs
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
         from local_ai_hub.nomic_retrieval_config import (
             NOMIC_CPU_PROFILE, NOMIC_CPU_RUNTIME_ROSTER_SHA,
             nomic_input_protocol_id, parse_nomic_cpu_runtime_receipt,
@@ -1050,22 +1118,11 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
         run_id = terminal.get("run_id")
         if type(report.get("run_id")) is str and report.get("run_id") != run_id:
             reasons.append("candidate_nomic_cpu_run_id_mismatch")
-        inputs = NomicHoldoutInputs()
-        expected: dict[str, tuple[str, str, str]] = {}
         if type(run_id) is not str or not run_id:
             reasons.append("candidate_nomic_cpu_run_id_invalid")
+            expected = {}
         else:
-            for role, records, id_key in (("document", dataset.get("documents", []), "document_id"),
-                                          ("query", dataset.get("cases", []), "case_id")):
-                for record in records:
-                    source = json.dumps({"role": role, "language": record["language"], "text": record["text"]},
-                                        sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-                    source_sha = hashlib.sha256(source).hexdigest()
-                    request_id = hashlib.sha256(
-                        f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
-                    prefix = inputs.add(record["text"], query=role == "query", language=record["language"])
-                    input_sha = canonical_digest([prefix])
-                    expected[request_id] = (role, record["language"], input_sha)
+            expected = _holdout_request_identities(dataset, run_id)
         if (type(requests) is not list or type(public_requests) is not list
                 or len(requests) != len(expected) or len(public_requests) != len(expected)
                 or terminal.get("request_count") != len(expected)):
@@ -1149,7 +1206,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
     return sorted(set(reasons))
 
 
-def _registered_cpu_report(result, raw_dataset):
+def _registered_nomic_report(result, raw_dataset):
     from local_ai_hub.embedding_retrieval_eval import parse_heldout_retrieval_dataset
     from local_ai_hub.nomic_candidate_measurements import canonical_digest
     from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
@@ -1157,11 +1214,11 @@ def _registered_cpu_report(result, raw_dataset):
 
     dataset, digest = parse_heldout_retrieval_dataset(raw_dataset)
     measurement = result["candidate_measurement"]
-    terminal = measurement["cpu_terminal_receipt"]
+    cuda = result["device"] == "cuda:0"
     producer = measurement["producer"]
     if (result["success"] is not True or result["candidate_only"] is not True
             or result["production_authorized"] is not False or result["cleanup_confirmed"] is not True
-            or result["backend"] != "llama_cpp" or result["device"] != "cpu"
+            or result["backend"] != "llama_cpp" or result["device"] not in ("cpu", "cuda:0")
             or result["dataset_sha256"] != digest or result["operator_id"] != dataset["operator_id"]
             or result["held_out_claimed_by_operator"] is not True
             or result["request_count"] != len(result["requests"])
@@ -1171,13 +1228,22 @@ def _registered_cpu_report(result, raw_dataset):
             or measurement["provenance_status"] != "unverified_operator_assertion"
             or not _sha256(measurement["operator_attestation_sha256"])
             or not _sha256(producer["service_sha256"])):
-        raise ValueError("invalid registered CPU measurement")
-    space = canonical_digest({
-        "model": NOMIC_V2_MOE_MODEL, "model_sha256": result["model_digest"],
-        "backend": "llama_cpp", "device": "cpu", "dimension": 256, "normalized": True,
-        "input_protocol": nomic_input_protocol_id(256), "runtime_fingerprint": result["runtime_fingerprint"],
-        "cpu_capabilities_sha256": measurement["cpu_capabilities_sha256"], "profile": NOMIC_CPU_PROFILE,
-    })
+        raise ValueError("invalid registered Nomic measurement")
+    if cuda:
+        from local_ai_hub.nomic_managed_preset import nomic_cuda_embedding_space
+
+        terminal = _validated_cuda_session(result, dataset, digest)
+        space = nomic_cuda_embedding_space(NOMIC_V2_MOE_MODEL)["embedding_space_id"]
+        roster = measurement["runtime_manifest_sha256"]
+    else:
+        terminal = measurement["cpu_terminal_receipt"]
+        roster = measurement["runtime_roster_sha256"]
+        space = canonical_digest({
+            "model": NOMIC_V2_MOE_MODEL, "model_sha256": result["model_digest"],
+            "backend": "llama_cpp", "device": "cpu", "dimension": 256, "normalized": True,
+            "input_protocol": nomic_input_protocol_id(256), "runtime_fingerprint": result["runtime_fingerprint"],
+            "cpu_capabilities_sha256": measurement["cpu_capabilities_sha256"], "profile": NOMIC_CPU_PROFILE,
+        })
     return {
         **result, "candidate_status": "candidate_only", "run_id": terminal["run_id"],
         "source": {"path": "src/local_ai_hub/nomic_candidate_execution.py", "sha256": producer["source_sha256"]},
@@ -1188,9 +1254,9 @@ def _registered_cpu_report(result, raw_dataset):
         "model": {"identity_basis": "gguf_sha256", "tree_sha256": result["model_digest"],
                   "embedding_runtime_digest": result["model_digest"], "embedding_space_id": space,
                   "digest_matched_by_embedding_runtime": True},
-        "runtime": {"backend": "llama_cpp", "device": "cpu", "runtime_fingerprint": result["runtime_fingerprint"],
+        "runtime": {"backend": "llama_cpp", "device": result["device"], "runtime_fingerprint": result["runtime_fingerprint"],
                     "runtime_manifest_sha256": measurement["runtime_manifest_sha256"],
-                    "runtime_roster_sha256": measurement["runtime_roster_sha256"]},
+                    "runtime_roster_sha256": roster},
         "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
     }
 
@@ -1223,11 +1289,14 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     review = _review_base(report_sha, dataset_sha)
     review["review_policy_sha256"] = policy_sha
     registered = isinstance(report, dict) and report.get("schema") == "nomic_embedding_retrieval_candidate.v1"
+    registered_cuda = registered and report.get("device") == "cuda:0"
     if registered:
         try:
-            report = _registered_cpu_report(report, _dataset_bytes)
+            report = _registered_nomic_report(report, _dataset_bytes)
         except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
-            review.update(review_result="candidate_review_incomplete", reasons=["registered_cpu_result_invalid"])
+            review.update(review_result="candidate_review_incomplete", reasons=[
+                "registered_cuda_result_invalid" if registered_cuda else "registered_cpu_result_invalid"
+            ])
             return review
     elif not isinstance(report, dict) or report.get("schema") != "embedding_retrieval_candidate_report.v1":
         incomplete.append("candidate_report_schema_invalid")
@@ -1296,7 +1365,12 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         elif name != "run_id" and not _sha256(value):
             incomplete.append(f"candidate_{name}_invalid")
     if registered:
-        identity["service_sha256"] = report["candidate_measurement"]["producer"]["service_sha256"]
+        measurement = report["candidate_measurement"]
+        identity["service_sha256"] = measurement["producer"]["service_sha256"]
+        if registered_cuda:
+            for field in ("observation_sha256", "terminal_sha256", "operator_attestation_sha256",
+                          "runtime_manifest_sha256"):
+                identity[field] = measurement[field]
     if evaluator.get("id") != ("embedding_retrieval_eval.v1" if registered else "qualify_embedding_retrieval.v1"):
         incomplete.append("candidate_evaluator_id_invalid")
     if source.get("path") != ("src/local_ai_hub/nomic_candidate_execution.py" if registered
@@ -1306,19 +1380,21 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     runtime_digest = model.get("embedding_runtime_digest")
     if not _sha256(runtime_digest):
         incomplete.append("candidate_model_runtime_digest_missing_or_invalid")
-    if nomic_cpu_route:
+    if nomic_cpu_route or registered_cuda:
         from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 
         if model.get("identity_basis") != "gguf_sha256":
             incomplete.append("candidate_model_identity_basis_invalid")
         if (model.get("tree_sha256") != NOMIC_Q5_SHA256
                 or runtime_digest != NOMIC_Q5_SHA256):
-            incomplete.append("candidate_nomic_cpu_model_digest_mismatch")
+            incomplete.append("candidate_nomic_model_digest_mismatch" if registered_cuda
+                              else "candidate_nomic_cpu_model_digest_mismatch")
         if model.get("digest_matched_by_embedding_runtime") is not True:
             incomplete.append("candidate_model_digest_attestation_missing")
         if runtime_fingerprint != runtime.get("runtime_fingerprint"):
             incomplete.append("candidate_runtime_fingerprint_mismatch")
-        incomplete.extend(_nomic_cpu_receipt_reasons(report, dataset, dataset_sha))
+        if nomic_cpu_route:
+            incomplete.extend(_nomic_cpu_receipt_reasons(report, dataset, dataset_sha))
     else:
         if model.get("identity_basis") != "snapshot_tree_sha256":
             incomplete.append("candidate_model_identity_basis_invalid")
@@ -1362,6 +1438,8 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     reviewer_id = policy.get("reviewer_id")
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         incomplete.append("reviewer_id_missing")
+    elif registered_cuda and reviewer_id.strip().casefold() == dataset["operator_id"].strip().casefold():
+        incomplete.append("independent_reviewer_required")
     dataset_review = policy.get("dataset_review") if isinstance(policy.get("dataset_review"), dict) else {}
     review["reviewer_claim"] = {
         "reviewer_id": reviewer_id if isinstance(reviewer_id, str) else None,
@@ -1500,12 +1578,16 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     max_peak = limits.get("max_process_peak_working_set_bytes")
     if registered:
         # Owner timings exclude ranking. Never compare them with a search latency limit.
-        terminal = report["candidate_measurement"]["cpu_terminal_receipt"]
-        latencies = [row["latency_ms"] for row in terminal["requests"]
-                     if row["role"] == "query"] if not incomplete else []
+        if registered_cuda:
+            rows = report["requests"]
+            peak = measurement["peak_memory_bytes"]
+        else:
+            terminal = measurement["cpu_terminal_receipt"]
+            rows = terminal["requests"] if not incomplete else []
+            peak = terminal.get("retained_job_peak_bytes")
+        latencies = [row["latency_ms"] for row in rows if row["role"] == "query"]
         samples = len(latencies)
         p95 = _p95(latencies) if latencies else None
-        peak = terminal.get("retained_job_peak_bytes")
         max_p95 = limits.get("max_query_embedding_p95_ms")
         max_peak = limits.get("max_retained_job_peak_bytes")
     if not (_positive_number(p95) or (registered and _finite_number(p95) and p95 == 0)) or type(samples) is not int or samples <= 0:
