@@ -39,3 +39,15 @@ CPU tests use synthetic files and a fake worker. They do not prove CUDA
 training, deployment conversion or quality. A research receipt never grants
 activation. Real runs require authorized local data and an actual resource
 lease.
+
+## Paired holdout
+
+`run_reviewed_preprocessing_holdout` in `preprocessing_holdout_adapter`
+takes the sealed pipeline manifest, output schema, paired runtime identities,
+and independently supplied annotations for every test record. Each annotation
+contains language, phase and field-to-source-span evidence. Spans must match
+the approved teacher evidence. Supply the actual resource admission and
+execution callbacks. They receive prompts without expected answers. The report
+binds the manifest, annotations, schema and runtime identities. Use separate
+runs for cold and warm phases. Synthetic evidence cannot be marked
+operator-reviewed. The report remains unqualified for activation.

@@ -1,0 +1,61 @@
+"""Bind paired preprocessing measurements to an approved pipeline holdout."""
+from __future__ import annotations
+
+from typing import Mapping
+
+from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+from .pipeline_export import export_preprocessing_sft_rows
+from local_ai_hub.preprocessing_paired_benchmark import _digest, _field, _strict_json, run_paired_preprocessing
+
+
+def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, identities,
+                                       admitted, execute, evidence_class="unverified"):
+    """Measure approved test cases using separately supplied field-level annotations.
+
+    Annotations must name every test record and bind each measured field to a
+    source span already present in its approved teacher evidence. Callbacks see
+    only the prompt. No source text is written to a new dataset file.
+    """
+    validate_pipeline_manifest(manifest, task_type="preprocessing")
+    if evidence_class == "operator-reviewed-local":
+        for row in manifest["examples"]:
+            provenance = row["sample"].get("provenance", {})
+            source = provenance.get("source", "")
+            if (provenance.get("synthetic") is True or provenance.get("evidence_class") == "synthetic-fixture"
+                    or isinstance(source, str) and source.casefold().startswith("synthetic")):
+                raise ValueError("synthetic holdout cannot be operator-reviewed evidence")
+    splits = export_preprocessing_sft_rows(manifest)
+    versions = {row["contract_version"] for rows in splits.values() for row in rows}
+    if len(versions) != 1:
+        raise ValueError("paired holdout requires one preprocessing contract version")
+    test = splits["test"]
+    if not isinstance(annotations, Mapping) or set(annotations) != {row["id"] for row in test}:
+        raise ValueError("annotations must cover exactly the approved test records")
+    cases = []
+    for row in test:
+        annotation = annotations[row["id"]]
+        if (not isinstance(annotation, Mapping) or set(annotation) != {"language", "phase", "evidence"}
+                or not isinstance(annotation["evidence"], list) or not annotation["evidence"]):
+            raise ValueError("explicit language, phase and field evidence required")
+        expected = _strict_json(row["expected"])
+        if not isinstance(expected, dict):
+            raise ValueError("approved output must be a JSON object")
+        grounded = row["label_provenance"]["teacher"]["evidence"]
+        seen_fields = set()
+        for item in annotation["evidence"]:
+            if (not isinstance(item, Mapping) or set(item) != {"field", "start", "end", "quote"}
+                    or not isinstance(item["field"], str) or not item["field"]
+                    or item["field"] in seen_fields
+                    or not any(all(span.get(key) == item[key] for key in ("start", "end", "quote"))
+                               for span in grounded)):
+                raise ValueError("field annotation differs from approved source evidence")
+            _field(expected, item["field"])
+            seen_fields.add(item["field"])
+        cases.append({"id": row["id"], "source": row["source_text"], "messages": row["messages"],
+                      "language": annotation["language"], "phase": annotation["phase"],
+                      "expected": expected, "evidence": annotation["evidence"]})
+    result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
+                                      admitted=admitted, execute=execute, evidence_class=evidence_class)
+    return {**result, "pipeline_manifest_sha256": manifest["sha256"], "contract_version": versions.pop(),
+            "annotation_sha256": _digest(dict(annotations)),
+            "split_counts": {name: len(rows) for name, rows in splits.items()}}
