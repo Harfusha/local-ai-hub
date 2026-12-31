@@ -42,7 +42,12 @@ def _orchestrator(tmp_path: Path) -> tuple[WorkOrchestrator, Path]:
     root = tmp_path / "repo"
     root.mkdir()
     app = WorkOrchestrator(
-        {"work_orchestrator": {"enabled": True, "max_pending_work_orders": 4, "max_steps": 4, "max_llm_steps": 4, "max_seconds": 30}},
+        {
+            "hardware": {"profile": "balanced"},
+            "models": {"fast_code": "fixture-model"},
+            "work_orchestrator": {"enabled": True, "max_pending_work_orders": 4, "max_steps": 4,
+                                  "max_llm_steps": 4, "max_seconds": 30},
+        },
         tmp_path / "state",
         services=_NoServices(),
         commands=object(),
