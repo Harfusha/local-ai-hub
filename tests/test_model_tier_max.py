@@ -1,3 +1,4 @@
+import tomllib
 from pathlib import Path
 
 from local_ai_hub.model_tiers import (
@@ -58,6 +59,14 @@ def test_max_is_separate_non_default_model_tier():
     assert MAX_TIER.hardware_profile is None
     assert MAX_TIER.provider == "magnitude"
     assert ModelRouter({"models": {"heavy_code": MAX_FALLBACK_MODEL_ID}}).model_for_role("max") == ""
+
+
+def test_shipped_defaults_do_not_register_or_enable_max():
+    defaults_path = Path(__file__).resolve().parents[1] / "src" / "local_ai_hub" / "defaults.toml"
+    defaults = tomllib.loads(defaults_path.read_text(encoding="utf-8"))
+
+    assert "max" not in defaults.get("models", {})
+    assert defaults.get("routing", {}).get("max_tier_enabled", False) is False
 
 
 def test_max_role_requires_exact_qualified_magnitude_route(tmp_path):
