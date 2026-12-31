@@ -268,6 +268,26 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(result["fallback"])
         self.assertTrue(result["request_not_sent"])
         self.assertEqual(calls,[])
+    def test_non_nomic_service_route_is_rejected_without_fallback(self):
+        owner=VirtualEmbedder()
+        owner.config["models"].update({"embedding":"BAAI/bge-small-en-v1.5", "embedding_backend":"ollama"})
+        for key in ("embedding_digest", "embedding_sha256", "embedding_input_protocol"):
+            owner.config["models"].pop(key, None)
+        service=object.__new__(sr.ServiceRepositoryMixin)
+        service.config=owner.config
+        service.embeddings=owner
+        seen=[]
+        service._embed_with_owner=lambda texts, **kwargs: seen.append((texts, kwargs)) or {"success": True}
+        service._run_embedding_route=lambda active_owner, dispatch, **kwargs: dispatch()
+        method=getattr(sr.ServiceRepositoryMixin.embed,"__wrapped__",sr.ServiceRepositoryMixin.embed)
+
+        result=method(service,["fiction"],query=False)
+
+        self.assertFalse(result["success"],result)
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["fallback"])
+        self.assertTrue(result["request_not_sent"])
+        self.assertEqual(seen,[])
     def test_explicit_candidate_route_no_handoff_and_real_service_hook(self):
         case=Case()
         service=object.__new__(svc.LocalAIServices)
@@ -677,7 +697,7 @@ class ManagedRetrievalTests(unittest.TestCase):
             if mode == "disabled":
                 cfg["nomic_retrieval"] = {"enabled": False}
             self.assertFalse(nomic_managed_retrieval_requested(cfg))
-            self.assertEqual(matrix.current_embedding_retrieval_route(cfg, operation="document")["model"], "bge")
+            self.assertIsNone(matrix.current_embedding_retrieval_route(cfg, operation="document"))
             rag = object.__new__(RAGIndexMixin)
             rag.config = cfg
             rag._nomic_namespace_selected = True

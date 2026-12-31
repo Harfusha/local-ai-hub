@@ -409,6 +409,7 @@ class ServiceRepositoryMixin:
                         "terminal": True, "retryable": False}
             if selected.strip() != NOMIC_V2_MOE_MODEL:
                 return {"success": False, "error_code": "nomic_only_embedding_required",
+                        "candidate_only": True, "production_authorized": False, "fallback": False,
                         "operation_not_started": True, "request_not_sent": True,
                         "terminal": True, "retryable": False}
             if (_selected_embedder is not None or owner is None or owner.config is not configured

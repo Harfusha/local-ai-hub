@@ -23,6 +23,7 @@ def native_nomic_requested(backend: Any, model: Any) -> bool:
 def native_nomic_candidate_required() -> dict[str, Any]:
     return {"success": False, "error_code": "nomic_native_runtime_candidate_only",
             "error": "Native Nomic requires an explicitly qualified owned runtime candidate; ordinary retrieval is not active.",
+            "candidate_only": True, "production_authorized": False, "fallback": False,
             "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
 
 
