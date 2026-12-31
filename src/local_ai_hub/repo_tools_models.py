@@ -61,6 +61,10 @@ class _BoundedSortedPaths:
             self._retained.remove(largest)
             self._retained.add(path)
 
+    def beyond_confirmed_page(self, path: str) -> bool:
+        """Only defer a later path after a distinct eligible overflow proved continuation."""
+        return not self._complete and bool(self._heap) and path > self._heap[0][1]
+
     def finish(self) -> tuple[list[str], bool]:
         return sorted(self._retained), self._complete
 

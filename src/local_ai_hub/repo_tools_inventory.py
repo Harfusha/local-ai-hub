@@ -601,8 +601,14 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                     scan_capped = True
                     return False
                 rel = raw.decode("utf-8", errors="surrogateescape").replace("\\", "/")
-                if after_path is not None and rel <= after_path:
-                    return True
+                if after_path is not None:
+                    if rel <= after_path:
+                        return True
+                    # Git interleaves untracked and tracked runs. Continue counting
+                    # every raw entry and admitting late smaller names, but defer
+                    # metadata beyond the monotonically shrinking page boundary.
+                    if isinstance(inventory_paths, _BoundedSortedPaths) and inventory_paths.beyond_confirmed_page(rel):
+                        return True
                 if ".." in rel.split("/") or rel.startswith("/"):
                     candidate = (root / rel).resolve(strict=False)
                     try:
@@ -611,6 +617,9 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         return True
                 if max_files is not None:
                     relative = Path(rel)
+                    if after_path is not None and is_root_archive_path(relative):
+                        _record_ignored_file(inventory_status, relative)
+                        return True
                     if any(part.lower() in self.ignore_dirs for part in relative.parts[:-1]):
                         if inventory_status is not None:
                             inventory_status["ignored_files"] = inventory_status.get("ignored_files", 0) + 1
@@ -996,8 +1005,13 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                     if expired():
                         return
                     p = Path(dirpath) / name
-                    if after_path is not None and p.relative_to(base).as_posix() <= after_path:
-                        continue
+                    if after_path is not None:
+                        relative = p.relative_to(base)
+                        if relative.as_posix() <= after_path:
+                            continue
+                        if is_root_archive_path(relative):
+                            _record_ignored_file(inventory_status, p)
+                            continue
                     if not safe(p):
                         continue
                     if p.suffix.lower() in self.ignore_extensions:
