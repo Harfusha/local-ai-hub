@@ -215,6 +215,39 @@ def test_status_freshness_metadata_is_operational_over_mcp_wire(monkeypatch, dia
     assert {"active_model_source", "active_model_is_residency_proof"} <= set(mcp_server._STATUS_PROTECTED_KEYS)
 
 
+def test_status_residency_provenance_survives_response_budget_pressure():
+    from local_ai_hub.response_budget import budget_response, json_tokens
+
+    source = {
+        "success": True,
+        "active_model": None,
+        "active_model_source": "scheduler",
+        "active_model_is_residency_proof": False,
+        "gpu_admission_state": "available",
+        "vram_pressure": "nominal",
+        "vram_telemetry": {
+            "available": False, "error": "sample_pending", "sampling": True,
+            "stale": True, "wait_timed_out": False,
+        },
+        "optional_detail": "diagnostic detail " * 2000,
+    }
+    compacted = budget_response(
+        source,
+        max_tokens=256,
+        profile="compact",
+        protected_keys=mcp_server._STATUS_PROTECTED_KEYS,
+    )
+
+    assert json_tokens(compacted) <= 256
+    assert len(compacted.get("optional_detail", "")) < len(source["optional_detail"])
+    assert compacted["active_model"] is None
+    assert compacted["active_model_source"] == "scheduler"
+    assert compacted["active_model_is_residency_proof"] is False
+    assert compacted["gpu_admission_state"] == "available"
+    assert compacted["vram_pressure"] == "nominal"
+    assert compacted["vram_telemetry"]["error"] == "sample_pending"
+
+
 @pytest.mark.parametrize("metadata", [
     {},
     {"snapshot_cached": "false", "snapshot_stale": 0, "status_age_ms": -1},
