@@ -142,13 +142,13 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                     {"model": teacher_model, "revision": teacher_revision} or proposal.get("example_id") != rid
                     or proposal.get("task") != task):
                 raise ValueError("teacher identity mismatch")
+            if _digest(proposal.get("input")) != _digest(inputs):
+                raise ValueError("teacher input identity mismatch")
             if queued["status"] == "abstained":
                 counts["abstained"] += 1
                 continue
             if queued["status"] != "verified":
                 raise ValueError("unknown teacher status")
-            if _digest(proposal.get("input")) != _digest(inputs):
-                raise ValueError("teacher input identity mismatch")
             validation = validate_teacher_proposal(proposal, source_text=inputs.get("source") if task == "preprocessing" else None)
             if not validation.verified:
                 raise ValueError("stored verified proposal fails current validator")

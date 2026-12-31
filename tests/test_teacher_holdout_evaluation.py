@@ -103,3 +103,23 @@ def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
     assert result["accuracy_all"] == 1
     assert result["confidence_bins"][0]["accuracy"] == 1
 
+
+def test_holdout_rejects_abstention_bound_to_another_input(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    database, manifest, gold = setup(tmp_path)
+    record_id = gold[0]["record_id"]
+    with closing(sqlite3.connect(database)) as connection, connection:
+        row = connection.execute(
+            "SELECT proposal_json FROM teacher_queue WHERE record_id=? AND task='decision'", (record_id,)
+        ).fetchone()
+        proposal = json.loads(row[0])
+        proposal["input"]["request"] = "different synthetic request"
+        connection.execute(
+            "UPDATE teacher_queue SET status='abstained', proposal_json=? WHERE record_id=? AND task='decision'",
+            (json.dumps(proposal), record_id),
+        )
+    with pytest.raises(ValueError, match="teacher input identity mismatch"):
+        evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
+
