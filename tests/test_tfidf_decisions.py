@@ -80,3 +80,31 @@ def test_tfidf_candidate_trains_loads_and_binds_on_synthetic_data(tmp_path):
     artifact["idf"]["brief"] = float("nan")
     with pytest.raises(ValueError):
         LinearDecisionModel.from_dict(artifact)
+
+
+def test_selection_replays_each_development_legal_mask(tmp_path, monkeypatch):
+    from test_train_decision_classical import _manifest
+    from tools.model_training.train_decision_classical import _canonical, _sha256
+
+    manifest = _manifest()
+    for i, row in enumerate(manifest["examples"]):
+        row["sample"]["provenance"]["source"] = "synthetic"
+        if i % 2:
+            row["sample"]["allowed_options"].append("extended")
+    manifest["sha256"] = _sha256(_canonical({k: v for k, v in manifest.items() if k != "sha256"}))
+    artifact, report = train_manifest(manifest, role="context_budget")
+    path = tmp_path / "model.json"
+    report["artifact_sha256"] = write_artifact(path, artifact)
+    receipt = tmp_path / "training.json"
+    receipt.write_text(json.dumps(report), encoding="utf-8")
+    masks = []
+    predict = LinearDecisionModel.predict
+
+    def observe(self, features, options):
+        masks.append(list(options))
+        return predict(self, features, options)
+
+    monkeypatch.setattr(LinearDecisionModel, "predict", observe)
+    select(manifest, "context_budget", [{"artifact": path, "training": receipt}],
+           {"min_macro_f1": 0.0, "min_coverage": 0.0, "max_false_accept_rate": 1.0})
+    assert masks == [row["sample"]["allowed_options"] for row in manifest["examples"] if row["split"] == "dev"]

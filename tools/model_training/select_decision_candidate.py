@@ -23,7 +23,7 @@ def select(manifest, role, candidates, limits):
     max_p95 = limits.get("max_p95_predict_ms")
     if max_p95 is not None and (type(max_p95) not in (int, float) or not math.isfinite(max_p95) or max_p95 <= 0):
         raise ValueError("max_p95_predict_ms must be positive and finite")
-    validated, _, _ = _validated_rows(manifest, role)
+    validated, options, _ = _validated_rows(manifest, role)
     labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
               for row, item in zip(manifest["examples"], validated, strict=True)}
     rows = [row for row in manifest["examples"] if row["split"] == "dev"]
@@ -42,18 +42,17 @@ def select(manifest, role, candidates, limits):
                 or receipt.get("artifact_sha256") != digest_artifact or receipt.get("qualification") != "training_only_not_qualified"):
             raise ValueError("candidate training receipt mismatch")
         model = LinearDecisionModel.from_dict(json.loads(raw))
-        if model.role != role:
-            raise ValueError("candidate role mismatch")
-        options = list(model.options)
+        if model.role != role or set(model.options) != set(options) or len(model.options) != len(options):
+            raise ValueError("candidate role or options mismatch")
         confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in [*options, "ABSTAIN"]}
         timings = []
         for row in rows:
             sample = row["sample"]
-            if (role not in row["task_types"] or sample["allowed_options"] != options):
+            if role not in row["task_types"]:
                 raise ValueError("invalid development example contract")
             features = qualification_features(model, sample)
             start = time.perf_counter_ns()
-            prediction = model.predict(features, options).suggestion or "ABSTAIN"
+            prediction = model.predict(features, sample["allowed_options"]).suggestion or "ABSTAIN"
             timings.append((time.perf_counter_ns() - start) / 1_000_000)
             confusion[labels[row["record_id"]]][prediction] += 1
         accepted = sum(sum(row.values()) - row["ABSTAIN"] for row in confusion.values())
