@@ -34,6 +34,7 @@ def _measurement(measurement_id, candidate_id, comparison_key, **metrics):
         "fallback_used": False,
         "synthetic": False,
         "native_execution": True,
+        "physical_device_placement": True,
         "cleanup_confirmed": True,
         "receipt_sha256": "a" * 64,
     }

@@ -155,7 +155,9 @@ def _candidate_failures(candidate: Mapping[str, Any], role: str, features: set[s
 def _valid_measurement(item: Mapping[str, Any]) -> bool:
     if (item.get("completed") is not True or item.get("truncated") is not False
             or item.get("fallback_used") is not False or item.get("synthetic") is not False
-            or item.get("native_execution") is not True or item.get("cleanup_confirmed") is not True):
+            or item.get("native_execution") is not True
+            or item.get("physical_device_placement") is not True
+            or item.get("cleanup_confirmed") is not True):
         return False
     if (not _text(item.get("measurement_id")) or not _text(item.get("experiment_id"))
             or not _text(item.get("comparison_key")) or not _text(item.get("candidate_id"))):
@@ -395,7 +397,8 @@ def build_recipe_discovery_plan(
             "required_metrics": list(_METRICS),
             "pareto_frontiers": _pareto_frontiers(valid_measurements),
             "measurement_evidence": {
-                "state": "trusted_receipts" if trusted_measurements else
+                "state": ("verified_measurements" if valid_measurements else
+                         "trusted_input_without_qualifying_receipts") if trusted_measurements else
                          "unverified_input_ignored" if measurements else "none",
                 "submitted": len(measurements),
                 "qualified": len(valid_measurements),
