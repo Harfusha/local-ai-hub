@@ -83,6 +83,9 @@ def run_recipe_experiment_schedule(
             raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
         if baseline is not (index == 0):
             raise RecipeExperimentScheduleError("recipe_experiment_baseline_order_invalid")
+        # Bind the authorization and every later callback to the same snapshot.
+        # A previous callback may update the caller's mutable schedule objects.
+        candidate, spec = deepcopy(candidate), deepcopy(spec)
         try:
             identity = canonical_experiment_identity(candidate, spec)
         except RecipeCandidateStoreError as exc:
