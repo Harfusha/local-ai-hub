@@ -76,16 +76,21 @@ def _preprocessing_row(item_id: str, group_id: str, source: str, *, split: str) 
     return row
 
 
-def test_training_selects_qwen35_conditional_generation_class() -> None:
+def test_training_selects_only_supported_preprocessing_architectures() -> None:
     qwen_class = type("QwenClass", (), {})
-    auto_class = type("AutoClass", (), {})
+    gemma_class = type("GemmaClass", (), {})
     module = type("TransformersStub", (), {
         "Qwen3_5ForConditionalGeneration": qwen_class,
-        "AutoModelForCausalLM": auto_class,
+        "Gemma4ForConditionalGeneration": gemma_class,
+        "AutoModelForCausalLM": object,
     })
 
     assert _model_class_for_architectures(module, ["Qwen3_5ForConditionalGeneration"]) is qwen_class
-    assert _model_class_for_architectures(module, ["SomeCausalLM"]) is auto_class
+    assert _model_class_for_architectures(module, ["Gemma4ForConditionalGeneration"]) is gemma_class
+    with pytest.raises(ValueError, match="supports only the selected"):
+        _model_class_for_architectures(module, ["SomeCausalLM"])
+    with pytest.raises(ValueError, match="unsupported model-training task_type"):
+        _model_class_for_architectures(module, ["Qwen3_5ForConditionalGeneration"], task_type="decision_model")
 
 
 def test_training_refuses_unknown_architecture_metadata() -> None:

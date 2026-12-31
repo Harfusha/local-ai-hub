@@ -70,16 +70,18 @@ def _encode_example(tokenizer: Any, row: dict[str, Any], max_length: int) -> tup
 
 
 def _model_class_for_architectures(
-    transformers_module: Any, architectures: Any, *, task_type: str = "decision_model",
+    transformers_module: Any, architectures: Any, *, task_type: str = "preprocessing_sft",
 ) -> Any:
     """Select an explicitly supported Transformers class without loading weights."""
     if not isinstance(architectures, list) or not architectures or any(not isinstance(item, str) for item in architectures):
         raise ValueError("base model config must declare a non-empty architectures list")
+    if task_type != "preprocessing_sft":
+        raise ValueError(f"unsupported model-training task_type: {task_type}")
     preprocessing_architectures = {
         "Qwen3_5ForConditionalGeneration": "Qwen3_5ForConditionalGeneration",
         "Gemma4ForConditionalGeneration": "Gemma4ForConditionalGeneration",
     }
-    if task_type == "preprocessing_sft" and not any(item in preprocessing_architectures for item in architectures):
+    if not any(item in preprocessing_architectures for item in architectures):
         raise ValueError("preprocessing_sft supports only the selected Qwen3.5 and Gemma 4 ConditionalGeneration checkpoints")
     if "Qwen3_5ForConditionalGeneration" in architectures:
         model_class = getattr(transformers_module, "Qwen3_5ForConditionalGeneration", None)
@@ -91,10 +93,7 @@ def _model_class_for_architectures(
         if model_class is None:
             raise RuntimeError("Gemma 4 training needs a Transformers build exposing Gemma4ForConditionalGeneration")
         return model_class
-    model_class = getattr(transformers_module, "AutoModelForCausalLM", None)
-    if model_class is None:
-        raise RuntimeError("training needs transformers.AutoModelForCausalLM")
-    return model_class
+    raise ValueError("preprocessing_sft supports only the selected Qwen3.5 and Gemma 4 ConditionalGeneration checkpoints")
 
 
 def _git_revision() -> str | None:
