@@ -44,6 +44,38 @@ def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
+def _preprocessing_row(item_id: str, group_id: str, source: str, *, split: str) -> dict[str, object]:
+    source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    messages = [
+        {"role": "system", "content": "Return grounded JSON."},
+        {"role": "user", "content": f"Summarize this exact source:\n{source}"},
+    ]
+    if split == "train":
+        messages.append({"role": "assistant", "content": "{}"})
+    row: dict[str, object] = {
+        "id": item_id,
+        "group_id": group_id,
+        "messages": messages,
+        "source_text": source,
+        "source_sha256": source_hash,
+        "contract_version": "preprocessing-sft-v1",
+        "model_version": "synthetic-fixture-model",
+        "provenance": {"dataset": "synthetic-fixture-v1", "source_sha256": source_hash},
+        "label_provenance": {
+            "status": "human_approved",
+            "confidence": 1.0,
+            "human_review": {
+                "reviewer_id": "fixture-reviewer",
+                "reviewed_at": "2026-01-01T00:00:00Z",
+                "reason": "synthetic-only orchestration test",
+            },
+        },
+    }
+    if split != "train":
+        row["expected"] = "{}"
+    return row
+
+
 def test_training_selects_qwen35_conditional_generation_class() -> None:
     qwen_class = type("QwenClass", (), {})
     auto_class = type("AutoClass", (), {})
@@ -235,7 +267,7 @@ def test_matrix_manifest_rejects_path_traversal_model_name(tmp_path: Path) -> No
     manifest = {
         "schema_version": 1,
         "name": "preprocess",
-        "task_type": "decision_model",
+        "task_type": "preprocessing_sft",
         "train_file": "train.jsonl",
         "evaluation_file": "eval.jsonl",
         "output_root": "runs",
@@ -249,6 +281,16 @@ def test_matrix_manifest_rejects_path_traversal_model_name(tmp_path: Path) -> No
         load_matrix_manifest(path)
 
 
+def test_matrix_manifest_rejects_retired_neural_decision_task(tmp_path: Path) -> None:
+    from tools.model_training.run_matrix import load_matrix_manifest
+
+    path = tmp_path / "retired-decision.json"
+    path.write_text(json.dumps({"schema_version": 1, "task_type": "decision_model"}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="neural Decision fine-tuning is retired"):
+        load_matrix_manifest(path)
+
+
 def test_run_matrix_orders_baseline_training_and_after_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
     import tools.model_training.run_matrix as matrix_runner
@@ -256,12 +298,16 @@ def test_run_matrix_orders_baseline_training_and_after_benchmark(tmp_path: Path,
     monkeypatch.setitem(sys.modules, "torch", None)
     train_file = tmp_path / "train.jsonl"
     eval_file = tmp_path / "eval.jsonl"
-    _write_jsonl(train_file, [_row("train-1", "repo-train")])
-    _write_jsonl(eval_file, [_row("eval-1", "repo-eval", "user")])
+    _write_jsonl(train_file, [_preprocessing_row(
+        "train-1", "repo-train", "alpha orchard function returns value 991", split="train",
+    )])
+    _write_jsonl(eval_file, [_preprocessing_row(
+        "eval-1", "repo-eval", "zebra river module computes value 207", split="evaluation",
+    )])
     manifest = {
         "schema_version": 1,
-        "name": "decision-model",
-        "task_type": "decision_model",
+        "name": "preprocessing-smoke",
+        "task_type": "preprocessing_sft",
         "train_file": str(train_file),
         "evaluation_file": str(eval_file),
         "output_root": str(tmp_path / "runs"),

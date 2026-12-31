@@ -103,7 +103,9 @@ def main() -> int:
         else:
             manifest = load_run_manifest(args.manifest)
         _print({"manifest": str(args.manifest.resolve()), "dataset": validate_dataset_pair(
-            manifest["train_file"], manifest["evaluation_file"], backend=manifest.get("backend", "transformers_lora")
+            manifest["train_file"], manifest["evaluation_file"],
+            backend=manifest.get("backend", "transformers_lora"),
+            task_type=manifest["task_type"], output_schema=manifest.get("output_schema"),
         )})
         return 0
     if args.command == "list-existing-card-candidates":

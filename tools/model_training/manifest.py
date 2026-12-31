@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 SUPPORTED_TASK_TYPES = frozenset({"preprocessing_sft"})
+DATASET_VALIDATION_TASK_TYPES = frozenset({"generic_chat", "preprocessing_sft"})
 
 
 def _reject_neural_decision_manifest(config: dict[str, Any]) -> None:
@@ -99,7 +100,7 @@ def _read_jsonl(path: Path, *, split: str) -> list[dict[str, Any]]:
 
 def _validate_row(
     row: dict[str, Any], *, split: str, line_number: int,
-    task_type: str = "decision_model", output_schema: dict[str, Any] | None = None,
+    task_type: str = "generic_chat", output_schema: dict[str, Any] | None = None,
 ) -> None:
     prefix = f"{split} JSONL line {line_number}"
     for key in ("id", "group_id"):
@@ -238,7 +239,7 @@ def validate_dataset_pair(
     evaluation_path: Path | str,
     *,
     backend: str = "transformers_lora",
-    task_type: str = "decision_model",
+    task_type: str = "generic_chat",
     output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate chat JSONL inputs and reject project/content leakage across splits."""
@@ -248,8 +249,10 @@ def validate_dataset_pair(
         return validate_laya_dataset_pair(train_path, evaluation_path)
     if backend != "transformers_lora":
         raise ValueError(f"unsupported model-training backend: {backend}")
-    if not isinstance(task_type, str) or task_type not in SUPPORTED_TASK_TYPES:
-        raise ValueError(f"unsupported model-training task_type: {task_type}")
+    if task_type == "decision_model":
+        raise ValueError("neural Decision fine-tuning is retired; use the classical Decision training pipeline")
+    if not isinstance(task_type, str) or task_type not in DATASET_VALIDATION_TASK_TYPES:
+        raise ValueError(f"unsupported dataset-validation task_type: {task_type}")
     train_file, eval_file = Path(train_path), Path(evaluation_path)
     train_rows = _read_jsonl(train_file, split="train")
     eval_rows = _read_jsonl(eval_file, split="evaluation")
