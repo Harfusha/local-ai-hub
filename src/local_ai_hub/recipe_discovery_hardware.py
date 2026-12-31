@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 import math
+from pathlib import Path
+import sys
 from typing import Any
 
 _BACKENDS = frozenset({"cpu", "cuda", "rocm", "metal", "openvino"})
@@ -38,11 +40,73 @@ def _reported_backends(inventory: Mapping[str, Any]) -> list[str]:
     return sorted(found)
 
 
+def _linux_cpu_isa(text: str) -> dict[str, bool]:
+    """Use ISA flags common to every CPU record, safe for heterogeneous hosts."""
+    records: list[set[str]] = []
+    for block in text.split("\n\n"):
+        features: set[str] = set()
+        is_processor_record = False
+        for line in block.splitlines():
+            key, separator, value = line.partition(":")
+            if separator and key.strip().lower() in {"processor", "processor id"}:
+                is_processor_record = True
+            if separator and key.strip().lower() in {"flags", "features"}:
+                features.update(value.lower().split())
+        if is_processor_record and not features:
+            return {}
+        if features:
+            records.append(features)
+    if not records:
+        return {}
+    common = set.intersection(*records)
+    aliases = {
+        "avx": "avx", "avx2": "avx2", "avx512f": "avx512f",
+        "amx_tile": "amx_tile", "amx_int8": "amx_int8", "amx_bf16": "amx_bf16",
+        "asimd": "arm_neon", "neon": "arm_neon", "asimddp": "arm_dotprod",
+        "sve": "arm_sve", "sve2": "arm_sve2",
+    }
+    return {capability: True for flag, capability in aliases.items() if flag in common}
+
+
+def _windows_cpu_isa(processor_feature_present: Callable[[int], Any] | None = None) -> dict[str, bool] | None:
+    query = processor_feature_present
+    if query is None:
+        try:
+            import ctypes
+
+            query = ctypes.windll.kernel32.IsProcessorFeaturePresent
+            query.argtypes = [ctypes.c_uint32]
+            query.restype = ctypes.c_int
+        except (AttributeError, OSError, ValueError):
+            return None
+    ids = {
+        19: "arm_neon", 39: "avx", 40: "avx2", 41: "avx512f",
+        43: "arm_dotprod", 46: "arm_sve", 47: "arm_sve2",
+    }
+    try:
+        return {capability: True for feature_id, capability in ids.items() if query(feature_id)}
+    except (OSError, ValueError):
+        return None
+
+
+def _detect_cpu_isa() -> dict[str, bool] | None:
+    if sys.platform == "win32":
+        return _windows_cpu_isa()
+    if sys.platform.startswith("linux"):
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return _linux_cpu_isa(cpuinfo) or None
+    return None
+
+
 def detect_recipe_discovery_hardware(
     *,
     hardware_detector: Callable[..., Any] | None = None,
     memory_sampler: Callable[[], Any] | None = None,
     gpu_telemetry_sampler: Callable[[], Any] | None = None,
+    cpu_isa_detector: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Return planner capabilities/resources, inventory, provenance, unknowns.
 
@@ -58,9 +122,10 @@ def detect_recipe_discovery_hardware(
     if gpu_telemetry_sampler is None:
         from .gpu_monitor import get_gpu_telemetry
         gpu_telemetry_sampler = get_gpu_telemetry
+    if cpu_isa_detector is None:
+        cpu_isa_detector = _detect_cpu_isa
 
     unknowns = [
-        "cpu.isa: not exposed by hardware inventory provider",
         "device.supported_operations: not established by hardware inventory",
         "device.supported_precisions: not established by hardware inventory",
     ]
@@ -72,15 +137,40 @@ def detect_recipe_discovery_hardware(
         detection_error = None
     inventory = detected if isinstance(detected, Mapping) else {}
 
+    try:
+        isa_sample = cpu_isa_detector()
+    except Exception as exc:
+        isa_sample, isa_error = None, type(exc).__name__
+    else:
+        isa_error = None
+    isa_flags = sorted(
+        key for key, enabled in isa_sample.items()
+        if isinstance(key, str) and enabled is True
+    ) if isinstance(isa_sample, Mapping) else []
+    inventory = dict(inventory)
+    cpu_inventory = inventory.get("cpu")
+    if isinstance(cpu_inventory, Mapping) and isa_sample is not None:
+        cpu_inventory = dict(cpu_inventory)
+        cpu_inventory["isa_flags"] = isa_flags
+        inventory["cpu"] = cpu_inventory
+
     backends = _reported_backends(inventory)
     capabilities = {
         "cpu": isinstance(inventory.get("cpu"), Mapping),
         # Explicit provider reports only; not proof runtime is installed or usable.
         "reported_accelerator_backends": backends,
         **{backend: True for backend in backends},
+        **{flag: True for flag in isa_flags},
     }
     if not capabilities["cpu"]:
         unknowns.append("cpu.present: provider did not return CPU inventory")
+    if isa_sample is None:
+        unknowns.append(
+            "cpu.isa: detector unavailable" if isa_error is None
+            else f"cpu.isa: detector failed ({isa_error})"
+        )
+    else:
+        unknowns.append("cpu.isa: flags not reported by the OS probe remain unknown")
 
     resources: dict[str, int] = {}
     try:
@@ -131,6 +221,12 @@ def detect_recipe_discovery_hardware(
                 "short_lived_cached_sample": True,
                 "sample_age_seconds": None,
                 "error": ram_error,
+            },
+            "cpu_isa": {
+                "source": "windows.IsProcessorFeaturePresent or linux./proc/cpuinfo",
+                "available": isa_sample is not None,
+                "reported_flags": isa_flags,
+                "error": isa_error,
             },
             "gpu_telemetry": {
                 "source": "local_ai_hub.gpu_monitor.get_gpu_telemetry",

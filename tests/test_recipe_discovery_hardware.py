@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-from local_ai_hub.recipe_discovery_hardware import detect_recipe_discovery_hardware
+from local_ai_hub.recipe_discovery_hardware import (
+    _linux_cpu_isa,
+    _windows_cpu_isa,
+    detect_recipe_discovery_hardware,
+)
 
 
-def _providers(*, telemetry=None, detector=None, ram=8192):
+def _providers(*, telemetry=None, detector=None, ram=8192, isa=None):
     calls = []
 
     def detect(profile, *, include_openvino=True):
@@ -23,6 +27,7 @@ def _providers(*, telemetry=None, detector=None, ram=8192):
         hardware_detector=detect,
         memory_sampler=lambda: ram,
         gpu_telemetry_sampler=lambda: telemetry or {"available": False},
+        cpu_isa_detector=lambda: isa,
     )
     return result, calls
 
@@ -36,7 +41,7 @@ def test_reports_explicit_backend_hints_without_inventing_operation_precision_or
         "reported_accelerator_backends": ["cuda"],
         "cuda": True,
     }
-    assert "cpu.isa: not exposed by hardware inventory provider" in result["unknowns"]
+    assert "cpu.isa: detector unavailable" in result["unknowns"]
     assert "device.supported_operations: not established by hardware inventory" in result["unknowns"]
     assert "device.supported_precisions: not established by hardware inventory" in result["unknowns"]
     assert "serial" not in result["static_inventory"]["gpus"][0]
@@ -79,6 +84,31 @@ def test_missing_or_invalid_ram_does_not_invent_available_capacity():
         result, _ = _providers(ram=ram)
         assert "ram_mib" not in result["available_resources"]
         assert any("ram_mib" in item for item in result["unknowns"])
+
+
+def test_linux_cpu_isa_uses_intersection_across_heterogeneous_cpu_records():
+    cpuinfo = (
+        "processor: 0\nflags: sse avx avx2 avx512f amx_tile amx_int8\n\n"
+        "processor: 1\nflags: sse avx avx2 amx_tile amx_int8\n"
+    )
+    assert _linux_cpu_isa(cpuinfo) == {"avx": True, "avx2": True, "amx_tile": True, "amx_int8": True}
+
+    arm_cpuinfo = "processor: 0\nFeatures: fp asimd asimddp sve sve2\n"
+    assert _linux_cpu_isa(arm_cpuinfo) == {
+        "arm_neon": True, "arm_dotprod": True, "arm_sve": True, "arm_sve2": True
+    }
+
+
+def test_detected_cpu_isa_flags_become_static_capabilities():
+    result, _ = _providers(isa={"avx2": True, "amx_int8": False})
+    assert result["capabilities"]["avx2"] is True
+    assert result["capabilities"].get("amx_int8") is None
+    assert result["static_inventory"]["cpu"]["isa_flags"] == ["avx2"]
+
+
+def test_windows_cpu_isa_uses_documented_positive_feature_ids():
+    result = _windows_cpu_isa(lambda feature_id: feature_id in {40, 41})
+    assert result == {"avx2": True, "avx512f": True}
 
 
 def test_provider_failure_returns_partial_snapshot_and_explicit_unknowns():
