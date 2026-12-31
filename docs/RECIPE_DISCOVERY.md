@@ -13,6 +13,8 @@ Both accept `candidates` and `role`, with optional `hardware`, `measurements`, `
 
 Automatic detection separates static inventory from sampled availability and includes source/freshness metadata in `hardware_evidence.snapshot`. Only backend hints explicitly returned by the existing Hub inventory provider become capability flags. CPU ISA, supported operations and precision remain unknown because the inventory provider does not establish them. RAM and dedicated free VRAM are reported in MiB; VRAM is included only for a valid live, non-integrated, non-shared sample for one selected GPU. No physical placement is proven by this snapshot.
 
+Requests may include `attempted_experiment_ids` to suppress proposals already tried by the caller. HTTP also reads experiment IDs from stored candidate evidence; CLI can do so with `--state-dir`. These IDs are suppression hints only: content-hash integrity does not authenticate receipt authors, so they never count as verified measurements or qualification evidence.
+
 The result uses schema `hub-recipe-discovery-plan/1`. It reports compatible and rejected candidates with reasons, nearest rejected candidates, a non-activating fallback candidate with unverified qualification provenance, experiment proposals, benchmark requirements, Pareto fronts for comparable verified measurements, and evidence gaps. Every proposal has `execution_authorized: false`.
 
 Callers are expected to source candidate records from an approved model/runtime catalog. The planner preserves supplied model, backend, version, revision, and digest provenance, but marks caller-supplied qualification claims and experiment support unverified until receipts are checked. It does not infer support from device names or theoretical throughput.

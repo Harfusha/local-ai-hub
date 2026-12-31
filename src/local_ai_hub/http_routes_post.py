@@ -58,6 +58,18 @@ def _proxy_result_status(result: Any) -> int:
     return 200
 
 
+def _persisted_recipe_experiment_ids() -> tuple[list[str], bool]:
+    """Load stored experiment IDs for proposal suppression, never as proof."""
+    try:
+        from .recipe_candidate_store import RecipeCandidateStore
+        from .state_paths import configured_state_dir
+
+        state_dir = configured_state_dir(services_module.CFG, create=False)
+        return RecipeCandidateStore(state_dir).list_persisted_experiment_ids(), True
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return [], False
+
+
 def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
     """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
@@ -76,16 +88,33 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
         hardware = detected_hardware
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")
+    supplied_attempts = payload.get("attempted_experiment_ids", ())
+    persisted_attempts, persisted_attempts_loaded = _persisted_recipe_experiment_ids()
+    if (isinstance(supplied_attempts, (list, tuple))
+            and all(isinstance(item, str) and item.strip() for item in supplied_attempts)):
+        attempted_experiment_ids = sorted(set(supplied_attempts) | set(persisted_attempts))
+    else:
+        attempted_experiment_ids = supplied_attempts
     result = build_recipe_discovery_plan(
         hardware=hardware, candidates=candidates,
         role=payload.get("role"), measurements=payload.get("measurements", ()),
         benchmark_suite=payload.get("benchmark_suite"),
         priority=payload.get("priority", ("quality", "speed", "energy")),
+        attempted_experiment_ids=attempted_experiment_ids,
     )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
         "snapshot": detected_hardware,
+    }
+    result["attempt_history"] = {
+        "source": ("caller_and_local_store" if payload.get("attempted_experiment_ids") and persisted_attempts
+                   else "caller_supplied" if payload.get("attempted_experiment_ids")
+                   else "local_store" if persisted_attempts else "none"),
+        "verified_receipts": False,
+        "persistent": bool(persisted_attempts),
+        "store_read_succeeded": persisted_attempts_loaded,
+        "stored_id_count": len(persisted_attempts),
     }
     return result
 

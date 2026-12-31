@@ -50,3 +50,30 @@ def test_http_planner_detects_local_hardware_when_not_supplied(monkeypatch):
     }
     assert result["hardware"]["static_capabilities"] == ["cpu"]
     assert result["execution"]["performed"] is False
+
+
+def test_http_forwards_attempt_ids_only_as_unverified_suppression_hints(monkeypatch):
+    import local_ai_hub.http_routes_post as routes
+    monkeypatch.setattr(routes, "_persisted_recipe_experiment_ids", lambda: ([], True))
+    request = {
+        "hardware": {"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        "candidates": [{
+            "id": "recipe-cpu", "model_id": "approved/model", "backend_id": "cpu-runtime",
+            "roles": ["embedding"], "qualification_status": "qualified",
+            "requires": [], "recipe": {"threads": 4},
+            "experiment_options": [{
+                "id": "threads-8", "parameters": {"threads": 8}, "expected_gain": 0.1
+            }],
+        }],
+        "role": "embedding",
+    }
+    initial = build_recipe_discovery_response(request)
+    experiment_id = initial["benchmark"]["schedule"][0]["experiment_id"]
+
+    result = build_recipe_discovery_response({**request, "attempted_experiment_ids": [experiment_id]})
+
+    assert result["attempt_history"] == {
+        "source": "caller_supplied", "verified_receipts": False, "persistent": False,
+        "store_read_succeeded": True, "stored_id_count": 0,
+    }
+    assert result["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"

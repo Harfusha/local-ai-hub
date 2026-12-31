@@ -14,7 +14,7 @@ if __name__ == "__main__":
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
-def _read_input(path: str, *, hardware_detector=None) -> dict[str, Any]:
+def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = None) -> dict[str, Any]:
     try:
         raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         value = json.loads(raw)
@@ -47,6 +47,20 @@ def _read_input(path: str, *, hardware_detector=None) -> dict[str, Any]:
     priority = value.get("priority", ["quality", "speed", "energy"])
     if not isinstance(priority, list) or not all(isinstance(item, str) for item in priority):
         raise ValueError("priority must be a list of strings")
+    persisted_attempts: list[str] = []
+    if state_dir is not None:
+        state_path = Path(state_dir)
+        if not state_path.is_absolute():
+            raise ValueError("--state-dir must be an absolute path")
+        from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+        persisted_attempts = RecipeCandidateStore(state_path).list_persisted_experiment_ids()
+    supplied_attempts = value.get("attempted_experiment_ids", [])
+    if isinstance(supplied_attempts, list) and all(
+        isinstance(item, str) and item.strip() for item in supplied_attempts
+    ):
+        attempted_experiment_ids = sorted(set(supplied_attempts) | set(persisted_attempts))
+    else:
+        attempted_experiment_ids = supplied_attempts
     result = build_recipe_discovery_plan(
         hardware=hardware,
         candidates=candidates,
@@ -54,11 +68,21 @@ def _read_input(path: str, *, hardware_detector=None) -> dict[str, Any]:
         measurements=measurements,
         benchmark_suite=benchmark_suite,
         priority=priority,
+        attempted_experiment_ids=attempted_experiment_ids,
     )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
         "snapshot": detected_hardware,
+    }
+    result["attempt_history"] = {
+        "source": ("caller_and_local_store" if value.get("attempted_experiment_ids") and persisted_attempts
+                   else "caller_supplied" if value.get("attempted_experiment_ids")
+                   else "local_store" if persisted_attempts else "none"),
+        "verified_receipts": False,
+        "persistent": bool(persisted_attempts),
+        "store_read_succeeded": state_dir is not None,
+        "stored_id_count": len(persisted_attempts),
     }
     return result
 
@@ -82,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--input", default="-", help="JSON input file, or - for stdin (default: -)")
     mode.add_argument("--list-candidates", action="store_true", help="list persisted recipe candidate versions")
-    parser.add_argument("--state-dir", help="absolute Hub state directory (required with --list-candidates)")
+    parser.add_argument("--state-dir", help="absolute Hub state directory (listing or persisted attempt suppression)")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
     try:
@@ -91,9 +115,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--state-dir is required with --list-candidates")
             result = _list_candidates(args.state_dir)
         else:
-            if args.state_dir:
-                parser.error("--state-dir requires --list-candidates")
-            result = _read_input(args.input)
+            result = _read_input(args.input, state_dir=args.state_dir)
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         if args.output:
             Path(args.output).write_text(output, encoding="utf-8")

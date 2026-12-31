@@ -98,6 +98,40 @@ def test_cli_auto_detects_hardware_when_json_omits_it(monkeypatch):
     assert result["execution"]["performed"] is False
 
 
+def test_cli_forwards_attempt_ids_as_unverified_suppression_hints(monkeypatch):
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_attempt_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    request = {
+        "hardware": {"capabilities": {}, "available_resources": {"ram_mib": 8192}},
+        "candidates": [{
+            "id": "recipe-cpu", "model_id": "approved/model", "backend_id": "cpu",
+            "roles": ["embedding"], "qualification_status": "qualified",
+            "requires": [],
+            "model_identity": {"id": "approved/model", "revision": "r1", "sha256": "a" * 64},
+            "runtime_identity": {"id": "cpu-runtime", "version": "1", "closure_sha256": "b" * 64},
+            "recipe": {"threads": 4}, "experiment_options": [{
+                "id": "threads-8", "parameters": {"threads": 8}, "expected_gain": 0.1
+            }],
+        }],
+        "role": "embedding",
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+    initial = cli._read_input("-")
+    experiment_id = initial["benchmark"]["schedule"][0]["experiment_id"]
+    request["attempted_experiment_ids"] = [experiment_id]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+
+    result = cli._read_input("-")
+
+    assert result["attempt_history"] == {
+        "source": "caller_supplied", "verified_receipts": False, "persistent": False,
+        "store_read_succeeded": False, "stored_id_count": 0,
+    }
+    assert result["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"
+
+
 def test_cli_lists_empty_store_without_activation(tmp_path: Path):
     result = _run("--list-candidates", "--state-dir", str(tmp_path))
 
@@ -110,10 +144,29 @@ def test_cli_lists_empty_store_without_activation(tmp_path: Path):
 
 def test_cli_lists_persisted_versions_unchanged(tmp_path: Path):
     expected = _publish_one_version(tmp_path)
+    assert RecipeCandidateStore(tmp_path).list_persisted_experiment_ids() == ["experiment-baseline-1"]
     result = _run("--list-candidates", "--state-dir", str(tmp_path))
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["candidate_versions"] == [expected]
+
+
+def test_cli_planning_reads_persisted_attempt_suppression_ids(tmp_path: Path, monkeypatch):
+    _publish_one_version(tmp_path)
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_store_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "candidates": [], "role": "embedding"
+    })))
+
+    result = cli._read_input("-", state_dir=str(tmp_path))
+
+    assert result["attempt_history"] == {
+        "source": "local_store", "verified_receipts": False, "persistent": True,
+        "store_read_succeeded": True, "stored_id_count": 1,
+    }
 
 
 def test_cli_requires_explicit_state_directory_for_listing():

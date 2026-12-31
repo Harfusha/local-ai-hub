@@ -227,6 +227,23 @@ class RecipeCandidateStore:
                     records.append(record)
         return sorted(records, key=lambda row: (row["candidate_id"], row["version"]))
 
+    def list_persisted_experiment_ids(self) -> list[str]:
+        """Return experiment IDs in stored evidence as suppression hints.
+
+        Store versions have content-hash integrity, but this method does not
+        authenticate receipt authors. Callers must never treat these IDs as
+        verified measurements or qualification proof.
+        """
+        experiment_ids: set[str] = set()
+        for record in self.list_versions():
+            evidence_rows = record.get("benchmark_evidence", ())
+            if not isinstance(evidence_rows, Sequence) or isinstance(evidence_rows, (str, bytes)):
+                continue
+            for evidence in evidence_rows:
+                if isinstance(evidence, Mapping) and _text(evidence.get("experiment_id")):
+                    experiment_ids.add(evidence["experiment_id"])
+        return sorted(experiment_ids)
+
     def _prepare_target(self, target_dir: Path, target: Path) -> None:
         if self.state_dir.is_symlink() or self._root.is_symlink() or target_dir.is_symlink() or target.is_symlink():
             raise RecipeCandidateStoreError("recipe_candidate_store_link_rejected")
