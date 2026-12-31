@@ -43,10 +43,19 @@ texts and `query` keyword, and returns its identity and vectors. The owner
 must verify the actual loaded artifact, runtime and device and retain the
 resource lease until cleanup. No runtime is started by this module.
 
+The measurement also requires the exact training manifest, dataset and
+receipt. It checks all training-run splits for exact and near-text overlap and
+compares source, project and query-group identities against a separate
+`nomic_holdout_provenance.v1` JSON document. That document binds
+`operator_id`, `dataset_sha256`, `documents` (ID to `group_id` and
+`source_sha256`) and `queries` (case ID to `group_id` and
+`query_group_id`). Its provenance is operator-attested and unauthenticated.
+Bounded scans fail closed when their budget is exceeded.
+
 The report includes 256D retrieval metrics, per-language metrics, paired
 deltas and batch latency. Encoder identity and admission are supplied by the
 owner. This report does not verify physical placement, memory, cold starts or
-independent holdout provenance and cannot issue a qualification receipt or
+the truth of the operator's provenance claims and cannot issue a qualification receipt or
 activate a model. The current stock-only Hub runtime does not admit arbitrary
 trained GGUFs. A separately qualified owned runtime adapter is still needed
 for a real measurement.

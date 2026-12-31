@@ -4,6 +4,7 @@ import json
 import pytest
 
 from test_gguf_inspect import write_gguf
+from test_nomic_training_runner import _dataset
 from tools.model_training.artifact_identity import sha256_file
 from tools.model_training.gguf_inspect import verify_gguf_quantization
 from tools.model_training.qualify_nomic_export import OwnedEncoder, measure_nomic_export
@@ -20,11 +21,18 @@ def paired(tmp_path):
     with model.open("ab") as stream:
         stream.write(b"candidate")
     tree = "a" * 64
+    training_manifest, training_dataset = _dataset(tmp_path)
+    training_receipt = tmp_path / "training_receipt.json"
+    training_receipt.write_text(json.dumps({
+        "task_type": "embedding_nomic_contrastive", "run_manifest_sha256": sha256_file(training_manifest),
+        "dataset_sha256": sha256_file(training_dataset),
+        "model_tree_sha256": tree, "activated": False}), encoding="utf-8")
     manifest = {"schema": "nomic_q5_export.v1", "status": "exported_unqualified",
                 "base_model": "nomic-ai/nomic-embed-text-v2-moe", "quantization": "Q5_K_M",
                 "deploy_dimension": 256, "qualified": False, "activated": False,
                 "dimension_verified": False, "converter_source_sha256": "b" * 64,
-                "checkpoint_tree_sha256": tree, "gguf_sha256": sha256_file(model),
+                "checkpoint_tree_sha256": tree, "training_receipt_sha256": sha256_file(training_receipt),
+                "gguf_sha256": sha256_file(model),
                 "gguf_bytes": model.stat().st_size,
                 "tensor_inspection": verify_gguf_quantization(model, "Q5_K_M")}
     manifest_path = export / "manifest.json"
@@ -41,6 +49,14 @@ def paired(tmp_path):
     raw = json.dumps({"schema": "embedding_retrieval_dataset.v1", "held_out": True,
                       "operator_id": "synthetic-fixture", "dataset_role": "holdout",
                       "label_scope": "document", "documents": documents, "cases": cases}).encode()
+
+    provenance = {
+        "schema": "nomic_holdout_provenance.v1", "operator_id": "synthetic-fixture",
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+        "documents": {row["document_id"]: {"group_id": "eval-" + row["language"],
+                      "source_sha256": hashlib.sha256(row["text"].encode()).hexdigest()} for row in documents},
+        "queries": {row["case_id"]: {"group_id": "eval-" + row["language"],
+                    "query_group_id": "eval-query-" + row["case_id"]} for row in cases}}
 
     def owner(digest):
         identity = {"artifact_sha256": digest, "runtime_sha256": "c" * 64, "device": "cpu", "dimension": 256}
@@ -59,6 +75,8 @@ def paired(tmp_path):
 
     return dict(dataset_raw=raw, export_dir=export, manifest_sha256=sha256_file(manifest_path),
                 checkpoint_tree_sha256=tree, baseline_path=baseline, baseline_sha256=sha256_file(baseline),
+                training_manifest=training_manifest, training_dataset=training_dataset, training_receipt=training_receipt,
+                holdout_provenance_raw=json.dumps(provenance).encode(),
                 baseline=owner(sha256_file(baseline)), candidate=owner(sha256_file(model)), model_store=tmp_path)
 
 

@@ -20,6 +20,7 @@ from local_ai_hub.nomic_contract import apply_nomic_prefix, truncate_and_normali
 from tools.model_training.artifact_identity import sha256_file
 from tools.model_training.export_nomic_q5 import MODEL_STORE, verify_nomic_q5_export
 from tools.model_training.gguf_inspect import verify_gguf_quantization
+from tools.model_training.nomic_holdout_isolation import verify_nomic_holdout_isolation
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -93,12 +94,17 @@ def _measure(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:
 
 def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha256: str,
                          checkpoint_tree_sha256: str, baseline_path: Path, baseline_sha256: str,
-                         baseline: OwnedEncoder, candidate: OwnedEncoder,
+                         training_manifest: Path, training_dataset: Path, training_receipt: Path,
+                         holdout_provenance_raw: bytes, baseline: OwnedEncoder, candidate: OwnedEncoder,
                          model_store: Path = MODEL_STORE) -> dict:
     """Measure both artifacts on the same attested holdout. Never issues qualification."""
     dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
     manifest = verify_nomic_q5_export(directory=export_dir, manifest_sha256=manifest_sha256,
                                        checkpoint_tree_sha256=checkpoint_tree_sha256, model_store=model_store)
+    isolation = verify_nomic_holdout_isolation(
+        dataset=dataset, dataset_sha256=dataset_sha256, provenance_raw=holdout_provenance_raw,
+        training_manifest=training_manifest, training_dataset=training_dataset,
+        training_receipt=training_receipt, export_manifest=manifest)
     root = model_store.resolve(strict=True)
     baseline_path = baseline_path.resolve(strict=True)
     export_dir = export_dir.resolve(strict=True)
@@ -125,7 +131,7 @@ def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha25
                             checkpoint_tree_sha256=checkpoint_tree_sha256, model_store=model_store)
     return {"schema": "nomic_export_paired_measurement.v1", "dataset_sha256": dataset_sha256,
             "export_manifest_sha256": manifest_sha256, "checkpoint_tree_sha256": checkpoint_tree_sha256,
-            "deployment_dimension": 256, "baseline": before, "candidate": after,
+            "deployment_dimension": 256, "holdout_isolation": isolation, "baseline": before, "candidate": after,
             "metric_deltas": {key: after["metrics"][key] - value for key, value in before["metrics"].items()
                               if key in after["metrics"]},
             "candidate_only": True, "qualification_receipt_issued": False, "activation_allowed": False}
