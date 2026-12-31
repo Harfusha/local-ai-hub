@@ -222,9 +222,17 @@ def _metrics(cases: dict[str, dict[str, Any]]) -> dict[str, float | int]:
         "macro_f1": statistics.mean(f1_values) if f1_values else 0.0,
         "false_accepts": sum(not c.get("abstained", False) and c["prediction"] != c["expected"] for c in cases.values()),
     }
-    if confidence_rows:
-        result["calibration_error"] = sum(abs(float(c["confidence"]) - float(c["prediction"] == c["expected"])) for c in confidence_rows) / len(confidence_rows)
-    if latencies:
+    # Require complete measurements before exposing a thresholdable metric.
+    if confidence_rows and len(confidence_rows) == len(accepted):
+        bins: list[list[dict[str, Any]]] = [[] for _ in range(10)]
+        for case in confidence_rows:
+            bins[min(9, int(float(case["confidence"]) * 10))].append(case)
+        result["ece_10"] = sum(
+            abs(sum(float(c["confidence"]) for c in bucket)
+                - sum(c["prediction"] == c["expected"] for c in bucket))
+            for bucket in bins
+        ) / len(confidence_rows)
+    if latencies and len(latencies) == total:
         ordered = sorted(latencies)
         result["p50_latency_ms"] = statistics.median(ordered)
         result["p95_latency_ms"] = ordered[max(0, math.ceil(.95 * len(ordered)) - 1)]

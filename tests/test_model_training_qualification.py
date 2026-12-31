@@ -81,6 +81,26 @@ def test_qualification_rejects_fabricated_heldout_evidence(tmp_path):
                               candidate_report=candidate, thresholds={"accuracy": .5})
 
 
+def test_calibration_uses_bin_accuracy_and_requires_complete_measurements(tmp_path):
+    splits = _splits(tmp_path)
+    test_path = splits["test"]
+    rows = [{"id": f"case-{i}", "group_id": f"group-{i}", "label": "yes"} for i in range(2)]
+    test_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    digest = validate_splits(splits)["sha256"]
+    report = _report(digest)
+    report["cases"] = [
+        {"id": "case-0", "expected": "yes", "prediction": "yes", "confidence": .5},
+        {"id": "case-1", "expected": "yes", "prediction": "no", "confidence": .5},
+    ]
+    result = qualify_candidate(role="intent", splits=splits, baseline_report=report,
+                               candidate_report=report, thresholds={"ece_10": .01})
+    assert result["candidate"]["metrics"]["ece_10"] == 0
+    del report["cases"][1]["confidence"]
+    with pytest.raises(ValueError, match="unsupported threshold"):
+        qualify_candidate(role="intent", splits=splits, baseline_report=report,
+                          candidate_report=report, thresholds={"ece_10": .01})
+
+
 def test_threshold_failure_keeps_baseline(tmp_path):
     splits = _splits(tmp_path)
     digest = validate_splits(splits)["sha256"]
