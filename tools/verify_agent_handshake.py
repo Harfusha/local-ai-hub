@@ -58,39 +58,95 @@ def check_mcp_json_file(path: Path, containers: tuple[str, ...] = ("mcpServers",
             return "HUB_ROUTE_CONFIGURED", f"Hub MCP route configured: {key}.local-ai"
     return "CONFIG_PRESENT_NO_HUB_ROUTE", f"Valid JSON; no local-ai route in {', '.join(containers)}"
 
-def check_codex_mcp_config(path: Path) -> tuple[str, str]:
-    if not path.is_file():
-        return "MISSING", "File does not exist"
-    try:
-        with path.open("rb") as source:
-            data = tomllib.load(source)
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
-        return "INVALID_CONFIG", f"TOML error: {exc}"
-    servers = data.get("mcp_servers")
-    if isinstance(servers, dict) and "local-ai" in servers:
-        return "HUB_ROUTE_CONFIGURED", "Hub MCP route configured: mcp_servers.local-ai"
-    return "CONFIG_PRESENT_NO_HUB_ROUTE", "Valid TOML; no mcp_servers.local-ai route"
+DEFAULT_CODEX_HTTP_URL = "http://127.0.0.1:11436/mcp"
 
-def check_codex_config(path: Path) -> tuple[str, str]:
+
+def _configured_codex_http_url() -> str | None:
+    """Use the effective installation configuration, without probing hardware or the service."""
+    root = Path(__file__).resolve().parents[1]
+    explicit = os.environ.get("LOCAL_AI_CONFIG")
+    config = root / Path(explicit).expanduser() if explicit else root / "config.toml"
+    if not explicit and not config.is_file():
+        config = Path.home() / ".local-ai-hub" / "config.toml"
+        if not config.is_file():
+            return DEFAULT_CODEX_HTTP_URL
+    source = str(root / "src")
+    if source not in sys.path:
+        sys.path.insert(0, source)
+    from local_ai_hub.config import load_config
+
+    settings = load_config(config, probe_hardware=False, include_capability_evidence=False)["mcp_http"]
+    if settings["enabled"] is False:
+        return None
+    port = settings["port"]
+    if settings["enabled"] is not True or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid mcp_http configuration")
+    return f"http://127.0.0.1:{port}/mcp"
+
+
+def _codex_config_state(path: Path, expected_http_url: str | None) -> tuple[str, str, bool]:
+    """Inspect the declared Hub route; plugin selection is independent of route validity."""
     if not path.is_file():
-        return "MISSING", "File does not exist"
+        return "MISSING", "File does not exist", False
     try:
         with path.open("rb") as source:
             data = tomllib.load(source)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
-        return "INVALID_CONFIG", f"TOML error: {exc}"
-    routes: list[str] = []
-    plugins = data.get("plugins")
-    plugin = plugins.get("local-ai-hub@local-ai-hub") if isinstance(plugins, dict) else None
-    if isinstance(plugin, dict) and plugin.get("enabled") is True:
-        routes.append("plugin enabled in config: plugins.local-ai-hub@local-ai-hub")
-    servers = data.get("mcp_servers")
-    if isinstance(servers, dict) and "local-ai" in servers:
-        routes.append("MCP route configured: mcp_servers.local-ai")
-    if routes:
-        status = "PLUGIN_ENABLED_CONFIGURED" if any(item.startswith("plugin ") for item in routes) else "HUB_ROUTE_CONFIGURED"
-        return status, "; ".join(routes)
-    return "CONFIG_PRESENT_NO_HUB_ROUTE", "Valid TOML; no enabled Hub plugin or mcp_servers.local-ai route"
+        return "INVALID_CONFIG", f"TOML error: {exc}", False
+    plugins = data.get("plugins", {})
+    plugin = plugins.get("local-ai-hub@local-ai-hub", {}) if isinstance(plugins, dict) else None
+    if not isinstance(plugin, dict) or type(plugin.get("enabled", False)) is not bool:
+        return "INVALID_CONFIG", "Invalid Hub plugin configuration", False
+    plugin_enabled = plugin.get("enabled") is True
+    plugin_detail = "Plugin enabled in config: plugins.local-ai-hub@local-ai-hub (skills/hooks)"
+    plugin_servers = plugin.get("mcp_servers", {})
+    scoped = plugin_servers.get("local-ai", {}) if isinstance(plugin_servers, dict) else None
+    if not isinstance(scoped, dict) or type(scoped.get("enabled", True)) is not bool:
+        return "INVALID_CONFIG", "Invalid plugin-scoped local-ai MCP configuration", plugin_enabled
+    bundled_active = plugin_enabled and scoped.get("enabled") is not False
+    servers = data.get("mcp_servers", {})
+    direct = servers.get("local-ai") if isinstance(servers, dict) else None
+    if not isinstance(servers, dict) or ("local-ai" in servers and (
+            not isinstance(direct, dict) or type(direct.get("enabled", True)) is not bool)):
+        return "INVALID_CONFIG", "Invalid standalone mcp_servers.local-ai configuration", plugin_enabled
+    direct_active = isinstance(direct, dict) and direct.get("enabled") is not False
+    if bundled_active and direct_active:
+        return ("DUPLICATE_HUB_MCP_ROUTE", "Enabled Hub plugin MCP and standalone mcp_servers.local-ai; "
+                "disable the plugin-scoped MCP route before selecting the standalone route", plugin_enabled)
+    if plugin_enabled and not bundled_active:
+        plugin_detail += "; plugin-scoped local-ai MCP disabled"
+    if direct_active:
+        if expected_http_url is not None:
+            if direct.get("url") != expected_http_url or {"command", "args", "env", "cwd"}.intersection(direct):
+                return ("INVALID_CONFIG", f"Standalone mcp_servers.local-ai must use HTTP {expected_http_url} "
+                        "without stdio options", plugin_enabled)
+            route_detail = f"Hub MCP route configured: mcp_servers.local-ai HTTP {expected_http_url}"
+        else:
+            command = direct.get("command")
+            if "url" in direct or not isinstance(command, str) or not command.strip():
+                return "INVALID_CONFIG", "Standalone mcp_servers.local-ai must use stdio when Hub HTTP is disabled", plugin_enabled
+            route_detail = "Hub MCP route configured: mcp_servers.local-ai stdio"
+        if plugin_enabled:
+            route_detail = f"{route_detail}; {plugin_detail}"
+        return "HUB_ROUTE_CONFIGURED", route_detail, plugin_enabled
+    if bundled_active:
+        if expected_http_url is not None:
+            return ("LEGACY_PLUGIN_MCP_ROUTE", f"{plugin_detail}; no standalone HTTP {expected_http_url} route. "
+                    "The enabled plugin's bundled MCP remains selected", plugin_enabled)
+        return "PLUGIN_ENABLED_CONFIGURED", f"{plugin_detail}; bundled MCP selected (Hub HTTP disabled)", plugin_enabled
+    detail = "Valid TOML; no enabled local-ai MCP route"
+    if plugin_enabled:
+        detail = f"{detail}; {plugin_detail}"
+    return "CONFIG_PRESENT_NO_HUB_ROUTE", detail, plugin_enabled
+
+
+def check_codex_config(path: Path, *, expected_http_url: str | None = DEFAULT_CODEX_HTTP_URL) -> tuple[str, str]:
+    status, detail, _plugin_enabled = _codex_config_state(path, expected_http_url)
+    return status, detail
+
+
+def check_codex_mcp_config(path: Path) -> tuple[str, str]:
+    return check_codex_config(path)
 
 
 def verified_plugin_generation(plugin_dir: Path) -> tuple[dict[str, Any] | None, str]:
@@ -244,20 +300,6 @@ def check_claude_plugin_cache(claude_home: Path, expected_version: str, *,
     return check_plugin_generation(manifest_path.parent.parent, source_plugin)
 
 
-def _codex_source_declares_http(source_plugin: Path) -> bool:
-    """Recognize the explicit shared HTTP route, not a live transport receipt."""
-    try:
-        manifest = json.loads((source_plugin / "mcp.json").read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, ValueError):
-        return False
-    servers = manifest.get("mcpServers") if isinstance(manifest, dict) else None
-    route = servers.get("local-ai") if isinstance(servers, dict) else None
-    if not isinstance(route, dict) or set(route) != {"type", "url"} or route["type"] != "streamable-http":
-        return False
-    match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", route["url"]) if isinstance(route["url"], str) else None
-    return match is not None and 1 <= int(match.group(1)) <= 65535
-
-
 def check_codex_active_mcp_processes(
     codex_home: Path,
     expected_version: str,
@@ -265,7 +307,7 @@ def check_codex_active_mcp_processes(
     process_commands: list[str] | None = None,
     expected_http: bool = False,
 ) -> tuple[str, str]:
-    """Compare observed Codex Hub stdio launcher processes with the declared source transport."""
+    """Compare observed Codex Hub stdio launcher processes with the configured transport."""
     if process_commands is None:
         if os.name != "nt":
             return "RUNTIME_PROCESS_UNKNOWN", "Live Codex MCP process inspection is supported on Windows only"
@@ -321,9 +363,9 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLin
         return (
             "STALE_ACTIVE_MCP_PROCESS",
             f"{len(observed)} legacy Codex Hub stdio launcher processes observed "
-            f"(cache version(s) {', '.join(versions)}); source declares shared HTTP. "
+            f"(cache version(s) {', '.join(versions)}); Hub configuration requests shared HTTP. "
             "These are processes, not active requests. Let affected sessions finish, "
-            "refresh the verified plugin cache when safe, then reconnect Codex; do not terminate active clients.",
+            "check plugin cache freshness separately, then reconnect Codex; do not terminate active clients.",
         )
     relations = {version: release_version_relation(version, expected_version) for version in versions}
     if any(relation is None or relation < 0 for relation in relations.values()):
@@ -683,9 +725,20 @@ def main() -> int:
     # 2. Codex
     codex_home = Path(os.environ.get("CODEX_HOME", user_home / ".codex"))
     codex_cfg = codex_home / "config.toml"
-    codex_status, msg_codex = check_codex_config(codex_cfg)
-    source_version = None
-    plugin_selected = codex_status == "PLUGIN_ENABLED_CONFIGURED"
+    expected_http_url = DEFAULT_CODEX_HTTP_URL
+    config_error = None
+    if codex_cfg.is_file():
+        try:
+            expected_http_url = _configured_codex_http_url()
+        except Exception as exc:
+            config_error = f"Effective Hub MCP configuration could not be verified ({type(exc).__name__})"
+    codex_status, msg_codex, plugin_selected = _codex_config_state(codex_cfg, expected_http_url)
+    if config_error is not None:
+        if codex_status == "DUPLICATE_HUB_MCP_ROUTE":
+            msg_codex = f"{msg_codex}; {config_error}"
+        else:
+            codex_status, msg_codex = "INVALID_CONFIG", config_error
+    results.append({"agent": "Codex (config.toml)", "status": codex_status, "detail": msg_codex})
     if plugin_selected:
         source_manifest = Path(__file__).resolve().parents[1] / "plugins" / "codex" / "local-ai-hub" / "plugin.json"
         try:
@@ -695,19 +748,17 @@ def main() -> int:
         source_version = source_data.get("version") if isinstance(source_data, dict) else None
         if isinstance(source_version, str) and source_version.strip():
             cache_status, cache_detail = check_codex_plugin_cache(codex_home, source_version.strip())
-            if cache_status != "PLUGIN_CACHE_CURRENT":
-                codex_status, msg_codex = cache_status, cache_detail
-            else:
-                msg_codex = f"{msg_codex}; {cache_detail}"
-    results.append({"agent": "Codex (config.toml)", "status": codex_status, "detail": msg_codex})
-    if plugin_selected and isinstance(source_version, str) and source_version.strip():
-        # A stale cache can still have live legacy processes. Report those
-        # independently; cache generation verification is not runtime activation.
-        runtime_status, runtime_detail = check_codex_active_mcp_processes(
-            codex_home, source_version.strip(),
-            expected_http=_codex_source_declares_http(source_manifest.parent),
-        )
-        results.append({"agent": "Codex MCP runtime", "status": runtime_status, "detail": runtime_detail})
+        else:
+            cache_status, cache_detail = "SOURCE_VERSION_UNAVAILABLE", "Codex source plugin version unavailable"
+        cache_detail += "; cached files do not establish activation of skills/hooks"
+        results.append({"agent": "Codex plugin cache", "status": cache_status, "detail": cache_detail})
+        if isinstance(source_version, str) and source_version.strip():
+            # Cached plugin instructions and legacy processes are independent facts;
+            # neither proves (or prevents) a fresh standalone HTTP session.
+            runtime_status, runtime_detail = check_codex_active_mcp_processes(
+                codex_home, source_version.strip(), expected_http=config_error is None and expected_http_url is not None,
+            )
+            results.append({"agent": "Codex MCP runtime", "status": runtime_status, "detail": runtime_detail})
 
     # 3. Claude Code
     claude_mcp = user_home / ".claude.json"
@@ -770,7 +821,7 @@ def main() -> int:
 
     # Print table: file presence and syntax do not prove host trust or a live MCP connection.
     for r in results:
-        status_sym = "[x]" if r["status"] in {"OK", "CONFIGURED_WHEN_OPENCODE_INSTALLED", "HUB_ROUTE_CONFIGURED", "PLUGIN_ENABLED_CONFIGURED", "PLUGIN_MANIFEST_PRESENT", "EXTENSION_MANIFEST_PRESENT", "EXTENSION_ROUTE_CONFIGURED", "ACTIVE_MCP_PROCESS_CURRENT"} else "[-]"
+        status_sym = "[x]" if r["status"] in {"OK", "CONFIGURED_WHEN_OPENCODE_INSTALLED", "HUB_ROUTE_CONFIGURED", "PLUGIN_ENABLED_CONFIGURED", "PLUGIN_MANIFEST_PRESENT", "EXTENSION_MANIFEST_PRESENT", "EXTENSION_ROUTE_CONFIGURED", "ACTIVE_MCP_PROCESS_CURRENT", "PLUGIN_CACHE_CURRENT"} else "[-]"
         print(f"{status_sym} {r['agent']:<32} | {r['status']:<32} | {r['detail']}")
 
     print("-" * 60)

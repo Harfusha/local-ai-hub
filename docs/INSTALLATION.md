@@ -10,13 +10,39 @@ see [Windows setup executable](#windows-setup-executable) for its status.
 
 ## Codex MCP transport
 
-The portable Codex plugin targets the shared loopback HTTP endpoint at
-`http://127.0.0.1:11436/mcp`. Setup selects the configured
-`mcp_http.port` when HTTP is enabled and verifies the endpoint before
-switching the installed plugin. With `mcp_http.enabled = false`, setup selects
-the plugin's stdio launcher. Run setup after changing these settings so the
-owned plugin generation and host cache can be refreshed together. Existing
-custom or modified manifests remain subject to the ownership checks.
+Setup selects the shared loopback HTTP endpoint at
+`http://127.0.0.1:11436/mcp` (or the configured `mcp_http.port`) and verifies
+its handshake before switching routes. When the Codex plugin is enabled,
+keep it enabled for skills and hooks, but disable its bundled MCP server and
+configure one standalone HTTP MCP entry. The default Codex configuration is:
+
+```toml
+[plugins."local-ai-hub@local-ai-hub"]
+enabled = true
+
+[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]
+enabled = false
+
+[mcp_servers.local-ai]
+url = "http://127.0.0.1:11436/mcp"
+enabled = true
+```
+
+Merge these settings into any existing entries; do not duplicate TOML tables
+or remove unrelated MCP servers such as Serena. A stale plugin cache does not
+prevent a fresh Codex session from using the standalone route, but its skills
+and hooks may remain stale. Reconnect affected Codex sessions to use the new
+route; refresh a verified plugin cache when safe for updated skills and hooks.
+Do not terminate active clients to force migration.
+
+With `mcp_http.enabled = false`, setup retains the intentional stdio route when
+no explicit split has been configured. An explicit plugin MCP disable is
+preserved and a route mismatch may require manual resolution. Existing custom
+or modified manifests and configurations remain subject to ownership checks.
+`python tools/verify_agent_handshake.py` reports the exact configured route,
+plugin cache freshness and legacy launcher processes independently. A passing
+configuration row does not prove that a running Codex session has activated the
+route or refreshed skills/hooks.
 
 ## Requirements
 
@@ -137,7 +163,7 @@ The wizard selects the hardware profile, optional Python packages, Serena, Token
 
 Selected companion skills include the generated `local-ai-orchestrator`, Token Economy helpers and static companion skills. Installing a skill does not establish host trust, load it into an existing session or install third-party lifecycle hooks. Reopen the configured client and verify the actual MCP connection.
 
-When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. By default, setup-managed Codex sessions share a loopback HTTP MCP route after setup verifies its handshake, including for an enabled native plugin. Set `mcp_http.enabled = false` to use stdio; other stdio clients keep a lightweight adapter per session. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected when HTTP is disabled or unavailable; multiple Hub daemons for the same installation are not.
+When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. By default, setup-managed Codex sessions share a standalone loopback HTTP MCP route after setup verifies its handshake, with the enabled native plugin retained for skills and hooks. See [Codex MCP transport](#codex-mcp-transport) for the plugin-scoped disable and intentional stdio configuration. Other stdio clients keep a lightweight adapter per session. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected when HTTP is disabled or unavailable; multiple Hub daemons for the same installation are not.
 
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
 The HTTP server tracks the supervisor identity verified at startup. If two

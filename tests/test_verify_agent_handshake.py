@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sys
 import textwrap
+
+import pytest
 from pathlib import Path
 
 from provider_generation_support import seal_plugin
@@ -160,7 +162,7 @@ def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
         # An eager communicate(input=...) would already have sent EOF here.
         assert not closed.wait(0.05)
         names = ["local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag",
-                 "local_ai_coord", "local_ai_artifact", "local_ai_work"]
+                 "local_ai_coord", "local_ai_artifact", "local_ai_work", "local_ai_recipe_candidates"]
         behavior = {behavior!r}
         if behavior != "stall":
             if behavior == "missing":
@@ -180,7 +182,7 @@ def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path, monkeypatch
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
 
     assert success is True, detail
-    assert "7 tools" in detail
+    assert "8 tools" in detail
     assert closed.read_text(encoding="utf-8") == "closed"
 
 
@@ -276,7 +278,7 @@ def test_codex_and_claude_plugin_config_are_reported_separately_from_mcp(tmp_pat
         '[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n', encoding="utf-8"
     )
     status, detail = verify_agent_handshake.check_codex_config(codex)
-    assert status == "PLUGIN_ENABLED_CONFIGURED"
+    assert status == "LEGACY_PLUGIN_MCP_ROUTE"
     assert "plugins.local-ai-hub@local-ai-hub" in detail
 
     claude = tmp_path / "settings.json"
@@ -286,6 +288,66 @@ def test_codex_and_claude_plugin_config_are_reported_separately_from_mcp(tmp_pat
     status, detail = verify_agent_handshake.check_claude_settings(claude)
     assert status == "PLUGIN_ENABLED_CONFIGURED"
     assert "enabledPlugins.local-ai-hub@local-ai-hub" in detail
+
+
+@pytest.mark.parametrize("plugin, direct, expected_status", [
+    ('enabled = true', 'url = "http://127.0.0.1:11436/mcp"', "DUPLICATE_HUB_MCP_ROUTE"),
+    ('enabled = true\n[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = true',
+     'url = "http://127.0.0.1:11436/mcp"', "DUPLICATE_HUB_MCP_ROUTE"),
+    ('enabled = true\n[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = false',
+     'url = "http://127.0.0.1:11436/mcp"', "HUB_ROUTE_CONFIGURED"),
+    ('enabled = true\n[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = false',
+     'url = "http://127.0.0.1:11436/mcp"\nenabled = false', "CONFIG_PRESENT_NO_HUB_ROUTE"),
+    ('enabled = true\n[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = false',
+     None, "CONFIG_PRESENT_NO_HUB_ROUTE"),
+    ('enabled = false', 'url = "http://127.0.0.1:11436/mcp"', "HUB_ROUTE_CONFIGURED"),
+    ('enabled = false', 'url = "http://127.0.0.1:11437/mcp"', "INVALID_CONFIG"),
+    ('enabled = false', 'url = "https://example.test/mcp"', "INVALID_CONFIG"),
+    ('enabled = false', 'url = "http://127.0.0.1:11436/mcp"\ncommand = "python"', "INVALID_CONFIG"),
+    ('enabled = false', 'command = "python"', "INVALID_CONFIG"),
+])
+def test_codex_http_route_is_exact_and_unique(tmp_path, plugin, direct, expected_status):
+    config = tmp_path / "config.toml"
+    content = '[plugins."local-ai-hub@local-ai-hub"]\n' + plugin + "\n"
+    if direct is not None:
+        content += "[mcp_servers.local-ai]\n" + direct + "\n"
+    # Other tools are unrelated and must not be interpreted as duplicate Hub routes.
+    content += '[mcp_servers.serena]\ncommand = "serena"\n'
+    config.write_text(content, encoding="utf-8")
+    status, detail = verify_agent_handshake.check_codex_config(config)
+    assert status == expected_status, detail
+    if expected_status == "HUB_ROUTE_CONFIGURED" and plugin.startswith("enabled = true"):
+        assert "plugin" in detail.lower() and "disabled" in detail.lower()
+        assert "http://127.0.0.1:11436/mcp" in detail
+        assert "skills" in detail.lower() and "hooks" in detail.lower()
+
+
+def test_codex_http_route_uses_configured_port(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text('[mcp_servers.local-ai]\nurl = "http://127.0.0.1:17890/mcp"\n', encoding="utf-8")
+    assert verify_agent_handshake.check_codex_config(config, expected_http_url="http://127.0.0.1:17890/mcp")[0] == "HUB_ROUTE_CONFIGURED"
+    assert verify_agent_handshake.check_codex_config(config)[0] == "INVALID_CONFIG"
+
+
+@pytest.mark.parametrize("settings, expected_url", [
+    ('enabled = true\nport = 17890', 'http://127.0.0.1:17890/mcp'),
+    ('enabled = false', None),
+])
+def test_codex_verifier_uses_effective_hub_mcp_settings(tmp_path, monkeypatch, settings, expected_url):
+    config = tmp_path / "hub.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[mcp_http]\n' + settings + "\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
+    assert verify_agent_handshake._configured_codex_http_url() == expected_url
+
+
+def test_codex_intentional_stdio_remains_supported(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n', encoding="utf-8")
+    assert verify_agent_handshake.check_codex_config(config, expected_http_url=None)[0] == "PLUGIN_ENABLED_CONFIGURED"
+    config.write_text('[mcp_servers.local-ai]\ncommand = "python"\n', encoding="utf-8")
+    assert verify_agent_handshake.check_codex_config(config, expected_http_url=None)[0] == "HUB_ROUTE_CONFIGURED"
 
 
 def test_codex_plugin_cache_reports_version_drift_from_source(tmp_path):
@@ -635,8 +697,16 @@ def test_codex_stale_same_version_cache_still_reports_live_stdio(tmp_path, monke
     codex_home = home / ".codex"
     codex_home.mkdir(parents=True)
     (codex_home / "config.toml").write_text(
-        '[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n', encoding="utf-8"
+        '[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n'
+        '[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = false\n'
+        '[mcp_servers.local-ai]\nurl = "http://127.0.0.1:17890/mcp"\n', encoding="utf-8"
     )
+    hub_config = tmp_path / "hub.toml"
+    hub_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[mcp_http]\nenabled = true\nport = 17890\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(hub_config))
     source_repo = tmp_path / "source"
     source = source_repo / "plugins/codex/local-ai-hub"
     cached = codex_home / "plugins/cache/local-ai-hub/local-ai-hub/8.2.1"
@@ -667,7 +737,12 @@ def test_codex_stale_same_version_cache_still_reports_live_stdio(tmp_path, monke
     )
     assert verify_agent_handshake.main() == 0
     output = capsys.readouterr().out
-    assert "STALE_PLUGIN_CACHE" in output
+    config_line = next(line for line in output.splitlines() if "Codex (config.toml)" in line)
+    cache_line = next(line for line in output.splitlines() if "Codex plugin cache" in line)
+    assert "HUB_ROUTE_CONFIGURED" in config_line
+    assert "http://127.0.0.1:17890/mcp" in config_line
+    assert "STALE_PLUGIN_CACHE" in cache_line
+    assert "activation" in cache_line.lower()
     assert "Codex MCP runtime" in output
     assert "148 legacy" in output
     assert "STALE_ACTIVE_MCP_PROCESS" in output
