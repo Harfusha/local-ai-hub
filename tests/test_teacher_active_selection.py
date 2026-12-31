@@ -32,6 +32,15 @@ def test_selection_rejects_invalid_bounds(limit, now):
         select_teacher_candidates([], limit=limit, now=now)
 
 
+def test_selection_uses_runtime_reason_codes():
+    rows = [row("a", 1, result={"status": "success", "reason_codes": ["EVIDENCE_SUFFICIENT"]}),
+            row("b", 2, result={"status": "success", "reason_codes": ["LOW_SIGNAL"]}),
+            row("c", 3, result={"status": "abstain", "reason_codes": ["INVALID_OUTPUT"]})]
+    chosen = select_teacher_candidates(rows, limit=1, now=10)
+    assert chosen[0]["queue_id"] == "c" * 32
+    assert "error" in chosen[0]["signals"]
+
+
 def test_selection_uses_long_context_and_explicit_mismatch_as_signals():
     rows = [row("a", 1, input={"source": "```" + "x" * 4096},
                 result={"suggestion": "one"}, feedback={"expected_option": "two"}),

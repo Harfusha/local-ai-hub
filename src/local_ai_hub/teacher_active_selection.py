@@ -45,8 +45,12 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         actual = result.get("suggestion")
         mismatch = (type(expected) is str and bool(expected) and type(actual) is str
                     and bool(actual) and expected != actual)
+        codes = result.get("reason_codes")
+        codes = codes if isinstance(codes, (list, tuple)) else ()
         signals = (
-            (quality.get("error") is True or result.get("status") == "error", "error", 5),
+            (quality.get("error") is True or result.get("status") == "error"
+             or "INVALID_OUTPUT" in codes, "error", 5),
+            ("LOW_SIGNAL" in codes, "low_signal", 3),
             (feedback.get("corrected") is True or quality.get("corrected") is True, "correction", 5),
             (quality.get("disagreement") is True, "disagreement", 4),
             (result.get("status") == "abstain", "abstention", 3),
