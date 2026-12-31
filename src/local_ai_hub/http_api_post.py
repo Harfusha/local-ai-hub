@@ -45,15 +45,25 @@ class HttpPostHelpersMixin:
             self._send(400, {
                 "success": False, "error": "JSON object required", "terminal": True, "retryable": False,
             }); return
-        if ("queue_id" in payload) == ("queue_ids" in payload):
+        select_next = payload.get("action") == "schedule_next"
+        if (sum(key in payload for key in ("queue_id", "queue_ids")) + int(select_next) != 1
+                or ("action" in payload and not select_next)
+                or (select_next and set(payload) - {"action", "limit", "offset", "task"})):
             self._send(400, {
-                "success": False, "error": "provide exactly one of queue_id or queue_ids",
+                "success": False, "error": "provide queue_id, queue_ids, or action schedule_next",
                 "terminal": True, "retryable": False,
             }); return
         try:
-            from .training_teacher_service import schedule_teacher_queue_batch, schedule_teacher_queue_item
+            from .training_teacher_service import (
+                schedule_teacher_next_batch, schedule_teacher_queue_batch, schedule_teacher_queue_item,
+            )
 
-            if "queue_ids" in payload:
+            if select_next:
+                result = schedule_teacher_next_batch(
+                    services_module.APP, limit=payload.get("limit", 8),
+                    offset=payload.get("offset", 0), task=payload.get("task"),
+                )
+            elif "queue_ids" in payload:
                 result = schedule_teacher_queue_batch(services_module.APP, payload["queue_ids"])
             else:
                 result = schedule_teacher_queue_item(services_module.APP, payload["queue_id"])

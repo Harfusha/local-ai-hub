@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -119,3 +120,38 @@ def schedule_teacher_queue_batch(app: Any, queue_ids: list[str]) -> dict[str, An
             results.append({"success": False, "queue_id": queue_id, "status": "scheduler_unavailable"})
     count = sum(item["success"] for item in results)
     return {"success": count > 0, "scheduled_count": count, "results": results, "background": True}
+
+
+def schedule_teacher_next_batch(app: Any, *, limit: int = 8, offset: int = 0,
+                                task: str | None = None) -> dict[str, Any]:
+    """Select a bounded queued window using observed signals, then request admission."""
+    from .teacher_active_selection import select_teacher_candidates
+
+    config = getattr(app, "config", {})
+    capture = config.get("training_capture", {}) if isinstance(config, Mapping) else {}
+    teacher = capture.get("teacher", {}) if isinstance(capture, Mapping) else {}
+    if not isinstance(teacher, Mapping) or teacher.get("enabled") is not True:
+        raise PermissionError("local training teacher is disabled by configuration")
+    if (type(limit) is not int or not 1 <= limit <= 16 or type(offset) is not int
+            or not 0 <= offset <= 1_000_000 or task not in (None, "decision", "embedding", "preprocessing")):
+        raise ValueError("invalid active-learning selection bounds")
+    store = getattr(app, "model_pipeline", None)
+    if not callable(getattr(store, "list_teacher_queue", None)) or not callable(getattr(store, "get_record", None)):
+        raise RuntimeError("shared model pipeline store is unavailable")
+    queue = store.list_teacher_queue(status="queued", limit=128, offset=offset)
+    rows = []
+    with _scheduled_lock:
+        pending = {qid for (store_id, qid), (_, job) in _scheduled.items()
+                   if store_id == id(store) and not job.done.is_set()}
+    for job in queue:
+        if job["queue_id"] in pending or (task is not None and job["task"] != task):
+            continue
+        record = store.get_record(job["record_id"], retrieval_authorized=True)
+        if record is not None:
+            rows.append({**job, "sample": record["sample"]})
+    selected = select_teacher_candidates(rows, limit=limit, now=time.time())
+    if not selected:
+        return {"success": True, "status": "empty", "scheduled_count": 0, "selection": [], "results": [],
+                "window_count": len(queue), "next_offset": offset + len(queue)}
+    result = schedule_teacher_queue_batch(app, [item["queue_id"] for item in selected])
+    return {**result, "selection": selected, "window_count": len(queue), "next_offset": offset + len(queue)}
