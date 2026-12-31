@@ -19,7 +19,7 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 
 ## Compact Decision candidate training
 
-`ModelPipelineStore.build_manifest(task_type=...)` includes only human-approved examples and keeps each `group_id` inside one deterministic train/dev/test split. The standalone CPU trainer checks the manifest hash, exact role/option contract, provenance and final human approval event before fitting. Example invocation:
+`ModelPipelineStore.build_manifest(task_type=...)` includes only human-approved examples and keeps each `group_id` inside one deterministic train/dev/test split. It also unions groups that share the same exact task input, allowed options, and contract version, preventing exact-content leakage across splits. Near-duplicate fuzzy detection remains unimplemented. The standalone CPU trainer checks the manifest hash, exact role/option contract, provenance and final human approval event before fitting. Example invocation:
 
 ```powershell
 python -m tools.model_training.train_decision_classical `

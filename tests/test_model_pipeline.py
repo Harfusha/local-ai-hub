@@ -52,6 +52,31 @@ def test_manifest_contains_approved_evidence_and_group_holdout(tmp_path):
     assert manifest["sha256"] == hashlib.sha256(encoded).hexdigest()
 
 
+def test_manifest_keeps_exact_content_duplicates_in_one_split_across_groups(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    first_input = {"request": "same exact request"}
+    for index in range(8):
+        sample = _sample(index)
+        if index == 1:
+            sample["input"] = first_input
+        else:
+            sample["input"] = first_input if index == 0 else {"request": f"request {index}"}
+        row = store.record(sample, capture_authorized=True)
+        store.transition(row["record_id"], "normalized", {"normalizer": "v1"})
+        store.transition(row["record_id"], "candidate", {"selection": "fixture"})
+        store.transition(row["record_id"], "approved", {
+            "reviewer": "fixture-reviewer", "reason": "split leakage fixture",
+            "label": "fast" if index % 2 == 0 else "quality",
+        })
+
+    manifest = store.build_manifest(task_type="routing", dev_fraction=0.2, test_fraction=0.2)
+    duplicate_splits = {
+        row["split"] for row in manifest["examples"]
+        if row["sample"]["input"] == first_input
+    }
+    assert len(duplicate_splits) == 1
+
+
 def test_rejected_example_cannot_be_promoted_and_is_not_exported(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     row = store.record(_sample(1), capture_authorized=True)

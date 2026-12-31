@@ -18,7 +18,7 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
             "task_types": ["context_budget"],
             "role": "context_budget",
             "input": {"features": {
-                "current_tokens": 500 if label == "compact" else 6000,
+                "current_tokens": (500 if label == "compact" else 6000) + index,
                 "request_class": "code" if label == "compact" else "text",
             }},
             "allowed_options": options,

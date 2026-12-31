@@ -293,13 +293,37 @@ class ModelPipelineStore:
                            key=lambda group: _sha256(group.encode("utf-8")))
         if len(group_ids) < 3:
             raise ValueError("at least three independent groups are required for train/dev/test")
-        test_count = max(1, round(len(group_ids) * test_fraction))
-        dev_count = max(1, round(len(group_ids) * dev_fraction))
-        if test_count + dev_count >= len(group_ids):
+        parent = {group: group for group in group_ids}
+
+        def find(group: str) -> str:
+            while parent[group] != group:
+                parent[group] = parent[parent[group]]
+                group = parent[group]
+            return group
+
+        content_groups: dict[str, str] = {}
+        for row in selected:
+            sample = json.loads(row["sample_json"])
+            content_key = _sha256(_json({
+                "task_type": task_type,
+                "input": sample.get("input"),
+                "allowed_options": sample.get("allowed_options"),
+                "contract_version": sample.get("contract_version"),
+            }).encode("utf-8"))
+            group = row["group_id"]
+            previous = content_groups.setdefault(content_key, group)
+            left, right = find(group), find(previous)
+            if left != right:
+                parent[max(left, right)] = min(left, right)
+        independent_groups = sorted({find(group) for group in group_ids},
+                                    key=lambda group: _sha256(group.encode("utf-8")))
+        test_count = max(1, round(len(independent_groups) * test_fraction))
+        dev_count = max(1, round(len(independent_groups) * dev_fraction))
+        if test_count + dev_count >= len(independent_groups):
             raise ValueError("too few independent groups for non-empty train/dev/test")
-        split_by_group = {group: "test" for group in group_ids[:test_count]}
-        split_by_group.update({group: "dev" for group in group_ids[test_count:test_count + dev_count]})
-        split_by_group.update({group: "train" for group in group_ids[test_count + dev_count:]})
+        split_by_group = {group: "test" for group in independent_groups[:test_count]}
+        split_by_group.update({group: "dev" for group in independent_groups[test_count:test_count + dev_count]})
+        split_by_group.update({group: "train" for group in independent_groups[test_count + dev_count:]})
         examples = []
         with self._connect() as db:
             event_rows = db.execute("SELECT record_id, stage, event_json FROM example_events ORDER BY seq").fetchall()
@@ -309,7 +333,7 @@ class ModelPipelineStore:
         for row in selected:
             sample = json.loads(row["sample_json"])
             group = row["group_id"]
-            split = split_by_group[group]
+            split = split_by_group[find(group)]
             examples.append({"record_id": row["record_id"], "group_id": group, "split": split,
                              "task_types": json.loads(row["task_types"]), "sample": sample,
                              "events": events_by_record[row["record_id"]]})
