@@ -79,11 +79,27 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         reports.append(run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
             output_schema=schema, identities=identities, admitted=lambda *_: True, execute=execute,
             evidence_class="synthetic-fixture"))
-    draft = {"schema": "dflash2-measurement-v1", "draft_family": "DFlash2",
-             "candidate_identity": identities["candidate"], "pipeline_sha256": manifest["sha256"],
-             "case_ids_sha256": _digest(["cs", "en"]), "draft_sha256": "d" * 64,
-             "proposed_tokens": 100, "accepted_tokens": 60, "no_draft_tokens_per_second": 10,
-             "draft_tokens_per_second": 12, "peak_vram_bytes": 50, "evidence_class": "synthetic-fixture"}
+    from tools.model_training.reviewed_qwen_speculation import run_reviewed_qwen_speculation
+
+    candidate = identities["candidate"]
+    draft_identity = {"target_sha256": candidate["artifact_sha256"], "draft_sha256": "d" * 64,
+                      **{key: candidate[key] for key in ("runtime_sha256", "hardware_sha256", "generation_sha256")}}
+
+    def execute_draft(prompt, mode):
+        assert "expected" not in prompt
+        with_draft = mode == "with_draft"
+        return {"identity": {**draft_identity, "draft_sha256": draft_identity["draft_sha256"] if with_draft else None},
+                "input_sha256": _digest(prompt["messages"]), "elapsed_ms": 30, "peak_vram_bytes": 50,
+                "response": {"choices": [{"message": {"content": '{"name":"card"}'}, "finish_reason": "stop"}],
+                             "timings": {"draft_n": 50 if with_draft else 0,
+                                         "draft_n_accepted": 30 if with_draft else 0,
+                                         "predicted_n": 12 if with_draft else 10,
+                                         "predicted_ms": 1000, "prompt_ms": 5}}}
+
+    measured = run_reviewed_qwen_speculation(manifest=manifest, annotations=annotations, output_schema=schema,
+        candidate_identity=candidate, draft_identity=draft_identity, admitted=lambda *_: True,
+        execute=execute_draft, evidence_class="synthetic-fixture")
+    draft = measured["receipt"]
     limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
               "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
               "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
@@ -92,7 +108,7 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         identities=identities, pipeline_sha256=manifest["sha256"], contract_version="card-v1",
         schema_sha256=_digest(schema), target="qwen35_4b_q4_dflash2", limits=limits,
         export_manifest=exported, export_manifest_sha256=_digest(exported),
-        draft_receipt=draft, draft_receipt_sha256=_digest(draft))
+        draft_receipt=draft, draft_receipt_sha256=measured["receipt_sha256"], draft_report=measured["report"])
     assert all(result["checks"].values())
     assert result["recommendation"] == "retain_baseline"
     assert result["activation_eligible"] is False

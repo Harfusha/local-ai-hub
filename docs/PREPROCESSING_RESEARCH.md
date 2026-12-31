@@ -72,7 +72,13 @@ on a local JSON object containing the keyword arguments of
 `qualify_preprocessing_candidate`. Supply the export manifest, paired cold/warm
 reports, exact runtime identities, pipeline and schema identities, explicit
 limits, and their SHA-256 pins. For Qwen also supply the measured DFlash2
-receipt and pin. Pins for this command use SHA-256 of UTF-8 canonical JSON
+receipt, its pin and the original `draft_report`. Use
+`run_reviewed_qwen_speculation` to measure the same approved holdout through
+the resource owner's admitted execution callbacks. The adapter derives the
+receipt from native counters, quality and memory observations. Qualification
+recomputes it and checks speculative quality by language. Missing VRAM,
+changed runtime, mismatched holdout or altered receipt prevents qualification.
+Pins for this command use SHA-256 of UTF-8 canonical JSON
 (sorted keys, compact separators, Unicode preserved), not the file bytes.
 Training input and worker receipts retain their own file-byte pins.
 

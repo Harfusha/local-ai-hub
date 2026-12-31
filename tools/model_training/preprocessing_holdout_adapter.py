@@ -8,14 +8,8 @@ from .pipeline_export import export_preprocessing_sft_rows
 from local_ai_hub.preprocessing_paired_benchmark import _digest, _field, _strict_json, run_paired_preprocessing
 
 
-def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, identities,
-                                       admitted, execute, evidence_class="unverified"):
-    """Measure approved test cases using separately supplied field-level annotations.
-
-    Annotations must name every test record and bind each measured field to a
-    source span already present in its approved teacher evidence. Callbacks see
-    only the prompt. No source text is written to a new dataset file.
-    """
+def prepare_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, evidence_class="unverified"):
+    """Prepare approved test cases with field-level source evidence."""
     validate_pipeline_manifest(manifest, task_type="preprocessing")
     if evidence_class == "operator-reviewed-local":
         for row in manifest["examples"]:
@@ -54,8 +48,6 @@ def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, 
         cases.append({"id": row["id"], "source": row["source_text"], "messages": row["messages"],
                       "language": annotation["language"], "phase": annotation["phase"],
                       "expected": expected, "evidence": annotation["evidence"]})
-    result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
-                                      admitted=admitted, execute=execute, evidence_class=evidence_class)
     # Bind cold and warm runs to the same prompts, answers and evidence.
     # Phase is deliberately excluded so the same holdout can be measured twice.
     holdout_identity = _digest({
@@ -64,7 +56,26 @@ def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, 
         "cases": sorted(({key: value for key, value in case.items() if key != "phase"}
                          for case in cases), key=lambda case: case["id"]),
     })
-    return {**result, "holdout_identity_sha256": holdout_identity,
-            "pipeline_manifest_sha256": manifest["sha256"], "contract_version": versions.pop(),
-            "annotation_sha256": _digest(dict(annotations)),
-            "split_counts": {name: len(rows) for name, rows in splits.items()}}
+    metadata = {"holdout_identity_sha256": holdout_identity,
+                "speculation_dataset_sha256": _digest(speculation_judgments(cases)),
+                "output_schema_sha256": _digest(output_schema),
+                "pipeline_manifest_sha256": manifest["sha256"], "contract_version": versions.pop(),
+                "annotation_sha256": _digest(dict(annotations)),
+                "split_counts": {name: len(rows) for name, rows in splits.items()}}
+    return cases, metadata
+
+
+def speculation_judgments(cases):
+    return [{key: case[key] for key in ("id", "messages", "language", "expected")} | {
+        "required_facts": [{"field": item["field"], "value": _field(case["expected"], item["field"])}
+                           for item in case["evidence"]]} for case in cases]
+
+
+def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, identities,
+                                       admitted, execute, evidence_class="unverified"):
+    """Measure approved test cases. The runtime sees prompts without judgments."""
+    cases, metadata = prepare_reviewed_preprocessing_holdout(
+        manifest=manifest, annotations=annotations, output_schema=output_schema, evidence_class=evidence_class)
+    result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
+                                      admitted=admitted, execute=execute, evidence_class=evidence_class)
+    return {**result, **metadata}

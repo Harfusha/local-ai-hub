@@ -24,7 +24,7 @@ def _number(value, name, *, positive=False):
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
                                     contract_version, schema_sha256, target, limits,
                                     export_manifest, export_manifest_sha256,
-                                    draft_receipt=None, draft_receipt_sha256=None):
+                                    draft_receipt=None, draft_receipt_sha256=None, draft_report=None):
     """Recompute paired metrics from pinned local evidence. Never activates.
 
     Pins and identities must come from the operator's reviewed runtime records.
@@ -80,6 +80,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         raise ValueError("invalid quality limits")
     arms = {"baseline": {}, "candidate": {}}
     holdout_identity = None
+    speculation_dataset = None
     for report, pin in zip(reports, report_sha256, strict=True):
         if not isinstance(pin, str) or not _SHA.fullmatch(pin) or _digest(report) != pin:
             raise ValueError("paired report digest mismatch")
@@ -97,6 +98,13 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             holdout_identity = identity
         elif identity != holdout_identity:
             raise ValueError("paired reports must use the same holdout")
+        dataset = report.get("speculation_dataset_sha256")
+        if not isinstance(dataset, str) or not _SHA.fullmatch(dataset):
+            raise ValueError("exact speculation dataset identity required")
+        if speculation_dataset is None:
+            speculation_dataset = dataset
+        elif speculation_dataset != dataset:
+            raise ValueError("paired reports must use the same speculation dataset")
         cases = report.get("cases")
         if not isinstance(cases, dict) or set(cases) != set(arms):
             raise ValueError("paired cases required")
@@ -199,6 +207,28 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
                 or not isinstance(draft_receipt.get("draft_sha256"), str)
                 or not _SHA.fullmatch(draft_receipt["draft_sha256"])):
             raise ValueError("DFlash2 measurement must bind the exact candidate and dataset")
+        from .reviewed_qwen_speculation import derive_dflash_receipt
+
+        if not isinstance(draft_report, dict):
+            raise ValueError("native speculation report required")
+        derived = derive_dflash_receipt(draft_report, candidate_identity=identities["candidate"],
+            metadata={"pipeline_manifest_sha256": pipeline_sha256, "holdout_identity_sha256": holdout_identity,
+                      "speculation_dataset_sha256": speculation_dataset, "output_schema_sha256": schema_sha256},
+            case_ids=sorted(cold))
+        if derived != draft_receipt:
+            raise ValueError("draft receipt differs from native speculation report")
+        if any(row["language"] != arms["candidate"][(row["case_id"], "cold")]["language"]
+               for row in draft_report["rows"]):
+            raise ValueError("draft language coverage mismatch")
+        for group, quality in [("all", derived["quality"]), *derived["quality_by_language"].items()]:
+            plain, speculative = quality["target_only"], quality["with_draft"]
+            checks[f"draft/{group}/quality"] = (
+                speculative["schema_rate"] >= limits["min_schema_rate"]
+                and speculative["completion_rate"] >= limits["min_completion_rate"]
+                and speculative["exact_rate"] >= limits["min_exact_rate"]
+                and speculative["fact_recall"] >= limits["min_fact_recall"]
+                and plain["exact_rate"] - speculative["exact_rate"] <= limits["max_exact_regression"]
+                and plain["fact_recall"] - speculative["fact_recall"] <= limits["max_fact_regression"])
         proposed = _number(draft_receipt.get("proposed_tokens"), "proposed_tokens", positive=True)
         accepted = _number(draft_receipt.get("accepted_tokens"), "accepted_tokens")
         if type(proposed) is not int or type(accepted) is not int or accepted > proposed:
@@ -215,7 +245,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         checks["draft_vram"] = _number(draft_receipt.get("peak_vram_bytes"), "draft VRAM") <= limits["max_vram_bytes"]
         draft = {"acceptance": acceptance, "speedup": speedup, "receipt_sha256": draft_receipt_sha256}
     else:
-        if draft_receipt is not None or draft_receipt_sha256 is not None:
+        if draft_receipt is not None or draft_receipt_sha256 is not None or draft_report is not None:
             raise ValueError("Gemma does not use a DFlash2 draft")
         draft = None
     reviewed = (export_manifest["data_class"] == "operator-reviewed-local"
