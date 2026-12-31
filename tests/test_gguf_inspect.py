@@ -6,16 +6,17 @@ import pytest
 from tools.model_training.gguf_inspect import inspect_gguf, verify_gguf_quantization
 
 
-def write_gguf(path: Path, kind: int) -> None:
+def write_gguf(path: Path, kind: int, *, nomic: bool = False) -> None:
     def string(value):
         raw = value.encode()
         return struct.pack("<Q", len(raw)) + raw
 
     widths = {2: 18 * 8, 12: 144, 13: 176, 14: 210, 0: 256 * 4}
-    header = (b"GGUF" + struct.pack("<IQQ", 3, 1, 2)
-              + string("general.architecture") + struct.pack("<I", 8) + string("fixture")
+    extra = string("nomic-bert-moe.embedding_length") + struct.pack("<II", 4, 768) if nomic else b""
+    header = (b"GGUF" + struct.pack("<IQQ", 3, 1, 3 if nomic else 2)
+              + string("general.architecture") + struct.pack("<I", 8) + string("nomic-bert-moe" if nomic else "fixture")
               + string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 2) + string("a") + string("b")
-              + string("blk.0.attn_q.weight") + struct.pack("<IQQIQ", 2, 256, 1, kind, 0))
+              + extra + string("blk.0.attn_q.weight") + struct.pack("<IQQIQ", 2, 256, 1, kind, 0))
     path.write_bytes(header + bytes((-len(header)) % 32) + bytes(widths[kind]))
 
 

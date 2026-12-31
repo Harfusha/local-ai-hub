@@ -6,7 +6,7 @@ from test_gguf_inspect import write_gguf
 
 import pytest
 
-from tools.model_training.export_nomic_q5 import export_nomic_q5, verify_nomic_q5_export
+from tools.model_training.export_nomic_q5 import converter_source_digest, export_nomic_q5, verify_nomic_q5_export
 from tools.model_training.nomic_training_runner import _tree_fingerprint
 
 
@@ -27,12 +27,18 @@ def inputs(tmp_path):
         "base_model": "nomic-ai/nomic-embed-text-v2-moe", "base_model_revision": "a" * 40,
         "deploy_dimension": 256, "activated": False, "model_tree_sha256": digest,
         "model_file_count": count}), encoding="utf-8")
-    converter, quantizer = tmp_path / "convert.py", tmp_path / "quantize.exe"
+    converter, quantizer = tmp_path / "llama" / "convert_hf_to_gguf.py", tmp_path / "quantize.exe"
+    converter.parent.mkdir()
+    (converter.parent / "conversion").mkdir()
+    (converter.parent / "conversion" / "bert.py").write_text("fixture", encoding="utf-8")
+    (converter.parent / "gguf-py" / "gguf").mkdir(parents=True)
+    (converter.parent / "gguf-py" / "gguf" / "__init__.py").write_text("fixture", encoding="utf-8")
     converter.write_text("fixture", encoding="utf-8")
     quantizer.write_bytes(b"fixture")
     return dict(checkpoint=checkpoint, receipt=receipt, receipt_sha256=sha(receipt),
                 converter=converter, converter_sha256=sha(converter), quantizer=quantizer,
-                quantizer_sha256=sha(quantizer), output=store / "exports" / "q5", model_store=store)
+                quantizer_sha256=sha(quantizer), converter_source_sha256=converter_source_digest(converter),
+                output=store / "exports" / "q5", model_store=store)
 
 
 def test_plan_and_export_are_unqualified(inputs, monkeypatch):
@@ -45,7 +51,7 @@ def test_plan_and_export_are_unqualified(inputs, monkeypatch):
         if "--outfile" in command:
             target.write_bytes(b"GGUFsynthetic")
         else:
-            write_gguf(target, 13)
+            write_gguf(target, 13, nomic=True)
 
     monkeypatch.setattr("tools.model_training.export_nomic_q5.subprocess.run", run)
     assert export_nomic_q5(**inputs)["status"] == "planned"
@@ -69,6 +75,10 @@ def test_plan_and_export_are_unqualified(inputs, monkeypatch):
 
 
 def test_rejects_changed_checkpoint_and_tool(inputs):
+    source = inputs["converter"].parent / "conversion" / "bert.py"
+    source.write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="converter source identity changed"):
+        export_nomic_q5(**inputs)
     (inputs["checkpoint"] / "weights.fixture").write_bytes(b"changed")
     with pytest.raises(ValueError, match="checkpoint differs"):
         export_nomic_q5(**inputs)

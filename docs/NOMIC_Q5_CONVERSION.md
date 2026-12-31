@@ -9,32 +9,26 @@ architecture. This has not been established by the synthetic tests.
 Run from the checkout only after obtaining a CPU conversion slot.
 
 ```powershell
-python -m tools.model_training.convert_nomic_q5 --checkpoint <absolute-final_model-directory> --output <new-absolute-directory> --toolchain <local-json> --confirm-cpu-conversion
+python -m tools.model_training.export_nomic_q5 --fingerprint-converter <absolute-convert_hf_to_gguf.py>
+python -m tools.model_training.export_nomic_q5 --checkpoint <final_model> --receipt <training_receipt.json> --receipt-sha256 <sha256> --converter <convert_hf_to_gguf.py> --converter-sha256 <sha256> --converter-source-sha256 <source-sha256> --quantizer <llama-quantize> --quantizer-sha256 <sha256> --output <new-directory> --execute
 ```
 
-The toolchain JSON has exactly `python`, `converter`, `quantizer`,
-`architecture` and `converter_source_sha256`. Each tool is an object containing its absolute `path` and
-lowercase `sha256`. The converter is the pinned local
-`convert_hf_to_gguf.py` and the quantizer is the pinned local
-`llama-quantize`. The architecture must be `nomic-bert-moe`. Obtain the
-source-tree fingerprint from the local converter checkout with
-
-```powershell
-python -m tools.model_training.convert_nomic_q5 --fingerprint-converter <absolute-convert_hf_to_gguf.py>
-```
+Use absolute local paths and lowercase SHA-256 values for the converter and
+quantizer. The first command fingerprints the converter source tree. Omit
+`--execute` to validate inputs and inspect the plan without conversion. Obtain
+a CPU resource slot before executing. The output must be a new directory.
 
 This fingerprints the entry script and the `conversion` and `gguf-py/gguf`
 trees, excluding bytecode caches. Pin the Python environment and installed
 dependencies separately. The fingerprint alone does not establish support
-for the actual checkpoint. The adapter checks the checkpoint against its adjacent
+for the actual checkpoint. Older exports without this provenance are rejected
+by the verifier. The adapter checks the checkpoint against the pinned
 `training_receipt.json`, checks tool hashes, and checks GGUF architecture,
 768-dimensional metadata, tensor offsets and Q5_K tensor presence. The output
 receipt records tool hashes without local paths.
 
-The adapter disables CUDA visibility and requests offline operation. Its
-programmatic interface requires an admission callback; the CLI confirmation
-records operator intent and does not acquire a shared scheduler lease. Failed
-conversions preserve their incomplete directory for inspection. Successful
-conversion removes only its own intermediate F16 file. The resulting Q5
+The adapter disables CUDA visibility and requests offline operation. The
+`--execute` flag records operator intent and does not acquire a shared scheduler
+lease. Temporary conversion files are removed on exit. The resulting Q5
 candidate still needs runtime compatibility, 256D retrieval-quality, latency
 and memory qualification against the baseline before any activation.

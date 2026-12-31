@@ -71,7 +71,8 @@ def inspect_gguf(path: Path) -> dict:
         if not 1 <= tensor_count <= 200_000 or kv_count > 100_000:
             raise ValueError("invalid GGUF entry counts")
         metadata, keys = {}, set()
-        wanted = {"general.architecture", "general.alignment", "general.file_type", "split.count"}
+        wanted = {"general.architecture", "general.alignment", "general.file_type", "split.count",
+                  "nomic-bert-moe.embedding_length"}
         for _ in range(kv_count):
             key = string()
             if not key or "\0" in key or key in keys:
