@@ -74,6 +74,70 @@ def _service(runtime: _Runtime, artifacts: _Artifacts) -> VisionService:
     )
 
 
+def test_tiered_managed_vision_keeps_identity_through_service_envelope() -> None:
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    model = "qwen3.5:9b-nvfp4-vision"
+    candidate = {"model_sha256": "a" * 64, "mmproj_sha256": "b" * 64}
+
+    class ManagedRuntime(_Runtime):
+        def __init__(self) -> None:
+            super().__init__()
+            self.managed_calls: list[tuple[str, Any]] = []
+
+        def request(self, endpoint: str, payload: dict[str, Any], timeout: float, **kwargs: Any) -> dict[str, Any]:
+            return super().request(endpoint, payload, timeout=timeout, **kwargs)
+
+        def managed_vision_candidate(self, selected_model: str) -> dict[str, str]:
+            self.managed_calls.append(("candidate", selected_model))
+            return candidate
+
+        def managed_vision_preflight(self, selected_model: str, selected_candidate: dict, **kwargs):
+            self.managed_calls.append(("preflight", (selected_model, selected_candidate)))
+            kwargs["proof"].update({"verified": True})
+            return None
+
+    class InlineScheduler:
+        error: Exception | None = None
+
+        def submit(self, _model, *, execute, **_kwargs):
+            try:
+                return execute()
+            except Exception as exc:
+                self.error = exc
+                raise
+
+    scheduler = InlineScheduler()
+    fast = ManagedRuntime()
+    config = {
+        "models": {"vision": model},
+        "smart_ollama": {"enabled": True, "model": "qwen3.5:9b"},
+    }
+    runtime = TieredOllamaRuntime(config, fast_runtime=fast, smart_runtime=_Runtime())
+    runtime._handoff = lambda *_args, **_kwargs: None
+    service = VisionService(
+        config=config,
+        runtime=runtime,
+        artifacts=_Artifacts(),
+        model_policy=_ModelPolicy(),
+        repo_tools=None,
+        max_output_tokens=4096,
+        scheduler=scheduler,
+    )
+
+    result = service.run({"image": "data:image/png;base64,ZmFrZQ=="})
+
+    assert scheduler.error is None, repr(scheduler.error)
+    assert result["success"] is True, result
+    assert result["identity_verified"] is True, result
+    assert result["model_sha256"] == candidate["model_sha256"]
+    assert result["mmproj_sha256"] == candidate["mmproj_sha256"]
+    assert fast.managed_calls == [
+        ("candidate", model),
+        ("preflight", (model, candidate)),
+    ]
+
+
 def test_cancelled_before_input_preparation_skips_runtime_and_artifacts() -> None:
     event = threading.Event()
     event.set()
