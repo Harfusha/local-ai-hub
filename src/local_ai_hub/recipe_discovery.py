@@ -1,0 +1,384 @@
+"""Deterministic, non-executing discovery plans for inference recipes."""
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+import hashlib
+import json
+import math
+from typing import Any
+
+
+_QUALIFIED = {"qualified", "active"}
+_METRICS = ("quality_score", "duration_ms", "energy_j", "peak_memory_mib")
+
+
+def _text(value: Any) -> bool:
+    return type(value) is str and bool(value.strip()) and value == value.strip() and "\0" not in value
+
+
+def _features(value: Any) -> set[str]:
+    if isinstance(value, Mapping):
+        return {key for key, enabled in value.items() if _text(key) and enabled is True}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return {item for item in value if _text(item)}
+    return set()
+
+
+def _requirements(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return sorted({item for item in value if _text(item)})
+    return []
+
+
+def _valid_string_list(value: Any) -> bool:
+    return isinstance(value, (list, tuple, set, frozenset)) and all(_text(item) for item in value)
+
+
+def _valid_resources(value: Any) -> bool:
+    return isinstance(value, Mapping) and all(
+        _text(key) and type(amount) in (int, float) and math.isfinite(amount) and amount >= 0
+        for key, amount in value.items()
+    )
+
+
+def _malformed_candidate_reasons(candidate: Mapping[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    for field in ("id", "model_id", "backend_id"):
+        if not _text(candidate.get(field)):
+            reasons.append(f"malformed_{field}")
+    if not _valid_string_list(candidate.get("roles")) or not candidate.get("roles"):
+        reasons.append("malformed_roles")
+    for field in ("requires", "forbids", "preferred_capabilities"):
+        if field in candidate and not _valid_string_list(candidate[field]):
+            reasons.append(f"malformed_{field}")
+    if "min_resources" in candidate and not _valid_resources(candidate["min_resources"]):
+        reasons.append("malformed_min_resources")
+    if "recipe" in candidate and not isinstance(candidate["recipe"], Mapping):
+        reasons.append("malformed_recipe")
+    elif "recipe" in candidate:
+        try:
+            json.dumps(dict(candidate["recipe"]), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            reasons.append("malformed_recipe")
+    quality = candidate.get("quality_score")
+    if quality is not None and (type(quality) not in (int, float) or not math.isfinite(quality) or quality < 0):
+        reasons.append("malformed_quality_score")
+    options = candidate.get("experiment_options", ())
+    if not isinstance(options, (list, tuple)):
+        reasons.append("malformed_experiment_options")
+    else:
+        for option in options:
+            if not isinstance(option, Mapping) or not _text(option.get("id")) or not isinstance(option.get("parameters"), Mapping):
+                reasons.append("malformed_experiment_option")
+                break
+            if "requires" in option and not _valid_string_list(option["requires"]):
+                reasons.append("malformed_experiment_requires")
+                break
+            gain = option.get("expected_gain", 0)
+            if type(gain) not in (int, float) or not math.isfinite(gain):
+                reasons.append("malformed_experiment_gain")
+                break
+            try:
+                json.dumps(dict(option["parameters"]), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError):
+                reasons.append("malformed_experiment_parameters")
+                break
+    return sorted(set(reasons))
+
+
+def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> str:
+    predicate = {
+        "requires": _requirements(candidate.get("requires")),
+        "forbids": _requirements(candidate.get("forbids")),
+        "min_resources": dict(sorted(candidate.get("min_resources", {}).items())),
+        "option_requires": _requirements(option.get("requires")),
+    }
+    identity = {
+        "candidate_id": candidate["id"],
+        "model_id": candidate["model_id"],
+        "backend_id": candidate["backend_id"],
+        "option_id": option["id"],
+        "parameters": option["parameters"],
+        "capability_predicate": predicate,
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for field in ("provenance", "model_provenance", "backend_provenance", "manifest_provenance"):
+        value = candidate.get(field)
+        if isinstance(value, Mapping):
+            result[field] = dict(value)
+    for field in (
+        "model_version", "model_revision", "model_sha256", "backend_version", "backend_build",
+        "backend_sha256", "runtime_version", "runtime_build", "runtime_sha256", "manifest_version", "manifest_sha256",
+    ):
+        if field in candidate:
+            result[field] = candidate[field]
+    return result
+
+
+def _resource_failures(required: Any, available: Any) -> list[str]:
+    if not isinstance(required, Mapping):
+        return []
+    actual = available if isinstance(available, Mapping) else {}
+    failures: list[str] = []
+    for key, minimum in sorted(required.items()):
+        if not _text(key) or type(minimum) not in (int, float) or not math.isfinite(minimum) or minimum < 0:
+            continue
+        value = actual.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            failures.append(f"resource_unreported:{key}")
+        elif value < minimum:
+            failures.append(f"resource_below_minimum:{key}")
+    return failures
+
+
+def _candidate_failures(candidate: Mapping[str, Any], role: str, features: set[str], resources: Any) -> list[str]:
+    failures: list[str] = []
+    if candidate.get("qualification_status") not in _QUALIFIED:
+        failures.append("candidate_not_qualified")
+    roles = candidate.get("roles", ())
+    if isinstance(roles, str):
+        roles = (roles,)
+    if not isinstance(roles, (list, tuple, set, frozenset)) or role not in roles:
+        failures.append("role_not_supported")
+    failures.extend(f"missing_capability:{name}" for name in _requirements(candidate.get("requires")) if name not in features)
+    failures.extend(f"forbidden_capability:{name}" for name in _requirements(candidate.get("forbids")) if name in features)
+    failures.extend(_resource_failures(candidate.get("min_resources"), resources))
+    return sorted(set(failures))
+
+
+def _valid_measurement(item: Mapping[str, Any]) -> bool:
+    if item.get("completed") is not True or item.get("truncated") is True or item.get("fallback_used") is True:
+        return False
+    if not _text(item.get("comparison_key")) or not _text(item.get("candidate_id")):
+        return False
+    for key in _METRICS:
+        value = item.get(key)
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            return False
+    return type(item.get("quality_score")) in (int, float) and type(item.get("duration_ms")) in (int, float)
+
+
+def _dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    keys = [key for key in _METRICS if type(left.get(key)) in (int, float) and type(right.get(key)) in (int, float)]
+    if "quality_score" not in keys or "duration_ms" not in keys:
+        return False
+    at_least = all(left[key] >= right[key] if key == "quality_score" else left[key] <= right[key] for key in keys)
+    better = any(left[key] > right[key] if key == "quality_score" else left[key] < right[key] for key in keys)
+    return at_least and better
+
+
+def _pareto_frontiers(measurements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for item in measurements:
+        if _valid_measurement(item):
+            groups[item["comparison_key"]].append(item)
+    result: list[dict[str, Any]] = []
+    for key, group in sorted(groups.items()):
+        frontier = [item for item in group if not any(other is not item and _dominates(other, item) for other in group)]
+        result.append({
+            "comparison_key": key,
+            "measurement_ids": sorted(item.get("measurement_id", item["candidate_id"]) for item in frontier),
+        })
+    return result
+
+
+def build_recipe_discovery_plan(
+    *,
+    hardware: Mapping[str, Any],
+    candidates: Sequence[Mapping[str, Any]],
+    role: str,
+    measurements: Sequence[Mapping[str, Any]] = (),
+    benchmark_suite: Mapping[str, Any] | None = None,
+    priority: Sequence[str] = ("quality", "speed", "energy"),
+) -> dict[str, Any]:
+    """Return a serializable qualification plan. Never executes or activates a recipe.
+
+    Candidates describe approved model/runtime choices. Their optional
+    ``experiment_options`` are bounded runtime-supported settings; options are
+    proposals and never treated as measured results.
+    """
+    if not isinstance(hardware, Mapping) or not _text(role):
+        raise ValueError("hardware and a non-empty role are required")
+    if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes)):
+        raise ValueError("candidates must be a sequence of mappings")
+    if not isinstance(measurements, Sequence) or isinstance(measurements, (str, bytes)):
+        raise ValueError("measurements must be a sequence of mappings")
+    if any(not isinstance(item, Mapping) for item in candidates) or any(not isinstance(item, Mapping) for item in measurements):
+        raise ValueError("candidates and measurements must contain mappings")
+    if benchmark_suite is not None and not isinstance(benchmark_suite, Mapping):
+        raise ValueError("benchmark_suite must be a mapping")
+    max_experiments = benchmark_suite.get("max_experiments", 10) if isinstance(benchmark_suite, Mapping) else 10
+    if type(max_experiments) is not int or not 1 <= max_experiments <= 100:
+        raise ValueError("benchmark_suite.max_experiments must be an integer from 1 through 100")
+    if (
+        not isinstance(priority, (list, tuple))
+        or any(not _text(key) or key not in {"quality", "speed", "energy"} for key in priority)
+        or len(set(priority)) != len(priority)
+    ):
+        raise ValueError("priority must contain unique quality, speed, or energy values")
+
+    features = _features(hardware.get("capabilities"))
+    resources = hardware.get("available_resources", {})
+    compatible: list[tuple[Mapping[str, Any], list[str]]] = []
+    rejected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for candidate in candidates:
+        candidate_id = candidate.get("id")
+        malformed = _malformed_candidate_reasons(candidate)
+        if malformed:
+            rejected.append({"candidate_id": candidate_id if _text(candidate_id) else None, "reasons": malformed})
+            continue
+        if candidate_id in seen_ids:
+            raise ValueError(f"duplicate candidate id: {candidate_id}")
+        seen_ids.add(candidate_id)
+        failures = _candidate_failures(candidate, role, features, resources)
+        if failures:
+            rejected.append({"candidate_id": candidate_id, "reasons": failures})
+            continue
+        preferred = [name for name in _requirements(candidate.get("preferred_capabilities")) if name in features]
+        compatible.append((candidate, preferred))
+
+    valid_measurements = [item for item in measurements if _valid_measurement(item)]
+    groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for item in valid_measurements:
+        groups[item["comparison_key"]].append(item)
+    ranking_group = min(groups, key=lambda key: (-len(groups[key]), key)) if groups else None
+    measured = groups.get(ranking_group, []) if ranking_group is not None else []
+    metric_by_candidate: dict[str, Mapping[str, Any]] = {}
+    for item in measured:
+        current = metric_by_candidate.get(item["candidate_id"])
+        if current is None or (item["quality_score"], -item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
+            metric_by_candidate[item["candidate_id"]] = item
+
+    priority_keys = tuple(priority)
+    if not priority_keys:
+        priority_keys = ("quality", "speed", "energy")
+
+    def rank(entry: tuple[Mapping[str, Any], list[str]]) -> tuple[Any, ...]:
+        candidate = entry[0]
+        metric = metric_by_candidate.get(candidate["id"], {})
+        values: list[Any] = []
+        for key in priority_keys:
+            if key == "quality":
+                values.append(-metric.get("quality_score", candidate.get("quality_score", -1.0)))
+            elif key == "speed":
+                values.append(metric.get("duration_ms", math.inf))
+            else:
+                values.append(metric.get("energy_j", math.inf))
+        return (-len(entry[1]), *values, candidate["id"])
+
+    compatible.sort(key=rank)
+    chosen = compatible[0][0] if compatible else None
+    candidate_rank = {candidate["id"]: index for index, (candidate, _) in enumerate(compatible)}
+    completed_experiment_ids = {
+        item.get("experiment_id") for item in measurements
+        if item.get("completed") is True and _text(item.get("experiment_id"))
+    }
+    experiments: list[dict[str, Any]] = []
+    for candidate, _ in compatible:
+        options = candidate.get("experiment_options", ())
+        if not isinstance(options, Sequence) or isinstance(options, (str, bytes)):
+            continue
+        for option in options:
+            if not isinstance(option, Mapping) or not _text(option.get("id")) or not isinstance(option.get("parameters"), Mapping):
+                continue
+            if any(name not in features for name in _requirements(option.get("requires"))):
+                continue
+            experiment_id = _experiment_id(candidate, option)
+            if experiment_id in completed_experiment_ids:
+                continue
+            risks = option.get("risks", ())
+            experiments.append({
+                "id": experiment_id,
+                "option_id": option["id"],
+                "candidate_id": candidate["id"],
+                "model_id": candidate["model_id"],
+                "backend_id": candidate["backend_id"],
+                "parameters": dict(option["parameters"]),
+                "expected_benefit": option.get("expected_benefit"),
+                "expected_gain": option.get("expected_gain", 0),
+                "risks": [risk for risk in risks if _text(risk)] if isinstance(risks, (list, tuple)) else [],
+                "requires_approval": option.get("requires_approval") is True,
+                "execution_authorized": False,
+                "supported_by_manifest": "unverified",
+                "candidate_rank": candidate_rank[candidate["id"]],
+            })
+    experiments.sort(key=lambda item: (item["candidate_rank"], -item["expected_gain"], item["option_id"], item["id"]))
+
+    baseline_id = None
+    schedule: list[dict[str, Any]] = []
+    if chosen is not None:
+        recipe = chosen.get("recipe", {})
+        baseline_option = {"id": "baseline", "parameters": dict(recipe), "requires": []}
+        baseline_id = _experiment_id(chosen, baseline_option)
+        schedule.append({
+            "experiment_id": baseline_id,
+            "candidate_id": chosen["id"],
+            "kind": "baseline",
+            "parameters": dict(recipe),
+            "mandatory": True,
+            "status": "already_measured" if baseline_id in completed_experiment_ids else "planned",
+            "execution_authorized": False,
+        })
+        remaining = max_experiments - 1
+        schedule.extend({
+            "experiment_id": item["id"],
+            "candidate_id": item["candidate_id"],
+            "kind": "optimization",
+            "parameters": item["parameters"],
+            "requires_approval": item["requires_approval"],
+            "expected_gain": item["expected_gain"],
+            "execution_authorized": False,
+        } for item in experiments[:remaining])
+
+    return {
+        "schema": "hub-recipe-discovery-plan/1",
+        "role": role,
+        "hardware": {
+            "static_capabilities": sorted(features),
+            "available_resources": dict(resources) if isinstance(resources, Mapping) else {},
+            "hardware_identity_used": False,
+        },
+        "compatible_candidates": [
+            {"candidate_id": candidate["id"], "model_id": candidate.get("model_id"), "backend_id": candidate.get("backend_id"), "preferred_matches": preferred}
+            for candidate, preferred in compatible
+        ],
+        "rejected_candidates": sorted(rejected, key=lambda item: str(item["candidate_id"])),
+        "nearest_candidates": sorted(
+            rejected,
+            key=lambda item: (
+                len(item["reasons"]) + 10 * ("candidate_not_qualified" in item["reasons"]),
+                str(item["candidate_id"]),
+            ),
+        )[:5],
+        "baseline": None if chosen is None else {
+            "candidate_id": chosen["id"],
+            "model_id": chosen["model_id"],
+            "backend_id": chosen["backend_id"],
+            "provenance": _provenance(chosen),
+            "recipe": dict(chosen.get("recipe", {})) if isinstance(chosen.get("recipe", {}), Mapping) else {},
+            "status": "supplied_qualification_claim_unverified",
+            "safe_fallback_eligible": False,
+            "activation_authorized": False,
+        },
+        "experiments": experiments,
+        "benchmark": {
+            "suite": dict(benchmark_suite) if isinstance(benchmark_suite, Mapping) else None,
+            "ranking_comparison_key": ranking_group,
+            "baseline_required": chosen is None or baseline_id not in completed_experiment_ids,
+            "schedule": schedule,
+            "max_experiments": max_experiments,
+            "comparison_rule": "Compare only equal comparison_key groups with completed, non-truncated, non-fallback measurements.",
+            "required_metrics": list(_METRICS),
+            "pareto_frontiers": _pareto_frontiers(valid_measurements),
+            "acceptance": ["quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs"],
+        },
+        "evidence_gaps": ["manifest_provenance_unverified", "qualification_receipt_unverified", "hardware_runtime_compatibility", "baseline_measurement", "physical_device_placement", "approval_for_proposed_experiments"],
+        "execution": {"performed": False, "reason": "Discovery planning is advisory; runtime, download, and activation require separate authorization."},
+    }
