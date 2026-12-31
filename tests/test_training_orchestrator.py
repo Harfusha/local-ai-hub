@@ -123,3 +123,95 @@ def test_running_job_is_rejected_before_resource_admission(tmp_path):
 
     assert result["nested_run_rejected"] is True
     assert admitted == ["outer"]
+
+
+def test_running_trainer_can_persist_pause_checkpoint_and_resume(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    recipe = {"trainer": "worker", "role": "fixture"}
+    orchestrator.enqueue("checkpoint-job", recipe, "e" * 64)
+    seen = []
+
+    def worker(job):
+        seen.append(dict(job["checkpoint"]))
+        if not job["checkpoint"]:
+            saved = job["checkpoint_writer"](
+                {"step": 7, "weights_ref": "fixture-checkpoint"},
+                expected_revision=job["revision"],
+            )
+            assert saved["state"] == "paused"
+            return {"should_not_replace_checkpoint": True}
+        return {"result": "resumed", "from_step": job["checkpoint"]["step"]}
+
+    orchestrator.register("worker", worker)
+    paused = orchestrator.run("checkpoint-job")
+    assert paused["state"] == "paused"
+    assert paused["step"] == 7
+    persisted = store.get_job("checkpoint-job")
+    assert persisted["state"] == "paused"
+    assert persisted["checkpoint"] == {"step": 7, "weights_ref": "fixture-checkpoint"}
+
+    completed = orchestrator.run("checkpoint-job")
+    assert completed["state"] == "complete"
+    assert completed["result"] == "resumed"
+    assert completed["from_step"] == 7
+    assert seen == [{}, {"step": 7, "weights_ref": "fixture-checkpoint"}]
+
+
+def test_checkpoint_refuses_stale_revision_without_overwriting_concurrent_pause(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    recipe = {"trainer": "worker", "role": "fixture"}
+    orchestrator.enqueue("stale-checkpoint-job", recipe, "f" * 64)
+
+    def worker(job):
+        concurrent_revision = store.save_job(
+            "stale-checkpoint-job", recipe, "f" * 64, "paused",
+            {"step": 4, "source": "concurrent-owner"},
+            expected_revision=job["revision"],
+        )
+        with pytest.raises(ValueError, match="revision changed"):
+            job["checkpoint_writer"](
+                {"step": 5}, expected_revision=job["revision"]
+            )
+        assert store.get_job("stale-checkpoint-job")["revision"] == concurrent_revision
+        return {"late_result": True}
+
+    orchestrator.register("worker", worker)
+    with pytest.raises(ValueError, match="job changed while trainer was running"):
+        orchestrator.run("stale-checkpoint-job")
+
+    current = store.get_job("stale-checkpoint-job")
+    assert current["state"] == "paused"
+    assert current["checkpoint"] == {"step": 4, "source": "concurrent-owner"}
+
+
+def test_trainer_failure_preserves_last_good_pause_checkpoint(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    recipe = {"trainer": "worker", "role": "fixture"}
+    orchestrator.enqueue("failure-checkpoint-job", recipe, "1" * 64)
+    calls = []
+
+    def worker(job):
+        calls.append(dict(job["checkpoint"]))
+        if len(calls) == 1:
+            job["checkpoint_writer"](
+                {"step": 9, "artifact": "last-good"},
+                expected_revision=job["revision"],
+            )
+            raise RuntimeError("fixture failure after checkpoint")
+        return {"resumed_from": job["checkpoint"]["step"]}
+
+    orchestrator.register("worker", worker)
+    with pytest.raises(RuntimeError, match="fixture failure"):
+        orchestrator.run("failure-checkpoint-job")
+
+    failed = store.get_job("failure-checkpoint-job")
+    assert failed["state"] == "failed"
+    assert failed["checkpoint"] == {"step": 9, "artifact": "last-good"}
+
+    resumed = orchestrator.run("failure-checkpoint-job")
+    assert resumed["state"] == "complete"
+    assert resumed["resumed_from"] == 9
+    assert calls == [{}, {"step": 9, "artifact": "last-good"}]
