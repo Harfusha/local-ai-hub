@@ -146,6 +146,51 @@ def _training_decision_artifacts(value: Any) -> dict[str, Any]:
             "runtime_execution": runtime_execution}
 
 
+def _training_model_lifecycle(decision_artifacts: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Expose per-role evidence states without inventing qualification or benchmark results."""
+    registry_available = decision_artifacts.get("status") == "available"
+    registered_roles = decision_artifacts.get("roles") if registry_available else {}
+    registered_roles = registered_roles if isinstance(registered_roles, dict) else {}
+    decision = registered_roles.get("decision")
+    if isinstance(decision, dict):
+        artifact_status = decision.get("status", "unknown")
+        qualification_id = decision.get("qualification_id")
+        artifact_sha256 = decision.get("artifact_sha256")
+        activated_revision = decision.get("activated_revision")
+    else:
+        artifact_status = "not_registered" if registry_available else "unavailable"
+        qualification_id = None
+        artifact_sha256 = None
+        activated_revision = None
+
+    decision_state = {
+        "artifact_status": artifact_status,
+        "qualification_status": "id_recorded" if qualification_id is not None else "not_assessed",
+        "benchmark_status": "not_assessed",
+        "hardware_compatibility_status": "not_assessed",
+        "activation_status": "revision_recorded" if activated_revision is not None else "not_assessed",
+        "artifact_sha256": artifact_sha256,
+        "qualification_id": qualification_id,
+        "activated_revision": activated_revision,
+    }
+    unassessed = {
+        "artifact_status": "not_assessed",
+        "qualification_status": "not_assessed",
+        "benchmark_status": "not_assessed",
+        "hardware_compatibility_status": "not_assessed",
+        "activation_status": "not_assessed",
+        "artifact_sha256": None,
+        "qualification_id": None,
+        "activated_revision": None,
+    }
+    return {
+        "decision": decision_state,
+        "embedding_nomic": dict(unassessed),
+        "preprocessing_qwen": dict(unassessed),
+        "preprocessing_gemma": dict(unassessed),
+    }
+
+
 class HttpGetMixin:
     def _handle_get_model_training_status(self, query: dict[str, list[str]]) -> None:
         if query:
@@ -180,6 +225,7 @@ class HttpGetMixin:
                 "artifact_status": "not_assessed",
                 "activation_status": "not_assessed",
                 "decision_artifacts": decision_artifacts,
+                "model_lifecycle": _training_model_lifecycle(decision_artifacts),
             })
             return
 
@@ -234,6 +280,7 @@ class HttpGetMixin:
             "artifact_status": "not_assessed",
             "activation_status": "not_assessed",
             "decision_artifacts": decision_artifacts,
+            "model_lifecycle": _training_model_lifecycle(decision_artifacts),
         })
 
     def _handle_host_stop_decision(self, root: str, query: dict[str, list[str]]) -> None:

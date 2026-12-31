@@ -144,6 +144,20 @@ def test_training_status_exposes_sanitized_decision_artifact_state(monkeypatch) 
     serialized = json.dumps(body)
     assert "C:/private/weights/decision.json" not in serialized
     assert "C:/private/state.sqlite" not in serialized
+    assert body["model_lifecycle"]["decision"] == {
+        "artifact_status": "files_verified",
+        "qualification_status": "id_recorded",
+        "benchmark_status": "not_assessed",
+        "hardware_compatibility_status": "not_assessed",
+        "activation_status": "revision_recorded",
+        "artifact_sha256": "a" * 64,
+        "qualification_id": "qual-4",
+        "activated_revision": 3,
+    }
+    assert body["model_lifecycle"]["embedding_nomic"]["benchmark_status"] == "not_assessed"
+    assert body["model_lifecycle"]["embedding_nomic"]["hardware_compatibility_status"] == "not_assessed"
+    assert body["model_lifecycle"]["preprocessing_qwen"]["artifact_status"] == "not_assessed"
+    assert body["model_lifecycle"]["preprocessing_gemma"]["activation_status"] == "not_assessed"
 
 
 def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) -> None:
@@ -165,6 +179,8 @@ def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) ->
     assert body["teacher_queue"] is None
     assert body["training_jobs"] is None
     assert body["decision_artifacts"]["status"] == "unavailable"
+    assert body["model_lifecycle"]["decision"]["artifact_status"] == "unavailable"
+    assert body["model_lifecycle"]["embedding_nomic"]["artifact_status"] == "not_assessed"
     assert body["qualification_status"] == "not_assessed"
     assert body["artifact_status"] == "not_assessed"
     assert body["activation_status"] == "not_assessed"
