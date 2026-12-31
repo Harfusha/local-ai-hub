@@ -303,6 +303,28 @@ def _profile(profile_id: str) -> dict[str, Any]:
         evidence = "native_4096_short3_exact_long_strict_hold" if not long else "16384_not_native_qualified"
         role, scope, status = "preprocessing", "file_card", "preferred_candidate_managed_owner_hold"
         archive = _ARC_ARCHIVE
+    elif profile_id == "gemma-cpu-short-4k":
+        model, accel = GEMMA, "cpu"
+        artifact = _artifacts(model)[0]
+        route = {"model_filename": artifact["filename"], "model_sha256": artifact["sha256"],
+                 "context_length": 4096, "parallel": 1, "threads": 4, "threads_batch": 4,
+                 "batch_size": 256, "ubatch_size": 256, "gpu_layers": 0, "fit": "off",
+                 "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "auto",
+                 "spec_type": "none", "reasoning": "off", "reasoning_budget": 0,
+                 "context_shift": False}
+        execution = {"native_device": "none", "prompt_cache_mib": 0,
+                     "cache_compilation_policy": "none", "ship_compiled_cache": False,
+                     "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
+                                     "--no-warmup", "--no-mmproj"],
+                     "max_output_tokens": 512, "input_reserve_tokens": 512,
+                     "strict_schema": True, "truncate": False,
+                     "cross_device_same_space": False}
+        # A local reproducible package is useful before CPU qualification is
+        # complete, but there is deliberately no synthetic receipt or activation.
+        receipt = None
+        evidence = "cpu_runtime_candidate_no_native_receipt"
+        role, scope, status = "preprocessing", "file_card", "candidate_cpu_qualification_required"
+        archive = None
     else:
         raise BundleError("stock_pack_profile_unknown")
     runtime, files = _runtime(accel)

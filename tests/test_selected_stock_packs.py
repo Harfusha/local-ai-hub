@@ -15,7 +15,7 @@ OTHER = "b" * 64
 PROFILES = (
     "nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12",
     "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
-    "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384",
+    "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k",
 )
 
 
@@ -60,15 +60,15 @@ class StockPackTests(unittest.TestCase):
             self.assertFalse(value["activation_allowed"])
             self.assertFalse(value["production_qualified"])
             self.assertIs(json.loads(raw)["external_distribution_allowed"], False)
-        cuda, cpu, short, long, arc, arc16 = (profiles[k] for k in PROFILES)
+        cuda, cpu, short, long, arc, arc16, gemma_cpu = (profiles[k] for k in PROFILES)
         self.assertEqual(cuda["artifacts"], cpu["artifacts"])
         self.assertIsNone(cuda["artifacts"][0]["repository"])
         self.assertEqual(short["artifacts"], long["artifacts"])
         self.assertIsNone(short["artifacts"][1]["revision"])
         self.assertEqual(arc["artifacts"], arc16["artifacts"])
-        self.assertEqual([len(x["runtime_files"]) for x in (cuda, cpu, arc)], [27, 51, 58])
-        self.assertEqual([sum(r[1] for r in x["runtime_files"]) for x in (cuda, cpu, arc)],
-                         [835303248, 553400344, 292985128])
+        self.assertEqual([len(x["runtime_files"]) for x in (cuda, cpu, arc, gemma_cpu)], [27, 51, 58, 51])
+        self.assertEqual([sum(r[1] for r in x["runtime_files"]) for x in (cuda, cpu, arc, gemma_cpu)],
+                         [835303248, 553400344, 292985128, 553400344])
         self.assertEqual([x["runtime"]["runtime_artifact_sha256"] for x in (cuda, cpu, arc)], [
             "231a45f2918c34a5d6b767777a300350d9b70766391a11b917200d8410b6709d",
             "df800bbaa81b6f1a5af1ccf295496e48d9d00c6463cd00c144bd995efd814421",
@@ -92,6 +92,11 @@ class StockPackTests(unittest.TestCase):
         self.assertFalse(arc["execution"]["ship_compiled_cache"])
         self.assertEqual(arc["execution"]["cache_files"], [])
         self.assertEqual(arc16["historical_evidence_scope"], "16384_not_native_qualified")
+        self.assertEqual(gemma_cpu["runtime"]["accelerator"], "cpu")
+        self.assertEqual(gemma_cpu["route_settings"]["context_length"], 4096)
+        self.assertEqual(gemma_cpu["route_settings"]["gpu_layers"], 0)
+        self.assertIsNone(gemma_cpu["historical_receipt_sha256"])
+        self.assertEqual(gemma_cpu["selection_state"], "candidate_cpu_qualification_required")
 
     def test_local_digest_and_profile_hardware_are_not_substitutable(self):
         raw, sha, _ = local(PROFILES[0])
