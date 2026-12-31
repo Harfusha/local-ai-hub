@@ -211,10 +211,9 @@ There is no installer in `selected_stock_packs.py`. It only composes a
 hardware-bound local manifest and verifies references to existing files. Do
 not improvise installation by copying weights, downloading unpinned files,
 changing a route to force-load the model, or bypassing Gaming/owner/lease
-admission. Once a signed/immutable release pack and a managed installer exist,
-installation must fetch lazily into the central model store, verify every
-member SHA-256 and exact runtime closure, then pass the matching owner-bound
-runtime qualification before route activation.
+admission. `selected_pack_installer.py` has a separate local portable staging
+primitive, but it does not fetch files, register a Hub route, or activate a
+model. Every member must already exist and match its digest.
 
 ### Existing release APIs do not install these packs
 
@@ -237,22 +236,18 @@ runtime qualification before route activation.
   caller must retain the exact prior config and use the existing serialized
   config writer.
 - [`inspect_local_stock_pack`](../src/local_ai_hub/selected_stock_packs.py#L431)
-  is the only applicable selected-pack API today. It verifies exact existing
-  files and runtime members, but cannot stage, install, load, or activate
-  them. Its result hard-codes both readiness and promotion to false.
+  verifies exact existing files and runtime members, but cannot stage, install,
+  load, or activate them. Its result hard-codes both readiness and promotion
+  to false.
 
-Therefore there is no supported staging/install API or three-profile adapter
-to reuse. The smallest missing primitive is a bounded **owner-called stage
-operation** that takes a validated local pack and explicit existing artifact
-locations, materializes only missing runtime/model members into the canonical
-model/runtime stores without duplicate copies, verifies all hashes after the
-stage, preserves an exact rollback manifest, and returns a receipt. A separate
-existing-owner activation flow must then consume that receipt and hold the
-current lease through runtime verification. Do not add a second model manager
-or let the stage receipt imply activation. Current local Nomic metadata lacks
-publisher/conversion provenance, and Qwen's draft has no source revision in
-the local pack, so neither should be promoted as a public release until that
-provenance is independently resolved.
+There is still no Hub staging/install endpoint or existing-owner adapter for
+the three selected profiles. The portable primitive can stage only after an
+authorized caller supplies explicit existing artifact paths. A Hub adapter
+must use the existing owner and lease, preserve rollback, verify runtime
+identity, and keep stage receipts separate from activation. Do not add a
+second model manager. Current Nomic local metadata lacks publisher/conversion
+provenance, and Qwen's draft has no source revision in the local pack; neither
+is approved for public release until provenance is resolved.
 
 This local manifest cannot be reused as a portable capability manifest:
 `compose_local_stock_pack` embeds an exact `hardware_fingerprint`, and
@@ -267,7 +262,7 @@ admission, and native runtime qualification. The existing managed bundle
 reader also binds each preset to an exact fingerprint, so it cannot consume a
 portable manifest without a deliberate new verifier and owner adapter.
 
-`selected_pack_installer.py` now supplies that separate versioned schema and
+`selected_pack_installer.py` supplies that separate versioned schema and
 same-volume hardlink staging primitive. Portable targets omit machine name,
 serial, UUID and host fingerprint. CUDA target uses Windows x64, NVIDIA
 Blackwell, and driver major 580 or later; the pinned closure contains CUDA 13
@@ -275,9 +270,28 @@ runtime libraries, whose compatibility guide sets the 13.x minor-version
 floor at R580. This static match permits staging only. Runtime module identity,
 current free RAM/VRAM, quality, owner/lease and Gaming checks remain live gates.
 CPU and CUDA profiles can stage only from explicit existing files; no download
-or public package is produced. Gemma Arc remains held because the source
-profile lacks the requested b13840 closure. [`CUDA 13.0 release notes`](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/)
-are the driver-floor reference.
+or public package is produced. Gemma Arc remains held because source profile
+lacks requested b13840 closure. [`CUDA 13.0 release notes`](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/)
+are driver-floor reference.
+
+### AdamPC local stage evidence (2026-12-31)
+
+Three supplied local manifests exactly matched their current source composer:
+Nomic CUDA batch64/t2 and Qwen3.5 4B+DFlash2 n7 short/long. All retain
+`activation_allowed=false` and `production_qualified=false`. A portable local
+stage was then created at
+`C:\AI\benchmarks\hub-selected-stock-stage-20261231-0326` for the same three
+profiles. Windows reported RTX 5070 Ti, compute capability 12.0, driver
+621.47; portable CUDA class match passed. Receipt parsing and `samefile` checks
+passed for all members: 28 Nomic links, 2 Qwen model/draft links per profile,
+and the same 27 CUDA runtime links reused by both Qwen profiles. No model or
+runtime bytes were copied. This is local staging evidence only; Hub config,
+owner, lease, and route were not changed.
+
+Source contains read-only `POST /api/recipe-discovery`, but the running Hub on
+port 11435 returned HTTP 404 for that path. Thus source tests do not establish
+that the installed service runs this release. No model inference was issued
+through the Hub and no production route was activated.
 
 For rollback after a future authorized activation:
 
