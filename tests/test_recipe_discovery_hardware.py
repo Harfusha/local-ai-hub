@@ -156,6 +156,14 @@ def test_accelerator_snapshot_preserves_reported_architecture_and_memory_kind():
     assert "name" not in result["static_inventory"]["accelerators"]["gpus"][0]
 
 
+def test_empty_or_unknown_inventory_does_not_prove_accelerator_absence():
+    result, _ = _providers(detector={"gpus": [], "npus": []})
+
+    assert "igpu" not in result["capabilities"]
+    assert "dgpu" not in result["capabilities"]
+    assert "npu_device_present" not in result["capabilities"]
+
+
 def test_windows_cpu_isa_uses_documented_positive_feature_ids():
     result = _windows_cpu_isa(lambda feature_id: feature_id in {40, 41})
     assert result == {"avx2": True, "avx512f": True}

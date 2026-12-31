@@ -279,12 +279,8 @@ def detect_recipe_discovery_hardware(
         integrated_flags = [row.get("integrated") for row in gpu_rows if type(row.get("integrated")) is bool]
         if any(value is True for value in integrated_flags):
             capabilities["igpu"] = True
-        elif len(integrated_flags) == len(gpu_rows):
-            capabilities["igpu"] = False
         if any(value is False for value in integrated_flags):
             capabilities["dgpu"] = True
-        elif len(integrated_flags) == len(gpu_rows):
-            capabilities["dgpu"] = False
         for row in gpu_rows:
             cap = row.get("compute_cap")
             if (row.get("vendor") == "nvidia" and row.get("backend") == "cuda"
@@ -294,8 +290,8 @@ def detect_recipe_discovery_hardware(
                 if abs(cap - (major + minor / 10)) < 1e-6 and 0 <= minor <= 9:
                     capabilities[f"sm_{major}{minor}"] = True
     npu_rows = inventory.get("npus")
-    if isinstance(npu_rows, list) and all(isinstance(row, Mapping) for row in npu_rows):
-        capabilities["npu_device_present"] = bool(npu_rows)
+    if isinstance(npu_rows, list) and npu_rows and all(isinstance(row, Mapping) for row in npu_rows):
+        capabilities["npu_device_present"] = True
     if not capabilities["cpu"]:
         unknowns.append("cpu.present: provider did not return CPU inventory")
     if isa_sample is None:
