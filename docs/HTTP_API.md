@@ -476,6 +476,15 @@ still requires human review before it can enter an approved training export.
 read-only inventory is available in Gaming mode and never includes teacher
 responses or captured labels.
 
+Outside restricted modes the same endpoint accepts
+`{action:"control",queue_id,operation,expected_revision,confirm}`. Set
+`confirm` to the exact operation. Supported operations are `pause` (queued),
+`resume` (paused), `cancel` (idle queued, paused or abstained), and `requeue`
+(abstained). The response contains the new revision. Reload inventory after a
+conflict before deciding whether to retry. Running leases cannot be interrupted
+by this endpoint. Resume and requeue only change queue state and never start
+inference. Scheduling still requires the separate guarded run endpoint.
+
 
 ## Governed learning promotion
 

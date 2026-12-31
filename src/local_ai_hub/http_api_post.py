@@ -14,6 +14,26 @@ from .http_route_registry import (
 
 class HttpPostHelpersMixin:
     def _handle_post_model_training_teacher_queue(self, payload: Any) -> None:
+        if isinstance(payload, dict) and payload.get("action") == "control":
+            if set(payload) != {"action", "queue_id", "operation", "expected_revision", "confirm"}:
+                self._send(400, {"success": False, "error": "exact control fields required",
+                                 "terminal": True, "retryable": False}); return
+            store = getattr(services_module.APP, "model_pipeline", None)
+            if store is None:
+                self._send(503, {"success": False, "error": "shared model pipeline store is unavailable",
+                                 "terminal": False, "retryable": True}); return
+            try:
+                from .teacher_queue_controls import control_teacher_queue
+                result = control_teacher_queue(store, queue_id=payload["queue_id"],
+                    operation=payload["operation"], expected_revision=payload["expected_revision"],
+                    confirm=payload["confirm"])
+            except KeyError:
+                self._send(404, {"success": False, "error": "teacher queue item not found",
+                                 "terminal": True, "retryable": False}); return
+            except (TypeError, ValueError) as exc:
+                self._send(409, {"success": False, "error": str(exc),
+                                 "terminal": True, "retryable": False}); return
+            self._send(200, result); return
         if not isinstance(payload, dict) or str(payload.get("action", "")).strip().lower() != "list":
             self._send(400, {
                 "success": False, "error": "action must be list", "terminal": True, "retryable": False,
