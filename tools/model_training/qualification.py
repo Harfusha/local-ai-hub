@@ -283,7 +283,7 @@ def qualify_candidate(*, role: str, splits: dict[str, str | Path], baseline_repo
         "schema_version": 2,
         "trust_class": "local-content-bound-not-cryptographically-authenticated",
         "decision_contract": {"role": role, "version": contract_version,
-                              "legal_options": sorted(legal_options) if legal_options is not None else None},
+                              "legal_options": list(legal_options) if legal_options is not None else None},
         "dataset": dataset,
         "baseline": {"model": baseline["model"], "metrics": baseline_metrics, "cases": baseline_cases},
         "candidate": {"model": candidate["model"], "metrics": candidate_metrics, "cases": candidate_cases},
