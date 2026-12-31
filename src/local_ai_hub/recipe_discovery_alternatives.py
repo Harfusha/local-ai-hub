@@ -88,6 +88,9 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             reason.partition(":")[2] for reason in reasons
             if reason.startswith("resource_unreported:") and reason.partition(":")[2]
         })
+        missing_runtime_evidence = sorted({
+            reason for reason in reasons if reason == "runtime_distribution_platform_unreported"
+        })
         # A qualification gap alone is actionable. Hardware, role and unknown
         # capability failures must be resolved before proposing a run.
         blockers = [reason for reason in reasons if reason != "candidate_not_qualified"]
@@ -101,6 +104,7 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             unknown_blockers = (
                 {f"missing_capability:{name}" for name in missing_capabilities}
                 | {f"resource_unreported:{name}" for name in missing_resources}
+                | set(missing_runtime_evidence)
             )
             if (unknown_blockers and set(blockers) == unknown_blockers
                     and candidate.get("qualification_status", "candidate") == "candidate"):
@@ -109,6 +113,8 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                     next_actions.append("verify_capability_evidence")
                 if missing_resources:
                     next_actions.append("measure_available_resources")
+                if missing_runtime_evidence:
+                    next_actions.append("verify_runtime_platform")
                 next_actions.append("rebuild_recipe_discovery_plan")
                 capability_evidence_gaps.append({
                     "candidate_id": cid,
@@ -124,11 +130,53 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                         "runtime_identity": candidate.get("runtime_identity"),
                         "evidence": "candidate_declared_unverified",
                     },
+                    "hardware_evidence": {
+                        "capability_status": dict(plan.get("hardware", {}).get("capability_status", {}))
+                        if isinstance(plan.get("hardware"), Mapping)
+                        and isinstance(plan["hardware"].get("capability_status"), Mapping) else {},
+                        "static_capabilities": list(plan.get("hardware", {}).get("static_capabilities", []))
+                        if isinstance(plan.get("hardware"), Mapping)
+                        and isinstance(plan["hardware"].get("static_capabilities"), list) else [],
+                        "available_resources": dict(plan.get("hardware", {}).get("available_resources", {}))
+                        if isinstance(plan.get("hardware"), Mapping)
+                        and isinstance(plan["hardware"].get("available_resources"), Mapping) else {},
+                        "snapshot_reference": "hardware_evidence.snapshot",
+                        "physical_device_verified": False,
+                    },
+                    "runtime_fingerprint_evidence": {
+                        "status": "not_observed", "confidence": "unknown", "sha256": None,
+                        "declared_identity": candidate.get("runtime_identity"),
+                    },
                     "missing_capabilities": missing_capabilities,
                     "missing_resources": missing_resources,
+                    "missing_runtime_evidence": missing_runtime_evidence,
                     "qualification_needed": "candidate_not_qualified" in reasons,
                     "runnable": False,
                     "next_actions": next_actions,
+                    "optimization_plan": {
+                        "status": "blocked_pending_capability_evidence",
+                        "confidence": "unknown",
+                        "baseline": {
+                            "recipe": dict(candidate.get("recipe", {}))
+                            if isinstance(candidate.get("recipe", {}), Mapping) else {},
+                            "qualification": "unqualified_candidate_declaration",
+                        },
+                        "steps": [
+                            {"action": "verify_capability_evidence", "status": "required",
+                             "items": missing_capabilities},
+                            {"action": "measure_available_resources", "status": "required",
+                             "items": missing_resources},
+                            *([{"action": "verify_runtime_platform", "status": "required",
+                                "items": missing_runtime_evidence}] if missing_runtime_evidence else []),
+                            {"action": "rebuild_recipe_discovery_plan", "status": "after_evidence"},
+                            {"action": "measure_repeated_baseline", "status": "after_runtime_qualification",
+                             "metrics": ["quality_score", "duration_ms", "peak_memory_mib", "startup_ms"]},
+                            {"action": "benchmark_supported_single_parameter_changes",
+                             "status": "after_baseline", "compare_same_workload_seed_and_context": True},
+                        ],
+                        "execution_authorized": False,
+                        "qualification_claimed": False,
+                    },
                 })
             continue
         artifacts = candidate.get("artifact_provenance", [])

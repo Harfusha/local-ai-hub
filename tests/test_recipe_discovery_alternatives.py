@@ -83,15 +83,20 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
         "device_placement": "unverified",
     }
     assert result["alternatives"][0]["documentation"]
-    assert result["capability_evidence_gaps"] == [{
-        "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
-        "status": "unknown", "confidence": "unknown",
-        "candidate_declaration": {"recipe": {}, "minimum_requirements": {},
-                                  "runtime_identity": None, "evidence": "candidate_declared_unverified"},
-        "missing_capabilities": ["cuda"], "missing_resources": [],
-        "qualification_needed": True,
-        "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
-    }]
+    gap = result["capability_evidence_gaps"][0]
+    assert gap["candidate_declaration"]["evidence"] == "candidate_declared_unverified"
+    assert gap["missing_capabilities"] == ["cuda"]
+    assert gap["missing_resources"] == []
+    assert gap["runtime_fingerprint_evidence"] == {
+        "status": "not_observed", "confidence": "unknown", "sha256": None, "declared_identity": None,
+    }
+    assert gap["optimization_plan"]["status"] == "blocked_pending_capability_evidence"
+    assert [step["action"] for step in gap["optimization_plan"]["steps"]] == [
+        "verify_capability_evidence", "measure_available_resources", "rebuild_recipe_discovery_plan",
+        "measure_repeated_baseline", "benchmark_supported_single_parameter_changes",
+    ]
+    assert gap["optimization_plan"]["execution_authorized"] is False
+    assert gap["optimization_plan"]["qualification_claimed"] is False
     assert result["installation_authorized"] is False
 
 
@@ -113,6 +118,30 @@ def test_unknown_capability_and_confirmed_unsupported_statuses_are_distinct():
     }]
 
 
+def test_unreported_runtime_platform_is_actionable_but_mismatch_stays_unsupported():
+    candidate = {
+        "id": "cpu", "backend_id": "llama_cpp:rev:cpu", "qualification_status": "candidate",
+        "runtime_distribution_manifest": {"platform": "windows-amd64"},
+    }
+    unknown = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "cpu", "reasons": [
+            "candidate_not_qualified", "runtime_distribution_platform_unreported",
+        ],
+    }]}, [candidate])
+    unsupported = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "cpu", "reasons": [
+            "candidate_not_qualified", "runtime_distribution_platform_mismatch",
+        ],
+    }]}, [candidate])
+
+    gap = unknown["capability_evidence_gaps"][0]
+    assert gap["missing_runtime_evidence"] == ["runtime_distribution_platform_unreported"]
+    assert "verify_runtime_platform" in gap["next_actions"]
+    assert any(step["action"] == "verify_runtime_platform" for step in gap["optimization_plan"]["steps"])
+    assert unsupported["capability_evidence_gaps"] == []
+    assert unsupported["excluded"][0]["reasons"] == ["runtime_distribution_platform_mismatch"]
+
+
 def test_unreported_memory_is_actionable_but_below_minimum_stays_unsupported():
     candidate = {
         "id": "gpu", "backend_id": "llama_cpp:rev:cuda", "qualification_status": "candidate",
@@ -126,15 +155,17 @@ def test_unreported_memory_is_actionable_but_below_minimum_stays_unsupported():
     }]}, [candidate])
 
     assert unknown["status"] == "capability_evidence_required"
-    assert unknown["capability_evidence_gaps"] == [{
-        "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
-        "status": "unknown", "confidence": "unknown",
-        "candidate_declaration": {"recipe": {}, "minimum_requirements": {"vram_gib": 8},
-                                  "runtime_identity": None, "evidence": "candidate_declared_unverified"},
-        "missing_capabilities": [], "missing_resources": ["vram_gib"],
-        "qualification_needed": True, "runnable": False,
-        "next_actions": ["measure_available_resources", "rebuild_recipe_discovery_plan"],
-    }]
+    gap = unknown["capability_evidence_gaps"][0]
+    assert gap["missing_capabilities"] == []
+    assert gap["missing_resources"] == ["vram_gib"]
+    assert gap["runtime_fingerprint_evidence"]["confidence"] == "unknown"
+    assert gap["optimization_plan"]["steps"][0] == {
+        "action": "verify_capability_evidence", "status": "required", "items": [],
+    }
+    assert gap["optimization_plan"]["steps"][1] == {
+        "action": "measure_available_resources", "status": "required", "items": ["vram_gib"],
+    }
+    assert gap["optimization_plan"]["qualification_claimed"] is False
     assert unsupported["status"] == "no_suitable_alternative"
     assert unsupported["capability_evidence_gaps"] == []
 

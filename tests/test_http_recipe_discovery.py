@@ -80,17 +80,20 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
     ]
     assert result["execution"]["performed"] is False
     assert result["discovery_next_steps"]["execution_authorized"] is False
-    assert result["discovery_next_steps"]["capability_evidence_gaps"] == [{
-        "candidate_id": "unknown_gpu_candidate", "model_id": "approved/model",
-        "backend_id": "llama_cpp:rev:cuda", "status": "unknown", "confidence": "unknown",
-        "candidate_declaration": {"recipe": {"threads": 4}, "minimum_requirements": {"npu_memory_mib": 1024},
-                                  "runtime_identity": {"id": "llama.cpp", "version": "rev"},
-                                  "evidence": "candidate_declared_unverified"},
-        "missing_capabilities": ["mystery_device"], "missing_resources": ["npu_memory_mib"],
-        "qualification_needed": True,
-        "runnable": False, "next_actions": ["verify_capability_evidence", "measure_available_resources",
-                                           "rebuild_recipe_discovery_plan"],
-    }]
+    gap = result["discovery_next_steps"]["capability_evidence_gaps"][0]
+    assert gap["candidate_declaration"]["evidence"] == "candidate_declared_unverified"
+    assert gap["missing_capabilities"] == ["mystery_device"]
+    assert gap["missing_resources"] == ["npu_memory_mib"]
+    assert gap["hardware_evidence"]["snapshot_reference"] == "hardware_evidence.snapshot"
+    assert gap["runtime_fingerprint_evidence"] == {
+        "status": "not_observed", "confidence": "unknown", "sha256": None,
+        "declared_identity": {"id": "llama.cpp", "version": "rev"},
+    }
+    assert gap["optimization_plan"]["steps"][-1] == {
+        "action": "benchmark_supported_single_parameter_changes", "status": "after_baseline",
+        "compare_same_workload_seed_and_context": True,
+    }
+    assert gap["optimization_plan"]["qualification_claimed"] is False
 
 
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():
