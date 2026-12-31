@@ -12,7 +12,7 @@ from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_retrieval_config import nomic_shadow_candidate_space_id
 from local_ai_hub.nomic_shadow_finalizer import (
-    _final_source_roster_digest, build_final_nomic_candidate_index,
+    _final_source_roster_digest, candidate_build_fingerprint, build_final_nomic_candidate_index,
     build_final_nomic_candidate_index_set,
     validate_final_source_snapshots,
 )
@@ -21,6 +21,15 @@ from local_ai_hub.nomic_shadow_producer import (
     produce_nomic_shadow_final_index_set,
 )
 from local_ai_hub.rag_workspaces import _original_document_source_id
+
+def test_candidate_build_fingerprint_binds_chunk_policy_and_owner():
+    config = {"server": {"state_dir": "unused"}, "models": {}, "rag": {"chunk_chars": 4500}}
+    owner = {"device": "cpu", "identity_sha256": "a" * 64, "owner_session_id": "one"}
+    fingerprint = candidate_build_fingerprint(config, owner)
+    assert fingerprint == candidate_build_fingerprint(config, dict(owner))
+    assert fingerprint != candidate_build_fingerprint({**config, "rag": {"chunk_chars": 5000}}, owner)
+    assert fingerprint != candidate_build_fingerprint(config, {**owner, "owner_session_id": "two"})
+
 
 WORKSPACE = "workspace-final-test"
 RUNTIME = "a" * 64
@@ -235,6 +244,7 @@ def test_registered_owner_final_builder_binds_closed_session_and_returns_staging
     assert hashlib.sha256(Path(result["index_path"]).read_bytes()).hexdigest() == binding["artifact_sha256"]
     with closing(sqlite3.connect(result["index_path"])) as con:
         persisted = dict(con.execute("SELECT key,value FROM rag_meta WHERE key LIKE 'nomic_shadow_final_%'"))
+    assert persisted["nomic_shadow_final_build_fingerprint"] == result["build_fingerprint"]
     assert persisted["nomic_shadow_final_source_roster_sha256"] == binding["source_roster_sha256"]
     assert persisted["nomic_shadow_final_terminal_receipt_sha256"] == binding["terminal_receipt_sha256"]
     assert persisted["nomic_shadow_final_artifact_binding_sha256"] == binding["artifact_binding_sha256"]

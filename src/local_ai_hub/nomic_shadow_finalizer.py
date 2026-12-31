@@ -27,6 +27,20 @@ _RECEIPT_KEYS = {
 }
 
 
+def candidate_build_fingerprint(config: dict[str, Any], identity: dict[str, Any]) -> str:
+    """Bind the actual candidate model projection and owner to this build."""
+    from .rag_storage import rag_index_fingerprint
+
+    projected = dict(config)
+    projected["models"] = {**config.get("models", {}),
+                           "embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
+                           "embedding_device": identity["device"], "embedding_digest": NOMIC_Q5_SHA256,
+                           "embedding_dimension": 256, "embedding_normalized": True,
+                           "embedding_input_protocol": nomic_input_protocol_id(256)}
+    return stable_hash({"schema": "hub-nomic-candidate-build/1",
+                        "rag_fingerprint": rag_index_fingerprint(projected), "owner": identity})
+
+
 def _root_digest(root: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(root)).encode("utf-8")).hexdigest()
 
@@ -342,6 +356,7 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
             "embedding_dimension": 256, "embedding_normalized": True,
             "embedding_input_protocol": nomic_input_protocol_id(256),
         })
+        build_fingerprint = candidate_build_fingerprint(config, identity)
         projected["nomic_candidate_shadow"] = {"identity": identity, "staging_db_path": str(stage),
                                                 "candidate_only": True, "production_authorized": False}
         candidate_services = services(identity) if callable(services) else services
@@ -434,10 +449,13 @@ def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
             with closing(sqlite3.connect(stage)) as con:
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             ("nomic_shadow_final_source_roster_sha256", source_roster_sha256))
+                con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
+                            ("nomic_shadow_final_build_fingerprint", build_fingerprint))
                 con.commit()
         return {"success": True, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "full_coverage_verified": False,
                 "identity": identity, "index_path": str(stage),
+                "build_fingerprint": build_fingerprint,
                 "index_result": results[0] if len(results) == 1 else results,
                 "standalone_receipt_count": len(all_rows),
                 "standalone_inventory_verified": True,
