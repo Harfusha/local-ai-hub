@@ -76,11 +76,32 @@ def test_vision_success_payload_assembles_review_without_runtime() -> None:
         image_artifact_id="image-artifact",
         bundle_artifact_id=None,
         raw_output_artifact_id="raw-artifact",
+        identity_verified=True,
     )
 
     assert result["success"] is True
     assert result["review"]["observation_sources"] == observation_sources
     assert result["response"] == "raw response"
+    assert result["identity_verified"] is True
+    assert result["model_identity_verified"] is True
+    assert result["requested_model_id"] == result["model_id"] == result["model"] == "vision-local"
+    assert result["resident_dispatch"] == "VERIFIED_MANAGED_NATIVE"
+
+
+def test_vision_success_payload_does_not_attest_by_default() -> None:
+    result = vision_success_payload(
+        model="vision-local",
+        raw_output="raw response",
+        parsed=VisionParseResult(summary="ok"),
+        prompt_context="review",
+        image_artifact_id=None,
+        bundle_artifact_id=None,
+        raw_output_artifact_id=None,
+    )
+
+    assert "identity_verified" not in result
+    assert "model_identity_verified" not in result
+    assert "resident_dispatch" not in result
 
 
 def test_build_vision_request_preserves_format_prompt_and_image_bounds() -> None:

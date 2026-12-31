@@ -234,9 +234,10 @@ def vision_success_payload(
     image_artifact_id: str | None,
     bundle_artifact_id: str | None,
     raw_output_artifact_id: str | None,
+    identity_verified: bool = False,
 ) -> dict[str, Any]:
     """Assemble the successful public vision response."""
-    return {
+    result = {
         "success": True,
         "model": model,
         "response": raw_output[:VISION_MAX_INLINE_RESPONSE_CHARS],
@@ -246,3 +247,12 @@ def vision_success_payload(
         "bundle_artifact_id": bundle_artifact_id,
         "raw_output_artifact_id": raw_output_artifact_id,
     }
+    if identity_verified:
+        result.update(
+            requested_model_id=model,
+            model_id=model,
+            identity_verified=True,
+            model_identity_verified=True,
+            resident_dispatch="VERIFIED_MANAGED_NATIVE",
+        )
+    return result

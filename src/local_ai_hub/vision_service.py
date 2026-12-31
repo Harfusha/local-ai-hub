@@ -975,6 +975,7 @@ class VisionService:
                 image_artifact_id=image_artifact_id,
                 bundle_artifact_id=bundle_artifact_id,
                 raw_output_artifact_id=raw_artifact_id,
+                identity_verified=resident_context is not None and candidate is not None,
             )
             if frontend_bundle:
                 repo_context = None
