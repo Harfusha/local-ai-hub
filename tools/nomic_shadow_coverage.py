@@ -7,7 +7,9 @@ Never changes config, creates an index, or grants activation.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
+import hashlib
 from itertools import zip_longest
 import json
 import math
@@ -26,6 +28,8 @@ from local_ai_hub.nomic_retrieval_config import (
 from local_ai_hub.rag_index import RAGIndexMixin, _decode_workspace_read_uncertainty
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_storage import rag_index_fingerprint, _require_nomic_index_leaves_ordinary
+from local_ai_hub.rag_storage import RAGStorageMixin
+from local_ai_hub.rag_text import decode_rag_text
 from tools.embedding_reset import RESET_VERSION, _connect
 
 
@@ -95,9 +99,64 @@ def _matches_declared_namespace(route: Any, *, language: str, space: str, device
             and route.get("device") == device and route.get("embedding_space_id") == space)
 
 
+class _SourceChunker(RAGStorageMixin, RAGIndexMixin):
+    """Reuse the indexer's pure splitting hooks without opening a store."""
+
+    def __init__(self, config: dict[str, Any]):
+        self.config = config
+
+
+def _verify_source_chunks(con: sqlite3.Connection, config: dict[str, Any],
+                          sources: Mapping[tuple[str, str], bytes | str]) -> None:
+    chunker = _SourceChunker(config)
+    checked = 0
+    for workspace, path, digest, standalone in con.execute("""
+            SELECT f.workspace,f.path,f.source_hash,d.path IS NOT NULL
+            FROM files f LEFT JOIN rag_documents d ON f.workspace=d.workspace AND f.path=d.path"""):
+        source = sources.get((workspace, path))
+        if standalone:
+            if type(source) is not str or _fragment_hash(source) != digest:
+                raise ValueError("Nomic standalone source missing or changed")
+            seeds = chunker._text_chunks(source, size=1000, overlap=100)
+        else:
+            if type(source) is not bytes or hashlib.sha1(source, usedforsecurity=False).hexdigest() != digest:
+                raise ValueError("Nomic project source missing or changed")
+            text = decode_rag_text(source)
+            if text is None:
+                raise ValueError("Nomic project source cannot be decoded")
+            seeds = chunker._chunks(text, path=path)
+
+        # Replay deterministic bisection, accepting a leaf only where the
+        # next persisted part matches. Blank-only leaves are never published.
+        rows = con.execute("SELECT text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",
+                           (workspace, path))
+        current = next(rows, None)
+
+        def matches(part: str) -> bool:
+            nonlocal current
+            if not part.strip():
+                return True
+            if current is None or (len(part) == 1 and part != current[0]):
+                raise ValueError("Nomic chunk order or content differs from source")
+            if part != current[0]:
+                return False
+            current = next(rows, None)
+            return True
+
+        for seed in seeds:
+            chunker._split_chunks_by_fit([seed], matches, require_fit=True)
+        if current is not None:
+            raise ValueError("Nomic source has extra stored chunks")
+        checked += 1
+    if checked != len(sources):
+        raise ValueError("Nomic source inventory differs from indexed files")
+
+
 def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         legacy_fingerprint: str, candidate_fingerprint: str,
-                        space: str, document_route: Callable[[str], dict[str, Any] | None]) -> dict[str, Any]:
+                        space: str, document_route: Callable[[str], dict[str, Any] | None],
+                        source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+                        candidate_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Compare exact persisted metadata and payloads in two frozen snapshots."""
     if (legacy_fingerprint == candidate_fingerprint
             or _meta(old, "embedding_reset_version") != RESET_VERSION
@@ -204,7 +263,12 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if actual_space != space or not _unit256(raw):
             raise ValueError("Nomic shadow contains incomplete or invalid 256D vectors")
     lexical = _verify_lexical_rows(old, new, candidate_chunks)
+    if source_snapshot is not None:
+        if candidate_config is None:
+            raise ValueError("Nomic source verification requires the candidate config")
+        _verify_source_chunks(new, candidate_config, source_snapshot)
     return {"coverage_verified": True, "lexical_rows_verified": lexical,
+            "source_chunks_verified": source_snapshot is not None,
             "workspaces": len(workspaces), "files": files,
             "legacy_chunks": old_chunks, "candidate_chunks": candidate_chunks,
             "qualified_languages": len(routes), "legacy_fingerprint": legacy_fingerprint,
@@ -212,7 +276,10 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
             "retrieval_quality_verified": False, "activation_allowed": False}
 
 
-def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config: dict[str, Any]) -> dict[str, Any]:
+def verify_nomic_shadow_coverage(
+    legacy_config: dict[str, Any], candidate_config: dict[str, Any], *,
+    source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+) -> dict[str, Any]:
     """Use the exact prior and proposed configurations; open existing DBs read-only.
 
     Caller must retain exclusive stopped/quiescent ownership and pair this
@@ -256,5 +323,6 @@ def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config
         return _verify_connections(
             old, new, legacy_fingerprint=legacy_fingerprint,
             candidate_fingerprint=candidate_fingerprint, space=space,
-            document_route=qualified_document_route,
+            document_route=qualified_document_route, source_snapshot=source_snapshot,
+            candidate_config=candidate_config,
         )

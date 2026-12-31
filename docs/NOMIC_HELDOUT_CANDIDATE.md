@@ -121,6 +121,18 @@ When both databases omit optional full-text search, `lexical_rows_verified`
 is false. Row checks do not prove that the inverted index returns correct
 matches.
 
+For independent source comparison, pass `source_snapshot=` to
+`verify_nomic_shadow_coverage`. Supply a complete mapping keyed by
+`(workspace, path)` from an authorized, frozen inventory. Use original bytes
+for project files and the exact indexed string (title, metadata and content)
+from the ingest caller for standalone documents. Never resolve arbitrary
+database paths against the host. A lazy mapping can supply one file at a time.
+The check compares source digests, regenerates overlapping seeds with the
+candidate configuration and replays deterministic splitting against stored
+chunks in order. Missing, changed or extra sources and incompatible chunks
+fail the check. Without the mapping, `source_chunks_verified` remains false.
+A match establishes a possible partition, without measuring tokenizer fit.
+
 Matching database records cannot establish that the source files are current
 or that a particular vector came from the stored text. Verify the live source
 inventory and independently reviewed retrieval results before cutover. Keep

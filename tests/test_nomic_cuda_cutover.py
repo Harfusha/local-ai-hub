@@ -1,5 +1,6 @@
 """Synthetic migration acceptance and empty-Nomic query regression."""
 from contextlib import closing
+import hashlib
 import sqlite3
 import struct
 import threading
@@ -90,6 +91,7 @@ def test_same_sources_allow_different_nomic_chunk_counts_no_activation():
         out = _check(old, new)
         assert out["coverage_verified"] is True and out["activation_allowed"] is False
         assert out["lexical_rows_verified"] is False
+        assert out["source_chunks_verified"] is False
         assert out["retrieval_quality_verified"] is False
         assert (out["workspaces"], out["files"], out["legacy_chunks"],
                 out["candidate_chunks"], out["qualified_languages"]) == (1, 2, 2, 3, 1)
@@ -161,6 +163,80 @@ def test_shadow_coverage_rejects_tampered_content_without_mutation(device, sql):
         with pytest.raises(ValueError):
             _check(old, new, route)
         assert snapshots == (list(old.iterdump()), list(new.iterdump()))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_shadow_source_snapshot_checks_exact_seed_partitions(device):
+    route = _cpu_route if device == "cpu" else _route
+    project = (WORKSPACE, "a.py")
+    note = (WORKSPACE, "manual:note")
+    snapshot = {project: b"alpha beta", note: "manual:note chunk 0"}
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        for con in (old, new):
+            for key, raw in snapshot.items():
+                digest = (_fragment_hash(raw) if isinstance(raw, str)
+                          else hashlib.sha1(raw, usedforsecurity=False).hexdigest())
+                route_id = con.execute("SELECT route_id FROM files WHERE workspace=? AND path=?", key).fetchone()[0]
+                identity = stable_hash({"content_hash": digest, "language": "en", "route_id": route_id})
+                con.execute("UPDATE files SET source_hash=?,content_hash=? WHERE workspace=? AND path=?",
+                            (digest, identity, *key))
+                con.execute("UPDATE rag_documents SET content_hash=? WHERE workspace=? AND path=?", (digest, *key))
+
+        def set_parts(parts):
+            for i, part in enumerate(parts):
+                digest = stable_hash({"chunk_hash": _fragment_hash(part), "language": "en",
+                                      "route_id": RAGIndexMixin._document_route_id(route("en"))})
+                new.execute("UPDATE chunks SET text=?,content_hash=? WHERE path='a.py' AND chunk_no=?",
+                            (part, digest, i))
+
+        def verify(inputs):
+            return _verify_connections(old, new, legacy_fingerprint=LEGACY, candidate_fingerprint=CANDIDATE,
+                                       space=SPACE, document_route=route, source_snapshot=inputs, candidate_config={})
+
+        set_parts(["alpha ", "beta"])
+        assert verify(snapshot)["source_chunks_verified"] is True
+        for bad in ({project: snapshot[project]}, {**snapshot, project: b"changed"},
+                    {**snapshot, note: "changed"}, {**snapshot, (WORKSPACE, "extra"): b"extra"}):
+            with pytest.raises(ValueError, match="source"):
+                verify(bad)
+        for parts in (["replacement", "beta"], ["beta", "alpha "], ["alpha", " beta"]):
+            set_parts(parts)
+            assert _check(old, new, route)["coverage_verified"]
+            with pytest.raises(ValueError, match="source"):
+                verify(snapshot)
+
+
+@pytest.mark.parametrize("path", ["a.md", "a.txt", "a.py", "doc:note"])
+def test_source_replay_preserves_overlapping_seeds_and_unicode(path):
+    from local_ai_hub.rag_text import decode_rag_text
+
+    cfg = {"rag": {"chunk_chars": 100, "chunk_overlap_chars": 16}}
+    chunker = nomic_shadow_coverage._SourceChunker(cfg)
+    text = "Title: note\nContent:\n" + "# Heading\r\nPříliš žluťoučký kůň\t   \n" * 60
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.executescript("""
+            CREATE TABLE files(workspace,path,source_hash);
+            CREATE TABLE rag_documents(workspace,path);
+            CREATE TABLE chunks(workspace,path,chunk_no,text);
+        """)
+        if path.startswith("doc:"):
+            raw = text
+            digest = _fragment_hash(text)
+            con.execute("INSERT INTO rag_documents VALUES('w',?)", (path,))
+            seeds = chunker._text_chunks(text, 1000, 100)
+        else:
+            raw = text.encode("utf-16")
+            digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
+            seeds = chunker._chunks(decode_rag_text(raw), path=path)
+        con.execute("INSERT INTO files VALUES('w',?,?)", (path, digest))
+        parts = [s for s in chunker._split_chunks_by_fit(seeds, lambda p: len(p) <= 23, require_fit=True)
+                 if s.strip()]
+        assert len(parts) > len(seeds) > 1
+        con.executemany("INSERT INTO chunks VALUES('w',?,?,?)", [(path, i, s) for i, s in enumerate(parts)])
+        nomic_shadow_coverage._verify_source_chunks(con, cfg, {("w", path): raw})
+        con.execute("DELETE FROM chunks WHERE chunk_no=1")
+        with pytest.raises(ValueError, match="source"):
+            nomic_shadow_coverage._verify_source_chunks(con, cfg, {("w", path): raw})
 
 
 def _add_fts(con):
