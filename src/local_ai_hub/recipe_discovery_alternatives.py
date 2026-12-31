@@ -69,6 +69,12 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     if plan.get("baseline") is not None:
         return {"status": "qualified_path_available", "alternatives": [], "execution_authorized": False}
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}
+    benchmark = plan.get("benchmark", {})
+    groups = benchmark.get("candidate_schedules", []) if isinstance(benchmark, Mapping) else []
+    schedules = ([row.get("schedule", []) for row in groups if isinstance(row, Mapping)]
+                 if isinstance(groups, list) else [])
+    if not schedules and isinstance(benchmark, Mapping):
+        schedules = [benchmark.get("schedule", [])]
     alternatives, excluded = [], []
     for candidate in candidates:
         cid = candidate["id"]
@@ -98,6 +104,14 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "recipe": dict(candidate.get("recipe", {})),
             "runtime_supported_parameters": list(candidate.get("runtime_supported_parameters", [])),
             "runtime_parameter_evidence": "candidate_declared_unverified",
+            "runtime_syntax_evidence": [
+                {"experiment_id": item.get("experiment_id"), "kind": item.get("kind"),
+                 "command_template": item.get("command_template"), "state": "syntax_only"}
+                for schedule in schedules if isinstance(schedule, list)
+                for item in schedule if isinstance(item, Mapping)
+                and item.get("candidate_id") == cid and item.get("runtime_command_state") == "syntax_only"
+                and isinstance(item.get("command_template"), list)
+            ],
             "hardware_execution_evidence": {
                 "supported_operations": "unknown",
                 "supported_precisions": "unknown",
