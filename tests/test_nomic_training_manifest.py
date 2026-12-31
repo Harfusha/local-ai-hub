@@ -80,6 +80,17 @@ def test_nomic_dry_run_fingerprints_exact_input_and_manifest(tmp_path: Path):
     ).hexdigest()
     assert manifest["hyperparameters"]["seed"] == 17
     assert manifest["dataset_validation"]["counts"] == {"train": 1, "validation": 1, "holdout": 1}
+    original_bytes = output_path.read_bytes()
+    assert main([
+        "--dataset-jsonl", str(data_path), "--output-manifest", str(output_path), "--dry-run",
+    ]) == 0
+    assert output_path.read_bytes() == original_bytes
+    with pytest.raises(FileExistsError, match="existing manifest differs"):
+        main([
+            "--dataset-jsonl", str(data_path), "--output-manifest", str(output_path), "--dry-run",
+            "--base-model-revision", "a" * 40,
+        ])
+    assert output_path.read_bytes() == original_bytes
 
 
 def test_nomic_recipe_fingerprint_is_stable_and_seeded():

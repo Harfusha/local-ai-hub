@@ -16,8 +16,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -69,6 +71,37 @@ def _canonical(value: Any) -> bytes:
 def _seal_manifest(manifest: Mapping[str, Any]) -> dict[str, Any]:
     body = {key: value for key, value in manifest.items() if key != "manifest_sha256"}
     return {**body, "manifest_sha256": hashlib.sha256(_canonical(body)).hexdigest()}
+
+
+def _write_manifest_once(path: str | Path, raw: bytes) -> str:
+    target = Path(path).expanduser()
+    for candidate in (target, *target.parents):
+        if candidate.is_symlink() or (
+                hasattr(candidate, "is_junction") and candidate.is_junction()):
+            raise ValueError("manifest output path cannot cross a symlink or junction")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if target.read_bytes() != raw:
+            raise FileExistsError(f"existing manifest differs from requested content: {target.name}")
+        return hashlib.sha256(raw).hexdigest()
+
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            if target.is_symlink() or target.read_bytes() != raw:
+                raise FileExistsError(f"existing manifest differs from requested content: {target.name}")
+        return hashlib.sha256(raw).hexdigest()
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
 
 
 def _char_shingles(text: str) -> set[str]:
@@ -334,8 +367,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rendered = json.dumps(manifest, indent=2, ensure_ascii=False)
     if args.output_manifest is not None:
-        args.output_manifest.parent.mkdir(parents=True, exist_ok=True)
-        args.output_manifest.write_text(rendered + "\n", encoding="utf-8")
+        _write_manifest_once(args.output_manifest, (rendered + "\n").encode("utf-8"))
     else:
         print(rendered)
     return 0
