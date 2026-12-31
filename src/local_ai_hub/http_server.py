@@ -488,7 +488,7 @@ HTTP_MODE_GAMING_READ_GET_PATHS = frozenset({
     "/api/preprocess", "/api/preprocess/projects", "/api/preprocess/status",
     "/api/agent-state/blackboard", "/api/agent-state/daemons", "/api/agent-state/events",
     "/api/agent-state/memory", "/api/agent-state/swarm",
-    "/api/agent-state/tasks", "/api/db/query", "/api/rag/workspaces",
+    "/api/agent-state/tasks", "/api/db/query", "/api/model-training/status", "/api/rag/workspaces",
     "/api/repo/files", "/api/repo/topology", "/api/git/status",
 })
 HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode", "/api/show"})

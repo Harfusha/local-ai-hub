@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .http_event_cursor import MAX_EVENT_SEQUENCE
@@ -92,7 +93,105 @@ def _host_stop_continuation(completion: dict, config: dict) -> str | None:
     return None
 
 
+def _training_count_map(value: Any, *, allowed: frozenset[str] | None = None) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, int] = {}
+    for key, count in value.items():
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key):
+            continue
+        if allowed is not None and key not in allowed:
+            continue
+        if type(count) is int and count >= 0:
+            result[key] = count
+    return dict(sorted(result.items()))
+
+
+def _training_count(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
 class HttpGetMixin:
+    def _handle_get_model_training_status(self, query: dict[str, list[str]]) -> None:
+        if query:
+            self._send(400, {
+                "success": False, "error": "training status does not accept query parameters",
+                "terminal": True, "retryable": False,
+            })
+            return
+
+        app = services_module.APP
+        status_reader = getattr(app, "_model_training_pipeline_status", None)
+        try:
+            status = status_reader() if callable(status_reader) else None
+        except Exception:
+            status = None
+        if not isinstance(status, dict) or status.get("storage_status") != "available":
+            self._send(200, {
+                "success": True,
+                "storage_status": "unavailable",
+                "roles": None,
+                "examples": None,
+                "teacher_queue": None,
+                "training_jobs": None,
+                "qualification_status": "not_assessed",
+                "artifact_status": "not_assessed",
+                "activation_status": "not_assessed",
+            })
+            return
+
+        role_review = status.get("role_review")
+        role_rows = role_review.get("roles") if isinstance(role_review, dict) else None
+        role_data_available = (
+            isinstance(role_review, dict)
+            and role_review.get("status") == "available"
+            and isinstance(role_rows, dict)
+        )
+        roles: dict[str, dict[str, Any]] = {}
+        if role_data_available:
+            for role, counts in role_rows.items():
+                if not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", role) or not isinstance(counts, dict):
+                    continue
+                roles[role] = {
+                    "by_stage": _training_count_map(counts.get("stages")),
+                    "approved_groups": _training_count(counts.get("approved_groups")),
+                    "unbound_approved_examples": _training_count(counts.get("unbound_approved_examples")),
+                }
+
+        teacher_statuses = frozenset({"queued", "running", "paused", "verified", "abstained", "cancelled"})
+        job_statuses = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
+        teacher_counts = _training_count_map(status.get("teacher_queue_by_status"), allowed=teacher_statuses)
+        job_counts = _training_count_map(status.get("training_jobs_by_status"), allowed=job_statuses)
+        self._send(200, {
+            "success": True,
+            "storage_status": "available",
+            "roles": dict(sorted(roles.items())) if role_data_available else None,
+            "role_count": len(roles) if role_data_available else None,
+            "approved_group_count": (
+                sum(row["approved_groups"] or 0 for row in roles.values()) if role_data_available else None
+            ),
+            "examples": {
+                "total": _training_count(status.get("example_count")),
+                "by_stage": _training_count_map(status.get("by_stage")),
+            },
+            "teacher_queue": {
+                "total": _training_count(status.get("teacher_queue_count")),
+                "by_status": teacher_counts,
+            },
+            "training_jobs": {
+                "total": _training_count(status.get("training_job_count")),
+                "open": sum(job_counts.get(state, 0) for state in ("queued", "running", "paused")),
+                "by_state": job_counts,
+            },
+            "qualification_status": (
+                role_review.get("qualification")
+                if isinstance(role_review, dict) and role_review.get("qualification") in {"not_assessed", "unknown"}
+                else "not_assessed"
+            ),
+            "artifact_status": "not_assessed",
+            "activation_status": "not_assessed",
+        })
+
     def _handle_host_stop_decision(self, root: str, query: dict[str, list[str]]) -> None:
         from .agent_task_models import TaskScopeSnapshot, TaskStatus
         from .verification_rules import evaluate_project_completion

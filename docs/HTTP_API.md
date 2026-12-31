@@ -160,6 +160,19 @@ Status and capabilities report `features.tasks` for the task tool and `features.
 
 The service defaults to `127.0.0.1:11435`. `/health` is a lightweight liveness endpoint. Runtime/status endpoints include `/api/status`, `/api/capabilities`, `/api/live/status`, metrics/telemetry, hardware status, models, leases and preprocessing.
 
+### Model training status
+
+`GET /api/model-training/status` returns aggregate durable pipeline metadata for
+training dashboards. Response includes role and per-role stage counts, approved
+group counts, example stage counts, teacher queue counts by status, training job
+counts by state, and an `open` job count for queued, running, and paused jobs.
+It never returns sample inputs, labels, teacher response bodies, local paths, or
+secrets. Qualification, artifact, and activation statuses stay
+`not_assessed` until an authoritative qualification or activation source is
+wired into this read model. The route is read-only and available in Gaming mode.
+If the pipeline store is unavailable, `storage_status` is `unavailable` and
+the aggregate count groups are null rather than reported as zero.
+
 `GET /api/live/status?scope=process` includes `runtime_stats.commands` only
 when detailed diagnostics are enabled; light status deliberately omits it. Active
 and recent command rows expose a safe executable `name` without arguments.

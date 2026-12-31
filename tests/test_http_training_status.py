@@ -1,0 +1,105 @@
+"""Privacy and mode contract for aggregate training status GET."""
+
+from __future__ import annotations
+
+import json
+
+from local_ai_hub import http_api_get
+from local_ai_hub.http_api_get import HttpGetMixin
+from local_ai_hub.http_route_registry import select_get_handler
+from local_ai_hub.http_server import _http_mode_policy
+
+
+class _CaptureHandler:
+    def __init__(self) -> None:
+        self.sent: tuple[int, dict] | None = None
+
+    def _send(self, status_code: int, payload: dict) -> None:
+        self.sent = (status_code, payload)
+
+
+def test_training_status_is_aggregate_only_and_gaming_read(monkeypatch) -> None:
+    status = {
+        "storage_status": "available",
+        "example_count": 5,
+        "by_stage": {"normalized": 3, "approved": 2},
+        "by_task_type": {"private-task-name": 5},
+        "teacher_queue_count": 4,
+        "teacher_queue_by_status": {"queued": 2, "running": 1, "verified": 1},
+        "training_job_count": 5,
+        "training_jobs_by_status": {"queued": 1, "running": 1, "paused": 1, "complete": 1, "failed": 1},
+        "role_review": {
+            "status": "available",
+            "qualification": "not_assessed",
+            "roles": {
+                "nomic": {
+                    "stages": {"normalized": 2, "approved": 1},
+                    "approved_groups": 1,
+                    "unbound_approved_examples": 0,
+                    "private_input": "C:/private/train.jsonl",
+                    "label": "secret-label",
+                },
+            },
+        },
+        "secret": "hf_private_token",
+        "teacher_response_body": "private teacher output",
+    }
+    monkeypatch.setattr(
+        http_api_get.services_module,
+        "APP",
+        type("App", (), {"_model_training_pipeline_status": staticmethod(lambda: status)})(),
+    )
+    handler = _CaptureHandler()
+
+    assert select_get_handler("/api/model-training/status") == "_handle_get_model_training_status"
+    assert _http_mode_policy("GET", "/api/model-training/status") == "gaming_read"
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+
+    assert handler.sent is not None
+    code, body = handler.sent
+    assert code == 200
+    assert body["storage_status"] == "available"
+    assert body["roles"]["nomic"]["approved_groups"] == 1
+    assert body["examples"] == {"total": 5, "by_stage": {"approved": 2, "normalized": 3}}
+    assert body["teacher_queue"] == {
+        "total": 4,
+        "by_status": {"queued": 2, "running": 1, "verified": 1},
+    }
+    assert body["training_jobs"] == {
+        "total": 5,
+        "open": 3,
+        "by_state": {"complete": 1, "failed": 1, "paused": 1, "queued": 1, "running": 1},
+    }
+    assert body["qualification_status"] == "not_assessed"
+    assert body["artifact_status"] == "not_assessed"
+    assert body["activation_status"] == "not_assessed"
+    serialized = json.dumps(body)
+    for private_value in (
+        "C:/private/train.jsonl", "secret-label", "hf_private_token", "private teacher output",
+        "private-task-name",
+    ):
+        assert private_value not in serialized
+
+
+def test_training_status_unavailable_does_not_report_zero_counts(monkeypatch) -> None:
+    monkeypatch.setattr(
+        http_api_get.services_module,
+        "APP",
+        type("App", (), {"_model_training_pipeline_status": staticmethod(lambda: {"storage_status": "unavailable", "path": "C:/private/state.sqlite"})})(),
+    )
+    handler = _CaptureHandler()
+
+    HttpGetMixin._handle_get_model_training_status(handler, {})
+
+    assert handler.sent is not None
+    code, body = handler.sent
+    assert code == 200
+    assert body["storage_status"] == "unavailable"
+    assert body["roles"] is None
+    assert body["examples"] is None
+    assert body["teacher_queue"] is None
+    assert body["training_jobs"] is None
+    assert body["qualification_status"] == "not_assessed"
+    assert body["artifact_status"] == "not_assessed"
+    assert body["activation_status"] == "not_assessed"
+    assert "path" not in json.dumps(body)
