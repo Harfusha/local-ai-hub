@@ -1311,26 +1311,22 @@ def test_uncertain_fts_paths_do_not_consume_candidate_limit(tmp_path, monkeypatc
     store = _store(tmp_path)
     workspace = "uncertainty-limit"
     with closing(store._connect()) as con:
+        text = "needle " * 12
+        fts_rows = []
         for chunk_no in range(20):
-            text = "needle " * 12
             con.execute(
                 "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
                 "VALUES(?,?,?,?,?,?,?)",
                 (workspace, "uncertain.py", chunk_no, f"u{chunk_no}", text, "[1.0,0.0]", "space"),
             )
-            con.execute(
-                "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-                (workspace, "uncertain.py", chunk_no, text),
-            )
+            fts_rows.append((workspace, "uncertain.py", chunk_no, text))
         con.execute(
             "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
             "VALUES(?,?,?,?,?,?,?)",
             (workspace, "healthy.py", 0, "healthy", "needle healthy", "[1.0,0.0]", "space"),
         )
-        con.execute(
-            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
-            (workspace, "healthy.py", 0, "needle healthy"),
-        )
+        fts_rows.append((workspace, "healthy.py", 0, "needle healthy"))
+        store._insert_chunk_fts_rows(con, fts_rows)
         store._update_workspace_read_uncertainty(
             con, workspace, uncertain_paths={"uncertain.py"}
         )
@@ -1338,7 +1334,9 @@ def test_uncertain_fts_paths_do_not_consume_candidate_limit(tmp_path, monkeypatc
     store.services.embed = lambda *_args, **_kwargs: {"success": False, "error": "offline"}
     monkeypatch.setattr(store, "_search_token_overlap", lambda *_args, **_kwargs: [])
 
-    result = store._search_uncached("needle", workspace,  top_k=1)
+    unrestricted = store._search_fts_candidates("needle", workspace, limit=1)
+    assert [row["path"] for row in unrestricted["candidates"]] == ["uncertain.py"]
+    result = store._search_uncached("needle", workspace, top_k=1)
 
     assert [row["path"] for row in result["results"]] == ["healthy.py"]
 
