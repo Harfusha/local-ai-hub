@@ -70,8 +70,10 @@ def _host_route(exe, project, stage, env, native):
 
 
 @pytest.mark.skipif(os.environ.get("HUB_TEST_OPENCODE_HOST") != "1", reason="opt-in OpenCode 2 host test")
-@pytest.mark.parametrize("route_type", ["plugin", "native", "codemode"])
+@pytest.mark.parametrize("route_type", ["plugin", "native", "codemode", "cold-native", "cold-codemode"])
 def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path, route_type):
+    cold = route_type.startswith("cold-")
+    route_type = route_type.removeprefix("cold-")
     native = route_type != "plugin"
     exe = shutil.which("opencode")
     assert exe, "OpenCode 2 required for host acceptance"
@@ -197,7 +199,7 @@ def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path, route_
         worker = threading.Thread(target=provider.serve_forever, daemon=True)
         worker.start()
         try:
-            with _host_route(exe, project, stage, env, native) as route:
+            with _host_route(exe, project, stage, env, native and not cold) as route:
                 completed = subprocess.run(
                     [exe, "run", *route, "--model", "local-ai-hub/fixture", "Check the README diff."],
                     cwd=project, env=env, capture_output=True, timeout=45,

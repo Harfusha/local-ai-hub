@@ -112,10 +112,15 @@ With OpenCode 2.2.5 on PATH, set `HUB_TEST_OPENCODE_HOST=1` for
 `python -m pytest -q tests/test_opencode_host_repo_tool.py`. The test uses a
 temporary profile, repository and loopback provider. It asks the actual
 client to read a newly changed README through the plugin, native MCP and
-native Code Mode. The native cases wait for the connection event on the
-same private server before sending the turn. This checks tool dispatch and
-the returned diff. Cold first-turn availability, the user's loaded profile
-and model inference require separate evidence.
+native Code Mode. Both native routes run on a warmed private server and on
+a cold standalone client. The test checks tool dispatch and the returned
+diff. The user's loaded profile and model inference require separate evidence.
+
+For native MCP with the Hub plugin loaded, the first prompt waits up to five
+seconds for OpenCode to list `local-ai-hub_local_ai_repo` in its tool catalog.
+The connection event can arrive before that tool appears. Concurrent prompts
+share the wait. A failed connection or timeout lets the turn continue with
+the tools OpenCode actually provides. The plugin opens no extra MCP client.
 
 ## Model and task boundaries
 

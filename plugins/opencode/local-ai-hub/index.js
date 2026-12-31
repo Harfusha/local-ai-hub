@@ -520,6 +520,53 @@ function appendManagedHubContextGuidance(event) {
   return true
 }
 
+// Native MCP starts after plugin setup. Wait at the first prompt, before
+// OpenCode snapshots its tools. Do not start a client or edit the host catalog.
+export function nativeMcpStartup(ctx, timeoutMs = 5000) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let first
+  async function observe() {
+    const events = ctx.event.subscribe({ signal })
+    const starting = async () => {
+      const { data } = await ctx.mcp.list()
+      // Connected precedes publication of native tools in OpenCode 2.2.5.
+      const state = data.find(row => row.name === "local-ai-hub")?.status?.status
+      return state === "pending" || state === "connected"
+    }
+    if (!await starting() || signal.aborted) return
+    for await (const event of events) {
+      if (signal.aborted) return
+      if (event.type === "mcp.status.changed" && event.data?.server === "local-ai-hub" &&
+          !await starting()) return
+    }
+  }
+  async function wait() {
+    if (signal.aborted) return
+    const timeout = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      await Promise.race([
+        new Promise(resolve => signal.addEventListener("abort", resolve, { once: true })),
+        observe(),
+      ])
+    } catch {
+      // The host may not support discovery. Actual turn tools remain authoritative.
+    } finally {
+      clearTimeout(timeout)
+      controller.abort()
+    }
+  }
+  return {
+    prompt: () => first ??= wait(),
+    catalog(editor) {
+      if (!signal.aborted && editor.list?.().some(tool => tool.id === "local-ai-hub_local_ai_repo")) {
+        controller.abort()
+      }
+    },
+    dispose: () => controller.abort(),
+  }
+}
+
 export function makeOpenCodeContextHook(_ctx, serverConfig) {
   const managedMcpPipe = usesManagedMcpPipe(serverConfig)
   return async event => {
@@ -655,6 +702,17 @@ export default {
 
       let preToolRegistration = null
       let contextRegistration = null
+      let promptRegistration = null
+      let startup
+      if (configuredNativeHub(serverConfig) && !usesManagedMcpPipe(serverConfig) &&
+          typeof ctx.session?.hook === "function" && typeof ctx.mcp?.list === "function" &&
+          typeof ctx.event?.subscribe === "function" && typeof ctx.tool?.transform === "function") {
+        startup = nativeMcpStartup(ctx)
+        try {
+          const hook = await ctx.session.hook("prompt", startup.prompt)
+          promptRegistration = () => { startup.dispose(); return hook?.dispose?.() }
+        } catch { startup.dispose() }
+      }
       let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
         try {
@@ -707,6 +765,7 @@ export default {
 
       if (typeof ctx.tool?.transform === "function") {
         await ctx.tool.transform(editor => {
+          startup?.catalog(editor)
           for (const tool of tools) {
             editor.add({
               name: tool.name,
@@ -734,6 +793,7 @@ export default {
       return async () => {
         try { await preToolRegistration?.dispose?.() } catch {}
         try { await contextRegistration?.dispose?.() } catch {}
+        try { await promptRegistration?.() } catch {}
         try { await routeRegistration?.dispose?.() } catch {}
         try { await modelRegistration?.dispose?.() } catch {}
         mcp?.stop()
