@@ -303,6 +303,38 @@ def test_cli_discovery_uses_selected_stock_catalog_without_caller_candidate_json
     assert result["execution"]["performed"] is False
 
 
+def test_cli_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypatch):
+    import local_ai_hub.selected_pack_installer as installer
+
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_fallback_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    candidate = {
+        "id": "cuda_candidate", "model_id": "approved/model",
+        "backend_id": "llama_cpp:rev:cuda", "roles": ["embedding"],
+        "qualification_status": "candidate", "requires": ["cuda"], "recipe": {"threads": 4},
+        "runtime_identity": {"id": "llama.cpp", "version": "rev"},
+        "artifact_set_sha256": "a" * 64, "runtime_distribution_manifest": {},
+        "artifact_provenance": [], "runtime_supported_parameters": ["threads"],
+    }
+    hardware = {"capabilities": {"cuda": True}, "available_resources": {"ram_mib": 8192}}
+    monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "candidate_catalog": "selected_stock_models", "hardware": hardware, "role": "embedding",
+    })))
+
+    result = cli._read_input("-")
+
+    alternative = result["discovery_next_steps"]["alternatives"][0]
+    assert result["hardware_evidence"]["snapshot"] == hardware
+    assert alternative["runtime_fingerprint_evidence"]["confidence"] == "unknown"
+    assert alternative["runtime_fingerprint_evidence"]["sha256"] is None
+    assert alternative["next_actions"]
+    assert result["execution"]["performed"] is False
+    assert result["discovery_next_steps"]["execution_authorized"] is False
+
+
 def test_cli_requires_explicit_state_directory_for_listing():
     result = _run("--list-candidates")
 

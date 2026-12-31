@@ -23,6 +23,40 @@ def test_selected_model_catalog_stays_candidate_only_until_qualified():
     }
 
 
+def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypatch):
+    import local_ai_hub.http_routes_post as routes
+    import local_ai_hub.selected_pack_installer as installer
+
+    candidate = {
+        "id": "cuda_candidate", "model_id": "approved/model",
+        "backend_id": "llama_cpp:rev:cuda", "roles": ["embedding"],
+        "qualification_status": "candidate", "requires": ["cuda"], "recipe": {"threads": 4},
+        "runtime_identity": {"id": "llama.cpp", "version": "rev"},
+        "artifact_set_sha256": "a" * 64, "runtime_distribution_manifest": {},
+        "artifact_provenance": [], "runtime_supported_parameters": ["threads"],
+    }
+    hardware = {"capabilities": {"cuda": True}, "available_resources": {"ram_mib": 8192}}
+    monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate])
+    monkeypatch.setattr(routes, "_persisted_recipe_experiment_ids", lambda _config=None: ([], True))
+
+    result = build_recipe_discovery_response({
+        "candidate_catalog": "selected_stock_models", "hardware": hardware, "role": "embedding",
+    }, config=object())
+
+    alternative = result["discovery_next_steps"]["alternatives"][0]
+    assert result["hardware_evidence"]["snapshot"] == hardware
+    assert alternative["runtime_fingerprint_evidence"] == {
+        "status": "not_observed", "confidence": "unknown", "sha256": None,
+        "declared_identity": {"id": "llama.cpp", "version": "rev"},
+    }
+    assert alternative["next_actions"] == [
+        "verify_runtime_and_device_capabilities", "estimate_peak_memory",
+        "obtain_artifact_and_execution_approval", "measure_repeated_baseline",
+    ]
+    assert result["execution"]["performed"] is False
+    assert result["discovery_next_steps"]["execution_authorized"] is False
+
+
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():
     with pytest.raises(ValueError, match="cannot be combined"):
         build_recipe_discovery_response({
