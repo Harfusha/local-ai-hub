@@ -15,6 +15,11 @@ from .preprocess_card_store import (
 from .project_config import ProjectPathPolicy
 
 
+# Slot admission and worker selection must agree when requests keep arriving.
+OLDEST_FIRST_AFTER_SECONDS = 30 * 60
+OLDEST_FIRST_ORDER = "CASE WHEN updated_at<=? THEN updated_at END ASC NULLS LAST"
+
+
 @lru_cache(maxsize=4096)
 def _slot_checkout_available(root: str, observation_window: int) -> bool:
     """Short-lived scheduling hint; never an authorization or step guard."""
@@ -341,7 +346,7 @@ class PreprocessControlsMixin(PreprocessState):
             f"""SELECT root,status,phase,retry_after,next_check_at,last_error FROM projects
                WHERE paused=0 AND phase<>?
                  AND status IN ('queued','running','waiting','error')
-               ORDER BY force_refresh DESC,
+               ORDER BY force_refresh DESC, {OLDEST_FIRST_ORDER},
                         -- Match worker priority only until the next progress update.
                         CASE WHEN status IN ('queued','waiting') AND last_requested_at>=?
                                   AND last_requested_at>=updated_at THEN 0 ELSE 1 END,
@@ -353,7 +358,8 @@ class PreprocessControlsMixin(PreprocessState):
                         CASE WHEN updated_at<=? THEN updated_at END ASC,
                         {preference},
                         last_requested_at DESC,updated_at DESC""",
-            (self.PHASES[-1], fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
+            (self.PHASES[-1], now - OLDEST_FIRST_AFTER_SECONDS,
+             fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff, fairness_cutoff,
              fairness_cutoff, fairness_cutoff, fairness_cutoff, *preference_args),
         ).fetchall()
         unavailable_roots = {

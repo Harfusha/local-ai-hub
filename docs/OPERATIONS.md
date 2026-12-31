@@ -101,7 +101,11 @@ alone cannot confirm that an external indexer is running.
 A recent request can move a queued or waiting project ahead of older work.
 Once the project records a later update, that request loses its initial
 priority. Projects waiting at least five minutes can then take the next
-available slot, even when the configured limit is one.
+available slot, even when the configured limit is one. After 30 minutes
+without an update, both slot admission and worker selection prefer the
+oldest eligible project over repeated ordinary requests. This threshold
+changes queue order. It does not interrupt a running step, bypass resource
+limits or guarantee a start time.
 
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.

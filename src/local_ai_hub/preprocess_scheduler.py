@@ -7,7 +7,7 @@ from typing import Any, NotRequired, TypedDict
 
 from .preprocess_state import PreprocessState
 from .preprocess_write_actor import BatchRolledBackError, WriteOutcomeUnknown
-from .preprocess_controls import structured_synthesis_disabled
+from .preprocess_controls import OLDEST_FIRST_AFTER_SECONDS, OLDEST_FIRST_ORDER, structured_synthesis_disabled
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     FILE_CARD_ENRICHMENT_BLOCKED,
@@ -178,7 +178,8 @@ class PreprocessSchedulerMixin(PreprocessState):
     def _scheduler_order(now: float) -> tuple[str, tuple[float, ...]]:
         """Share bounded age, activity, and phase ordering across workers."""
         return (
-            """CASE WHEN status='queued' AND last_requested_at>=? AND last_requested_at>=updated_at THEN 0 ELSE 1 END,
+            f"""{OLDEST_FIRST_ORDER},
+               CASE WHEN status='queued' AND last_requested_at>=? AND last_requested_at>=updated_at THEN 0 ELSE 1 END,
                CASE WHEN status='queued' AND last_requested_at>=? AND last_requested_at>=updated_at THEN last_requested_at END DESC,
                CASE WHEN updated_at<=? THEN 0 ELSE 1 END,
                CASE WHEN updated_at<=? AND last_requested_at>=? THEN 0 ELSE 1 END,
@@ -197,7 +198,8 @@ class PreprocessSchedulerMixin(PreprocessState):
                updated_at-CASE WHEN last_requested_at>=? THEN 60 ELSE 0 END ASC,
                CASE status WHEN 'queued' THEN 0 WHEN 'running' THEN 1 ELSE 2 END,
                root ASC""",
-            (now - 300.0, now - 300.0, now - 300.0, now - 300.0,
+            (now - OLDEST_FIRST_AFTER_SECONDS,
+             now - 300.0, now - 300.0, now - 300.0, now - 300.0,
              now - 300.0, now - 300.0, now - 300.0, now - 86_400.0,
              now - 60.0, now - 300.0),
         )

@@ -355,6 +355,35 @@ def test_serviced_queued_root_loses_recent_request_priority_to_stale_peer(schedu
     assert instance._next_gpu_project()["root"] == "stale"
 
 
+@pytest.mark.parametrize("slots", [1, 3])
+@pytest.mark.parametrize("worker", ["_next_cpu_project", "_next_gpu_project"])
+def test_continuous_new_requests_cannot_starve_oldest_eligible_projects(scheduler, monkeypatch, slots, worker):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = slots
+    now = [10000.0]
+    monkeypatch.setattr("local_ai_hub.preprocess.time.time", lambda: now[0])
+    add(connect, "active", "queued", 9999, 10000)
+    add(connect, "oldest", "waiting", 8300, 0)
+    add(connect, "second", "waiting", 8350, 0)
+    add(connect, "cooldown", "waiting", 8000, 0)
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET retry_after=11000 WHERE root='cooldown'")
+        con.commit()
+
+    dispatched = []
+    for _ in range(5):
+        with closing(connect()) as con:
+            con.execute("UPDATE projects SET last_requested_at=? WHERE root='active'", (now[0],))
+            con.commit()
+        root = getattr(instance, worker)()["root"]
+        dispatched.append(root)
+        with closing(connect()) as con:
+            con.execute("UPDATE projects SET updated_at=? WHERE root=?", (now[0] + 1, root))
+            con.commit()
+        now[0] += 50
+    assert dispatched == ["active", "active", "oldest", "second", "active"]
+
+
 def test_gpu_does_not_select_a_project_in_retry_cooldown(scheduler):
     instance, connect = scheduler
     instance._file_card_enrichment_enabled = lambda: False
