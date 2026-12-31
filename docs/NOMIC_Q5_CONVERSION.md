@@ -32,3 +32,21 @@ The adapter disables CUDA visibility and requests offline operation. The
 lease. Temporary conversion files are removed on exit. The resulting Q5
 candidate still needs runtime compatibility, 256D retrieval-quality, latency
 and memory qualification against the baseline before any activation.
+
+## Paired measurement
+
+`tools.model_training.qualify_nomic_export.measure_nomic_export` verifies the
+export and a pinned baseline GGUF, then scores both on the same operator-attested
+document holdout. Supply two `OwnedEncoder` callbacks from an independently
+admitted local runtime owner. Each callback receives the model path, prefixed
+texts and `query` keyword, and returns its identity and vectors. The owner
+must verify the actual loaded artifact, runtime and device and retain the
+resource lease until cleanup. No runtime is started by this module.
+
+The report includes 256D retrieval metrics, per-language metrics, paired
+deltas and batch latency. Encoder identity and admission are supplied by the
+owner. This report does not verify physical placement, memory, cold starts or
+independent holdout provenance and cannot issue a qualification receipt or
+activate a model. The current stock-only Hub runtime does not admit arbitrary
+trained GGUFs. A separately qualified owned runtime adapter is still needed
+for a real measurement.
