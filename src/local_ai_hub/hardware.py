@@ -257,10 +257,31 @@ def _amd() -> list[dict[str, Any]]:
                         row.update(integrated=True, shared_memory=True)
                     out.append(row)
                 if out:
+                    families = _rocm_agent_families(len(out))
+                    for row, family in zip(out, families):
+                        row["family"] = family
                     return out
             except Exception:
                 pass
     return []
+
+
+def _rocm_agent_families(device_count: int) -> list[str | None]:
+    """Return families only when the ROCm agent inventory maps unambiguously."""
+    if type(device_count) is not int or not 1 <= device_count <= 16:
+        return [None] * device_count if type(device_count) is int and device_count > 0 else []
+    executable = shutil.which("rocm_agent_enumerator")
+    if not executable:
+        return [None] * device_count
+    result = _run([executable], timeout=4.0)
+    if (result is None or result.returncode != 0 or type(result.stdout) is not str
+            or len(result.stdout) > 16_384):
+        return [None] * device_count
+    agents = [item.casefold() for item in re.findall(r"(?im)^\s*(gfx[0-9a-f]{3,})\s*$", result.stdout)
+              if item.casefold() != "gfx000"]
+    if len(agents) != device_count or len(set(agents)) != 1:
+        return [None] * device_count
+    return agents
 
 
 def _device_name_key(name: str) -> str:
@@ -368,8 +389,11 @@ def _apple(total_ram_bytes: int) -> list[dict[str, Any]]:
         return []
     cp = _run(["sysctl", "-n", "machdep.cpu.brand_string"])
     name = cp.stdout.strip() if cp and cp.returncode == 0 else "Apple Silicon"
+    match = re.fullmatch(r"Apple\s+M([1-9][0-9]?)(?:\s+(?:Pro|Max|Ultra))?", name, re.I)
+    family = f"apple-m{int(match[1])}" if match else None
     # Apple GPUs use unified memory. Keep total memory explicit rather than pretending it is dedicated VRAM.
-    return [{"vendor": "apple", "name": name, "vram_mb": 0, "unified_memory_mb": total_ram_bytes // (1024 * 1024), "backend": "metal", "integrated": True}]
+    return [{"vendor": "apple", "name": name, "family": family, "vram_mb": 0,
+             "unified_memory_mb": total_ram_bytes // (1024 * 1024), "backend": "metal", "integrated": True}]
 
 
 def _generic_windows() -> list[dict[str, Any]]:

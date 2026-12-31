@@ -1,5 +1,8 @@
+import subprocess
+
 import pytest
 
+from local_ai_hub import hardware
 from local_ai_hub.recipe_accelerator_inventory import (
     MAX_ACCELERATORS,
     match_portable_capability,
@@ -146,3 +149,73 @@ def test_metal_requires_exact_snapshot_identity_and_index_for_multiple_devices()
     }
     assert match_portable_capability(target, {**hardware, "gpus": [None, second]})["status"] == "unknown"
     assert match_portable_capability(target, {**hardware, "gpus": [second], "arch": None})["status"] == "unknown"
+
+
+def _mock_amd_tools(monkeypatch, rocm_json, agent_output):
+    monkeypatch.setattr(
+        hardware.shutil, "which",
+        lambda name: {"rocm-smi": "rocm-smi", "rocm_agent_enumerator": "rocm_agent_enumerator"}.get(name),
+    )
+
+    def run(command, timeout=2.5):
+        output = rocm_json if command[0] == "rocm-smi" else agent_output
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(hardware, "_run", run)
+
+
+def test_amd_static_family_detection_connects_to_portable_matcher(monkeypatch):
+    _mock_amd_tools(
+        monkeypatch,
+        '{"card0": {"Card series": "Radeon RX 7900 XTX", "VRAM Total Memory (B)": "24 GB"}}',
+        "gfx1100\ngfx000\n",
+    )
+    snapshot = {"platform": "linux", "arch": "x86_64", "gpus": hardware._amd()}
+    target = {"platform": "linux", "architecture": "amd64", "backend": "rocm",
+              "vendor": "amd", "family": "gfx1100"}
+
+    assert snapshot["gpus"][0]["family"] == "gfx1100"
+    assert match_portable_capability(target, snapshot)["status"] == "compatible"
+    assert match_portable_capability(target, snapshot)["runtime_binding_verified"] is False
+
+
+@pytest.mark.parametrize("agent_output", ["gfx1100\ngfx1101\n", "gfx1100\n", "malformed\n"])
+def test_amd_family_stays_unknown_when_agent_mapping_is_ambiguous(monkeypatch, agent_output):
+    _mock_amd_tools(
+        monkeypatch,
+        '{"card0": {"Card series": "Radeon RX 7900 XTX"}, '
+        '"card1": {"Card series": "Radeon RX 7900 XT"}}',
+        agent_output,
+    )
+    snapshot = {"platform": "linux", "arch": "x86_64", "gpus": hardware._amd()}
+    target = {"platform": "linux", "architecture": "amd64", "backend": "rocm",
+              "vendor": "amd", "family": "gfx1100"}
+
+    assert all(device["family"] is None for device in snapshot["gpus"])
+    assert match_portable_capability(target, snapshot)["status"] == "unknown"
+
+
+def test_apple_soc_family_connects_to_metal_matcher(monkeypatch):
+    monkeypatch.setattr(hardware, "sys_platform", lambda: "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(
+        hardware, "_run",
+        lambda command, timeout=2.5: subprocess.CompletedProcess(command, 0, "Apple M3 Pro\n", ""),
+    )
+    snapshot = {"platform": "darwin", "arch": "arm64", "gpus": hardware._apple(16 * 1024**3)}
+    target = {"platform": "macos", "architecture": "aarch64", "backend": "metal",
+              "vendor": "apple", "family": "apple-m3"}
+
+    assert snapshot["gpus"][0]["family"] == "apple-m3"
+    assert match_portable_capability(target, snapshot)["status"] == "compatible"
+    assert match_portable_capability(target, snapshot)["runtime_binding_verified"] is False
+
+
+def test_apple_unknown_soc_identity_does_not_infer_family(monkeypatch):
+    monkeypatch.setattr(hardware, "sys_platform", lambda: "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(
+        hardware, "_run",
+        lambda command, timeout=2.5: subprocess.CompletedProcess(command, 0, "Apple Silicon\n", ""),
+    )
+    assert hardware._apple(16 * 1024**3)[0]["family"] is None
