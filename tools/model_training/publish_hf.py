@@ -59,7 +59,7 @@ def _load_publish_approval(
     qualification_path = run_path / "qualification.json"
     if not training_path.is_file() or not approval_path.is_file() or not qualification_path.is_file():
         raise ValueError("publishing needs training_run.json, qualification.json, and operator-authored publish_approval.json")
-    if training_path.is_symlink() or qualification_path.is_symlink():
+    if training_path.is_symlink() or qualification_path.is_symlink() or approval_path.is_symlink():
         raise ValueError("training and qualification receipts must be regular local files")
     try:
         training = json.loads(training_path.read_text(encoding="utf-8"))

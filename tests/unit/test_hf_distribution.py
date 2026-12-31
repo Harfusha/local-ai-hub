@@ -625,3 +625,19 @@ def test_retired_neural_decision_artifact_cannot_be_published(
             publish_run_to_hf(run_dir, f"fixture/retired-neural-decision-{artifact_name}", dry_run=True)
         api.assert_not_called()
     assert not (run_dir / "README.md").exists()
+
+
+def test_publish_rejects_symlinked_operator_approval(tmp_path: Path) -> None:
+    run_dir = tmp_path / "symlinked-approval"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_bytes(b"synthetic-only fixture")
+    _write_publish_approval(run_dir, artifact_dir, repo_id="fixture/symlinked-approval")
+    is_symlink = Path.is_symlink
+
+    def approval_is_symlink(path: Path) -> bool:
+        return path.name == "publish_approval.json" or is_symlink(path)
+
+    with patch.object(Path, "is_symlink", approval_is_symlink):
+        with pytest.raises(ValueError, match="regular local files"):
+            publish_run_to_hf(run_dir, "fixture/symlinked-approval", dry_run=True)
