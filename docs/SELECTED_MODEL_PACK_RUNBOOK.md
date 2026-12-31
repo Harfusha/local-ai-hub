@@ -139,6 +139,14 @@ signature. Pack/source verification is only one part of runtime qualification.
 - Preserve the shared target/draft model directory, exact pinned runtime
   modules, and one exclusive owner/lease. A two-slot native smoke test is not
   permission to change the registered profile, which pins one slot.
+- Native b13584 CUDA concurrency smoke (2026-12-31) ran the exact target and
+  DFlash2 pair with n7, Q4_0 KV, flash attention, context 8,192, two slots at
+  4,096 each, batch 256/ubatch 128. `/health` reported both slots ready. Two
+  simultaneous synthetic requests returned HTTP 200 and expected `bronze` /
+  `tree` answers; pair wall time was 438.9 ms and individual times were
+  435.2/435.8 ms. Draft acceptance was 1/7 and 0/7. This is one native
+  concurrency smoke, not p50/p95, representative quality, managed Hub routing,
+  or production activation. Receipt: `C:\AI\benchmarks\qwen-parallel-native-20261231-015136\receipt.json`.
 - The current paired-resource contract has no trusted owner receipt producer
   for all required startup, preset, loaded-module, and joint-allocation
   evidence. Keep managed admission closed until that proof is produced and
@@ -169,6 +177,44 @@ admission. Once a signed/immutable release pack and a managed installer exist,
 installation must fetch lazily into the central model store, verify every
 member SHA-256 and exact runtime closure, then pass the matching owner-bound
 runtime qualification before route activation.
+
+### Existing release APIs do not install these packs
+
+- [`select_bundle_members`](../src/local_ai_hub/model_release_bundle.py#L227)
+  selects already-declared members for a matching host fingerprint; it does
+  not stage them.
+- [`inspect_role_assets`](../src/local_ai_hub/model_release_role_assets.py#L174)
+  verifies paths supplied by the caller, explicitly never copies, and returns
+  a candidate whose `execution_ready` and `promotion_allowed` are false. Its
+  role-asset manifest also requires model and projector members, so it is not
+  the model-only Nomic or text-only Qwen/Gemma installer.
+- [`inspect_managed_gguf_bundle`](../src/local_ai_hub/model_release_bundle.py#L319)
+  is a readback qualification check on an already configured and loaded
+  managed runtime. The current native qualification path requires a
+  `llama.cpp-cpu` identity, no draft, and `spec_type=none`; it cannot qualify
+  Nomic CUDA, paired speculative Qwen CUDA, or Gemma OpenVINO.
+- [`rollback_revision`](../src/local_ai_hub/model_release_bundle.py#L435)
+  validates a failed owned activation and returns the previous revision. Its
+  docstring explicitly says it performs no config rollback or write; the
+  caller must retain the exact prior config and use the existing serialized
+  config writer.
+- [`inspect_local_stock_pack`](../src/local_ai_hub/selected_stock_packs.py#L431)
+  is the only applicable selected-pack API today. It verifies exact existing
+  files and runtime members, but cannot stage, install, load, or activate
+  them. Its result hard-codes both readiness and promotion to false.
+
+Therefore there is no supported staging/install API or three-profile adapter
+to reuse. The smallest missing primitive is a bounded **owner-called stage
+operation** that takes a validated local pack and explicit existing artifact
+locations, materializes only missing runtime/model members into the canonical
+model/runtime stores without duplicate copies, verifies all hashes after the
+stage, preserves an exact rollback manifest, and returns a receipt. A separate
+existing-owner activation flow must then consume that receipt and hold the
+current lease through runtime verification. Do not add a second model manager
+or let the stage receipt imply activation. Current local Nomic metadata lacks
+publisher/conversion provenance, and Qwen's draft has no source revision in
+the local pack, so neither should be promoted as a public release until that
+provenance is independently resolved.
 
 For rollback after a future authorized activation:
 
