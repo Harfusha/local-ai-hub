@@ -61,11 +61,23 @@ def test_only_verified_nomic_source_is_declared_in_model_manifest():
     assert nomic_artifact["sha256"] == stock.NOMIC_Q5_SHA256
     assert nomic_artifact["filename"] == stock.NOMIC_Q5_FILENAME
     vision_artifacts = stock.MODEL_MANIFESTS[stock.QWEN_VISION].artifacts_factory()
-    assert all(item["repository"] is None and item["revision"] is None for item in vision_artifacts)
+    assert [item["repository"] for item in vision_artifacts] == [
+        "prithivMLmods/Qwen3.5-9B-NVFP4-GGUF", "prithivMLmods/Qwen3.5-9B-NVFP4-GGUF",
+    ]
+    assert [item["revision"] for item in vision_artifacts] == [
+        "f8f2233aa6e1710b3823c9329d42a5b124c46ff3", "f8f2233aa6e1710b3823c9329d42a5b124c46ff3",
+    ]
+    assert [(item["size_bytes"], item["sha256"]) for item in vision_artifacts] == [
+        (8462014912, "11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db"),
+        (921705024, "1da0e186a2b9fc9bb27915d49cbe9c2a347ce597062db3951880eaec95174e3d"),
+    ]
     qwen_artifacts = stock.MODEL_MANIFESTS[stock.QWEN].artifacts_factory()
     assert qwen_artifacts[0]["repository"] == "ggml-org/Qwen3.5-4B-GGUF"
     assert qwen_artifacts[0]["revision"] == "8d43d974efc48399cb58957ad49c8b26bf5a109c"
-    assert qwen_artifacts[1]["repository"] is None and qwen_artifacts[1]["revision"] is None
+    assert qwen_artifacts[1]["repository"] == "oneiron-dev/Qwen3.5-4B-DFlash2-GGUF"
+    assert qwen_artifacts[1]["revision"] == "5253639948c42e6aeae90ed58914635125b26ff4"
+    assert qwen_artifacts[1]["size_bytes"] == 464893600
+    assert qwen_artifacts[1]["sha256"] == "1f9d639423cf61dc38ced018e6ba37c9549859ef4832240304c506e2a4653636"
 
 
 def test_windows_runtime_sources_are_release_attested_and_content_pinned():

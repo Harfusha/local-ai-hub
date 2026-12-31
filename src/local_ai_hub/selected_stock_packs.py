@@ -207,9 +207,13 @@ def _artifacts(model: str) -> list[dict[str, Any]]:
     if model == QWEN_VISION:
         return [
             _artifact("Qwen3.5-9B-NVFP4.gguf", 8462014912,
-                      "11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db", "model"),
+                      "11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db", "model",
+                      "prithivMLmods/Qwen3.5-9B-NVFP4-GGUF",
+                      "f8f2233aa6e1710b3823c9329d42a5b124c46ff3"),
             _artifact("Qwen3.5-9B.mmproj.gguf", 921705024,
-                      "1da0e186a2b9fc9bb27915d49cbe9c2a347ce597062db3951880eaec95174e3d", "projector"),
+                      "1da0e186a2b9fc9bb27915d49cbe9c2a347ce597062db3951880eaec95174e3d", "projector",
+                      "prithivMLmods/Qwen3.5-9B-NVFP4-GGUF",
+                      "f8f2233aa6e1710b3823c9329d42a5b124c46ff3"),
         ]
     named = short_speculation_parameters(model)
     if model == QWEN:
@@ -217,7 +221,9 @@ def _artifacts(model: str) -> list[dict[str, Any]]:
             _artifact(named["model_filename"], 3032091584, named["model_sha256"], "model",
                       "ggml-org/Qwen3.5-4B-GGUF", "8d43d974efc48399cb58957ad49c8b26bf5a109c"),
             _artifact(named["spec_draft_model_filename"], 464893600,
-                      named["spec_draft_model_sha256"], "draft"),
+                      named["spec_draft_model_sha256"], "draft",
+                      "oneiron-dev/Qwen3.5-4B-DFlash2-GGUF",
+                      "5253639948c42e6aeae90ed58914635125b26ff4"),
         ]
     _check(model == GEMMA, "stock_pack_profile_unknown")
     return [_artifact(named["model_filename"], 3349516256, named["model_sha256"], "model",

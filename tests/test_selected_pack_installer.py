@@ -302,7 +302,11 @@ def test_recipe_discovery_exposes_vision_profile_with_partial_evidence_only():
     assert candidate["production_qualified"] is False
     assert candidate["activation_authorized"] is False
     assert candidate["experiment_options"] == []
-    assert "model_identity" not in candidate
+    assert candidate["model_identity"] == {
+        "id": "prithivMLmods/Qwen3.5-9B-NVFP4-GGUF",
+        "revision": "f8f2233aa6e1710b3823c9329d42a5b124c46ff3",
+        "sha256": "11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db",
+    }
 
 
 def test_pack_member_roster_includes_the_exact_runtime_executable_for_every_profile():
