@@ -881,6 +881,269 @@ def _review_base(candidate_sha256: str | None = None, dataset_sha256: str | None
     }
 
 
+def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
+                               dataset_sha256: str) -> list[str]:
+    """Verify exported registered-owner CPU evidence without starting a runtime."""
+    reasons: list[str] = []
+    try:
+        from local_ai_hub.nomic_candidate_measurements import (
+            canonical_digest, cpu_heldout_owner_identity, nomic_cpu_capability_fingerprint,
+        )
+        from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, apply_nomic_prefix
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+        from local_ai_hub.nomic_retrieval_config import (
+            NOMIC_CPU_PROFILE, NOMIC_CPU_RUNTIME_ROSTER_SHA,
+            nomic_input_protocol_id, parse_nomic_cpu_runtime_receipt,
+        )
+
+        measurement = report.get("candidate_measurement")
+        if type(measurement) is not dict:
+            return ["candidate_nomic_cpu_measurement_missing"]
+        owner = measurement.get("cpu_runtime_receipt")
+        terminal = measurement.get("cpu_terminal_receipt")
+        host = report.get("host_fingerprint")
+        if type(host) is not str or not _sha256(host):
+            reasons.append("candidate_nomic_cpu_host_invalid")
+        try:
+            parsed_owner = parse_nomic_cpu_runtime_receipt(
+                owner, expected_host_fingerprint=host if _sha256(host) else None,
+            )
+        except (TypeError, ValueError, OverflowError):
+            parsed_owner = None
+            reasons.append("candidate_nomic_cpu_runtime_receipt_invalid")
+        if type(terminal) is not dict:
+            reasons.append("candidate_nomic_cpu_terminal_receipt_missing")
+            return sorted(set(reasons))
+
+        terminal_keys = {
+            "schema", "runner_version", "run_id", "dataset_sha256", "model_digest", "backend", "device",
+            "cpu_capabilities", "cpu_capabilities_sha256", "measured_at", "valid_until", "host_fingerprint",
+            "runtime_fingerprint", "runtime_manifest_sha256", "runtime_roster_sha256",
+            "owner_identity_sha256", "owner_process_created", "cpu_runtime_receipt", "cold_started_ns",
+            "ready_ns", "terminal_ns", "preclose_peak_rss_bytes", "preclose_peak_rss_basis",
+            "retained_job_peak_bytes", "retained_job_peak_basis", "requests", "request_plan_sha256",
+            "request_results_sha256", "request_count", "cleanup_receipt_id", "cleanup_confirmed",
+            "candidate_only", "production_authorized", "qualification_receipt_issued", "activation_allowed",
+            "fallback", "terminal_sha256",
+        }
+        if set(terminal) != terminal_keys:
+            reasons.append("candidate_nomic_cpu_terminal_fields_invalid")
+        if terminal.get("schema") != "nomic_cpu_heldout_terminal.v2":
+            reasons.append("candidate_nomic_cpu_terminal_version_invalid")
+        if terminal.get("runner_version") != "nomic_cpu_heldout_runner.v2":
+            reasons.append("candidate_nomic_cpu_runner_version_invalid")
+        if (terminal.get("candidate_only") is not True
+                or terminal.get("production_authorized") is not False
+                or terminal.get("qualification_receipt_issued") is not False
+                or terminal.get("activation_allowed") is not False
+                or terminal.get("fallback") is not False):
+            reasons.append("candidate_nomic_cpu_authority_flags_invalid")
+        if terminal.get("dataset_sha256") != dataset_sha256:
+            reasons.append("candidate_nomic_cpu_dataset_digest_mismatch")
+        if (terminal.get("model_digest") != NOMIC_Q5_SHA256
+                or terminal.get("backend") != "llama_cpp" or terminal.get("device") != "cpu"):
+            reasons.append("candidate_nomic_cpu_model_route_invalid")
+        if terminal.get("host_fingerprint") != host:
+            reasons.append("candidate_nomic_cpu_host_mismatch")
+        if parsed_owner is not None:
+            if (owner.get("model_digest") != NOMIC_Q5_SHA256 or owner.get("backend") != "llama_cpp"
+                    or owner.get("device") != "cpu" or owner.get("cleanup_confirmed") is not True
+                    or not owner.get("owner_started")
+                    or terminal.get("cpu_runtime_receipt") != owner
+                    or terminal.get("runtime_fingerprint") != parsed_owner.runtime_fingerprint
+                    or report.get("runtime_fingerprint") != parsed_owner.runtime_fingerprint
+                    or terminal.get("host_fingerprint") != parsed_owner.host_fingerprint
+                    or terminal.get("runtime_manifest_sha256") != parsed_owner.runtime_manifest_sha256
+                    or terminal.get("runtime_roster_sha256") != NOMIC_CPU_RUNTIME_ROSTER_SHA
+                    or parsed_owner.runtime_roster_sha256 != NOMIC_CPU_RUNTIME_ROSTER_SHA
+                    or measurement.get("runtime_manifest_sha256") != parsed_owner.runtime_manifest_sha256
+                    or measurement.get("runtime_roster_sha256") != NOMIC_CPU_RUNTIME_ROSTER_SHA):
+                reasons.append("candidate_nomic_cpu_runtime_binding_mismatch")
+            runtime_summary = report.get("runtime")
+            if (type(runtime_summary) is not dict
+                    or runtime_summary.get("backend") != "llama_cpp"
+                    or runtime_summary.get("device") != "cpu"
+                    or runtime_summary.get("runtime_fingerprint") != parsed_owner.runtime_fingerprint
+                    or runtime_summary.get("runtime_manifest_sha256") != parsed_owner.runtime_manifest_sha256
+                    or runtime_summary.get("runtime_roster_sha256") != NOMIC_CPU_RUNTIME_ROSTER_SHA):
+                reasons.append("candidate_nomic_cpu_runtime_summary_mismatch")
+        expected_space = canonical_digest({
+            "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+            "backend": "llama_cpp", "device": "cpu", "dimension": 256,
+            "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+            "runtime_fingerprint": terminal.get("runtime_fingerprint"),
+            "cpu_capabilities_sha256": terminal.get("cpu_capabilities_sha256"),
+            "profile": NOMIC_CPU_PROFILE,
+        })
+        model = report.get("model")
+        if type(model) is not dict or model.get("embedding_space_id") != expected_space:
+            reasons.append("candidate_nomic_cpu_embedding_space_mismatch")
+        if (measurement.get("terminal_sha256") != terminal.get("terminal_sha256")
+                or not _sha256(terminal.get("terminal_sha256"))):
+            reasons.append("candidate_nomic_cpu_terminal_digest_binding_mismatch")
+        try:
+            terminal_without_digest = {key: value for key, value in terminal.items() if key != "terminal_sha256"}
+            if canonical_digest(terminal_without_digest) != terminal.get("terminal_sha256"):
+                reasons.append("candidate_nomic_cpu_terminal_digest_invalid")
+        except (TypeError, ValueError, OverflowError):
+            reasons.append("candidate_nomic_cpu_terminal_digest_invalid")
+
+        try:
+            process_created = terminal.get("owner_process_created")
+            owner_pid = owner.get("owner_pid") if type(owner) is dict else None
+            owner_identity = cpu_heldout_owner_identity(owner, (owner_pid, process_created))
+            if (terminal.get("owner_identity_sha256") != owner_identity
+                    or measurement.get("owner_identity_sha256") != owner_identity):
+                reasons.append("candidate_nomic_cpu_owner_identity_mismatch")
+        except (TypeError, ValueError, OverflowError):
+            reasons.append("candidate_nomic_cpu_owner_identity_invalid")
+
+        caps = terminal.get("cpu_capabilities")
+        try:
+            expected_capabilities = nomic_cpu_capability_fingerprint(caps, host_fingerprint=host)
+            if (terminal.get("cpu_capabilities_sha256") != expected_capabilities
+                    or measurement.get("cpu_capabilities_sha256") != expected_capabilities
+                    or owner.get("cpu_capabilities_sha256") != expected_capabilities):
+                reasons.append("candidate_nomic_cpu_capability_binding_mismatch")
+        except (TypeError, ValueError, OverflowError):
+            reasons.append("candidate_nomic_cpu_capabilities_invalid")
+
+        if (type(terminal.get("cleanup_confirmed")) is not bool or terminal.get("cleanup_confirmed") is not True
+                or terminal.get("cleanup_receipt_id") != (owner.get("cleanup_receipt_id") if type(owner) is dict else None)
+                or type(terminal.get("cleanup_receipt_id")) is not str
+                or type(terminal.get("preclose_peak_rss_bytes")) is not int
+                or terminal.get("preclose_peak_rss_bytes", 0) <= 0
+                or terminal.get("preclose_peak_rss_basis") != "retained_process_peak_working_set_bytes"
+                or type(terminal.get("retained_job_peak_bytes")) is not int
+                or terminal.get("retained_job_peak_bytes", 0) <= 0
+                or terminal.get("retained_job_peak_basis") != "retained_windows_job_peak_memory_used_bytes"
+                or type(terminal.get("cold_started_ns")) is not int
+                or type(terminal.get("ready_ns")) is not int
+                or type(terminal.get("terminal_ns")) is not int
+                or not (0 <= terminal.get("cold_started_ns", -1) <= terminal.get("ready_ns", -1)
+                        <= terminal.get("terminal_ns", -1) < 2**63)):
+            reasons.append("candidate_nomic_cpu_cleanup_or_measurement_invalid")
+        if (measurement.get("peak_memory_bytes") != terminal.get("retained_job_peak_bytes")
+                or measurement.get("peak_memory_basis") != terminal.get("retained_job_peak_basis")
+                or measurement.get("preclose_peak_rss_bytes") != terminal.get("preclose_peak_rss_bytes")
+                or not _finite_number(measurement.get("cold_load_ms"))
+                or abs(float(measurement.get("cold_load_ms", -1))
+                       - (terminal.get("ready_ns", 0) - terminal.get("cold_started_ns", 0)) / 1e6) > 0.001):
+            reasons.append("candidate_nomic_cpu_measurement_mismatch")
+
+        try:
+            measured_at = datetime.fromisoformat(str(terminal.get("measured_at", "")).replace("Z", "+00:00"))
+            valid_until = datetime.fromisoformat(str(terminal.get("valid_until", "")).replace("Z", "+00:00"))
+            if (measured_at.tzinfo is None or valid_until.tzinfo is None
+                    or not measured_at <= datetime.now(timezone.utc) < valid_until
+                    or valid_until > measured_at + __import__("datetime").timedelta(hours=24)):
+                reasons.append("candidate_nomic_cpu_receipt_expired_or_invalid")
+        except (TypeError, ValueError, OverflowError):
+            reasons.append("candidate_nomic_cpu_receipt_expiry_invalid")
+
+        requests = terminal.get("requests")
+        public_requests = report.get("requests")
+        run_id = terminal.get("run_id")
+        if type(report.get("run_id")) is str and report.get("run_id") != run_id:
+            reasons.append("candidate_nomic_cpu_run_id_mismatch")
+        expected: dict[str, tuple[str, str, str]] = {}
+        if type(run_id) is not str or not run_id:
+            reasons.append("candidate_nomic_cpu_run_id_invalid")
+        else:
+            for role, records, id_key in (("document", dataset.get("documents", []), "document_id"),
+                                          ("query", dataset.get("cases", []), "case_id")):
+                for record in records:
+                    source = json.dumps({"role": role, "language": record["language"], "text": record["text"]},
+                                        sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    source_sha = hashlib.sha256(source).hexdigest()
+                    request_id = hashlib.sha256(
+                        f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
+                    prefix = apply_nomic_prefix(record["text"], query=role == "query")
+                    input_sha = canonical_digest([prefix])
+                    expected[request_id] = (role, record["language"], input_sha)
+        if (type(requests) is not list or type(public_requests) is not list
+                or len(requests) != len(expected) or len(public_requests) != len(expected)
+                or terminal.get("request_count") != len(expected)):
+            reasons.append("candidate_nomic_cpu_request_count_mismatch")
+        else:
+            request_rows: dict[str, dict[str, Any]] = {}
+            for row in requests:
+                if type(row) is not dict or type(row.get("request_id")) is not str or row["request_id"] in request_rows:
+                    reasons.append("candidate_nomic_cpu_request_receipt_invalid")
+                    continue
+                request_rows[row["request_id"]] = row
+            public_rows: dict[str, dict[str, Any]] = {}
+            for row in public_requests:
+                if type(row) is not dict or type(row.get("request_id")) is not str or row["request_id"] in public_rows:
+                    reasons.append("candidate_nomic_cpu_public_request_invalid")
+                    continue
+                public_rows[row["request_id"]] = row
+            if set(request_rows) != set(expected) or set(public_rows) != set(expected):
+                reasons.append("candidate_nomic_cpu_request_roster_mismatch")
+            if not 80 <= len(expected) <= 160:
+                reasons.append("candidate_nomic_cpu_request_count_outside_contract")
+            counts = {(role, language): 0
+                      for role in ("query", "document") for language in ("cs", "en")}
+            previous_completed_ns = None
+            ready_ns = terminal.get("ready_ns")
+            terminal_ns = terminal.get("terminal_ns")
+            if type(ready_ns) is int and type(terminal_ns) is int:
+                for measured_row in requests:
+                    if type(measured_row) is not dict:
+                        continue
+                    started_ns = measured_row.get("started_ns")
+                    completed_ns = measured_row.get("completed_ns")
+                    if (type(started_ns) is not int or type(completed_ns) is not int
+                            or not 0 <= started_ns < 2**63 or not 0 <= completed_ns < 2**63
+                            or started_ns < ready_ns or completed_ns < started_ns
+                            or completed_ns > terminal_ns
+                            or (previous_completed_ns is not None and started_ns < previous_completed_ns)):
+                        reasons.append("candidate_nomic_cpu_request_timing_invalid")
+                        break
+                    previous_completed_ns = completed_ns
+                    role_key = (measured_row.get("role"), measured_row.get("language"))
+                    if role_key in counts:
+                        counts[role_key] += 1
+            if any(count < 20 for count in counts.values()):
+                reasons.append("candidate_nomic_cpu_request_coverage_invalid")
+            for request_id, (role, language, input_sha) in expected.items():
+                row = request_rows.get(request_id, {})
+                public = public_rows.get(request_id, {})
+                if (set(row) != {"request_id", "role", "language", "input_sha256", "started_ns",
+                                 "completed_ns", "latency_ms", "owner_identity_sha256", "result_verified"}
+                        or row.get("role") != role or row.get("language") != language or row.get("input_sha256") != input_sha
+                        or row.get("result_verified") is not True
+                        or row.get("owner_identity_sha256") != terminal.get("owner_identity_sha256")
+                        or type(row.get("started_ns")) is not int or type(row.get("completed_ns")) is not int
+                        or row.get("completed_ns", -1) < row.get("started_ns", 0)
+                        or type(row.get("latency_ms")) is not float or not _finite_number(row.get("latency_ms"))
+                        or abs(row.get("latency_ms", -1) - (row.get("completed_ns", 0) - row.get("started_ns", 0)) / 1e6) > 0.001):
+                    reasons.append("candidate_nomic_cpu_request_receipt_mismatch")
+                if (set(public) != {"request_id", "role", "language", "input_sha256", "latency_ms",
+                                   "owner_identity_sha256", "runtime_fingerprint",
+                                   "cleanup_confirmed", "cleanup_receipt_id"}
+                        or public.get("role") != role or public.get("language") != language
+                        or public.get("input_sha256") != input_sha
+                        or public.get("owner_identity_sha256") != terminal.get("owner_identity_sha256")
+                        or public.get("runtime_fingerprint") != terminal.get("runtime_fingerprint")
+                        or public.get("cleanup_confirmed") is not True
+                        or public.get("cleanup_receipt_id") != terminal.get("cleanup_receipt_id")
+                        or type(public.get("latency_ms")) not in (int, float)
+                        or abs(float(public.get("latency_ms", -1)) - float(row.get("latency_ms", -2))) > 0.001):
+                    reasons.append("candidate_nomic_cpu_public_request_mismatch")
+            if (canonical_digest([{key: row[key] for key in ("request_id", "role", "language", "input_sha256")}
+                                  for row in requests if type(row) is dict and all(key in row for key in (
+                                      "request_id", "role", "language", "input_sha256"))]) != terminal.get("request_plan_sha256")
+                    or canonical_digest([{key: row[key] for key in ("request_id", "completed_ns", "latency_ms", "result_verified")}
+                                         for row in requests if type(row) is dict and all(key in row for key in (
+                                             "request_id", "completed_ns", "latency_ms", "result_verified"))])
+                    != terminal.get("request_results_sha256")):
+                reasons.append("candidate_nomic_cpu_request_digest_mismatch")
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, UnicodeError):
+        reasons.append("candidate_nomic_cpu_evidence_invalid")
+    return sorted(set(reasons))
+
+
 def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
                             reviewer_policy_path: Path) -> dict[str, Any]:
     """Review measured candidate evidence against explicit, bound reviewer claims.
@@ -978,28 +1241,43 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         incomplete.append("candidate_evaluator_id_invalid")
     if source.get("path") != "src/local_ai_hub/embeddings.py":
         incomplete.append("candidate_source_identity_invalid")
-    if model.get("identity_basis") != "snapshot_tree_sha256":
-        incomplete.append("candidate_model_identity_basis_invalid")
-    if not isinstance(model.get("embedding_space_id"), str) or not model["embedding_space_id"].strip():
-        incomplete.append("candidate_embedding_space_id_missing")
+    nomic_cpu_route = runtime.get("backend") == "llama_cpp" and runtime.get("device") == "cpu"
     runtime_digest = model.get("embedding_runtime_digest")
     if not _sha256(runtime_digest):
         incomplete.append("candidate_model_runtime_digest_missing_or_invalid")
-    elif runtime_digest != model.get("tree_sha256"):
-        incomplete.append("candidate_model_runtime_digest_mismatch")
-    if model.get("digest_matched_by_embedding_runtime") is not True:
-        incomplete.append("candidate_model_digest_attestation_missing")
-    if (not isinstance(runtime.get("backend"), str) or not runtime["backend"].strip()
-            or not isinstance(runtime.get("device"), str) or not runtime["device"].strip()
-            or not isinstance(runtime.get("python"), str) or not runtime["python"].strip()
-            or not isinstance(runtime.get("packages"), dict) or not runtime["packages"]
-            or any(not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip()
-                   for key, value in (runtime.get("packages", {}) if isinstance(runtime.get("packages"), dict) else {}).items())):
-        incomplete.append("candidate_runtime_identity_missing")
-    elif runtime_fingerprint != stable_hash(runtime):
-        incomplete.append("candidate_runtime_fingerprint_mismatch")
-    if runtime.get("backend") != "sentence-transformers" or runtime.get("device") != "cpu":
-        incomplete.append("candidate_runtime_route_invalid")
+    if nomic_cpu_route:
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+
+        if model.get("identity_basis") != "gguf_sha256":
+            incomplete.append("candidate_model_identity_basis_invalid")
+        if (model.get("tree_sha256") != NOMIC_Q5_SHA256
+                or runtime_digest != NOMIC_Q5_SHA256):
+            incomplete.append("candidate_nomic_cpu_model_digest_mismatch")
+        if model.get("digest_matched_by_embedding_runtime") is not True:
+            incomplete.append("candidate_model_digest_attestation_missing")
+        if runtime_fingerprint != runtime.get("runtime_fingerprint"):
+            incomplete.append("candidate_runtime_fingerprint_mismatch")
+        incomplete.extend(_nomic_cpu_receipt_reasons(report, dataset, dataset_sha))
+    else:
+        if model.get("identity_basis") != "snapshot_tree_sha256":
+            incomplete.append("candidate_model_identity_basis_invalid")
+        if _sha256(runtime_digest) and runtime_digest != model.get("tree_sha256"):
+            incomplete.append("candidate_model_runtime_digest_mismatch")
+        if model.get("digest_matched_by_embedding_runtime") is not True:
+            incomplete.append("candidate_model_digest_attestation_missing")
+        if (not isinstance(runtime.get("backend"), str) or not runtime["backend"].strip()
+                or not isinstance(runtime.get("device"), str) or not runtime["device"].strip()
+                or not isinstance(runtime.get("python"), str) or not runtime["python"].strip()
+                or not isinstance(runtime.get("packages"), dict) or not runtime["packages"]
+                or any(not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip()
+                       for key, value in (runtime.get("packages", {}) if isinstance(runtime.get("packages"), dict) else {}).items())):
+            incomplete.append("candidate_runtime_identity_missing")
+        elif runtime_fingerprint != stable_hash(runtime):
+            incomplete.append("candidate_runtime_fingerprint_mismatch")
+        if runtime.get("backend") != "sentence-transformers" or runtime.get("device") != "cpu":
+            incomplete.append("candidate_runtime_route_invalid")
+    if not isinstance(model.get("embedding_space_id"), str) or not model["embedding_space_id"].strip():
+        incomplete.append("candidate_embedding_space_id_missing")
     purposes = report.get("purpose")
     if (not isinstance(purposes, list)
             or any(not isinstance(item, str) for item in purposes)

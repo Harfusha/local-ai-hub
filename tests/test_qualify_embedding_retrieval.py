@@ -15,6 +15,125 @@ from local_ai_hub import embedding_retrieval_eval
 from tools import qualify_embedding_retrieval as qualification
 
 
+def test_nomic_cpu_candidate_receipt_review_accepts_v2_and_rejects_tampering():
+    from local_ai_hub.nomic_candidate_measurements import (
+        PEAK_BASIS, canonical_digest, cpu_heldout_owner_identity,
+        cpu_heldout_terminal_receipt, nomic_cpu_capability_fingerprint,
+    )
+    from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, apply_nomic_prefix
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+    from local_ai_hub.nomic_retrieval_config import (
+        NOMIC_CPU_PROFILE, NOMIC_CPU_RECEIPT_SCHEMA, NOMIC_CPU_RUNTIME_ROSTER_SHA,
+        nomic_cpu_runtime_fingerprint, nomic_input_protocol_id,
+    )
+
+    dataset = _nomic_holdout_dataset()
+    dataset_bytes = json.dumps(dataset, sort_keys=True).encode("utf-8")
+    dataset_sha = hashlib.sha256(dataset_bytes).hexdigest()
+    run_id, host, raw_manifest_sha = "a" * 32, "d" * 64, "7" * 64
+    engine_sha = "1" * 64
+    modules = [{"filename": "llama.dll", "sha256": "8" * 64}]
+    closure_sha = canonical_digest(modules)
+    caps = {"arch": "amd64", "isa_features": ["avx2", "bmi2", "fma"],
+            "logical_cores": 16, "physical_ram_bytes": 32 * (1024 ** 3),
+            "runtime_manifest_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+            "model_sha256": NOMIC_Q5_SHA256}
+    caps_sha = nomic_cpu_capability_fingerprint(caps, host_fingerprint=host)
+    runtime_fingerprint = nomic_cpu_runtime_fingerprint(
+        engine_sha, "b1384000", closure_sha, raw_manifest_sha)
+    owner = {
+        "schema": NOMIC_CPU_RECEIPT_SCHEMA, "receipt_id": "runtime-1",
+        "model_digest": NOMIC_Q5_SHA256, "engine_sha256": engine_sha, "build": "b1384000",
+        "loaded_modules": modules, "runtime_closure_sha256": closure_sha,
+        "runtime_manifest_sha256": raw_manifest_sha,
+        "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+        "runtime_fingerprint": runtime_fingerprint, "host_fingerprint": host,
+        "cpu_capabilities_sha256": caps_sha, "owner_pid": 42,
+        "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
+        "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
+        "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
+        "dimension": 256, "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+        "owner_started": True, "cleanup_confirmed": True,
+    }
+    owner_sha = cpu_heldout_owner_identity(owner, (42, 123.0))
+    expected = []
+    for role, records, id_key in (("document", dataset["documents"], "document_id"),
+                                  ("query", dataset["cases"], "case_id")):
+        for record in records:
+            source = json.dumps(
+                {"role": role, "language": record["language"], "text": record["text"]},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")
+            source_sha = hashlib.sha256(source).hexdigest()
+            request_id = hashlib.sha256(
+                f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
+            prefix = apply_nomic_prefix(record["text"], query=role == "query")
+            expected.append((request_id, role, record["language"], canonical_digest([prefix])))
+    rows = []
+    for index, (request_id, role, language, input_sha) in enumerate(expected):
+        start = 2_000_000 + index * 2_000_000
+        latency = 0.0 if index == 0 else 1.0
+        rows.append({
+            "request_id": request_id, "role": role, "language": language,
+            "input_sha256": input_sha, "started_ns": start,
+            "completed_ns": start + int(latency * 1_000_000), "latency_ms": latency,
+            "owner_identity_sha256": owner_sha, "result_verified": True,
+        })
+    measured_at = datetime.now(timezone.utc)
+    valid_until = measured_at + timedelta(minutes=10)
+    terminal = cpu_heldout_terminal_receipt(
+        run_id=run_id, dataset_sha256=dataset_sha, runtime_receipt=owner,
+        process_identity=(42, 123.0), cpu_capabilities=caps,
+        cpu_capabilities_sha256=caps_sha, measured_at=measured_at.isoformat(),
+        valid_until=valid_until.isoformat(), now=measured_at.isoformat(),
+        request_rows=rows, preclose_peak_rss_bytes=900_000_000,
+        retained_job_peak_bytes=950_000_000, cold_started_ns=0,
+        ready_ns=1, terminal_ns=200_000_000)
+    expected_space = canonical_digest({
+        "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+        "backend": "llama_cpp", "device": "cpu", "dimension": 256,
+        "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+        "runtime_fingerprint": runtime_fingerprint, "cpu_capabilities_sha256": caps_sha,
+        "profile": NOMIC_CPU_PROFILE,
+    })
+    report = {
+        "run_id": run_id, "host_fingerprint": host, "runtime_fingerprint": runtime_fingerprint,
+        "runtime": {"backend": "llama_cpp", "device": "cpu",
+                    "runtime_fingerprint": runtime_fingerprint,
+                    "runtime_manifest_sha256": raw_manifest_sha,
+                    "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA},
+        "model": {"embedding_space_id": expected_space},
+        "candidate_measurement": {"cpu_runtime_receipt": owner,
+            "cpu_terminal_receipt": terminal, "runtime_manifest_sha256": raw_manifest_sha,
+            "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+            "terminal_sha256": terminal["terminal_sha256"],
+            "owner_identity_sha256": owner_sha, "cpu_capabilities_sha256": caps_sha,
+            "peak_memory_bytes": terminal["retained_job_peak_bytes"],
+            "peak_memory_basis": PEAK_BASIS,
+            "preclose_peak_rss_bytes": terminal["preclose_peak_rss_bytes"],
+            "cold_load_ms": (terminal["ready_ns"] - terminal["cold_started_ns"]) / 1e6},
+        "requests": [{
+            "request_id": row["request_id"], "role": row["role"], "language": row["language"],
+            "input_sha256": row["input_sha256"], "latency_ms": row["latency_ms"],
+            "owner_identity_sha256": owner_sha, "runtime_fingerprint": runtime_fingerprint,
+            "cleanup_confirmed": True, "cleanup_receipt_id": "cleanup-1",
+        } for row in rows],
+    }
+    assert qualification._nomic_cpu_receipt_reasons(report, dataset, dataset_sha) == []
+
+    tampered = json.loads(json.dumps(report))
+    tampered["candidate_measurement"]["runtime_roster_sha256"] = raw_manifest_sha
+    assert "candidate_nomic_cpu_runtime_binding_mismatch" in qualification._nomic_cpu_receipt_reasons(
+        tampered, dataset, dataset_sha)
+    tampered = json.loads(json.dumps(report))
+    tampered["candidate_measurement"]["cpu_terminal_receipt"]["requests"][0]["started_ns"] = 0
+    assert qualification._nomic_cpu_receipt_reasons(tampered, dataset, dataset_sha)
+    tampered = json.loads(json.dumps(report))
+    tampered["requests"][0]["latency_ms"] = 2.0
+    assert "candidate_nomic_cpu_public_request_mismatch" in qualification._nomic_cpu_receipt_reasons(
+        tampered, dataset, dataset_sha)
+
+
 def test_candidate_host_fingerprint_matches_live_capability_identity(monkeypatch):
     from local_ai_hub import hardware, host_identity, model_capability_matrix
 
@@ -275,6 +394,46 @@ def test_candidate_review_binds_exact_report_and_dataset_and_never_qualifies(tmp
     assert result["bindings"]["candidate_report_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
     assert result["bindings"]["dataset_sha256"] == hashlib.sha256(dataset.read_bytes()).hexdigest()
     assert result["candidate_identity_claims"]["runtime_fingerprint"] == report["runtime_fingerprint"]
+
+
+def test_candidate_review_accepts_exact_nomic_cpu_receipt_route_without_qualification(tmp_path: Path, monkeypatch):
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+    from local_ai_hub.nomic_retrieval_config import NOMIC_CPU_RUNTIME_ROSTER_SHA
+
+    candidate, dataset, policy_path, report, policy = _write_review_inputs(tmp_path)
+    raw_manifest_sha = "7" * 64
+    runtime_fingerprint = "e" * 64
+    report["model"].update({
+        "identity_basis": "gguf_sha256",
+        "tree_sha256": NOMIC_Q5_SHA256,
+        "embedding_runtime_digest": NOMIC_Q5_SHA256,
+        "digest_matched_by_embedding_runtime": True,
+    })
+    report["runtime"] = {
+        "backend": "llama_cpp", "device": "cpu",
+        "runtime_fingerprint": runtime_fingerprint,
+        "runtime_manifest_sha256": raw_manifest_sha,
+        "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
+    }
+    report["runtime_fingerprint"] = runtime_fingerprint
+    report["candidate_measurement"] = {"runtime_fingerprint": runtime_fingerprint}
+    policy["bindings"]["model_tree_sha256"] = NOMIC_Q5_SHA256
+    receipt_reviewer = qualification._nomic_cpu_receipt_reasons
+    monkeypatch.setattr(qualification, "_nomic_cpu_receipt_reasons", lambda *_args: [])
+
+    _rewrite_candidate_and_policy(candidate, policy_path, report, policy)
+    result = qualification.review_candidate_report(candidate, dataset, policy_path)
+
+    assert result["review_result"] == "candidate_review_passed"
+    assert result["qualification_receipt_issued"] is False
+    assert result["activation_allowed"] is False
+    assert result["candidate_identity_claims"]["runtime_fingerprint"] == runtime_fingerprint
+
+    monkeypatch.setattr(qualification, "_nomic_cpu_receipt_reasons", receipt_reviewer)
+    missing_receipt = qualification.review_candidate_report(candidate, dataset, policy_path)
+    assert missing_receipt["review_result"] == "candidate_review_incomplete"
+    assert "candidate_nomic_cpu_terminal_receipt_missing" in missing_receipt["reasons"]
+    assert missing_receipt["activation_allowed"] is False
 
 
 def test_candidate_review_rejects_changed_report_bytes(tmp_path: Path):
