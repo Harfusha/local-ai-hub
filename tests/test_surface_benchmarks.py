@@ -1977,6 +1977,24 @@ def test_full_matrix_persists_cases_and_compares_each_size_pair(
             previous_stage = previous_comparison["stages"]["hub_health"]["cold"]["latency"]["p50_ms"]
             assert compared_stage["baseline"] != previous_stage["baseline"]
 
+    # A saved matrix with an explicit failed or missing outer completion receipt
+    # cannot be compared even when its nested case rows still look successful.
+    for matrix_side in ("baseline", "candidate"):
+        for success in (False, None, 1, "true"):
+            incomplete = dict(baseline if matrix_side == "baseline" else candidate)
+            if success is None:
+                incomplete.pop("success")
+            else:
+                incomplete["success"] = success
+            result = surface_benchmarks.compare_matrix_records(
+                incomplete if matrix_side == "baseline" else baseline,
+                incomplete if matrix_side == "candidate" else candidate,
+            )
+            assert result == {
+                "status": "inconclusive",
+                "reason": "both benchmark matrices must complete successfully",
+            }
+
     duplicate = json.loads(json.dumps(candidate))
     duplicate["cases"][1]["file_count"] = duplicate["cases"][0]["file_count"]
     duplicate["cases"][1]["rag_chunk_count"] = duplicate["cases"][0]["rag_chunk_count"]

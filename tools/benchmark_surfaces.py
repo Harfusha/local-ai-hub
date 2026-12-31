@@ -1925,6 +1925,8 @@ def compare_matrix_records(baseline: dict[str, Any], candidate: dict[str, Any]) 
     """Compare corresponding cases only when both complete matrices are plan-grade."""
     if not isinstance(baseline, dict) or not isinstance(candidate, dict):
         return {"status": "incomparable", "reason": "matrix records must be JSON objects"}
+    if baseline.get("success") is not True or candidate.get("success") is not True:
+        return {"status": "inconclusive", "reason": "both benchmark matrices must complete successfully"}
     baseline_meta, candidate_meta = baseline.get("metadata"), candidate.get("metadata")
     if not isinstance(baseline_meta, dict) or not isinstance(candidate_meta, dict):
         return {"status": "incomparable", "reason": "matrix metadata is missing or malformed"}
