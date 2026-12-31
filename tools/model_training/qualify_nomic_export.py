@@ -131,7 +131,11 @@ def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha25
                             checkpoint_tree_sha256=checkpoint_tree_sha256, model_store=model_store)
     return {"schema": "nomic_export_paired_measurement.v1", "dataset_sha256": dataset_sha256,
             "export_manifest_sha256": manifest_sha256, "checkpoint_tree_sha256": checkpoint_tree_sha256,
-            "deployment_dimension": 256, "holdout_isolation": isolation, "baseline": before, "candidate": after,
+            "deployment_dimension": 256, "holdout_isolation": isolation,
+            "document_count": len(dataset["documents"]),
+            "query_counts_by_language": {language: sum(row["language"] == language for row in dataset["cases"])
+                                         for language in sorted({row["language"] for row in dataset["cases"]})},
+            "baseline": before, "candidate": after,
             "metric_deltas": {key: after["metrics"][key] - value for key, value in before["metrics"].items()
                               if key in after["metrics"]},
             "candidate_only": True, "qualification_receipt_issued": False, "activation_allowed": False}

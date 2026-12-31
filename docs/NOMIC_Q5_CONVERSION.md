@@ -59,3 +59,21 @@ the truth of the operator's provenance claims and cannot issue a qualification r
 activate a model. The current stock-only Hub runtime does not admit arbitrary
 trained GGUFs. A separately qualified owned runtime adapter is still needed
 for a real measurement.
+
+## Quality screening
+
+Save the measurement as strict JSON. Run the review with an operator-written
+policy bound to the exact report bytes.
+
+```powershell
+python -m tools.model_training.review_nomic_export --report <report.json> --policy <policy.json>
+```
+
+The `nomic_export_quality_policy.v1` policy contains `report_sha256`,
+`bindings` (dataset, export manifest, checkpoint tree, baseline, candidate and
+runtime SHA-256 values plus device), `languages` (per-language minimum query
+count, metric minimums and maximum regressions), and `max_batch_p95_ms` for
+queries and documents. Exact field names are enforced by the reviewer.
+The operator must set limits from the intended acceptance criteria. No default
+thresholds or production approval are supplied. A passing result only makes
+the report eligible for native review.
