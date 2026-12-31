@@ -739,13 +739,14 @@ def test_run_t12_case_reports_live_metrics_and_persists_no_prompt_or_output(tmp_
     assert result["peak_vram_bytes"] == 110 * 1024 * 1024
     assert result["peak_vram_scope"] == "device_wide_sampled_during_inference"
     assert result["quality_score_pct"] == 100.0
-    assert result["quality_evaluator_id"] == "model_quality.evaluate_case:t12.v1"
+    assert result["quality_evaluator_id"] == "model_quality.evaluate_case:t12.v2"
     assert result["routed_profile"] == "reasoning"
     assert "output_text" not in result
 
     persisted = (tmp_path / "benchmarks.json").read_text(encoding="utf-8")
     assert prompt_secret not in persisted
     assert generated_json not in persisted
+    assert "model_quality.evaluate_case:t12.v2" in persisted
 
 
 def test_run_t12_case_omits_unobserved_live_metrics(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ DEFAULT_QUALITY_FLOOR = {
 }
 
 _CONTROL_KEYS = {"abstain", "should_abstain", "valid", "is_valid"}
+_BOOLEAN_RESPONSE_CONTROLS = _CONTROL_KEYS | {"abstained", "positive", "is_positive"}
 _NO_EXPECTED_VALUE = object()
 _ABSTENTION_LABELS = {"abstain", "abstained", "unknown", "insufficient_evidence"}
 _PATH_KEYS = {
@@ -89,7 +90,7 @@ def _extract_paths(value: Any, key_hint: str | None = None) -> list[str]:
 
 
 def _is_abstention(value: Mapping[str, Any]) -> bool:
-    if bool(value.get("abstain", value.get("abstained", False))):
+    if value.get("abstain", value.get("abstained", False)) is True:
         return True
     label = value.get("label", value.get("status"))
     return isinstance(label, str) and label.casefold() in _ABSTENTION_LABELS
@@ -169,6 +170,9 @@ def _response_issue(output: Any, expected: Mapping[str, Any]) -> str | None:
         return "empty_output"
     if not isinstance(output, Mapping):
         return "malformed_format"
+    # Optional decision flags carry evidence only when explicitly boolean.
+    if any(key in output and type(output[key]) is not bool for key in _BOOLEAN_RESPONSE_CONTROLS):
+        return "malformed_format"
     content_values = [
         item for key, item in output.items() if str(key).casefold() not in _CONTROL_KEYS
     ]
@@ -200,8 +204,8 @@ def _response_issue(output: Any, expected: Mapping[str, Any]) -> str | None:
 
 def _actual_positive(output: Mapping[str, Any]) -> bool:
     for key in ("valid", "is_valid", "positive", "is_positive"):
-        if key in output:
-            return bool(output[key])
+        if type(output.get(key)) is bool:
+            return output[key]
     label = output.get("label", output.get("status"))
     return not (isinstance(label, str) and label.casefold() in _ABSTENTION_LABELS | {"invalid", "none"})
 
@@ -237,7 +241,7 @@ def evaluate_case(
         expected_map.get("abstain", expected_map.get("should_abstain", False))
     )
     actual_abstention = _is_abstention(output_map)
-    abstention_correct = actual_abstention == expected_abstention
+    abstention_correct = response_valid and actual_abstention == expected_abstention
     schema_pass = response_valid and _schema_pass(output, expected_map)
     grounded = (
         response_valid

@@ -153,7 +153,7 @@ def _configured_native_benchmark_context(runtime: Any, config: Mapping[str, Any]
     return None
 
 
-_T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
+_T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v2"
 
 
 def _failed_context_projection(requested: Any) -> dict[str, Any]:

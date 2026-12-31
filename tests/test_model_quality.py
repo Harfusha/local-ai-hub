@@ -183,6 +183,55 @@ def test_aggregate_metrics_are_deterministic():
     assert metrics["false_positive_rate"] == 0.0
 
 
+
+def test_malformed_explicit_decision_flags_do_not_score_as_valid_evidence():
+    case = next(case for case in _cases() if case["id"] == "missing_evidence_abstention")
+    args = {key: case[key] for key in ("task", "evidence_paths", "expected")}
+    for flag in ("abstain", "abstained", "should_abstain", "valid", "is_valid", "positive", "is_positive"):
+        for bad in ("false", "true", 0, 1, None, [], {}):
+            result = evaluate_case(**args, output={**case["output"], flag: bad})
+            assert result["response_issue"] == "malformed_format"
+            assert result["response_valid"] is False
+            assert result["schema_pass"] is False
+            assert result["grounded"] is False
+            assert result["abstention_correct"] is False
+
+    # An explicitly malformed classification flag is not an observed true flag.
+    result = evaluate_case("classify", [], {"label": "invalid", "valid": "false"},
+                           {"label": "invalid", "valid": False})
+    assert result["response_valid"] is False
+    assert result["false_positive"] is False
+
+
+def test_invalid_output_is_not_credit_for_expected_nonabstention():
+    expected = {"label": "phone"}
+    results = [evaluate_case("classify", [], output, expected)
+               for output in (None, {}, "", "not structured", {"unrelated": "text"},
+                              {"label": []})]
+    assert all(result["response_valid"] is False for result in results)
+    assert all(result["abstention_correct"] is False for result in results)
+    assert aggregate_metrics(results)["abstention_accuracy"] == 0.0
+
+
+def test_valid_boolean_controls_and_optional_flag_omission_keep_meaning():
+    cases = (
+        ({"abstain": True, "label": "unknown"}, True),
+        ({"abstained": True, "label": "unknown"}, True),
+        ({"label": "unknown"}, True),
+        ({"abstain": False, "label": "phone"}, False),
+        ({"label": "phone"}, False),
+    )
+    for output, abstain in cases:
+        result = evaluate_case("classify", [], output,
+                               {"abstain": abstain, "label": output["label"]})
+        assert result["schema_pass"] is True
+        assert result["grounded"] is True
+        assert result["abstention"] is abstain
+        assert result["abstention_correct"] is True
+    assert evaluate_case("classify", [], {"label": "phone", "valid": True},
+                         {"label": "invalid", "valid": False})["false_positive"] is True
+
+
 def test_registry_rejects_below_quality_floor_before_receipt_gate():
     result = promote_candidate({"grounded_rate": 0.70, "hallucinated_path_rate": 0.08})
 

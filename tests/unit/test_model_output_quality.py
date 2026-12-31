@@ -130,7 +130,7 @@ def test_t12_benchmark_result_separates_transport_and_response_quality(tmp_path)
         assert result["transport_success"] is transport_success
         assert result["response_valid"] is response_valid
         assert result["response_issue"] == response_issue
-        assert result["quality_evaluator_id"] == "model_quality.evaluate_case:t12.v1"
+        assert result["quality_evaluator_id"] == "model_quality.evaluate_case:t12.v2"
         assert "success" in result
         assert "quality_schema_pass" in result
         assert "quality_expected_match" in result
