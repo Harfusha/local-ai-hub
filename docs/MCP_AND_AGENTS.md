@@ -41,19 +41,16 @@ separately from the Hub REST API on the configured `server.port` (default `11435
 REST `/health` or `/ready` success does not establish an MCP handshake.
 
 Setup validates MCP initialization, server identity and a session header before
-selecting HTTP. For an enabled native Codex plugin, setup generates the route in
-its installation-local plugin manifest; for a profile without the plugin, it
-updates the standalone Codex entry. If the probe fails, standalone configuration
-stays unchanged. An enabled plugin retains its existing route: stdio remains
-stdio, while a previously setup-managed HTTP route stays HTTP until the listener
-is ready again or setup successfully selects another route. Direct plugin
-installs retain their bundled stdio route. An HTTP entry has no subprocess `cwd`,
-and repository calls still need their explicit absolute `root`. Set
-`mcp_http.enabled = false` to retain stdio. If the listener cannot bind, the
-supervisor keeps the Hub running but does not rewrite an already selected HTTP
-manifest; that Codex route is unavailable until the listener is restored or
-setup switches the manifest back. Clients still configured for stdio remain
-usable. See
+selecting HTTP. For the setup-managed Codex plugin, it writes the Hub route to
+the standalone `[mcp_servers.local-ai]` configuration and disables only the
+plugin's bundled `local-ai` MCP server. The plugin stays enabled, preserving
+its skills and hooks. This avoids two Hub MCP routes while leaving the plugin
+active. If the listener is not ready, setup leaves configuration unchanged.
+Explicit user-owned transport settings and conflicting routes are preserved for
+review. Manual plugin installs retain the bundled stdio route. An HTTP entry
+has no subprocess `cwd`, and repository calls still need their explicit
+absolute `root`. Set `mcp_http.enabled = false` to retain stdio. REST
+`/health` or `/ready` success alone does not prove the MCP handshake. See
 [`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 

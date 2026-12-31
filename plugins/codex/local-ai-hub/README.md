@@ -13,12 +13,14 @@ clone is not enough. It prefers the installation's virtual-environment Python;
 the Python that runs the launcher is used only when that executable is absent
 and still needs the Hub dependencies.
 
-Choose one Hub route for each Codex profile. Setup recognizes an enabled native
-plugin and does not add a duplicate standalone Hub entry. For the setup-managed
-plugin, it generates an installation-local MCP manifest: explicit
-`mcp_http.enabled = true` selects the supervisor-owned loopback endpoint after
-a successful MCP initialization probe; otherwise the manifest keeps stdio.
-Manual plugin installs retain the bundled stdio manifest. The default HTTP URL
+Choose one Hub MCP route for each Codex profile. For the setup-managed
+plugin, setup selects the supervisor-owned loopback endpoint after a successful
+MCP initialization probe. It writes the endpoint to the standalone
+`[mcp_servers.local-ai]` configuration and disables only the plugin's bundled
+`local-ai` MCP server. The plugin remains enabled, preserving its skills and
+hooks. If readiness or route ownership is unclear, setup preserves the existing
+configuration for review. Manual plugin installs retain the bundled stdio
+manifest. Set `mcp_http.enabled = false` to keep stdio. The default HTTP URL
 is `http://127.0.0.1:11436/mcp`; this is separate from the Hub REST API port.
 
 Follow [MCP and agents](../../../docs/MCP_AND_AGENTS.md) for explicit repository
