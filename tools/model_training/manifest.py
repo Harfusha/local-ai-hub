@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -10,6 +11,10 @@ from jsonschema import Draft202012Validator
 
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SUPPORTED_TASK_TYPES = frozenset({"decision_model", "preprocessing_sft"})
+_MAX_PREPROCESS_SOURCE_CHARS = 32_768
+_MAX_PREPROCESS_SHINGLES = 1_000_000
+_MAX_PREPROCESS_COMPARISONS = 250_000
 
 
 def validate_run_options(training: Any, benchmark: Any, lora: Any) -> None:
@@ -85,7 +90,10 @@ def _read_jsonl(path: Path, *, split: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _validate_row(row: dict[str, Any], *, split: str, line_number: int) -> None:
+def _validate_row(
+    row: dict[str, Any], *, split: str, line_number: int,
+    task_type: str = "decision_model", output_schema: dict[str, Any] | None = None,
+) -> None:
     prefix = f"{split} JSONL line {line_number}"
     for key in ("id", "group_id"):
         if not isinstance(row.get(key), str) or not row[key].strip():
@@ -118,6 +126,104 @@ def _validate_row(row: dict[str, Any], *, split: str, line_number: int) -> None:
             raise ValueError(f"{prefix} messages need non-empty string content")
     if split == "evaluation" and not any(key in row for key in ("expected", "required_facts", "forbidden_claims")):
         raise ValueError(f"{prefix} needs expected output or task-specific scoring criteria")
+    if task_type == "preprocessing_sft":
+        _validate_preprocessing_row(row, split=split, line_number=line_number, output_schema=output_schema)
+
+
+def _preprocessing_source_shingles(source: str, *, split: str, line_number: int) -> set[str]:
+    normalized = " ".join(source.casefold().split())
+    if len(normalized) > _MAX_PREPROCESS_SOURCE_CHARS:
+        raise ValueError(f"{split} JSONL line {line_number} source_text exceeds bounded near-duplicate scan length")
+    return {normalized[index:index + 4] for index in range(max(0, len(normalized) - 3))}
+
+
+def _validate_preprocessing_row(
+    row: dict[str, Any], *, split: str, line_number: int, output_schema: dict[str, Any] | None,
+) -> set[str]:
+    prefix = f"{split} JSONL line {line_number}"
+    source = row.get("source_text")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError(f"{prefix} preprocessing row needs exact source_text")
+    source_hash = row.get("source_sha256", row["provenance"].get("source_sha256"))
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if not isinstance(source_hash, str) or source_hash.lower() != digest:
+        raise ValueError(f"{prefix} source_sha256 does not match exact source_text")
+    provenance_hash = row["provenance"].get("source_sha256")
+    if provenance_hash is not None and (
+        not isinstance(provenance_hash, str) or provenance_hash.lower() != digest
+    ):
+        raise ValueError(f"{prefix} provenance source_sha256 does not match exact source_text")
+    for key in ("contract_version", "model_version"):
+        if not isinstance(row.get(key), str) or not row[key].strip():
+            raise ValueError(f"{prefix} needs non-empty {key}")
+    user_content = [message["content"] for message in row["messages"] if message.get("role") == "user"]
+    if not any(source in content for content in user_content):
+        raise ValueError(f"{prefix} user prompt must include exact source_text")
+    label = row.get("label_provenance")
+    if not isinstance(label, dict) or type(label.get("confidence")) not in {int, float} or not 0 <= label["confidence"] <= 1:
+        raise ValueError(f"{prefix} needs label_provenance confidence in [0, 1]")
+    if label.get("status") == "teacher_verified":
+        teacher = label.get("teacher")
+        required_teacher = {"model_id", "revision", "validator_version", "verified_source_sha256", "evidence"}
+        if not isinstance(teacher, dict) or not required_teacher.issubset(teacher):
+            raise ValueError(f"{prefix} teacher-verified label needs teacher identity and validator provenance")
+        string_teacher_fields = required_teacher - {"evidence"}
+        if (any(not isinstance(teacher[key], str) or not teacher[key].strip() for key in string_teacher_fields)
+                or teacher["verified_source_sha256"].lower() != digest):
+            raise ValueError(f"{prefix} teacher source verification does not match exact source_text")
+        evidence = teacher["evidence"]
+        if not isinstance(evidence, list) or not evidence:
+            raise ValueError(f"{prefix} teacher-verified label needs grounded source evidence")
+        for index, item in enumerate(evidence):
+            if (not isinstance(item, dict) or set(item) != {"start", "end", "quote"}
+                    or type(item["start"]) is not int or type(item["end"]) is not int
+                    or not isinstance(item["quote"], str) or not item["quote"].strip()
+                    or not 0 <= item["start"] < item["end"] <= len(source)
+                    or source[item["start"]:item["end"]] != item["quote"]):
+                raise ValueError(f"{prefix} teacher evidence[{index}] does not match exact source range")
+    elif label.get("status") == "human_approved":
+        review = label.get("human_review")
+        required_review = {"reviewer_id", "reviewed_at", "reason"}
+        if not isinstance(review, dict) or not required_review.issubset(review) or any(
+            not isinstance(review[key], str) or not review[key].strip() for key in required_review
+        ):
+            raise ValueError(f"{prefix} human-approved label needs reviewer, timestamp, and reason")
+    else:
+        raise ValueError(f"{prefix} label status must be teacher_verified or human_approved")
+
+    target = row["messages"][-1]["content"] if split == "train" else row.get("expected")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError(f"{prefix} needs a structured target")
+    try:
+        parsed = json.loads(target)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{prefix} target must be valid JSON") from exc
+    if output_schema is not None:
+        try:
+            Draft202012Validator(output_schema).validate(parsed)
+        except Exception as exc:
+            raise ValueError(f"{prefix} target does not match output_schema") from exc
+    return _preprocessing_source_shingles(source, split=split, line_number=line_number)
+
+
+def _reject_near_duplicate_preprocessing_splits(train_rows: list[dict[str, Any]], eval_rows: list[dict[str, Any]]) -> None:
+    train_shingles = [_preprocessing_source_shingles(row["source_text"], split="train", line_number=index)
+                      for index, row in enumerate(train_rows, 1)]
+    eval_shingles = [_preprocessing_source_shingles(row["source_text"], split="evaluation", line_number=index)
+                     for index, row in enumerate(eval_rows, 1)]
+    total = sum(map(len, train_shingles)) + sum(map(len, eval_shingles))
+    if total > _MAX_PREPROCESS_SHINGLES:
+        raise ValueError("preprocessing near-duplicate scan exceeds bounded shingle limit")
+    comparisons = 0
+    for left in train_shingles:
+        for right in eval_shingles:
+            comparisons += 1
+            if comparisons > _MAX_PREPROCESS_COMPARISONS:
+                raise ValueError("preprocessing near-duplicate scan exceeds comparison limit")
+            union = left | right
+            similarity = len(left & right) / len(union) if union else 0.0
+            if similarity >= 0.80:
+                raise ValueError("near-duplicate preprocessing source leakage across train/evaluation")
 
 
 def validate_dataset_pair(
@@ -125,6 +231,8 @@ def validate_dataset_pair(
     evaluation_path: Path | str,
     *,
     backend: str = "transformers_lora",
+    task_type: str = "decision_model",
+    output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate chat JSONL inputs and reject project/content leakage across splits."""
     if backend == "laya":
@@ -133,6 +241,8 @@ def validate_dataset_pair(
         return validate_laya_dataset_pair(train_path, evaluation_path)
     if backend != "transformers_lora":
         raise ValueError(f"unsupported model-training backend: {backend}")
+    if not isinstance(task_type, str) or task_type not in SUPPORTED_TASK_TYPES:
+        raise ValueError(f"unsupported model-training task_type: {task_type}")
     train_file, eval_file = Path(train_path), Path(evaluation_path)
     train_rows = _read_jsonl(train_file, split="train")
     eval_rows = _read_jsonl(eval_file, split="evaluation")
@@ -140,7 +250,8 @@ def validate_dataset_pair(
     for split, rows in (("train", train_rows), ("evaluation", eval_rows)):
         seen: set[str] = set()
         for line_number, row in enumerate(rows, 1):
-            _validate_row(row, split=split, line_number=line_number)
+            _validate_row(row, split=split, line_number=line_number,
+                          task_type=task_type, output_schema=output_schema)
             item_id = row["id"]
             if item_id in seen:
                 raise ValueError(f"duplicate id in {split} dataset: {item_id}")
@@ -166,6 +277,8 @@ def validate_dataset_pair(
     hash_overlap = sorted(train_hashes & eval_hashes)
     if hash_overlap:
         raise ValueError(f"source hash leakage across train/evaluation datasets: {hash_overlap[:5]}")
+    if task_type == "preprocessing_sft":
+        _reject_near_duplicate_preprocessing_splits(train_rows, eval_rows)
 
     return {
         "train_rows": len(train_rows),
@@ -199,8 +312,10 @@ def load_run_manifest(path: Path | str) -> dict[str, Any]:
         raise ValueError(f"run manifest missing fields: {', '.join(missing)}")
     if config["schema_version"] != 1:
         raise ValueError("unsupported run manifest schema_version")
-    if config["task_type"] != "decision_model":
-        raise ValueError("task_type must be decision_model; preprocessing fine-tuning is retired")
+    if config["task_type"] == "preprocess_card":
+        raise ValueError("preprocessing fine-tuning is retired; use the source-grounded preprocessing_sft contract")
+    if not isinstance(config["task_type"], str) or config["task_type"] not in SUPPORTED_TASK_TYPES:
+        raise ValueError(f"run manifest task_type must be one of {sorted(SUPPORTED_TASK_TYPES)}")
     for key in ("name", "base_model", "system_prompt"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"run manifest {key} must be a non-empty string")

@@ -11,7 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .benchmark import benchmark_from_manifest
-from .manifest import validate_dataset_pair, validate_run_options
+from .manifest import SUPPORTED_TASK_TYPES, validate_dataset_pair, validate_run_options
 from .train import train_from_manifest
 
 
@@ -58,8 +58,11 @@ def load_matrix_manifest(path: Path | str) -> dict[str, Any]:
     missing = [key for key in required if key not in config]
     if missing:
         raise ValueError(f"matrix manifest missing fields: {', '.join(missing)}")
-    if config["schema_version"] != 1 or config["task_type"] != "decision_model":
-        raise ValueError("unsupported matrix manifest schema_version or task_type; preprocessing fine-tuning is retired")
+    if config["task_type"] == "preprocess_card":
+        raise ValueError("preprocessing fine-tuning is retired; use the source-grounded preprocessing_sft contract")
+    if (config["schema_version"] != 1 or not isinstance(config["task_type"], str)
+            or config["task_type"] not in SUPPORTED_TASK_TYPES):
+        raise ValueError(f"unsupported matrix schema_version or task_type; expected one of {sorted(SUPPORTED_TASK_TYPES)}")
     if not isinstance(config["name"], str) or not config["name"].strip():
         raise ValueError("matrix name must be non-empty")
     if not isinstance(config["output_schema"], dict):
@@ -114,7 +117,10 @@ def run_matrix(
                 repo_id = f"{prefix}/{r['model']}" if "/" not in prefix else f"{prefix.split('/')[0]}/{r['model']}"
                 r["published_hf"] = publish_run_to_hf(r["run_dir"], repo_id, private=private)
         return results
-    dataset = validate_dataset_pair(matrix["train_file"], matrix["evaluation_file"])
+    dataset = validate_dataset_pair(
+        matrix["train_file"], matrix["evaluation_file"],
+        task_type=matrix["task_type"], output_schema=matrix["output_schema"],
+    )
     output_root = Path(matrix["output_root"])
     results: list[dict[str, Any]] = []
     for model_spec in matrix["models"]:

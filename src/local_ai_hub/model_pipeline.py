@@ -422,10 +422,13 @@ class ModelPipelineStore:
         split_by_group.update({group: "train" for group in independent_groups[test_count + dev_count:]})
         examples = []
         with self._connect() as db:
-            event_rows = db.execute("SELECT record_id, stage, event_json FROM example_events ORDER BY seq").fetchall()
+            event_rows = db.execute("SELECT record_id, stage, event_json, created_at FROM example_events ORDER BY seq").fetchall()
         events_by_record: dict[str, list[dict[str, Any]]] = {}
         for item in event_rows:
-            events_by_record.setdefault(item["record_id"], []).append({"stage": item["stage"], **json.loads(item["event_json"])})
+            events_by_record.setdefault(item["record_id"], []).append({
+                "stage": item["stage"], "created_at": item["created_at"],
+                **json.loads(item["event_json"]),
+            })
         for row in selected:
             sample = json.loads(row["sample_json"])
             group = row["group_id"]
@@ -608,7 +611,12 @@ class ModelPipelineStore:
                                 proposal: Mapping[str, Any], *,
                                 repair: Any = None, max_repairs: int = 2) -> dict[str, Any]:
         """Validate and persist teacher output under the active queue lease."""
-        from .training_teacher import TeacherRepairResult, TeacherValidation, validate_with_repair
+        from .training_teacher import (
+            TEACHER_VALIDATOR_VERSION,
+            TeacherRepairResult,
+            TeacherValidation,
+            validate_with_repair,
+        )
 
         queued = self.get_teacher_job(queue_id, retrieval_authorized=True)
         if queued is None:
@@ -674,6 +682,12 @@ class ModelPipelineStore:
                                (row["record_id"], _json({"normalizer": "teacher-response-validation-v1"}), now))
                 event = {
                     "teacher_proposal_id": queue_id,
+                    "validator_version": TEACHER_VALIDATOR_VERSION,
+                    "proposal_schema_version": validation.proposal.get("schema_version"),
+                    "task": validation.proposal.get("task"),
+                    "input": validation.proposal.get("input"),
+                    "raw_output": validation.proposal.get("raw_output"),
+                    "ideal_output": validation.proposal.get("ideal_output"),
                     "teacher": validation.proposal.get("teacher"),
                     "label": validation.proposal.get("label"),
                     "reason": validation.proposal.get("reason"),

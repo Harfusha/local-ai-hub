@@ -50,10 +50,14 @@ def _encode_example(tokenizer: Any, row: dict[str, Any], max_length: int) -> tup
     return input_ids, labels
 
 
-def _model_class_for_architectures(transformers_module: Any, architectures: Any) -> Any:
+def _model_class_for_architectures(
+    transformers_module: Any, architectures: Any, *, task_type: str = "decision_model",
+) -> Any:
     """Select an explicitly supported Transformers class without loading weights."""
     if not isinstance(architectures, list) or not architectures or any(not isinstance(item, str) for item in architectures):
         raise ValueError("base model config must declare a non-empty architectures list")
+    if task_type == "preprocessing_sft" and "Qwen3_5ForConditionalGeneration" not in architectures:
+        raise ValueError("preprocessing_sft currently supports only Qwen3.5 ConditionalGeneration checkpoints")
     if "Qwen3_5ForConditionalGeneration" in architectures:
         model_class = getattr(transformers_module, "Qwen3_5ForConditionalGeneration", None)
         if model_class is None:
@@ -80,7 +84,10 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         from .laya_backend import train_laya_from_config
 
         return train_laya_from_config(config, allow_model_download=allow_model_download)
-    dataset_summary = validate_dataset_pair(config["train_file"], config["evaluation_file"])
+    dataset_summary = validate_dataset_pair(
+        config["train_file"], config["evaluation_file"],
+        task_type=config["task_type"], output_schema=config["output_schema"],
+    )
     training = config.get("training", {})
     runtime = resolve_runtime(device=str(training.get("device", "cuda")), precision=training.get("precision"))
     quantization = str(training.get("quantization", "4bit"))
@@ -118,7 +125,9 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         revision=config.get("revision"),
         trust_remote_code=False,
     )
-    model_class = _model_class_for_architectures(transformers, getattr(model_config, "architectures", None))
+    model_class = _model_class_for_architectures(
+        transformers, getattr(model_config, "architectures", None), task_type=config["task_type"],
+    )
     tokenizer = AutoTokenizer.from_pretrained(
         base_model, local_files_only=local_files_only, revision=config.get("revision"), trust_remote_code=False
     )
@@ -293,6 +302,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         "base_model": base_model,
         "base_revision": config.get("revision"),
         "resolved_model_revision": getattr(model.config, "_commit_hash", None),
+        "model_architectures": list(getattr(model.config, "architectures", []) or []),
         "adapter_path": str(output_dir.resolve()),
         "run_manifest_sha256": _file_sha256(Path(config["_manifest_path"])),
         "train_file": str(Path(config["train_file"]).resolve()),

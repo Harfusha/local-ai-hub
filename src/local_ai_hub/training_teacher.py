@@ -13,6 +13,9 @@ import math
 from typing import Any, Callable, Iterable, Literal, Mapping
 
 
+TEACHER_VALIDATOR_VERSION = "teacher-validation-v1"
+
+
 TeacherStatus = Literal["proposed", "verified", "abstained"]
 
 

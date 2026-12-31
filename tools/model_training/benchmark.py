@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .manifest import _read_jsonl, load_run_manifest, validate_dataset_pair
+from .train import _model_class_for_architectures
 from .runtime import resolve_runtime
 from .scoring import score_prediction
 
@@ -137,7 +138,10 @@ def benchmark_from_manifest(
             baseline_report_path=baseline_report_path,
             allow_model_download=allow_model_download,
         )
-    dataset_summary = validate_dataset_pair(config["train_file"], config["evaluation_file"])
+    dataset_summary = validate_dataset_pair(
+        config["train_file"], config["evaluation_file"],
+        task_type=config["task_type"], output_schema=config["output_schema"],
+    )
     evaluation_rows = _read_jsonl(Path(config["evaluation_file"]), split="evaluation")
     benchmark_config = config.get("benchmark", {})
     max_cases = benchmark_config.get("max_cases")
@@ -162,7 +166,7 @@ def benchmark_from_manifest(
         import peft
         import transformers
         from peft import PeftModel
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoConfig, AutoTokenizer
     except ImportError as exc:
         raise RuntimeError("benchmark needs torch, transformers, peft, and accelerate") from exc
 
@@ -170,6 +174,15 @@ def benchmark_from_manifest(
 
     base_model = str(config["base_model"])
     local_files_only = not allow_model_download
+    model_config = AutoConfig.from_pretrained(
+        base_model,
+        local_files_only=local_files_only,
+        revision=config.get("revision"),
+        trust_remote_code=False,
+    )
+    model_class = _model_class_for_architectures(
+        transformers, getattr(model_config, "architectures", None), task_type=config["task_type"],
+    )
     tokenizer = AutoTokenizer.from_pretrained(
         base_model, local_files_only=local_files_only, revision=config.get("revision"), trust_remote_code=False
     )
@@ -187,7 +200,7 @@ def benchmark_from_manifest(
             bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=runtime["dtype"],
         )
-    model = AutoModelForCausalLM.from_pretrained(
+    model = model_class.from_pretrained(
         base_model,
         local_files_only=local_files_only,
         revision=config.get("revision"),
