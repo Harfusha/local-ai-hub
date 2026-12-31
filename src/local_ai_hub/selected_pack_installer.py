@@ -805,6 +805,46 @@ def install_managed_stock_pack(
     )
 
 
+def _authorize_local_qualified_pack(
+    profile_id: str, *, state_dir: Any, version: str, trusted_public_keys: tuple[str, ...],
+    hardware: Mapping[str, Any], activation_authorized: bool,
+) -> None:
+    """Authorize local installation of an exact signed qualification, without changing its manifest."""
+    from .recipe_candidate_store import RecipeCandidateStore
+    from .recipe_qualification_signatures import verify_recipe_record
+    from .recipe_discovery import build_recipe_discovery_plan
+
+    if (activation_authorized is not True or not isinstance(trusted_public_keys, tuple)
+            or any(type(key) is not str for key in trusted_public_keys)
+            or type(version) is not str or not re.fullmatch(r"[a-f0-9]{64}", version)
+            or not isinstance(hardware, Mapping) or state_dir is None):
+        raise PortablePackError("managed_install_profile_not_authorized")
+    root = Path(state_dir)
+    if not root.is_absolute() or root.resolve() != root:
+        raise PortablePackError("managed_install_profile_not_authorized")
+    candidates = [candidate for role in ("embedding", "preprocessing", "vision")
+                  for candidate in selected_stock_recipe_candidates(role) if candidate["id"] == profile_id]
+    records = [row for row in RecipeCandidateStore(root).list_versions()
+               if row.get("version") == version and row.get("candidate_id") == profile_id]
+    if len(candidates) != 1 or len(records) != 1:
+        raise PortablePackError("managed_install_profile_not_authorized")
+    candidate, record = candidates[0], records[0]
+    review = record.get("qualification_review")
+    if (record.get("qualification_status") != "qualified" or not isinstance(review, dict)
+            or review.get("status") != "eligible_for_review"
+            or not isinstance(review.get("portable_requirements"), dict)
+            or record.get("role") not in candidate.get("roles", ())
+            or any(record.get(key) != candidate.get(key) for key in
+                   ("model_identity", "runtime_identity", "capability_predicates", "recipe"))
+            or not verify_recipe_record(root, record, trusted_public_keys=trusted_public_keys)):
+        raise PortablePackError("managed_install_profile_not_authorized")
+    qualified = {**candidate, "qualification_status": "qualified",
+                 "qualified_portable_requirements": review["portable_requirements"]}
+    plan = build_recipe_discovery_plan(hardware=hardware, candidates=[qualified], role=record["role"])
+    if plan["baseline"] is None:
+        raise PortablePackError("managed_install_qualified_hardware_mismatch")
+
+
 def install_managed_stock_pack_from_store(
     raw: bytes,
     *,
@@ -824,6 +864,11 @@ def install_managed_stock_pack_from_store(
     restore_active: Callable[[str | None], bool],
     smoke: Callable[[PortableStageReceipt, int], Mapping[str, Any]] | None = None,
     smoke_timeout_seconds: int = 30,
+    qualification_state_dir: Any = None,
+    qualified_version: str | None = None,
+    trusted_public_keys: tuple[str, ...] = (),
+    qualification_hardware: Mapping[str, Any] | None = None,
+    activation_authorized: bool = False,
 ) -> ManagedInstallReceipt:
     """Resolve exact pack members through shared CAS, then use normal transaction.
 
@@ -847,12 +892,17 @@ def install_managed_stock_pack_from_store(
     pack = _read_manifest(raw, expected_sha256, profile_id)
     manifest_value = json.loads(raw)
     profile_value = manifest_value.get("profile")
-    if (manifest_value.get("external_distribution_allowed") is not True
-            or type(profile_value) is not dict
-            or profile_value.get("activation_allowed") is not True
-            or profile_value.get("production_qualified") is not True):
-        raise PortablePackError("managed_install_profile_not_authorized")
+    if not (manifest_value.get("external_distribution_allowed") is True
+            and type(profile_value) is dict and profile_value.get("activation_allowed") is True
+            and profile_value.get("production_qualified") is True):
+        _authorize_local_qualified_pack(
+            profile_id, state_dir=qualification_state_dir, version=qualified_version,
+            trusted_public_keys=trusted_public_keys, hardware=qualification_hardware,
+            activation_authorized=activation_authorized,
+        )
     required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
+    if (set(local_paths) | set(remote_urls)) - required_keys:
+        raise PortablePackError("managed_artifact_source_roster_mismatch")
     if not _capability_matches(manifest_value["capability"], actual_capability):
         raise PortablePackError("portable_capability_mismatch")
     if prior_active_revision is not None and (type(prior_active_revision) is not str
@@ -915,12 +965,6 @@ def install_managed_stock_pack_from_store(
     unpinned_model_urls = {key for key in remote_urls if key.startswith("model:")} - set(pinned_model_urls)
     if unpinned_model_urls:
         raise PortablePackError("managed_artifact_source_unpinned")
-    unavailable_nonruntime = {
-        key for key in required_keys - (set(local_paths) | set(remote_urls))
-        if not key.startswith("runtime:")
-    }
-    if unavailable_nonruntime:
-        raise PortablePackError("managed_artifact_source_roster_mismatch")
     try:
         idle = owner_idle()
     except Exception as exc:
@@ -937,13 +981,33 @@ def install_managed_stock_pack_from_store(
             raise PortablePackError("managed_install_native_smoke_adapter_required")
         from .managed_stock_smoke import create_selected_stock_pack_smoke
         smoke = create_selected_stock_pack_smoke(Path(runtime_root) / "llama-server.exe")
+    # Reuse verified member blobs before deciding whether an archive is needed.
+    for member in pack.members:
+        key = f"{member.kind}:{member.name}"
+        if key not in local_paths and key not in remote_urls:
+            cached = artifact_store.find_verified_artifact(
+                member.name, expected_sha256=member.sha256, size_bytes=member.size_bytes,
+            )
+            if cached is not None:
+                local_paths[key] = str(cached.path)
+    unavailable_nonruntime = {
+        key for key in required_keys - (set(local_paths) | set(remote_urls))
+        if not key.startswith("runtime:")
+    }
+    if unavailable_nonruntime:
+        raise PortablePackError("managed_artifact_source_roster_mismatch")
     runtime_members = [
         member for member in pack.members
         if member.kind == "runtime" and f"runtime:{member.name}" not in local_paths
         and f"runtime:{member.name}" not in remote_urls
     ]
+    capacity_identities = [(member.name, member.sha256, member.size_bytes) for member in pack.members]
     if runtime_members:
+        # The portable manifest binds the runtime closure and revision. Resolve
+        # its accelerator from the same canonical stock profile, not caller data.
         runtime = manifest_value.get("runtime")
+        if runtime is None:
+            runtime = stock._profile(profile_id).get("runtime")
         runtime_id = runtime.get("accelerator") if isinstance(runtime, dict) else None
         runtime_manifest = stock.RUNTIME_MANIFESTS.get(runtime_id) if type(runtime_id) is str else None
         if runtime_manifest is None:
@@ -952,14 +1016,26 @@ def install_managed_stock_pack_from_store(
         if distribution.get("platform") != "windows-amd64":
             raise PortablePackError("managed_runtime_source_platform_unsupported")
         from .managed_runtime_archives import import_runtime_members_from_archives
+        sources = distribution.get("sources", ())
+        if not isinstance(sources, (list, tuple)) or not sources:
+            raise PortablePackError("managed_runtime_sources_unavailable")
+        for source in sources:
+            if not isinstance(source, Mapping):
+                raise PortablePackError("managed_runtime_source_invalid")
+            capacity_identities.append((source.get("filename"), source.get("sha256"), source.get("size_bytes")))
+        artifact_store.preflight_capacity(
+            capacity_identities, temporary_bytes=sum(member.size_bytes for member in runtime_members),
+        )
         try:
             local_paths.update(import_runtime_members_from_archives(
-                artifact_store, runtime_members, distribution.get("sources", ()),
+                artifact_store, runtime_members, sources,
             ))
         except PortablePackError:
             raise
         except Exception as exc:
             raise PortablePackError(f"managed_runtime_source_prepare_failed:{type(exc).__name__}") from exc
+    else:
+        artifact_store.preflight_capacity(capacity_identities)
     if set(local_paths) | set(remote_urls) != required_keys:
         raise PortablePackError("managed_artifact_source_roster_mismatch")
     source_locations: dict[str, str] = {}

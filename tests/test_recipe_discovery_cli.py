@@ -25,6 +25,48 @@ def _run(*args: str, input_text: str | None = None) -> subprocess.CompletedProce
     )
 
 
+def test_tune_plan_requires_explicit_policy_and_does_not_execute(tmp_path):
+    payload = {
+        "candidate": {"id": "test", "role": "embedding", "qualification_status": "candidate",
+                      "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
+                      "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
+                      "capability_predicates": {"requires": ["avx2"]}, "recipe": {"threads": 4}},
+        "spec": {"role": "embedding", "workload": {"suite_id": "suite", "data_sha256": "c" * 64},
+                 "seed": 0, "methodology": {"id": "quality-v1"}},
+        "policy": {"quality_floor": 0.9, "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1},
+    }
+    missing = _run("--tune-plan", "-", input_text=json.dumps(payload))
+    assert missing.returncode != 0
+    assert "--state-dir is required" in missing.stderr
+    result = _run("--tune-plan", "-", "--state-dir", str(tmp_path), input_text=json.dumps(payload))
+    assert result.returncode == 0, result.stderr
+    tuning = json.loads(result.stdout)["tuning"]
+    assert tuning["proposals"][0]["kind"] == "baseline"
+    assert tuning["proposals"][0]["execution_authorized"] is False
+    payload["policy"].pop("quality_floor")
+    invalid = _run("--tune-plan", "-", "--state-dir", str(tmp_path), input_text=json.dumps(payload))
+    assert invalid.returncode != 0
+    assert "explicit policy" in invalid.stderr
+
+
+def test_review_nomic_requires_explicit_policy_and_state_dir(tmp_path):
+    missing = _run("--review-nomic", "-", input_text="{}")
+    assert missing.returncode != 0
+    assert "--state-dir is required" in missing.stderr
+    invalid = _run("--review-nomic", "-", "--state-dir", str(tmp_path), input_text="{}")
+    assert invalid.returncode != 0
+    assert "explicit quality and duration limits" in invalid.stderr
+    assert "--review-nomic" in _run("--help").stdout
+
+
+def test_verify_staged_pack_requires_explicit_metadata_and_never_starts_runtime():
+    result = _run("--verify-staged-pack", "-", input_text=json.dumps({"role": "embedding"}))
+    assert result.returncode != 0
+    assert "pack verification requires" in result.stderr
+    help_result = _run("--help")
+    assert "--verify-staged-pack" in help_result.stdout
+
+
 def _publish_one_version(state_dir: Path) -> dict:
     candidate = {
         "id": "nomic-portable-test",

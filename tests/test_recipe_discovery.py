@@ -25,6 +25,100 @@ def _candidate(candidate_id="qwen-cpu", **updates):
     return value
 
 
+def test_qualified_portable_requirements_match_capabilities_not_host_identity():
+    requirements = {"os": "windows", "architecture": "amd64", "isa_features": ["avx", "avx2"],
+                    "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 32 * 1024 ** 3}
+    candidate = _candidate("stock", qualification_status="qualified", qualified_portable_requirements=requirements)
+    static = {"os": "windows", "architecture": "x86_64", "cpu_isa_flags": ["avx", "avx2", "avx512f"],
+              "logical_cpu_threads": 12, "installed_physical_ram_bytes": 64 * 1024 ** 3}
+    for overrides, compatible in [
+        ({}, True), ({"logical_cpu_threads": 4, "installed_physical_ram_bytes": 32 * 1024 ** 3}, True),
+        ({"cpu_isa_flags": ["avx"]}, False), ({"installed_physical_ram_bytes": None}, False),
+        ({"logical_cpu_threads": 2}, False), ({"os": "linux"}, False),
+    ]:
+        plan = build_recipe_discovery_plan(hardware={"capabilities": {"avx2": True},
+            "available_resources": {"ram_gib": 16}, "static_capabilities": {**static, **overrides}},
+            candidates=[candidate], role="fast_code")
+        assert (plan["baseline"] is not None) is compatible
+
+
+def test_runtime_distribution_platform_requires_matching_os_and_architecture():
+    candidate = _candidate("stock", qualification_status="qualified",
+                           runtime_distribution_manifest={"platform": "windows-amd64"})
+    for static, expected in [
+        ({"os": "windows", "architecture": "AMD64"}, None),
+        ({"os": "linux", "architecture": "x86_64"}, "runtime_distribution_platform_mismatch"),
+        ({"os": "windows", "architecture": "arm64"}, "runtime_distribution_platform_mismatch"),
+        ({"os": "windows"}, "runtime_distribution_platform_unreported"),
+    ]:
+        plan = build_recipe_discovery_plan(
+            hardware={"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16},
+                      "static_capabilities": static},
+            candidates=[candidate], role="fast_code",
+        )
+        if expected is None:
+            assert plan["baseline"]["candidate_id"] == "stock"
+        else:
+            assert plan["baseline"] is None
+            assert expected in plan["rejected_candidates"][0]["reasons"]
+
+
+def test_pareto_does_not_assume_missing_metrics_are_equal():
+    from local_ai_hub.recipe_discovery import _dominates
+
+    fast = {"quality_score": 0.95, "duration_ms": 10}
+    measured = {"quality_score": 0.9, "duration_ms": 20, "energy_j": 1}
+    assert not _dominates(fast, measured)
+    assert not _dominates(measured, fast)
+    assert _dominates(fast, {"quality_score": 0.9, "duration_ms": 20})
+
+
+def test_recommendation_requires_trusted_quality_floor_before_speed():
+    def measurement(candidate, quality, duration):
+        return {
+            "candidate_id": candidate, "experiment_id": candidate + "-experiment",
+            "measurement_id": candidate + "-measurement", "comparison_key": "same-suite",
+            "receipt_sha256": "a" * 64, "completed": True, "truncated": False,
+            "fallback_used": False, "synthetic": False, "native_execution": True,
+            "physical_device_placement": True, "cleanup_confirmed": True,
+            "stable_repeated_runs": True,
+            "quality_score": quality, "duration_ms": duration,
+        }
+
+    arguments = {
+        "hardware": {"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16}},
+        "candidates": [_candidate("fast"), _candidate("slow")],
+        "role": "fast_code",
+        "measurements": [measurement("fast", 0.8, 10), measurement("slow", 0.95, 100)],
+        "priority": ["speed"],
+    }
+    plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": 0.9},
+                                       trusted_measurements=True)
+    recommendation = plan["benchmark"]["recommendation"]
+    assert recommendation["measurement"]["candidate_id"] == "slow"
+    assert recommendation["activation_authorized"] is False
+    for floor in (None, True, float("nan"), -1):
+        plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": floor},
+                                           trusted_measurements=True)
+        assert plan["benchmark"]["recommendation"]["measurement"] is None
+    plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": 0.9})
+    assert plan["benchmark"]["recommendation"]["measurement"] is None
+    for limit in ({"max_task_duration_ms": 50}, {"max_energy_j": 10},
+                  {"max_peak_memory_mib": 100}, {"max_task_duration_ms": True}):
+        plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": 0.9, **limit},
+                                           trusted_measurements=True)
+        assert plan["benchmark"]["recommendation"]["measurement"] is None
+    arguments["measurements"][1]["stable_repeated_runs"] = False
+    plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": 0.9},
+                                       trusted_measurements=True)
+    assert plan["benchmark"]["recommendation"]["measurement"] is None
+    arguments["measurements"] = [measurement("slow", 0.99, 100), measurement("slow", 0.95, 20)]
+    arguments["measurements"][1]["measurement_id"] = "fast-repeat"
+    plan = build_recipe_discovery_plan(**arguments, benchmark_suite={"quality_floor": 0.9},
+                                       trusted_measurements=True)
+    assert plan["benchmark"]["recommendation"]["measurement"]["measurement_id"] == "fast-repeat"
+
+
 def test_legacy_recipe_experiment_id_stays_stable_without_version_identity():
     candidate = _candidate()
     option = candidate["experiment_options"][0]
@@ -608,3 +702,33 @@ def test_nonboolean_required_capability_is_consistently_reported_unknown():
     assert plan["hardware"]["unreported_forbidden_capabilities"] == []
     assert plan["baseline"] is None
     assert plan["rejected_candidates"][0]["reasons"] == ["missing_capability:avx2"]
+
+
+def test_plan_exposes_exact_missing_recipe_execution_evidence(tmp_path):
+    candidate = _versioned_negative_capability_candidate()
+    benchmark = {"suite_id": "portable-hardware-fixture", "data_sha256": "c" * 64,
+                 "seed": 3, "methodology": {"id": "fixed-test"}}
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "incompatible_driver": False},
+                  "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code", benchmark_suite=benchmark,
+    )
+
+    blockers = [
+        "recipe_bound_task_execution_api_missing",
+        "task_run_origin_authentication_missing",
+        "exact_model_revision_receipt_missing",
+        "installed_artifact_admission_unavailable",
+        "runtime_closure_receipt_missing",
+        "cleanup_receipt_missing",
+    ]
+    assert plan["execution"]["performed"] is False
+    assert plan["execution"]["execution_supported"] is False
+    assert plan["execution"]["blockers"] == blockers
+    assert all(blocker in plan["evidence_gaps"] for blocker in blockers)
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+    from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
+    schedule_plan = plan_recipe_discovery_experiments(
+        RecipeCandidateStore(tmp_path), plan, max_experiments=8,
+    )
+    assert schedule_plan["execution_blockers"] == blockers

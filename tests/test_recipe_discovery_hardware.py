@@ -28,10 +28,22 @@ def _providers(*, telemetry=None, detector=None, ram=8192, isa=None, disk_path=N
         memory_sampler=lambda: ram,
         gpu_telemetry_sampler=lambda: telemetry or {"available": False},
         cpu_isa_detector=lambda: isa,
+        installed_ram_sampler=lambda: None,
         disk_path=disk_path,
         disk_sampler=disk_sampler,
     )
     return result, calls
+
+
+def test_installed_memory_is_distinct_from_current_available_memory():
+    providers = dict(hardware_detector=lambda *a, **k: {"os": "windows", "arch": "AMD64"},
+                     memory_sampler=lambda: 1024, gpu_telemetry_sampler=lambda: {},
+                     cpu_isa_detector=lambda: {"avx2": True})
+    result = detect_recipe_discovery_hardware(**providers, installed_ram_sampler=lambda: 32 * 1024 ** 3)
+    assert result["static_capabilities"]["installed_physical_ram_bytes"] == 32 * 1024 ** 3
+    assert result["available_resources"]["ram_mib"] == 1024
+    failed = detect_recipe_discovery_hardware(**providers, installed_ram_sampler=lambda: True)
+    assert failed["static_capabilities"]["installed_physical_ram_bytes"] is None
 
 
 def test_reports_explicit_backend_hints_without_inventing_operation_precision_or_isa():

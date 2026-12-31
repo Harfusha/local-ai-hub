@@ -93,6 +93,9 @@ def inspect_task_qualification_for_recipe(
             # of the complete executable/dependency closure.
             reasons.add("runtime_closure_sha256_unattested")
 
+    if run.get("recipe_experiment_id") != experiment_id:
+        reasons.add("recipe_experiment_identity_mismatch_or_unattested")
+
     run_id = run.get("run_id")
     if (not isinstance(run_id, str) or not run_id.strip()
             or qualification.get("run_id") != run_id):

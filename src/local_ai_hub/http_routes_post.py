@@ -81,12 +81,60 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
         raise ValueError("recipe discovery payload must be an object")
+    if "local_qualified_nomic_cpu_preview" in payload:
+        required = {"local_qualified_nomic_cpu_preview", "verify_local_files", "qualified_version",
+                    "install_receipt_sha256", "expected_plan_sha256", "url"}
+        if (set(payload) != required or payload["local_qualified_nomic_cpu_preview"] is not True
+                or payload["verify_local_files"] is not True):
+            raise ValueError("qualified_preview_request_invalid")
+        effective_config = config if config is not None else getattr(services_module.APP, "config", None)
+        if not isinstance(effective_config, dict) or not isinstance(effective_config.get("_config_path"), str):
+            raise ValueError("qualified_preview_config_unavailable")
+        from .recipe_stock_activation_evidence import preview_owned_nomic_cpu_config
+        from .state_paths import configured_state_dir
+
+        trust = effective_config.get("recipe_discovery", {})
+        keys = trust.get("trusted_public_keys", []) if isinstance(trust, dict) else []
+        return preview_owned_nomic_cpu_config(
+            Path(effective_config["_config_path"]), configured_state_dir(effective_config, create=False),
+            qualified_version=payload["qualified_version"], install_receipt_sha256=payload["install_receipt_sha256"],
+            expected_plan_sha256=payload["expected_plan_sha256"], url=payload["url"],
+            trusted_public_keys=tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else (),
+        )
+    if "local_qualified_install_plan" in payload:
+        if payload["local_qualified_install_plan"] is not True or set(payload) != {"local_qualified_install_plan", "role"}:
+            raise ValueError("qualified_install_request_invalid")
+        role = payload.get("role")
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError("qualified_install_role_invalid")
+        effective_config = config if config is not None else getattr(services_module.APP, "config", None)
+        if not isinstance(effective_config, dict):
+            raise ValueError("qualified_install_config_unavailable")
+        from .state_paths import configured_state_dir
+        from .recipe_stock_installation import plan_local_qualified_stock_installation
+        trust_config = effective_config.get("recipe_discovery", {})
+        keys = trust_config.get("trusted_public_keys", []) if isinstance(trust_config, dict) else []
+        trusted_keys = tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else ()
+        return plan_local_qualified_stock_installation(
+            configured_state_dir(effective_config, create=False), role.strip(), trusted_public_keys=trusted_keys,
+        )
     candidates = payload.get("candidates")
     if payload.get("candidate_catalog") is not None:
         if payload.get("candidate_catalog") != "selected_stock_models" or candidates is not None:
             raise ValueError("candidate_catalog must be selected_stock_models and cannot be combined with caller candidates")
         from .selected_pack_installer import selected_stock_recipe_candidates
         candidates = selected_stock_recipe_candidates(payload.get("role"))
+        effective_config = config if config is not None else getattr(services_module.APP, "config", None)
+        if isinstance(effective_config, dict):
+            from .state_paths import configured_state_dir
+            from .recipe_nomic_publication import owned_qualified_stock_candidates
+
+            trust_config = effective_config.get("recipe_discovery", {})
+            keys = trust_config.get("trusted_public_keys", []) if isinstance(trust_config, dict) else []
+            trusted_keys = tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else ()
+            candidates = owned_qualified_stock_candidates(
+                configured_state_dir(effective_config, create=False), candidates, trusted_public_keys=trusted_keys,
+            )
     hardware = payload.get("hardware")
     detected_hardware = None
     if hardware is None:
@@ -105,13 +153,38 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         attempted_experiment_ids = sorted(set(supplied_attempts) | set(persisted_attempts))
     else:
         attempted_experiment_ids = supplied_attempts
+    signed_measurements = [
+        candidate["qualified_measurement"] for candidate in candidates
+        if isinstance(candidate.get("qualified_measurement"), dict)
+    ] if payload.get("candidate_catalog") == "selected_stock_models" else []
     result = build_recipe_discovery_plan(
         hardware=hardware, candidates=candidates,
-        role=payload.get("role"), measurements=payload.get("measurements", ()),
+        role=payload.get("role"), measurements=signed_measurements or payload.get("measurements", ()),
+        trusted_measurements=bool(signed_measurements),
         benchmark_suite=payload.get("benchmark_suite"),
         priority=payload.get("priority", ("quality", "speed", "energy")),
         attempted_experiment_ids=attempted_experiment_ids,
     )
+    if "tuning_policy" in payload:
+        from .recipe_autotuning import plan_recipe_tuning
+        from .recipe_candidate_store import RecipeCandidateStore
+        from .state_paths import configured_state_dir
+
+        policy = payload["tuning_policy"]
+        required = {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio"}
+        if not isinstance(policy, dict) or not required <= set(policy) or set(policy) - required - {"max_proposals", "priorities"}:
+            raise ValueError("recipe_tuning_policy_invalid")
+        effective_config = config if config is not None else getattr(services_module.APP, "config", None)
+        if not isinstance(effective_config, dict):
+            raise ValueError("recipe_tuning_state_unavailable")
+        schedule = result["benchmark"]["schedule"]
+        source = schedule[0].get("scheduler_input") if schedule else None
+        if not source:
+            result["tuning"] = {"status": "canonical_baseline_required", "proposals": [],
+                                "activation_authorized": False}
+        else:
+            store = RecipeCandidateStore(configured_state_dir(effective_config, create=False))
+            result["tuning"] = plan_recipe_tuning(store, source["candidate"], source["spec"], **policy)
     if payload.get("candidate_catalog") == "selected_stock_models":
         from .recipe_discovery_alternatives import plan_discovery_alternatives
 
@@ -1731,6 +1804,10 @@ class HTTPPostRoutesMixin:
                     self._send(200, result); return
                 self._send(200, services_module.APP.services.task_scaffold(payload)); return
             if 'post_models_manage_1' in post_route_ids:
+                if type(payload.get("action")) is str and payload["action"] in {"review_nomic_recipe", "publish_nomic_recipe"}:
+                    result = self._handle_nomic_recipe_review(payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] in {
                     "measure_nomic_cuda_candidate", "evaluate_nomic_holdout_candidate",
                 }:

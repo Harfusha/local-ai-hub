@@ -951,6 +951,51 @@ class HTTPAdminMixin:
         except Exception as exc:
             return {"success": False, "error": f"Ollama query failed: {exc}", "models": []}
 
+    def _handle_nomic_recipe_review(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Review or explicitly publish local Nomic evidence. Never activate a route."""
+        import re
+        from . import http_server as services_module
+        from .state_paths import configured_state_dir
+        from .recipe_nomic_review import review_recorded_nomic_observations
+        from .recipe_nomic_publication import publish_owned_nomic_recipe
+
+        def reject(code: str, status: int = 400) -> dict[str, Any]:
+            return {"success": False, "error_code": code, "status_code": status,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
+        if (getattr(self, "_authorization_actor", None) != "local" or not self._loopback_client()
+                or self.headers.get("X-LocalAI-Client") != "desktop"
+                or any(self.headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))):
+            return reject("recipe_nomic_local_operator_required", 403)
+        fields = {"action", "observation_sha256s", "minimum_quality", "maximum_quality_spread", "maximum_duration_ratio"}
+        publish = type(payload) is dict and payload.get("action") == "publish_nomic_recipe"
+        if (type(payload) is not dict or type(payload.get("action")) is not str
+                or payload["action"] not in {"review_nomic_recipe", "publish_nomic_recipe"}
+                or set(payload) != (fields | {"confirm", "approved_review_sha256"} if publish else fields)):
+            return reject("recipe_nomic_review_request_invalid")
+        if publish:
+            request_id = self.headers.get("X-LocalAI-Request-ID")
+            if (payload["confirm"] is not True or type(payload["approved_review_sha256"]) is not str
+                    or re.fullmatch(r"[a-f0-9]{64}", payload["approved_review_sha256"]) is None
+                    or self.headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"
+                    or type(request_id) is not str or re.fullmatch(r"[a-f0-9]{32}", request_id) is None
+                    or getattr(self, "_journal_request_id", None) != request_id
+                    or getattr(self, "_journal_finished", True) is not False):
+                return reject("recipe_nomic_publication_confirmation_required")
+        try:
+            state = configured_state_dir(services_module.APP.config, create=False)
+            options = {key: payload[key] for key in ("minimum_quality", "maximum_quality_spread", "maximum_duration_ratio")}
+            if publish:
+                result = publish_owned_nomic_recipe(
+                    state, payload["observation_sha256s"], **options,
+                    approved_review_sha256=payload["approved_review_sha256"], operator_confirmed=True,
+                )
+                return {"success": True, **result}
+            return {"success": True, "review": review_recorded_nomic_observations(
+                state, payload["observation_sha256s"], **options)}
+        except (ValueError, KeyError, TypeError, OSError):
+            return reject("recipe_nomic_review_or_publication_rejected", 409)
+
     def _handle_nomic_measurement_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Local operator-only Nomic candidate measurements; never promote a route."""
         import base64
@@ -993,7 +1038,9 @@ class HTTPAdminMixin:
                             "dataset_sha256", "approved_manifest_sha256", "runtime_manifest_b64",
                             "heldout_attestation", "run_id", "valid_until"}
         required = holdout_required if holdout_action else synthetic_required
-        allowed_payloads = (required,) if holdout_action else (required, required | {"measurement_encoding_format"})
+        allowed_payloads = ((required, required | {"recipe_experiment"}) if cpu_holdout
+                            else (required,) if holdout_action
+                            else (required, required | {"measurement_encoding_format"}))
         if (type(payload) is not dict or set(payload) not in allowed_payloads
                 or (not holdout_action and "measurement_encoding_format" in payload and (
                     type(payload["measurement_encoding_format"]) is not str
@@ -1006,6 +1053,14 @@ class HTTPAdminMixin:
                     or (not cpu_holdout and payload.get("approved_manifest_sha256") != RUNTIME_ROSTER_SHA)
                     or type(payload.get("heldout_attestation")) is not dict))):
             return hold("nomic_measurement_explicit_approval_required", 400)
+        recipe_request = payload.get("recipe_experiment")
+        if recipe_request is not None and (
+                type(recipe_request) is not dict or set(recipe_request) != {"candidate_id", "spec", "experiment_id"}
+                or recipe_request.get("candidate_id") != "nomic-notebook-cpu-batch8-t4"
+                or type(recipe_request.get("spec")) is not dict
+                or type(recipe_request.get("experiment_id")) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", recipe_request["experiment_id"]) is None):
+            return hold("recipe_nomic_cpu_request_invalid", 400)
         run_id = payload["run_id"]
         if (type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
                 or headers.get("X-LocalAI-Request-ID") != run_id
@@ -1131,7 +1186,36 @@ class HTTPAdminMixin:
                 with execution_budget_scope(budget) as effective:
                     before = effective.snapshot()["usage"]
                     dispatched = True
-                    if holdout_action:
+                    recipe_summary = None
+                    if recipe_request is not None:
+                        from .recipe_nomic_cpu_benchmark import run_recorded_nomic_cpu_recipe
+                        from .selected_pack_installer import selected_stock_recipe_candidates
+                        from .state_paths import configured_state_dir
+
+                        candidate = next(c for c in selected_stock_recipe_candidates("embedding")
+                                         if c["id"] == recipe_request["candidate_id"])
+                        recipe_summary = run_recorded_nomic_cpu_recipe(
+                            configured_state_dir(services.config, create=False), services, candidate,
+                            recipe_request["spec"], recipe_request["experiment_id"],
+                            authorized_experiment_id=recipe_request["experiment_id"],
+                            dataset_raw=raw, runtime_manifest_raw=runtime_manifest_raw,
+                            approved_runtime_manifest_sha256=payload["approved_manifest_sha256"],
+                            heldout_attestation=payload["heldout_attestation"], run_id=run_id,
+                            valid_until=valid_until, wait_timeout=600.0, cancel_event=cancel_event,
+                            _include_owner_result=True)
+                        result = recipe_summary.pop("owner_result", None)
+                        if result is None:
+                            if recipe_summary["status"] == "already_claimed_or_attempted":
+                                return hold("recipe_nomic_cpu_already_claimed_or_attempted")
+                            owner_failure = recipe_summary.get("owner_result") or {}
+                            uncertain = owner_failure.get("outcome_unknown") is True or owner_failure.get("terminal") is not True
+                            return {"success": False, "error_code": "recipe_nomic_cpu_not_completed",
+                                    "status_code": 503 if uncertain else 409, "candidate_only": True,
+                                    "production_authorized": False, "terminal": not uncertain,
+                                    "retryable": False, "outcome_unknown": uncertain,
+                                    **({"operation_not_started": True}
+                                       if owner_failure.get("operation_not_started") is True else {})}
+                    elif holdout_action:
                         result = services.evaluate_nomic_embedding_candidate_holdout(
                             raw, expected_device=payload["device"], run_id=run_id,
                             approved_runtime_manifest_sha256=payload["approved_manifest_sha256"],
@@ -1210,7 +1294,8 @@ class HTTPAdminMixin:
                             or result.get("backend") != "llama_cpp" or result.get("device") != payload["device"]
                             or "embeddings" in result):
                         return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
-                    return {**result, "measurement_budget_usage": usage}
+                    return {**result, "measurement_budget_usage": usage,
+                            **({"recipe_experiment": recipe_summary} if recipe_summary is not None else {})}
                 if result.get("success") is True and (usage != {"auxiliary_calls": 80,
                         "auxiliary_input_tokens": 102400, "physical_calls": 80, "physical_input_tokens": 102400}
                         or result.get("candidate_only") is not True or result.get("synthetic_only") is not True

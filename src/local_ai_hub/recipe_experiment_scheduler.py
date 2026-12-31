@@ -20,7 +20,9 @@ from .recipe_candidate_store import (
     RecipeCandidateStoreError,
     TrustedRecipeEvidence,
     canonical_experiment_identity,
+    _resolve_experiment_role,
 )
+from .recipe_task_execution_adapter import RECIPE_EXECUTION_BLOCKERS
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -47,8 +49,8 @@ def run_recipe_experiment_schedule(
 
     Each item must be ``{"candidate": ..., "spec": ..., "baseline": bool}``.
     Exactly one baseline is required and must be first. ``max_experiments``
-    bounds runner invocations (including failed invocations). Verified identities
-    are skipped; an unverified prior attempt remains eligible for retry.
+    bounds runner invocations (including failed invocations). Previously claimed
+    or attempted identities require review before any further execution.
 
     The admission callback is called before each runner invocation and must
     return the literal ``True``. The runner receives no install or activation
@@ -95,11 +97,21 @@ def run_recipe_experiment_schedule(
         seen.add(identity)
         prepared.append((candidate, spec, baseline, identity))
 
+    def comparison(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple:
+        return (_resolve_experiment_role(candidate, spec), spec["workload"], spec["seed"], spec["methodology"])
+
+    baseline_comparison = comparison(prepared[0][0], prepared[0][1])
+    if any(comparison(candidate, spec) != baseline_comparison for candidate, spec, _, _ in prepared[1:]):
+        raise RecipeExperimentScheduleError("recipe_experiment_comparison_mismatch")
+
     results: list[dict[str, Any]] = []
     run_count = 0
+    baseline_verified = False
     for candidate, spec, baseline, identity in prepared:
         row: dict[str, Any] = {"experiment_id": identity, "baseline": baseline}
         if not store.should_run_experiment(identity):
+            if baseline:
+                baseline_verified = True
             row["status"] = "verified_result_exists"
             results.append(row)
             continue
@@ -109,6 +121,10 @@ def run_recipe_experiment_schedule(
             continue
         if run_count >= max_experiments:
             row["status"] = "budget_exhausted"
+            results.append(row)
+            continue
+        if not baseline and not baseline_verified:
+            row["status"] = "baseline_not_verified"
             results.append(row)
             continue
         try:
@@ -122,6 +138,10 @@ def run_recipe_experiment_schedule(
             results.append(row)
             continue
 
+        if not store.claim_experiment(candidate, spec):
+            row["status"] = "already_claimed_or_attempted"
+            results.append(row)
+            continue
         run_count += 1
         try:
             run_result = runner(deepcopy(candidate), deepcopy(spec), identity)
@@ -168,6 +188,8 @@ def run_recipe_experiment_schedule(
             row.update(status="receipt_rejected", record_id=record["record_id"])
             results.append(row)
             continue
+        if baseline and record["status"] == "verified_result":
+            baseline_verified = True
         row.update(status=record["status"], record_id=record["record_id"])
         results.append(row)
 
@@ -222,8 +244,12 @@ def plan_recipe_experiment_schedule(
             raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
         seen.add(identity)
 
-        if not store.should_run_experiment(identity):
-            status = "verified_result_exists"
+        existing = store.find_experiment(identity)
+        if existing is not None:
+            status = ("verified_result_exists" if existing.get("status") == "verified_result"
+                      else "already_claimed_or_attempted")
+        elif store.has_execution_claim(identity):
+            status = "already_claimed_or_attempted"
         elif budgeted >= max_experiments:
             status = "budget_exhausted"
         else:
@@ -246,12 +272,7 @@ def plan_recipe_experiment_schedule(
         "schema": "hub-recipe-experiment-plan/1",
         "execution": {"performed": False, "install_performed": False, "activation_performed": False},
         "authorization_required": pending > 0,
-        "execution_blockers": [
-            "recipe_bound_task_execution_api_missing",
-            "installed_artifact_admission_unavailable",
-            "authenticated_runtime_closure_receipt_missing",
-            "cleanup_receipt_missing",
-        ],
+        "execution_blockers": list(RECIPE_EXECUTION_BLOCKERS),
         "results": rows,
     }
 
@@ -265,7 +286,7 @@ def plan_recipe_discovery_experiments(
     """Bind generated discovery rows to exact scheduler identities without running them.
 
     Rows lacking a canonical scheduler_input stay visible as identity blockers.
-    The baseline must remain first. Store lookup suppresses only verified results.
+    The baseline must remain first. Store lookup suppresses prior attempts and claims.
     """
     if not isinstance(discovery_plan, Mapping):
         raise RecipeExperimentScheduleError("recipe_discovery_plan_required")

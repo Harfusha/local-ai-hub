@@ -276,7 +276,8 @@ def test_stock_candidate_identity_matches_recipe_experiment_store_identity():
         "methodology": {"id": "quality-latency-v1"},
     }
     plan = build_recipe_discovery_plan(
-        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16},
+                  "static_capabilities": {"os": "windows", "architecture": "amd64"}},
         candidates=[candidate], role="embedding", benchmark_suite=suite,
     )
     expected = canonical_experiment_identity(candidate, {

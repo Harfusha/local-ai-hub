@@ -1,0 +1,116 @@
+import pytest
+
+from local_ai_hub.recipe_autotuning import plan_recipe_tuning
+from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence, canonical_experiment_identity
+
+
+def inputs():
+    candidate = {"id": "test", "qualification_status": "candidate", "role": "embedding",
+                 "model_identity": {"id": "model", "revision": "r", "sha256": "a" * 64},
+                 "runtime_identity": {"id": "runtime", "version": "v", "closure_sha256": "b" * 64},
+                 "capability_predicates": {"requires": ["avx2"]},
+                 "recipe": {"threads": 4, "threads_batch": 4, "batch_size": 512, "ubatch_size": 256},
+                 "runtime_supported_parameters": ["threads", "threads_batch", "batch_size", "ubatch_size"],
+                 "experiment_options": [{"parameters": {"threads": 2}}, {"parameters": {"threads_batch": 2}},
+                                        {"parameters": {"ubatch_size": 999}}, {"parameters": {"unknown": 1}}]}
+    spec = {"role": "embedding", "workload": {"suite_id": "suite", "data_sha256": "c" * 64},
+            "seed": 0, "methodology": {"id": "quality-v1"}}
+    return candidate, spec
+
+
+def record(store, candidate, spec, overrides, *, duration, quality=0.95, energy=None):
+    spec = {**spec, "config": overrides}
+    identity = canonical_experiment_identity(candidate, spec)
+    measurements = [{"measurement_id": f"repeat-{i}", "experiment_id": identity, "candidate_id": candidate["id"],
+                     "model_id": "model", "model_revision": "r", "model_sha256": "a" * 64,
+                     "runtime_id": "runtime", "runtime_version": "v", "runtime_sha256": "b" * 64,
+                     "receipt_sha256": str(i + 1) * 64, "completed": True, "truncated": False,
+                     "fallback_used": False, "synthetic": False, "native_execution": True,
+                     "physical_device_placement": True, "cleanup_confirmed": True,
+                     "quality_score": quality, "duration_ms": duration + i, "energy_j": energy} for i in range(3)]
+    store.record_experiment(candidate, spec, evidence=TrustedRecipeEvidence._from_trusted_caller(measurements))
+    return identity
+
+
+def plan(store, candidate, spec, **kwargs):
+    return plan_recipe_tuning(store, candidate, spec, **{"quality_floor": 0.9,
+        "maximum_quality_spread": 0.02, "maximum_duration_ratio": 1.1, **kwargs})
+
+
+def test_tuning_requires_stable_baseline_and_combines_only_measured_improvements(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    assert [p["kind"] for p in plan(store, candidate, spec)["proposals"]] == ["baseline"]
+    record(store, candidate, spec, {}, duration=100)
+    assert [p["kind"] for p in plan(store, candidate, spec)["proposals"]] == ["single", "single"]
+    first = record(store, candidate, spec, {"threads": 2}, duration=70)
+    record(store, candidate, spec, {"threads_batch": 2}, duration=110)
+    assert plan(store, candidate, spec)["proposals"] == []
+
+    other = RecipeCandidateStore(tmp_path / "other")
+    record(other, candidate, spec, {}, duration=100)
+    a = record(other, candidate, spec, {"threads": 2}, duration=70)
+    b = record(other, candidate, spec, {"threads_batch": 2}, duration=80)
+    proposals = plan(other, candidate, spec)["proposals"]
+    assert len(proposals) == 1
+    assert proposals[0]["kind"] == "combined"
+    assert proposals[0]["components"] == sorted([a, b])
+    assert proposals[0]["execution_authorized"] is False
+    assert first == a
+    record(other, candidate, spec, {"threads": 2, "threads_batch": 2}, duration=60)
+    frontier = plan(other, candidate, spec)
+    assert frontier["recommended_experiment_id"] == canonical_experiment_identity(
+        candidate, {**spec, "config": {"threads": 2, "threads_batch": 2}}
+    )
+    assert len(frontier["pareto_frontier"]) == 1
+
+
+def test_tuning_prioritizes_expected_gain_per_cost_with_a_bounded_budget(tmp_path):
+    candidate, spec = inputs()
+    candidate["experiment_options"][0].update(expected_gain=0.1, estimated_cost_ms=100)
+    candidate["experiment_options"][1].update(expected_gain=0.05, estimated_cost_ms=10)
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100)
+    result = plan(store, candidate, spec, max_proposals=1)
+    assert len(result["proposals"]) == 1
+    assert result["proposals"][0]["scheduler_input"]["spec"]["config"] == {"threads_batch": 2}
+
+
+def test_tuning_preserves_energy_tradeoffs_and_respects_priorities(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100, energy=20)
+    fast = record(store, candidate, spec, {"threads": 2}, duration=70, energy=30)
+    efficient = record(store, candidate, spec, {"threads_batch": 2}, duration=80, energy=10)
+    speed = plan(store, candidate, spec, priorities=["speed", "energy"])
+    energy = plan(store, candidate, spec, priorities=["energy", "speed"])
+    assert speed["recommended_experiment_id"] == fast
+    assert energy["recommended_experiment_id"] == efficient
+    assert {row["id"] for row in energy["pareto_frontier"]} == {fast, efficient}
+    with pytest.raises(ValueError, match="policy_invalid"):
+        plan(store, candidate, spec, priorities=["energy", "energy"])
+
+
+def test_tuning_does_not_repeat_orphan_execution_claim(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    identity = canonical_experiment_identity(candidate, {**spec, "config": candidate["recipe"]})
+    claims = tmp_path / "recipe-candidates" / "execution-claims"
+    claims.mkdir(parents=True)
+    (claims / (identity + ".claim")).write_text(identity, encoding="ascii")
+    result = plan(store, candidate, spec)
+    assert result["baseline"]["status"] == "attempted_unverified"
+    assert result["proposals"] == []
+
+
+def test_tuning_rejects_bad_policy_and_never_retries_unverified(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    store.record_experiment(candidate, spec, outcome={"status": "unknown"})
+    assert plan(store, candidate, spec)["proposals"] == []
+    with pytest.raises(ValueError, match="policy_invalid"):
+        plan(store, candidate, spec, quality_floor=True)
+    other = RecipeCandidateStore(tmp_path / "other")
+    record(other, candidate, spec, {}, duration=100, quality=0.8)
+    assert plan(other, candidate, spec)["baseline"]["status"] == "quality_or_stability_failed"
+    assert plan(other, candidate, spec)["proposals"] == []

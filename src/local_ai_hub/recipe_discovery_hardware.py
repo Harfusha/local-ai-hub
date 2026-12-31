@@ -108,6 +108,7 @@ def detect_recipe_discovery_hardware(
     memory_sampler: Callable[[], Any] | None = None,
     gpu_telemetry_sampler: Callable[[], Any] | None = None,
     cpu_isa_detector: Callable[[], Any] | None = None,
+    installed_ram_sampler: Callable[[], Any] | None = None,
     disk_path: str | Path | None = None,
     disk_sampler: Callable[[Path], Any] | None = None,
 ) -> dict[str, Any]:
@@ -183,6 +184,17 @@ def detect_recipe_discovery_hardware(
         if static_capabilities[key] is None:
             unknowns.append(f"static_capabilities.{key}: unavailable from host inventory")
     # Omit names, serials, driver strings, and other host/device identifiers.
+    if installed_ram_sampler is None and sys.platform == "win32":
+        from .nomic_candidate_measurements import _installed_physical_ram_bytes
+
+        installed_ram_sampler = _installed_physical_ram_bytes
+    try:
+        installed_ram = installed_ram_sampler() if installed_ram_sampler is not None else None
+    except Exception:
+        installed_ram = None
+    static_capabilities["installed_physical_ram_bytes"] = (
+        installed_ram if type(installed_ram) is int and installed_ram > 0 else None
+    )
     public_inventory = {
         "os": os_name,
         "platform": platform_name,

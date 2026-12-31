@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -230,6 +231,15 @@ def _validated_evidence(
         if (type(quality) not in (int, float) or not math.isfinite(quality)
                 or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0):
             raise RecipeCandidateStoreError("recipe_candidate_quality_or_duration_missing")
+        optional_metrics = {}
+        for key in ("energy_j", "peak_memory_mib", "peak_vram_mib", "ttft_ms", "throughput_per_second",
+                    "cold_start_ms", "warm_start_ms"):
+            value = measurement.get(key)
+            if value is None:
+                continue
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise RecipeCandidateStoreError("recipe_candidate_optional_metric_invalid")
+            optional_metrics[key] = value
         result.append({
             "measurement_id": measurement_id,
             "experiment_id": experiment_id,
@@ -237,6 +247,7 @@ def _validated_evidence(
             "receipt_sha256": receipt_hash,
             "quality_score": quality,
             "duration_ms": duration,
+            **optional_metrics,
         })
     return sorted(result, key=lambda row: (row["experiment_id"], row["measurement_id"]))
 
@@ -252,6 +263,7 @@ class RecipeCandidateStore:
         self,
         candidate: Mapping[str, Any],
         evidence: TrustedRecipeEvidence,
+        *, qualification_review: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Persist one qualified candidate version after trusted caller verification."""
         if not isinstance(candidate, Mapping) or not _text(candidate.get("id")):
@@ -279,6 +291,18 @@ class RecipeCandidateStore:
             "qualification_status": "qualified",
             "benchmark_evidence": evidence_records,
         }
+        if qualification_review is not None:
+            if not isinstance(qualification_review, Mapping):
+                raise RecipeCandidateStoreError("recipe_qualification_review_invalid")
+            review = dict(qualification_review)
+            review_digest = review.pop("review_sha256", None)
+            if (review.get("schema") != "hub-nomic-recipe-review/1" or review.get("status") != "eligible_for_review"
+                    or review.get("activation_authorized") is not False
+                    or review.get("observation_sha256") != sorted(row["receipt_sha256"] for row in evidence_records)
+                    or not isinstance(review_digest, str) or not _SHA256_RE.fullmatch(review_digest)
+                    or hashlib.sha256(_canonical_json(review).encode("utf-8")).hexdigest() != review_digest):
+                raise RecipeCandidateStoreError("recipe_qualification_review_invalid")
+            record["qualification_review"] = {**review, "review_sha256": review_digest}
         version = hashlib.sha256(_canonical_json(record).encode("utf-8")).hexdigest()
         record["version"] = version
         _canonical_json(record)
@@ -347,7 +371,7 @@ class RecipeCandidateStore:
             atomic_write_file(target, _canonical_json(record))
         return record
 
-    def find_experiment(self, experiment_id: str) -> dict[str, Any] | None:
+    def find_experiment(self, experiment_id: str, *, observation_sha256: str | None = None) -> dict[str, Any] | None:
         """Return verified result when present, otherwise newest unverified attempt."""
         if not isinstance(experiment_id, str) or not _SHA256_RE.fullmatch(experiment_id):
             raise RecipeCandidateStoreError("recipe_experiment_identity_invalid")
@@ -361,6 +385,12 @@ class RecipeCandidateStore:
             if path.is_symlink() or not path.is_file():
                 raise RecipeCandidateStoreError("recipe_experiment_store_entry_invalid")
             records.append(self._read_experiment_record(path))
+        if observation_sha256 is not None:
+            if not isinstance(observation_sha256, str) or not _SHA256_RE.fullmatch(observation_sha256):
+                raise RecipeCandidateStoreError("recipe_observation_identity_invalid")
+            records = [row for row in records if isinstance(row.get("outcome_claim"), Mapping)
+                       and row["outcome_claim"].get("observation_sha256") == observation_sha256
+                       and row["outcome_claim"].get("status") == "observed_unreviewed"]
         verified = [row for row in records if row.get("status") == "verified_result"]
         if verified:
             return sorted(verified, key=lambda row: row["record_id"])[-1]
@@ -390,6 +420,34 @@ class RecipeCandidateStore:
                     verified_ids.add(directory.name)
         return sorted(verified_ids)
 
+    def has_execution_claim(self, experiment_id: str) -> bool:
+        if not isinstance(experiment_id, str) or not _SHA256_RE.fullmatch(experiment_id):
+            raise RecipeCandidateStoreError("recipe_experiment_identity_invalid")
+        directory = self._root / "execution-claims"
+        path = directory / (experiment_id + ".claim")
+        if self.state_dir.is_symlink() or self._root.is_symlink() or directory.is_symlink() or path.is_symlink():
+            raise RecipeCandidateStoreError("recipe_candidate_store_link_rejected")
+        return path.exists()
+
+    def claim_experiment(self, candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> bool:
+        """Claim once before native execution. Uncertain claims require operator review."""
+        identity = canonical_experiment_identity(candidate, spec)
+        if self.find_experiment(identity) is not None:
+            return False
+        directory = self._root / "execution-claims"
+        path = directory / (identity + ".claim")
+        self._prepare_target(directory, path)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(identity + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.record_experiment(candidate, spec, outcome={"status": "execution_claimed"})
+        return True
+
     def should_run_experiment(self, experiment_id: str) -> bool:
         """Suppress only exact identities with at least one trusted completed result."""
         result = self.find_experiment(experiment_id)
@@ -401,7 +459,13 @@ class RecipeCandidateStore:
             return []
         if self._root.is_symlink():
             raise RecipeCandidateStoreError("recipe_candidate_store_link_rejected")
-        dirs = [self._root / hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()] if candidate_id else sorted(self._root.iterdir())
+        if candidate_id:
+            dirs = [self._root / hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()]
+        else:
+            dirs = [entry for entry in sorted(self._root.iterdir())
+                    if entry.name not in {"experiments", "execution-claims", "observations"}]
+            if any(not _SHA256_RE.fullmatch(entry.name) for entry in dirs):
+                raise RecipeCandidateStoreError("recipe_candidate_store_entry_invalid")
         records: list[dict[str, Any]] = []
         for directory in dirs:
             if not directory.exists():

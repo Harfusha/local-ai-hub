@@ -65,6 +65,7 @@ local_ai_hub = [
   "automation_browser.js",
   "grammars/*.gbnf",
   "data/*.json",
+  "data/qualified_recipes/*.json",
 ]
 "local_ai_hub.repo_plan" = ["repo-plan.v1.schema.json"]
 

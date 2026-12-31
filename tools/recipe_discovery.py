@@ -188,6 +188,104 @@ def _plan_experiments(input_path: str, state_dir: str) -> dict[str, Any]:
     }
 
 
+def _verify_staged_pack(input_path: str) -> dict[str, Any]:
+    from local_ai_hub.recipe_installed_pack_evidence import verify_recipe_pack
+    from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+    def read_metadata(path: str) -> bytes:
+        with Path(path).open("rb") as stream:
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError("pack metadata exceeds 1 MiB")
+        return data
+
+    raw = sys.stdin.read(1024 * 1024 + 1) if input_path == "-" else read_metadata(input_path)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("pack verification input exceeds 1 MiB")
+    value = json.loads(raw)
+    required = ("role", "candidate_id", "receipt_path", "receipt_sha256", "manifest_path",
+                "model_root", "runtime_root")
+    if not isinstance(value, dict) or any(type(value.get(k)) is not str or not value[k] for k in required):
+        raise ValueError("pack verification requires role, candidate_id, receipt_path, receipt_sha256, "
+                         "manifest_path, model_root and runtime_root")
+    candidates = [c for c in selected_stock_recipe_candidates(value["role"]) if c["id"] == value["candidate_id"]]
+    if len(candidates) != 1:
+        raise ValueError("stock candidate not found")
+    return {"installed_pack_evidence": verify_recipe_pack(
+        candidates[0], read_metadata(value["receipt_path"]), receipt_sha256=value["receipt_sha256"],
+        manifest_bytes=read_metadata(value["manifest_path"]), model_root=value["model_root"],
+        runtime_root=value["runtime_root"],
+    )}
+
+
+def _review_nomic(input_path: str, state_dir: str) -> dict[str, Any]:
+    from local_ai_hub.recipe_nomic_review import review_recorded_nomic_observations
+
+    state_path = Path(state_dir)
+    if not state_path.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    limit = 1024 * 1024
+    if input_path == "-":
+        raw = sys.stdin.read(limit + 1)
+    else:
+        with Path(input_path).open("r", encoding="utf-8") as stream:
+            raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("review input exceeds 1 MiB")
+    value = json.loads(raw)
+    fields = {"observation_sha256s", "minimum_quality", "maximum_quality_spread", "maximum_duration_ratio"}
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError("review requires observation hashes and explicit quality and duration limits")
+    return {"review": review_recorded_nomic_observations(state_path, **value)}
+
+
+def _tune_plan(input_path: str, state_dir: str) -> dict[str, Any]:
+    from local_ai_hub.recipe_autotuning import plan_recipe_tuning
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+    state = Path(state_dir)
+    if not state.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    limit = 1024 * 1024
+    if input_path == "-":
+        raw = sys.stdin.read(limit + 1)
+    else:
+        with Path(input_path).open("r", encoding="utf-8") as stream:
+            raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("tuning input exceeds 1 MiB")
+    value = json.loads(raw)
+    if (type(value) is not dict or set(value) != {"candidate", "spec", "policy"}
+            or type(value["policy"]) is not dict
+            or not {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio"} <= set(value["policy"])
+            or set(value["policy"]) - {"quality_floor", "maximum_quality_spread", "maximum_duration_ratio",
+                                       "max_proposals", "priorities"}):
+        raise ValueError("tuning requires candidate, spec and explicit policy")
+    return {"tuning": plan_recipe_tuning(RecipeCandidateStore(state), value["candidate"],
+                                         value["spec"], **value["policy"])}
+
+
+def _signed_recipe(action: str, value: str, state_dir: str, trusted_keys: list[str]) -> dict[str, Any]:
+    from local_ai_hub.recipe_qualification_signatures import export_signed_recipe, import_signed_recipe
+
+    state = Path(state_dir)
+    if not state.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    if action == "export":
+        return export_signed_recipe(state, value, trusted_public_keys=tuple(trusted_keys))
+    if not trusted_keys:
+        raise ValueError("--trusted-public-key is required for import")
+    limit = 1024 * 1024
+    if value == "-":
+        raw = sys.stdin.read(limit + 1)
+    else:
+        with Path(value).open("r", encoding="utf-8") as stream:
+            raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("signed recipe bundle exceeds 1 MiB")
+    return {"imported": import_signed_recipe(state, json.loads(raw), trusted_public_keys=tuple(trusted_keys))}
+
+
 def _list_candidates(state_dir: str) -> dict[str, Any]:
     state_path = Path(state_dir)
     if not state_path.is_absolute():
@@ -211,8 +309,21 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--get-attempt", metavar="SHA256", help="read an experiment by portable identity")
     mode.add_argument("--inspect-task-qualification", metavar="JSON",
                       help="report missing recipe proof in task qualification JSON, without trusting it")
+    mode.add_argument("--verify-staged-pack", metavar="JSON",
+                      help="hash and verify a staged stock pack without starting a runtime")
+    mode.add_argument("--tune-plan", metavar="JSON", help="plan incremental tuning from verified repeated measurements")
+    mode.add_argument("--export-qualified-version", metavar="SHA256",
+                      help="export a verified signed recipe bundle")
+    mode.add_argument("--import-qualified", metavar="JSON",
+                      help="import a signed recipe bundle without activation")
+    mode.add_argument("--review-nomic", metavar="JSON",
+                      help="review three recorded Nomic observations without publishing or activating")
+    mode.add_argument("--plan-qualified-install", metavar="ROLE",
+                      help="select a signed qualified recipe using local hardware, without installing")
     mode.add_argument("--plan-experiments", metavar="JSON",
                       help="plan exact baseline-first experiment identities without running them")
+    parser.add_argument("--trusted-public-key", action="append", default=[],
+                        help="explicitly trusted base64 Ed25519 public key for signed bundles")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
@@ -231,6 +342,29 @@ def main(argv: list[str] | None = None) -> int:
             result = _get_attempt(args.get_attempt, args.state_dir)
         elif args.inspect_task_qualification is not None:
             result = _inspect_task_qualification(args.inspect_task_qualification)
+        elif args.verify_staged_pack is not None:
+            result = _verify_staged_pack(args.verify_staged_pack)
+        elif args.tune_plan is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --tune-plan")
+            result = _tune_plan(args.tune_plan, args.state_dir)
+        elif args.export_qualified_version is not None or args.import_qualified is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required for signed recipes")
+            action = "export" if args.export_qualified_version is not None else "import"
+            value = args.export_qualified_version if action == "export" else args.import_qualified
+            result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
+        elif args.review_nomic is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --review-nomic")
+            result = _review_nomic(args.review_nomic, args.state_dir)
+        elif args.plan_qualified_install is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --plan-qualified-install")
+            from local_ai_hub.recipe_stock_installation import plan_local_qualified_stock_installation
+            result = plan_local_qualified_stock_installation(
+                Path(args.state_dir), args.plan_qualified_install, trusted_public_keys=tuple(args.trusted_public_key),
+            )
         elif args.plan_experiments is not None:
             if not args.state_dir:
                 parser.error("--state-dir is required with --plan-experiments")

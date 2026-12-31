@@ -9,6 +9,7 @@ import math
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
+from .recipe_task_execution_adapter import RECIPE_EXECUTION_BLOCKERS
 
 
 _QUALIFIED = {"qualified", "active"}
@@ -244,11 +245,63 @@ def _resource_failures(required: Any, available: Any) -> list[str]:
     return failures
 
 
+def _qualified_portable_failures(candidate: Mapping[str, Any], hardware: Mapping[str, Any]) -> list[str]:
+    requirements = candidate.get("qualified_portable_requirements")
+    if requirements is None:
+        return []
+    actual = hardware.get("static_capabilities")
+    if not isinstance(requirements, Mapping) or not isinstance(actual, Mapping):
+        return ["qualified_capabilities_unreported"]
+    os_name, arch = actual.get("os"), actual.get("architecture")
+    flags = actual.get("cpu_isa_flags")
+    cores, ram = actual.get("logical_cpu_threads"), actual.get("installed_physical_ram_bytes")
+    required_flags = requirements.get("isa_features")
+    min_cores, min_ram = requirements.get("minimum_logical_cores"), requirements.get("minimum_physical_ram_bytes")
+    if (type(os_name) is not str or type(arch) is not str or type(flags) is not list
+            or any(type(flag) is not str for flag in flags) or type(required_flags) is not list
+            or not required_flags or any(type(flag) is not str for flag in required_flags)
+            or type(cores) is not int or type(ram) is not int
+            or type(min_cores) is not int or min_cores <= 0 or type(min_ram) is not int or min_ram <= 0):
+        return ["qualified_capabilities_unreported"]
+    normalized_arch = {"x86_64": "amd64", "x64": "amd64"}.get(arch.casefold(), arch.casefold())
+    if (os_name.casefold() != requirements.get("os") or normalized_arch != requirements.get("architecture")
+            or not set(required_flags).issubset({flag.casefold() for flag in flags})
+            or cores < min_cores or ram < min_ram):
+        return ["qualified_capabilities_mismatch"]
+    return []
+
+
+def _distribution_platform_failures(candidate: Mapping[str, Any], hardware: Mapping[str, Any]) -> list[str]:
+    manifest = candidate.get("runtime_distribution_manifest")
+    if not isinstance(manifest, Mapping) or "platform" not in manifest:
+        return []
+    target = manifest["platform"]
+    platforms = {"windows-amd64": ("windows", {"amd64", "x86_64", "x64"}),
+                 "windows-arm64": ("windows", {"arm64", "aarch64"}),
+                 "linux-amd64": ("linux", {"amd64", "x86_64", "x64"}),
+                 "linux-arm64": ("linux", {"arm64", "aarch64"}),
+                 "macos-arm64": ("darwin", {"arm64", "aarch64"})}
+    if not isinstance(target, str) or target not in platforms:
+        return ["runtime_distribution_platform_unsupported"]
+    actual = hardware.get("static_capabilities")
+    if not isinstance(actual, Mapping):
+        actual = hardware.get("static_inventory")
+    if not isinstance(actual, Mapping):
+        return ["runtime_distribution_platform_unreported"]
+    os_name, arch = actual.get("os"), actual.get("architecture", actual.get("arch"))
+    if not isinstance(os_name, str) or not isinstance(arch, str):
+        return ["runtime_distribution_platform_unreported"]
+    expected_os, architectures = platforms[target]
+    if os_name.casefold() != expected_os or arch.casefold() not in architectures:
+        return ["runtime_distribution_platform_mismatch"]
+    return []
+
+
 def _candidate_failures(
     candidate: Mapping[str, Any], role: str, features: set[str], resources: Any,
-    capability_report: Any,
+    capability_report: Any, hardware: Mapping[str, Any],
 ) -> list[str]:
-    failures: list[str] = []
+    failures = _distribution_platform_failures(candidate, hardware) + _qualified_portable_failures(candidate, hardware)
     if candidate.get("qualification_status") not in _QUALIFIED:
         failures.append("candidate_not_qualified")
     roles = candidate.get("roles", ())
@@ -300,7 +353,11 @@ def _valid_measurement(item: Mapping[str, Any]) -> bool:
 
 
 def _dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    keys = [key for key in _METRICS if type(left.get(key)) in (int, float) and type(right.get(key)) in (int, float)]
+    left_keys = {key for key in _METRICS if type(left.get(key)) in (int, float)}
+    right_keys = {key for key in _METRICS if type(right.get(key)) in (int, float)}
+    if left_keys != right_keys:
+        return False
+    keys = [key for key in _METRICS if key in left_keys]
     if "quality_score" not in keys or "duration_ms" not in keys:
         return False
     at_least = all(left[key] >= right[key] if key == "quality_score" else left[key] <= right[key] for key in keys)
@@ -381,7 +438,7 @@ def build_recipe_discovery_plan(
         if candidate_id in seen_ids:
             raise ValueError(f"duplicate candidate id: {candidate_id}")
         seen_ids.add(candidate_id)
-        failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"))
+        failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"), hardware)
         if failures:
             rejected.append({"candidate_id": candidate_id, "reasons": failures})
             # A candidate that meets every reported hard hardware and role
@@ -399,13 +456,34 @@ def build_recipe_discovery_plan(
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for item in valid_measurements:
         groups[item["comparison_key"]].append(item)
-    ranking_group = min(groups, key=lambda key: (-len(groups[key]), key)) if groups else None
+    requested_group = benchmark_suite.get("comparison_key") if isinstance(benchmark_suite, Mapping) else None
+    if requested_group is not None:
+        ranking_group = requested_group if _text(requested_group) and requested_group in groups else None
+        comparison_state = "requested_group" if ranking_group is not None else "requested_group_unavailable"
+    elif len(groups) == 1:
+        ranking_group = next(iter(groups))
+        comparison_state = "single_comparable_group"
+    else:
+        ranking_group = None
+        comparison_state = "incomparable_groups" if groups else "no_verified_measurements"
     measured = groups.get(ranking_group, []) if ranking_group is not None else []
     metric_by_candidate: dict[str, Mapping[str, Any]] = {}
     for item in measured:
         current = metric_by_candidate.get(item["candidate_id"])
         if current is None or (item["quality_score"], -item["duration_ms"]) > (current["quality_score"], -current["duration_ms"]):
             metric_by_candidate[item["candidate_id"]] = item
+
+    # A measured quality failure cannot be rescued by speed or preferences.
+    quality_floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
+    if type(quality_floor) in (int, float) and math.isfinite(quality_floor) and 0 <= quality_floor <= 1:
+        eligible_candidates = []
+        for candidate, preferred in compatible:
+            metric = metric_by_candidate.get(candidate["id"])
+            if metric is not None and metric["quality_score"] < quality_floor:
+                rejected.append({"candidate_id": candidate["id"], "reasons": ["measured_quality_below_floor"]})
+            else:
+                eligible_candidates.append((candidate, preferred))
+        compatible = eligible_candidates
 
     priority_keys = tuple(priority)
     if not priority_keys:
@@ -417,7 +495,7 @@ def build_recipe_discovery_plan(
         values: list[Any] = []
         for key in priority_keys:
             if key == "quality":
-                quality = metric.get("quality_score", candidate.get("quality_score"))
+                quality = metric.get("quality_score")
                 values.append(-quality if type(quality) in (int, float) and math.isfinite(quality) else math.inf)
             elif key == "speed":
                 duration = metric.get("duration_ms")
@@ -425,10 +503,42 @@ def build_recipe_discovery_plan(
             else:
                 energy = metric.get("energy_j")
                 values.append(energy if type(energy) in (int, float) and math.isfinite(energy) else math.inf)
-        return (-len(entry[1]), *values, candidate["id"])
+        return (*values, -len(entry[1]), candidate["id"])
 
     compatible.sort(key=rank)
     chosen = compatible[0][0] if compatible else None
+    floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
+    floor_valid = type(floor) in (int, float) and math.isfinite(floor) and 0 <= floor <= 1
+    limits = {"max_task_duration_ms": "duration_ms", "max_peak_memory_mib": "peak_memory_mib",
+              "max_energy_j": "energy_j"}
+    allowed_ids = {entry[0]["id"] for entry in compatible}
+    eligible = []
+    for item in measured:
+        if (not floor_valid or item.get("stable_repeated_runs") is not True
+                or item["candidate_id"] not in allowed_ids or item["quality_score"] < floor):
+            continue
+        if any(key in benchmark_suite and (
+            type(benchmark_suite[key]) not in (int, float) or not math.isfinite(benchmark_suite[key])
+            or benchmark_suite[key] <= 0 or item.get(metric) is None or item[metric] > benchmark_suite[key]
+        ) for key, metric in limits.items()):
+            continue
+        eligible.append(item)
+    frontier = [item for item in eligible if not any(
+        other is not item and _dominates(other, item) for other in eligible
+    )]
+    def recommendation_rank(item: Mapping[str, Any]) -> tuple[Any, ...]:
+        values = {"quality": -item["quality_score"], "speed": item["duration_ms"],
+                  "energy": item.get("energy_j") if item.get("energy_j") is not None else math.inf}
+        return (*(values[key] for key in priority_keys), item["candidate_id"], item["measurement_id"])
+    recommended_metric = min(frontier, key=recommendation_rank) if frontier else None
+    recommendation = {
+        "state": "qualified_advisory" if recommended_metric else
+                 "quality_floor_required" if not floor_valid else "no_eligible_measurement",
+        "measurement": {key: recommended_metric.get(key) for key in (
+            "candidate_id", "experiment_id", "measurement_id", "quality_score", "duration_ms", "energy_j"
+        )} if recommended_metric else None,
+        "activation_authorized": False,
+    }
     def qualification_rank(item: tuple[Mapping[str, Any], list[str]]) -> tuple[int, int, int, str]:
         candidate, preferred = item
         priority = candidate.get("qualification_baseline_priority")
@@ -587,6 +697,8 @@ def build_recipe_discovery_plan(
         "benchmark": {
             "suite": dict(benchmark_suite) if isinstance(benchmark_suite, Mapping) else None,
             "ranking_comparison_key": ranking_group,
+            "comparison_state": comparison_state,
+            "available_comparison_keys": sorted(groups),
             "baseline_required": chosen is None or baseline_id not in qualified_experiment_ids,
             "schedule": schedule,
             "max_experiments": max_experiments,
@@ -605,6 +717,7 @@ def build_recipe_discovery_plan(
                 ],
             },
             "pareto_frontiers": _pareto_frontiers(valid_measurements),
+            "recommendation": recommendation,
             "measurement_evidence": {
                 "state": ("verified_measurements" if valid_measurements else
                          "trusted_input_without_qualifying_receipts") if trusted_measurements else
@@ -615,6 +728,18 @@ def build_recipe_discovery_plan(
             },
             "acceptance": ["quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs"],
         },
-        "evidence_gaps": ["manifest_provenance_unverified", "qualification_receipt_unverified", "hardware_runtime_compatibility", "baseline_measurement", "physical_device_placement", "approval_for_proposed_experiments"],
-        "execution": {"performed": False, "reason": "Discovery planning is advisory; runtime, download, and activation require separate authorization."},
+        "evidence_gaps": [
+            "manifest_provenance_unverified", "qualification_receipt_unverified",
+            "hardware_runtime_compatibility", "baseline_measurement", "physical_device_placement",
+            "approval_for_proposed_experiments", *RECIPE_EXECUTION_BLOCKERS,
+        ],
+        "execution": {
+            "performed": False,
+            "status": "plan_only",
+            "execution_supported": False,
+            "blockers": list(RECIPE_EXECUTION_BLOCKERS),
+            "install_performed": False,
+            "activation_performed": False,
+            "reason": "Discovery planning is advisory; runtime, download, and activation require separate authorization.",
+        },
     }

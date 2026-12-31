@@ -43,6 +43,53 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
     return raw, member
 
 
+def test_capacity_preflight_deduplicates_and_accounts_for_temporary_bytes(tmp_path, monkeypatch):
+    from local_ai_hub.managed_artifact_store import ArtifactIdentityError, ArtifactStoreSpaceError
+    from types import SimpleNamespace
+
+    store = ManagedArtifactStore(tmp_path / "store")
+    source = tmp_path / "source"
+    source.write_bytes(b"abc")
+    digest = hashlib.sha256(b"abc").hexdigest()
+    store.import_file(source, "a.bin", expected_sha256=digest, size_bytes=3)
+    missing = ("b.bin", "f" * 64, 10)
+    assert store.preflight_capacity([("a.bin", digest, 3), missing, missing], temporary_bytes=4) == 14
+    with pytest.raises(ArtifactIdentityError, match="size_conflict"):
+        store.preflight_capacity([missing, ("c.bin", "f" * 64, 11)])
+    monkeypatch.setattr("local_ai_hub.managed_artifact_store.shutil.disk_usage",
+                        lambda _: SimpleNamespace(free=13))
+    with pytest.raises(ArtifactStoreSpaceError, match="insufficient_space"):
+        store.preflight_capacity([missing], temporary_bytes=4)
+
+
+def test_cached_runtime_never_fetches_archive(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from local_ai_hub import managed_runtime_archives
+
+    raw, model = _synthetic_pack(monkeypatch, pinned_source=False)
+    pack = install._read_manifest(raw)
+    runtime_data = b"runtime"
+    runtime = install.PackMember("runtime", "llama-server.exe", len(runtime_data),
+                                 hashlib.sha256(runtime_data).hexdigest())
+    monkeypatch.setattr(install, "_read_manifest", lambda *_args: replace(pack, members=(model, runtime)))
+    store = ManagedArtifactStore(tmp_path / "store")
+    for member, data in ((model, b"verified model bytes"), (runtime, runtime_data)):
+        source = tmp_path / member.name
+        source.write_bytes(data)
+        store.import_file(source, member.name, expected_sha256=member.sha256, size_bytes=member.size_bytes)
+    monkeypatch.setattr(managed_runtime_archives, "import_runtime_members_from_archives",
+                        lambda *_: pytest.fail("unexpected archive download"))
+    monkeypatch.setattr(install, "install_managed_stock_pack", lambda *_args, **kw: kw["source_locations"])
+    result = install.install_managed_stock_pack_from_store(
+        raw, expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="synthetic-profile",
+        actual_capability={}, artifact_store=store, model_root=str(tmp_path / "models"),
+        runtime_root=str(tmp_path / "runtime"), prior_active_revision=None, owner_idle=lambda: True,
+        smoke=lambda *_: {"status": "passed"}, register=lambda *_: {}, unregister=lambda *_: True,
+        activate=lambda *_: "active", restore_active=lambda *_: True,
+    )
+    assert set(result) == {"model:model.gguf", "runtime:llama-server.exe"}
+
+
 def test_unqualified_pack_is_rejected_before_artifact_retrieval_or_activation(tmp_path, monkeypatch):
     raw, _member = _synthetic_pack(monkeypatch, authorized=False)
     store = ManagedArtifactStore(tmp_path / "shared-store")
@@ -195,7 +242,6 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
         "capability": {},
         "external_distribution_allowed": True,
         "profile": {"activation_allowed": True, "production_qualified": True},
-        "runtime": {"accelerator": "cpu"},
         "artifact_provenance": [{
             "filename": "model.gguf", "size_bytes": len(model_bytes), "sha256": model_digest,
             "repository": "test/model", "revision": "a" * 40,
@@ -230,6 +276,7 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
             }
 
     monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "cpu", _Runtime())
+    monkeypatch.setattr(install.stock, "_profile", lambda _id: {"runtime": {"accelerator": "cpu"}})
     model_path = tmp_path / "model.gguf"
     model_path.write_bytes(model_bytes)
     captured = {}

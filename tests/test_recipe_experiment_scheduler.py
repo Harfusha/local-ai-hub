@@ -12,6 +12,31 @@ from local_ai_hub.recipe_experiment_scheduler import (
 )
 
 
+def test_concurrent_execution_claim_is_single_use(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = RecipeCandidateStore(tmp_path)
+    candidate, spec = _candidate(), _spec()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        claims = list(pool.map(lambda _: store.claim_experiment(candidate, spec), range(8)))
+    assert claims.count(True) == 1
+    assert claims.count(False) == 7
+    plan = plan_recipe_experiment_schedule(store, [_item(candidate, spec, baseline=True)], max_experiments=1)
+    assert plan["results"][0]["status"] == "already_claimed_or_attempted"
+
+
+def test_orphan_claim_is_never_scheduled_again(tmp_path):
+    store = RecipeCandidateStore(tmp_path)
+    candidate, spec = _candidate(), _spec()
+    identity = canonical_experiment_identity(candidate, spec)
+    claims = tmp_path / "recipe-candidates" / "execution-claims"
+    claims.mkdir(parents=True)
+    (claims / (identity + ".claim")).write_text(identity, encoding="ascii")
+    assert not store.claim_experiment(candidate, spec)
+    plan = plan_recipe_experiment_schedule(store, [_item(candidate, spec, baseline=True)], max_experiments=1)
+    assert plan["results"][0]["status"] == "already_claimed_or_attempted"
+
+
 def _candidate(candidate_id: str = "recipe-cpu", *, threads: int = 4) -> dict:
     return {
         "id": candidate_id,
@@ -93,14 +118,48 @@ def test_scheduler_runs_supplied_baseline_first_and_keeps_order(tmp_path):
         for row in (baseline, tuned)
     }
 
+    def verified(candidate, spec, identity, result):
+        verify(candidate, spec, identity, result)
+        return [_measurement(candidate, spec, experiment_id=identity)]
+
     result = run_recipe_experiment_schedule(
         RecipeCandidateStore(tmp_path), [baseline, tuned], authorized_experiment_ids=ids,
-        max_experiments=2, is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+        max_experiments=2, is_installed_and_admitted=admit, runner=run, verify_receipts=verified,
     )
 
     assert result["run_count"] == 2
     assert [row["baseline"] for row in result["results"]] == [True, False]
     assert [call.split(":", 1)[0] for call in calls] == ["admit", "run", "verify"] * 2
+
+
+def test_unverified_baseline_never_starts_optimization(tmp_path):
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    tuned = _item(_candidate("tuned", threads=8), _spec())
+    ids = {canonical_experiment_identity(row["candidate"], row["spec"]) for row in (baseline, tuned)}
+    calls = []
+    admit, run, verify = _callbacks(calls=calls)
+    result = run_recipe_experiment_schedule(
+        RecipeCandidateStore(tmp_path), [baseline, tuned], authorized_experiment_ids=ids, max_experiments=2,
+        is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+    )
+    assert [row["status"] for row in result["results"]] == ["unverified_attempt", "baseline_not_verified"]
+    assert result["run_count"] == 1
+
+
+def test_scheduler_rejects_different_workloads_before_execution(tmp_path):
+    import pytest
+
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    for spec in (_spec(seed=8), _spec(suite="other")):
+        tuned = _item(_candidate("tuned", threads=8), spec)
+        calls = []
+        admit, run, verify = _callbacks(calls=calls)
+        with pytest.raises(RecipeExperimentScheduleError, match="comparison_mismatch"):
+            run_recipe_experiment_schedule(
+                RecipeCandidateStore(tmp_path), [baseline, tuned], authorized_experiment_ids=set(), max_experiments=2,
+                is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+            )
+        assert calls == []
 
 
 def test_scheduler_rejects_non_baseline_first_order(tmp_path):
@@ -243,7 +302,7 @@ def test_receipt_verifier_controls_qualification_and_store_binds_identity(tmp_pa
 
 def test_scheduler_binds_callbacks_and_records_to_prepared_snapshot(tmp_path):
     baseline = _item(_candidate("baseline"), _spec(), baseline=True)
-    tuned = _item(_candidate("tuned", threads=8), _spec(seed=8))
+    tuned = _item(_candidate("tuned", threads=8), _spec())
     supplied = [baseline, tuned]
     identities = [
         canonical_experiment_identity(item["candidate"], item["spec"])

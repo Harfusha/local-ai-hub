@@ -96,6 +96,22 @@ def test_mismatched_artifact_link_is_reported_without_elevating_evidence():
     assert "persisted_run_artifact_link_mismatch" in result["reasons"]
 
 
+def test_run_must_bind_canonical_recipe_experiment_identity():
+    candidate, spec = _candidate(), _spec()
+    run = {"schema": "task_qualification_run.v1", "recipe_experiment_id": canonical_experiment_identity(candidate, spec)}
+
+    result = inspect_task_qualification_for_recipe(candidate, spec, run, {})
+
+    assert "recipe_experiment_identity_mismatch_or_unattested" not in result["reasons"]
+    assert result["status"] == "unverified_attempt"
+    assert result["trusted_measurements"] == []
+
+    run["recipe_experiment_id"] = "0" * 64
+    result = inspect_task_qualification_for_recipe(candidate, spec, run, {})
+    assert "recipe_experiment_identity_mismatch_or_unattested" in result["reasons"]
+    assert result["trusted_measurements"] == []
+
+
 def test_invalid_candidate_identity_does_not_issue_recipe_evidence():
     result = inspect_task_qualification_for_recipe({}, {}, {}, {})
 

@@ -166,6 +166,35 @@ class ManagedArtifactStore:
         alias = self._ensure_alias(digest, filename, size_bytes)
         return StoredArtifact(alias, digest, size_bytes)
 
+    def find_verified_artifact(self, filename: str, *, expected_sha256: str, size_bytes: int) -> StoredArtifact | None:
+        """Return verified cached bytes, without downloading or importing."""
+        digest, size = self._identity(filename, expected_sha256, size_bytes)
+        return self._check_existing(filename, digest, size)
+
+    def preflight_capacity(self, identities: list[tuple[str, str, int]], *, temporary_bytes: int = 0) -> int:
+        """Check aggregate missing CAS bytes plus bounded temporary workspace."""
+        if type(temporary_bytes) is not int or temporary_bytes < 0:
+            raise ArtifactIdentityError("artifact_temporary_size_invalid")
+        sizes: dict[str, int] = {}
+        for filename, digest, size in identities:
+            self._identity(filename, digest, size)
+            if digest in sizes and sizes[digest] != size:
+                raise ArtifactIdentityError("artifact_size_conflict")
+            sizes[digest] = size
+        missing = 0
+        for digest, size in sizes.items():
+            blob = self._blob_path(digest)
+            if blob.parent.is_symlink() or blob.is_symlink():
+                raise ArtifactIntegrityError("artifact_store_entry_invalid")
+            if blob.exists():
+                if not blob.is_file() or blob.stat().st_size != size:
+                    raise ArtifactIntegrityError("artifact_store_entry_corrupt")
+            else:
+                missing += size
+        required = missing + temporary_bytes
+        self._preflight_space(required)
+        return required
+
     def _preflight_space(self, size_bytes: int) -> None:
         try:
             free = shutil.disk_usage(self.root).free

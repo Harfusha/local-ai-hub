@@ -1,0 +1,157 @@
+"""Incremental, evidence-driven tuning proposals. Execution requires separate admission."""
+from __future__ import annotations
+
+from itertools import combinations
+import math
+from statistics import median
+from typing import Any
+
+from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
+
+_KNOBS = frozenset({"context_length", "threads", "threads_batch", "batch_size", "ubatch_size", "parallel"})
+
+
+def plan_recipe_tuning(
+    store: RecipeCandidateStore, candidate: dict, baseline_spec: dict, *, quality_floor: float,
+    maximum_quality_spread: float, maximum_duration_ratio: float, max_proposals: int = 4,
+    priorities: tuple[str, ...] = ("speed", "quality", "energy"),
+) -> dict[str, Any]:
+    """Propose baseline, single changes, then pairs of independently successful changes."""
+    if (not isinstance(priorities, (list, tuple)) or not priorities
+            or any(type(p) is not str or p not in {"speed", "quality", "energy"} for p in priorities)
+            or len(set(priorities)) != len(priorities)):
+        raise ValueError("recipe_tuning_policy_invalid")
+    numbers = (quality_floor, maximum_quality_spread, maximum_duration_ratio)
+    if (any(type(n) not in (int, float) or not math.isfinite(n) for n in numbers)
+            or not 0 <= quality_floor <= 1 or not 0 <= maximum_quality_spread <= 1
+            or maximum_duration_ratio < 1 or type(max_proposals) is not int or not 1 <= max_proposals <= 16):
+        raise ValueError("recipe_tuning_policy_invalid")
+    if not isinstance(candidate, dict) or not isinstance(baseline_spec, dict):
+        raise ValueError("recipe_tuning_baseline_required")
+    recipe = candidate.get("recipe")
+    if not isinstance(recipe, dict) or baseline_spec.get("config", {}) not in ({}, recipe):
+        raise ValueError("recipe_tuning_baseline_required")
+    baseline = {**baseline_spec, "config": dict(recipe)}
+
+    def evidence(spec: dict) -> dict:
+        identity = canonical_experiment_identity(candidate, spec)
+        record = store.find_experiment(identity)
+        rows = record.get("verified_measurements", []) if record and record["status"] == "verified_result" else []
+        if not rows:
+            claimed = record is not None or store.has_execution_claim(identity)
+            return {"id": identity, "status": "attempted_unverified" if claimed else "unseen"}
+        if (len(rows) < 3 or len({r.get("measurement_id") for r in rows}) != len(rows)
+                or len({r.get("receipt_sha256") for r in rows}) != len(rows)):
+            return {"id": identity, "status": "repeat_evidence_required"}
+        qualities = [r.get("quality_score") for r in rows]
+        durations = [r.get("duration_ms") for r in rows]
+        if (any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in qualities)
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in durations)):
+            return {"id": identity, "status": "invalid_measurements"}
+        if (min(qualities) < quality_floor or max(qualities) - min(qualities) > maximum_quality_spread
+                or max(durations) / min(durations) > maximum_duration_ratio):
+            return {"id": identity, "status": "quality_or_stability_failed"}
+        energy = [r.get("energy_j") for r in rows]
+        energy_j = (median(energy) if all(type(v) in (int, float) and math.isfinite(v) and v >= 0
+                                         for v in energy) else None)
+        return {"id": identity, "status": "verified_stable", "quality": min(qualities),
+                "duration_ms": median(durations), "energy_j": energy_j}
+
+    def spec_for(overrides: dict) -> dict:
+        return {**baseline, "config": dict(overrides)}
+
+    def valid(overrides: dict) -> bool:
+        config = {**recipe, **overrides}
+        return (all(type(v) is int and v > 0 for v in overrides.values())
+                and (type(config.get("ubatch_size")) is not int or type(config.get("batch_size")) is not int
+                     or config["ubatch_size"] <= config["batch_size"]))
+
+    base = evidence(baseline)
+    proposals = []
+    measured = [base] if base["status"] == "verified_stable" else []
+
+    def result() -> dict:
+        def dominates(a: dict, b: dict) -> bool:
+            if (a["energy_j"] is None) != (b["energy_j"] is None):
+                return False
+            av = (-a["quality"], a["duration_ms"])
+            bv = (-b["quality"], b["duration_ms"])
+            if a["energy_j"] is not None:
+                av += (a["energy_j"],)
+                bv += (b["energy_j"],)
+            return all(x <= y for x, y in zip(av, bv)) and any(x < y for x, y in zip(av, bv))
+
+        def rank(row: dict) -> tuple:
+            metrics = {"quality": -row["quality"], "speed": row["duration_ms"],
+                       "energy": row["energy_j"] if row["energy_j"] is not None else math.inf}
+            return (*(metrics[p] for p in priorities), row["id"])
+
+        frontier = [row for row in measured if not any(
+            dominates(other, row) for other in measured if other is not row
+        )]
+        frontier.sort(key=rank)
+        return {"baseline": base, "proposals": proposals, "pareto_frontier": frontier,
+                "recommended_experiment_id": frontier[0]["id"] if frontier else None,
+                "activation_authorized": False}
+
+    def propose(kind: str, spec: dict, proof: dict, components: list[str]) -> None:
+        if proof["status"] == "unseen" and len(proposals) < max_proposals:
+            proposals.append({"kind": kind, "experiment_id": proof["id"], "components": components,
+                              "scheduler_input": {"candidate": candidate, "spec": spec},
+                              "execution_authorized": False})
+
+    if base["status"] != "verified_stable":
+        propose("baseline", baseline, base, [])
+        return result()
+
+    declared = candidate.get("runtime_supported_parameters", ())
+    options = candidate.get("experiment_options", ())
+    if (not isinstance(declared, (list, tuple)) or any(type(key) is not str for key in declared)
+            or not isinstance(options, (list, tuple)) or len(options) > 64):
+        raise ValueError("recipe_tuning_options_invalid")
+    supported = set(declared) & _KNOBS
+    singles = []
+    seen = {base["id"]}
+    def option_rank(option: Any) -> float:
+        if not isinstance(option, dict):
+            return 0
+        gain, cost = option.get("expected_gain", 0), option.get("estimated_cost_ms", 1)
+        if (type(gain) not in (int, float) or not math.isfinite(gain) or gain < 0
+                or type(cost) not in (int, float) or not math.isfinite(cost) or cost <= 0):
+            return 0
+        return gain / cost
+
+    for option in sorted(options, key=option_rank, reverse=True):
+        if not isinstance(option, dict) or not isinstance(option.get("parameters"), dict):
+            continue
+        overrides = option["parameters"]
+        if not overrides or not set(overrides) <= supported or not valid(overrides):
+            continue
+        spec = spec_for(overrides)
+        proof = evidence(spec)
+        if proof["id"] in seen:
+            continue
+        seen.add(proof["id"])
+        if proof["status"] == "verified_stable":
+            measured.append(proof)
+        if proof["status"] == "verified_stable" and proof["duration_ms"] < base["duration_ms"]:
+            singles.append((overrides, proof))
+        elif proof["status"] == "unseen":
+            propose("single", spec, proof, [])
+
+    singles.sort(key=lambda pair: (pair[1]["duration_ms"], pair[1]["id"]))
+    for (left, a), (right, b) in combinations(singles, 2):
+        if set(left) & set(right):
+            continue
+        overrides = {**left, **right}
+        if not valid(overrides):
+            continue
+        spec = spec_for(overrides)
+        proof = evidence(spec)
+        if proof["id"] in seen:
+            continue
+        seen.add(proof["id"])
+        if proof["status"] == "verified_stable":
+            measured.append(proof)
+        propose("combined", spec, proof, sorted([a["id"], b["id"]]))
+    return result()
