@@ -1,0 +1,98 @@
+"""Offline contract integration. All model bytes and measurements are fixtures."""
+from pathlib import Path
+
+from test_gguf_inspect import write_gguf
+from test_pipeline_export import _example, _seal
+from tools.model_training.artifact_identity import artifact_sha256_map, sha256_file
+from tools.model_training.epoch_checkpoint import base_snapshot_digest
+from tools.model_training.export_qwen_preprocessing import export_qwen_preprocessing
+from tools.model_training.preprocessing_holdout_adapter import run_reviewed_preprocessing_holdout
+from tools.model_training.qualify_preprocessing_candidate import _digest, qualify_preprocessing_candidate
+
+
+def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
+    import json
+
+    store = tmp_path / "models"
+    base, adapter, sidecars = (store / name for name in ("base", "adapter", "sidecars"))
+    for path in (base, adapter, sidecars):
+        path.mkdir(parents=True)
+    (base / "config.json").write_text("{}", encoding="utf-8")
+    (adapter / "adapter_model.safetensors").write_bytes(b"synthetic adapter")
+    (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (sidecars / "tokenizer.json").write_text("{}", encoding="utf-8")
+    converter, quantizer = tmp_path / "converter", tmp_path / "quantizer"
+    converter.write_bytes(b"synthetic converter")
+    quantizer.write_bytes(b"synthetic quantizer")
+    run = {"task_type": "preprocessing_sft", "data_class": "synthetic-fixture",
+           "preprocessing_target": {"model_family": "qwen3.5-4b", "deployment_quantization": "Q4_K_M",
+               "base_model_revision": "a" * 40, "sidecars": [
+                   {"name": "tokenizer.json", "sha256": sha256_file(sidecars / "tokenizer.json")}]}}
+    run_dir = store / "run"
+    run_dir.mkdir()
+    run_path, receipt_path = run_dir / "run.json", run_dir / "receipt.json"
+    run_path.write_text(json.dumps(run), encoding="utf-8")
+    receipt = {"task_type": "preprocessing_sft", "base_model": str(base), "adapter_path": str(adapter),
+               "base_revision": "a" * 40, "run_manifest_sha256": sha256_file(run_path),
+               "adapter_sha256": artifact_sha256_map(adapter)}
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    def convert(command, *, check, env):
+        assert check and env["CUDA_VISIBLE_DEVICES"] == ""
+        if "--outfile" in command:
+            Path(command[command.index("--outfile") + 1]).write_bytes(b"GGUFfixture")
+        else:
+            write_gguf(Path(command[2]), 12)
+
+    monkeypatch.setattr("tools.model_training.export_qwen_preprocessing._merge_qwen", lambda *args: None)
+    monkeypatch.setattr("tools.model_training.export_qwen_preprocessing.subprocess.run", convert)
+    exported = export_qwen_preprocessing(base=base, adapter=adapter, receipt=receipt_path,
+        receipt_sha256=sha256_file(receipt_path), run_manifest=run_path,
+        base_tree_sha256=base_snapshot_digest(base), adapter_sha256=artifact_sha256_map(adapter),
+        sidecars=sidecars, converter=converter, converter_sha256=sha256_file(converter),
+        quantizer=quantizer, quantizer_sha256=sha256_file(quantizer), output=store / "export",
+        model_store=store, execute=True)
+
+    examples = [_example("train", "train", "Train source."), _example("dev", "dev", "Dev source."),
+                _example("cs", "test", "Český zdroj."), _example("en", "test", "English source.")]
+    for row in examples:
+        row["sample"]["provenance"]["source"] = "synthetic-fixture"
+    manifest = _seal({"task_type": "preprocessing", "examples": examples})
+    annotations = {row["record_id"]: {"language": row["record_id"], "phase": "cold",
+        "evidence": [{"field": "name", "start": 0, "end": len(row["sample"]["input"]["source"]),
+                      "quote": row["sample"]["input"]["source"]}]} for row in examples[2:]}
+    identities = {arm: {key: digit * 64 for key in
+                  ("artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256")}
+                  for arm, digit in (("baseline", "a"), ("candidate", "b"))}
+    identities["candidate"]["artifact_sha256"] = exported["gguf_sha256"]
+    identities["candidate"]["hardware_sha256"] = identities["baseline"]["hardware_sha256"]
+
+    def execute(prompt, arm):
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+                "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 50}
+
+    schema = {"type": "object", "required": ["name"]}
+    reports = []
+    for phase in ("cold", "warm"):
+        for annotation in annotations.values():
+            annotation["phase"] = phase
+        reports.append(run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
+            output_schema=schema, identities=identities, admitted=lambda *_: True, execute=execute,
+            evidence_class="synthetic-fixture"))
+    draft = {"schema": "dflash2-measurement-v1", "draft_family": "DFlash2",
+             "candidate_identity": identities["candidate"], "pipeline_sha256": manifest["sha256"],
+             "case_ids_sha256": _digest(["cs", "en"]), "draft_sha256": "d" * 64,
+             "proposed_tokens": 100, "accepted_tokens": 60, "no_draft_tokens_per_second": 10,
+             "draft_tokens_per_second": 12, "peak_vram_bytes": 50, "evidence_class": "synthetic-fixture"}
+    limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
+              "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
+              "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
+              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1}
+    result = qualify_preprocessing_candidate(reports=reports, report_sha256=[_digest(r) for r in reports],
+        identities=identities, pipeline_sha256=manifest["sha256"], contract_version="card-v1",
+        schema_sha256=_digest(schema), target="qwen35_4b_q4_dflash2", limits=limits,
+        export_manifest=exported, export_manifest_sha256=_digest(exported),
+        draft_receipt=draft, draft_receipt_sha256=_digest(draft))
+    assert all(result["checks"].values())
+    assert result["recommendation"] == "retain_baseline"
+    assert result["activation_eligible"] is False
