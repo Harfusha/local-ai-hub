@@ -339,7 +339,11 @@ class PreprocessInventoryMixin(PreprocessState):
                 return False
             if stat.S_ISREG(info.st_mode):
                 size, mtime_ns = int(info.st_size), int(info.st_mtime_ns)
-                if size > int(getattr(self.repo_tools, "max_file_bytes", size)) or not self._project_path_allowed(
+                if size > int(getattr(self.repo_tools, "max_file_bytes", size)):
+                    # An oversized path still exists. Reconcile the entire batch
+                    # before any ref, source index or FTS deletion can be applied.
+                    return False
+                if not self._project_path_allowed(
                     root, rel, settings, phase="preprocess", size_bytes=size,
                     path_policy=path_policy,
                 ):
@@ -620,7 +624,8 @@ class PreprocessInventoryMixin(PreprocessState):
         dirty_paths = self._consume_dirty_paths(root)
         consumed.update(dirty_paths)
         paged_active = self._paged_inventory_active(root)
-        previous_gap = code_index_progress_stats(request_state or row).get("inventory_size_gap")
+        previous_gap = (code_index_progress_stats(request_state or row).get("inventory_size_gap")
+                        or row.get("last_error") == "inventory_incomplete:oversized_file")
         if (not previous_gap and not request_pending and dirty_paths and row.get("last_complete_at") and not force
                 and not self._pending_stub_cards(root) and not paged_active):
             if self._step_incremental_inventory(row, dirty_paths, _force_generation=request_generation):

@@ -91,6 +91,46 @@ def test_size_gap_with_file_limit_never_completes_project(size_gap):
     assert row["last_error"] == "inventory_incomplete:oversized_file"
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_watcher_size_crossing_does_not_publish_a_deletion_or_hide_a_gap(indexed_project, monkeypatch, existing):
+    import json
+
+    root, _, pre, _ = indexed_project
+    key = str(root)
+    large = root / "payload.py"
+    if existing:
+        large.write_bytes(b"x = 1")
+    monkeypatch.setattr(pre, "_yield", lambda: False)
+    monkeypatch.setattr(pre, "_background_work_allowed", lambda: True)
+    pre.repo_tools.max_file_bytes = 128
+    assert pre.register(key)["success"]
+    assert pre._step_inventory(dict(pre._project_row(key)))
+    assert pre._step_hash(dict(pre._project_row(key)))
+    pre._set_project(key, phase="complete", status="complete", last_complete_at=100.0)
+
+    def payload_ref():
+        with closing(pre._connect()) as con:
+            row = con.execute("SELECT content_hash,size,mtime_ns FROM file_refs WHERE root=? AND path=?",
+                              (key, large.name)).fetchone()
+            return tuple(row) if row else None
+
+    before = payload_ref()
+    assert bool(before and before[0]) is existing
+    large.write_bytes(b"x" * 129)
+    small = root / "orders.py"
+    small.write_bytes(b"def settle_order(): return False")
+    for path in (large, small):
+        assert pre.notify_path_changed(str(path), root_hint=key, watcher_event="modified")
+    result = pre._step_inventory(dict(pre._project_row(key)))
+    row = pre._project_row(key)
+    assert payload_ref() == before
+    if existing:
+        assert not result and row["last_error"] == "inventory_incomplete:oversized_file"
+    else:
+        assert result and row["phase"] == "hash"
+        assert json.loads(row["stats_json"])["inventory_size_gap"] is True
+
+
 def test_size_gap_does_not_prune_old_refs(size_gap):
     root, pre, _ = size_gap
     key = str(root)
