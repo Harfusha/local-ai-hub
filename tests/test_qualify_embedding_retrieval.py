@@ -59,6 +59,14 @@ def test_rank_embedding_vectors_is_deterministic_and_rejects_bad_vectors():
             qualification.rank_embedding_vectors(query, rows, candidates)
 
 
+def test_evaluator_digest_binds_shared_ranker_source(tmp_path: Path, monkeypatch):
+    original = qualification._evaluator_digest()
+    ranker = tmp_path / "embedding_retrieval_eval.py"
+    ranker.write_text("def rank_embedding_vectors(*args): return []\n", encoding="utf-8")
+    monkeypatch.setattr(qualification, "RANKER_FILE", ranker)
+    assert qualification._evaluator_digest() != original
+
+
 def test_dataset_case_limit_accepts_117_and_rejects_above_128():
     dataset = _dataset()
     dataset["cases"] = [
