@@ -18,8 +18,8 @@ from typing import Any, Callable
 
 from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
 from local_ai_hub.nomic_retrieval_config import (
-    nomic_cuda_index_filename, nomic_cuda_retrieval_declared,
-    nomic_cuda_retrieval_space_id,
+    nomic_cpu_index_filename, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
+    nomic_cuda_index_filename, nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
 )
 from local_ai_hub.rag_index import RAGIndexMixin, _decode_workspace_read_uncertainty
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
@@ -164,15 +164,24 @@ def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config
     persisted coverage with a fresh source scan and held-out retrieval comparison.
     A configuration receipt or this coverage report alone cannot activate Nomic.
     """
-    if nomic_cuda_retrieval_declared(legacy_config) or not nomic_cuda_retrieval_declared(candidate_config):
-        raise ValueError("Nomic shadow needs distinct retained and candidate configurations")
+    if (nomic_cuda_retrieval_declared(legacy_config) or nomic_cpu_retrieval_declared(legacy_config)):
+        raise ValueError("Nomic shadow needs a retained non-Nomic configuration")
+    candidate_cpu = nomic_cpu_retrieval_declared(candidate_config)
+    candidate_cuda = nomic_cuda_retrieval_declared(candidate_config)
+    if candidate_cpu == candidate_cuda:
+        raise ValueError("Nomic shadow needs exactly one declared CPU or CUDA candidate")
     state = Path(legacy_config["server"]["state_dir"]).absolute()
     if state != Path(candidate_config["server"]["state_dir"]).absolute():
         raise ValueError("Nomic shadow and retained configuration must share the same state directory")
     legacy_fingerprint = rag_index_fingerprint(legacy_config)
     candidate_fingerprint = rag_index_fingerprint(candidate_config)
-    space = nomic_cuda_retrieval_space_id(candidate_config)
-    paths = (state / "rag.sqlite3", state / nomic_cuda_index_filename(candidate_fingerprint))
+    if candidate_cpu:
+        space = nomic_cpu_retrieval_space_id(candidate_config)
+        candidate_name = nomic_cpu_index_filename(candidate_fingerprint)
+    else:
+        space = nomic_cuda_retrieval_space_id(candidate_config)
+        candidate_name = nomic_cuda_index_filename(candidate_fingerprint)
+    paths = (state / "rag.sqlite3", state / candidate_name)
     for path in paths:
         _require_nomic_index_leaves_ordinary(path)
         if not path.is_file() or any(path.with_name(path.name + suffix).exists()

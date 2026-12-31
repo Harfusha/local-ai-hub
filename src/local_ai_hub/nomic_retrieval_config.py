@@ -378,3 +378,10 @@ def nomic_cuda_index_filename(full_fingerprint: str) -> str:
     if type(full_fingerprint) is not str or re.fullmatch(r"[a-f0-9]{64}", full_fingerprint) is None:
         raise ValueError("Nomic CUDA RAG fingerprint must be an exact SHA-256")
     return f"rag-nomic-q5-d256-{full_fingerprint}.sqlite3"
+
+
+def nomic_cpu_index_filename(full_fingerprint: str) -> str:
+    """Keep host/runtime-bound CPU vectors physically separate from CUDA and BGE."""
+    if type(full_fingerprint) is not str or re.fullmatch(r"[a-f0-9]{64}", full_fingerprint) is None:
+        raise ValueError("Nomic CPU RAG fingerprint must be an exact SHA-256")
+    return f"rag-nomic-q5-d256-cpu-{full_fingerprint}.sqlite3"

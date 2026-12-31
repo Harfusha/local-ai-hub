@@ -93,3 +93,15 @@ Do **not** delete until Dot verifies all active Hub/config/external references a
 - `C:\AI\models\huggingface\hub\models--BAAI--bge-reranker-v2-m3`
 - `C:\AI\models\huggingface\hub\models--jinaai--jina-reranker-v2-base-multilingual`
 - Keep untouched for now: `C:\AI\models\research\moe-20261222\nomic-embed-text-v2-moe.*.gguf`, `models--Harfusha--local-ai-hub-bge-small-en-v1-5-code` (current compat default), `models--intfloat--multilingual-e5-small`.
+
+## 7. Managed Nomic route and CPU shadow coverage
+
+Managed Nomic selection remains explicit and evidence-gated. CUDA and CPU
+candidate spaces bind to separate runtime identities; CPU also binds its typed
+host, owner, lease, launch and cleanup receipts. `nomic_shadow_coverage.py`
+accepts exactly one declared CUDA or CPU candidate, selects a distinct
+fingerprint-bound index filename, and reads the retained BGE and candidate
+databases read-only. CPU coverage uses `rag-nomic-q5-d256-cpu-<fingerprint>.sqlite3`;
+it never reuses or overwrites the retained BGE database. Coverage is not a
+fresh-source scan, retrieval-quality qualification, route activation or live
+cutover receipt. Those gates remain separate.

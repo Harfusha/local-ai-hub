@@ -4,9 +4,12 @@ import sqlite3
 import struct
 import threading
 
+import pytest
+
 from local_ai_hub.rag_index import RAGIndexMixin
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_search import RAGSearchMixin
+from local_ai_hub.nomic_retrieval_config import nomic_cpu_index_filename
 from tools import nomic_shadow_coverage
 from tools.nomic_shadow_coverage import _verify_connections, _unit256
 
@@ -17,13 +20,17 @@ WORKSPACE = "synthetic"
 UNIT = struct.pack("<256f", 1.0, *([0.0] * 255))
 
 
-def _route(language):
+def _route(language, device="cuda:0"):
     return {"operation": "document", "language": language, "model": "synthetic-exact",
-            "backend": "llama_cpp", "device": "cuda:0", "model_digest": "d" * 64,
+            "backend": "llama_cpp", "device": device, "model_digest": "d" * 64,
             "embedding_space_id": SPACE}
 
 
-def _db(candidate):
+def _cpu_route(language):
+    return {**_route(language), "device": "cpu"}
+
+
+def _db(candidate, device="cuda:0"):
     con = sqlite3.connect(":memory:")
     con.executescript("""
         CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -48,7 +55,7 @@ def _db(candidate):
     if not candidate:
         meta["embedding_reset_version"] = "8.0"
     con.executemany("INSERT INTO rag_meta VALUES(?,?)", meta.items())
-    route_id = i._document_route_id(_route("en")) if candidate else "legacy-route"
+    route_id = i._document_route_id(_route("en", device)) if candidate else "legacy-route"
     count = 2 if candidate else 1
     con.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [
         (WORKSPACE, "a.py", "1" * 40, "en", route_id, count),
@@ -282,3 +289,52 @@ def test_public_shadow_preflight_opens_existing_indexes_read_only(tmp_path, monk
     assert result["coverage_verified"] is True and result["activation_allowed"] is False
     assert open_modes == [True, True]
     assert before == (old_path.read_bytes(), new_path.read_bytes())
+
+
+def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    old_path = state / "rag.sqlite3"
+    new_path = state / "rag-nomic-q5-d256-cpu-candidate.sqlite3"
+    for path, candidate in ((old_path, False), (new_path, True)):
+        con = _db(candidate, "cpu")
+        writer = sqlite3.connect(path)
+        try:
+            writer.executescript("\n".join(con.iterdump()))
+        finally:
+            writer.close()
+            con.close()
+
+    monkeypatch.setattr(nomic_shadow_coverage, "nomic_cuda_retrieval_declared",
+                        lambda config: config.get("nomic_cuda") is True)
+    monkeypatch.setattr(nomic_shadow_coverage, "nomic_cpu_retrieval_declared",
+                        lambda config: config.get("nomic_cpu") is True)
+    monkeypatch.setattr(nomic_shadow_coverage, "rag_index_fingerprint",
+                        lambda config: CANDIDATE if config.get("nomic_cpu") else LEGACY)
+    monkeypatch.setattr(nomic_shadow_coverage, "nomic_cpu_index_filename",
+                        lambda _fingerprint: new_path.name)
+    monkeypatch.setattr(nomic_shadow_coverage, "nomic_cpu_retrieval_space_id", lambda _config: SPACE)
+    monkeypatch.setattr(nomic_shadow_coverage, "qualified_nomic_retrieval_route",
+                        lambda _config, *, operation, language: _cpu_route(language)
+                        if operation == "document" else None)
+    legacy = {"server": {"state_dir": str(state)}, "nomic_cuda": False, "nomic_cpu": False}
+    candidate = {"server": {"state_dir": str(state)}, "nomic_cuda": False, "nomic_cpu": True}
+
+    before = (old_path.read_bytes(), new_path.read_bytes())
+    result = nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy, candidate)
+    assert result["coverage_verified"] is True and result["activation_allowed"] is False
+    assert result["embedding_space_id"] == SPACE
+    assert before == (old_path.read_bytes(), new_path.read_bytes())
+
+    ambiguous = {**candidate, "nomic_cuda": True}
+    with pytest.raises(ValueError, match="exactly one declared CPU or CUDA candidate"):
+        nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy, ambiguous)
+
+
+def test_cpu_shadow_index_filename_is_distinct_and_fingerprint_bound():
+    fingerprint = "a" * 64
+    name = nomic_cpu_index_filename(fingerprint)
+    assert name == f"rag-nomic-q5-d256-cpu-{fingerprint}.sqlite3"
+    assert name != f"rag-nomic-q5-d256-{fingerprint}.sqlite3"
+    with pytest.raises(ValueError, match="exact SHA-256"):
+        nomic_cpu_index_filename("not-a-fingerprint")
