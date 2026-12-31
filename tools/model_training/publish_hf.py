@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .artifact_identity import PUBLISH_ARTIFACT_ALLOWLIST, artifact_sha256_map, sha256_file
+from .artifact_identity import PUBLISH_ARTIFACT_ALLOWLIST, artifact_bundle_sha256, artifact_sha256_map, sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,16 @@ def _load_publish_approval(
         raise ValueError("publication approval artifact_sha256 must exactly match current allowlisted files")
     if qualification.get("candidate_artifacts") != files:
         raise ValueError("qualification manifest candidate_artifacts do not match current allowlisted files")
+    candidate = qualification.get("candidate")
+    candidate_model = candidate.get("model") if isinstance(candidate, dict) else None
+    candidate_digest = candidate_model.get("artifact_sha256") if isinstance(candidate_model, dict) else None
+    bundle_digest = artifact_bundle_sha256(files)
+    if (
+        qualification.get("candidate_artifact_bundle_sha256") != bundle_digest
+        or not isinstance(candidate_digest, str)
+        or (candidate_digest.lower() not in files.values() and candidate_digest.lower() != bundle_digest)
+    ):
+        raise ValueError("qualification candidate model identity does not match current allowlisted files")
     if qualification.get("training_run_sha256") != _sha256(training_path):
         raise ValueError("qualification manifest does not bind the exact training receipt")
     if qualification.get("base_model") != base_model or qualification.get("base_revision") != base_revision:
@@ -384,6 +394,7 @@ def publish_run_to_hf(
     public_record["base_revision"] = approval["base_revision"]
     public_record["resolved_model_revision"] = approval["base_revision"]
     public_record["qualification_id"] = approval["qualification_id"]
+    public_record["candidate_model_sha256"] = qualification["candidate"]["model"]["artifact_sha256"]
     public_record["qualified_artifact_sha256"] = approval["artifact_sha256"]
     public_record["training_run_sha256"] = approval["training_run_sha256"]
     public_record["license"] = approval["license"]

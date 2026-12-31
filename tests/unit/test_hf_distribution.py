@@ -50,7 +50,11 @@ def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool 
         "thresholds": {"accuracy": 0.8},
         "checks": {"accuracy": True},
         "baseline": {"metrics": {"accuracy": 0.5}},
-        "candidate": {"metrics": {"accuracy": 0.9}},
+        "candidate": {"model": {
+            "name": "fixture-candidate",
+            "revision": "candidate-rev-1",
+            "artifact_sha256": artifact_sha256["adapter_model.safetensors"],
+        }, "metrics": {"accuracy": 0.9}},
     }, artifact_dir, artifact_dir / "training_run.json")
     qualification_path = run_dir / "qualification.json"
     qualification_path.write_text(json.dumps(qualification, sort_keys=True), encoding="utf-8")

@@ -13,7 +13,7 @@ import tempfile
 import time
 from typing import Any, Callable, Iterable
 
-from .artifact_identity import artifact_sha256_map, sha256_file
+from .artifact_identity import artifact_bundle_sha256, artifact_sha256_map, sha256_file
 
 _SPLITS = ("train", "dev", "test")
 
@@ -65,9 +65,22 @@ def bind_artifact_identity(manifest: dict[str, Any], artifact_dir: Path, trainin
         training.get("resolved_model_revision") or training.get("base_revision"),
         "training base revision",
     )
+    candidate = manifest.get("candidate")
+    candidate_model = candidate.get("model") if isinstance(candidate, dict) else None
+    candidate_digest = candidate_model.get("artifact_sha256") if isinstance(candidate_model, dict) else None
+    if not isinstance(candidate_digest, str) or len(candidate_digest) != 64 or any(
+        character not in "0123456789abcdefABCDEF" for character in candidate_digest
+    ):
+        raise ValueError("candidate qualification report needs exact artifact_sha256")
+    candidate_digest = candidate_digest.lower()
+    artifacts = artifact_sha256_map(artifact_dir)
+    bundle_digest = artifact_bundle_sha256(artifacts)
+    if candidate_digest not in artifacts.values() and candidate_digest != bundle_digest:
+        raise ValueError("candidate report artifact_sha256 does not match bound model files")
     bound = {
         **manifest,
-        "candidate_artifacts": artifact_sha256_map(artifact_dir),
+        "candidate_artifacts": artifacts,
+        "candidate_artifact_bundle_sha256": bundle_digest,
         "training_run_sha256": sha256_file(training_run_path),
         "base_model": base_model,
         "base_revision": base_revision,

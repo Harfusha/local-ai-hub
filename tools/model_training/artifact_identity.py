@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 
@@ -45,3 +46,8 @@ def artifact_sha256_map(artifact_dir: Path) -> dict[str, str]:
     if not any(name.endswith(".safetensors") for name in files):
         raise ValueError("no allowlisted safetensors model artifact found")
     return files
+
+
+def artifact_bundle_sha256(files: dict[str, str]) -> str:
+    canonical = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()

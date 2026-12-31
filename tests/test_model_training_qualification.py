@@ -101,12 +101,14 @@ def test_qualification_cli_binds_synthetic_evidence_to_exact_artifact(tmp_path, 
         "base_model": "Qwen/Qwen3.5-4B",
         "resolved_model_revision": "a" * 40,
     }), encoding="utf-8")
+    candidate_report = _report(digest, candidate=True)
+    candidate_report["model"]["artifact_sha256"] = hashlib.sha256(b"synthetic weights").hexdigest()
     config_path = tmp_path / "qualification-input.json"
     config_path.write_text(json.dumps({
         "role": "synthetic-role",
         "splits": {name: path.name for name, path in splits.items()},
         "baseline": _report(digest),
-        "candidate": _report(digest, candidate=True),
+        "candidate": candidate_report,
         "thresholds": {"accuracy_delta_min": 0.5, "coverage": 1.0, "false_accepts": 0},
         "candidate_artifact_dir": "adapter",
         "training_run": "adapter/training_run.json",
@@ -134,10 +136,37 @@ def test_artifact_binding_changes_when_candidate_weights_change(tmp_path):
     training_run.write_text(json.dumps({
         "base_model": "Qwen/Qwen3.5-4B", "resolved_model_revision": "a" * 40,
     }), encoding="utf-8")
-    result = {"schema_version": 1, "recommendation": "shadow_candidate", "activation": "not_performed"}
+    result = {
+        "schema_version": 1,
+        "recommendation": "shadow_candidate",
+        "activation": "not_performed",
+        "candidate": {"model": {"artifact_sha256": hashlib.sha256(b"first synthetic weights").hexdigest()}},
+    }
 
     first = bind_artifact_identity(result, artifact_dir, training_run)
     weight_path.write_bytes(b"different synthetic weights")
-    second = bind_artifact_identity(result, artifact_dir, training_run)
+    changed_result = {
+        **result,
+        "candidate": {"model": {"artifact_sha256": hashlib.sha256(weight_path.read_bytes()).hexdigest()}},
+    }
+    second = bind_artifact_identity(changed_result, artifact_dir, training_run)
 
     assert first["qualification_id"] != second["qualification_id"]
+
+
+def test_artifact_binding_rejects_candidate_report_for_different_weights(tmp_path):
+    artifact_dir = tmp_path / "adapter"
+    artifact_dir.mkdir()
+    (artifact_dir / "adapter_model.safetensors").write_bytes(b"synthetic weights")
+    training_run = artifact_dir / "training_run.json"
+    training_run.write_text(json.dumps({
+        "base_model": "Qwen/Qwen3.5-4B", "resolved_model_revision": "a" * 40,
+    }), encoding="utf-8")
+    result = {
+        "candidate": {"model": {"artifact_sha256": "0" * 64}},
+        "recommendation": "shadow_candidate",
+        "activation": "not_performed",
+    }
+
+    with pytest.raises(ValueError, match="does not match bound model files"):
+        bind_artifact_identity(result, artifact_dir, training_run)
