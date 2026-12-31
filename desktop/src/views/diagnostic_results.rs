@@ -78,6 +78,7 @@ fn component_title(component: &str, locale: crate::settings::Locale) -> &str {
         "Inference Backend (Ollama)" => "Ollama",
         "Inference Backend (llama.cpp)" => "llama.cpp",
         "Inference Backend (Basalt)" => "Basalt",
+        "NVIDIA GPU" => translations::text(locale, "GPU"),
         "Inference Backend" if czech => "Modely",
         "SQLite Databases" if czech => "Databáze SQLite",
         "Preprocessor" if czech => "Indexování projektů",
@@ -85,7 +86,57 @@ fn component_title(component: &str, locale: crate::settings::Locale) -> &str {
     }
 }
 
+fn gpu_summary(detail: &str, locale: crate::settings::Locale) -> Option<String> {
+    // run_doctor serializes vendor-neutral telemetry into this exact legacy
+    // string, with integer zero defaults when fields are absent. An actual
+    // NVIDIA temperature is a float (even measured zero is "0.0"), or None.
+    // Keep incompatible/older noncanonical details untouched and keep all
+    // original evidence in the check details menu and copy action.
+    let (name, usage) = detail.rsplit_once(" · ")?;
+    let (pair, temperature) = usage.split_once(" MB VRAM (")?;
+    let temperature = temperature.strip_suffix("°C)")?;
+    let (used, total) = pair.split_once(" / ")?;
+    let used_mb = used.parse::<u64>().ok()?;
+    let total_mb = total.parse::<u64>().ok()?;
+    if name.trim().is_empty()
+        || used != used_mb.to_string()
+        || total != total_mb.to_string()
+        || used_mb > total_mb
+    {
+        return None;
+    }
+    let missing_temperature = matches!(temperature, "0" | "None");
+    if !missing_temperature && !temperature.parse::<f64>().ok().is_some_and(f64::is_finite) {
+        return None;
+    }
+    if name == "N/A" && used_mb == 0 && total_mb == 0 && temperature == "0" {
+        return Some(translations::text(locale, "GPU telemetry not reported").to_owned());
+    }
+    let memory = if total_mb == 0 {
+        translations::text(locale, "VRAM usage and capacity not reported").to_owned()
+    } else if used_mb == 0 && missing_temperature {
+        format!(
+            "{} · {}",
+            translations::text(locale, "Reported VRAM capacity: {} MB").replacen("{}", total, 1),
+            translations::text(locale, "VRAM usage not verified"),
+        )
+    } else {
+        format!("{pair} MB VRAM")
+    };
+    let temperature = if missing_temperature {
+        translations::text(locale, "Temperature not reported").to_owned()
+    } else {
+        format!("{temperature}°C")
+    };
+    Some(format!("{name} · {memory} · {temperature}"))
+}
+
 fn check_summary(component: &str, detail: &str, locale: crate::settings::Locale) -> String {
+    if component == "NVIDIA GPU" {
+        if let Some(summary) = gpu_summary(detail, locale) {
+            return summary;
+        }
+    }
     if locale != crate::settings::Locale::Czech {
         return detail.to_owned();
     }

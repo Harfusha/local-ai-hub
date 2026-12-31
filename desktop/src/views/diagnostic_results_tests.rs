@@ -375,3 +375,115 @@ fn status_chip_click_and_clear_update_rows_on_the_release_frame() {
     assert!(app.operations.is_empty());
     assert!(app.pending.is_none());
 }
+
+#[test]
+fn legacy_gpu_report_preserves_real_zero_and_labels_unreported_telemetry() {
+    use crate::settings::Locale::{Czech, English};
+    let cases = [
+        (
+            "N/A · 0 / 0 MB VRAM (0°C)",
+            "GPU telemetry not reported",
+            "Telemetrie GPU nebyla nahlášena",
+        ),
+        (
+            "Intel Arc · 0 / 0 MB VRAM (0°C)",
+            "Intel Arc · VRAM usage and capacity not reported · Temperature not reported",
+            "Intel Arc · Využití a kapacita VRAM nebyly nahlášeny · Teplota nebyla nahlášena",
+        ),
+        (
+            "AMD Radeon · 0 / 8192 MB VRAM (0°C)",
+            "AMD Radeon · Reported VRAM capacity: 8192 MB · VRAM usage not verified · Temperature not reported",
+            "AMD Radeon · Nahlášená kapacita VRAM: 8192 MB · Využití VRAM nebylo ověřeno · Teplota nebyla nahlášena",
+        ),
+        (
+            "NVIDIA GPU · 0 / 16384 MB VRAM (0.0°C)",
+            "NVIDIA GPU · 0 / 16384 MB VRAM (0.0°C)",
+            "NVIDIA GPU · 0 / 16384 MB VRAM (0.0°C)",
+        ),
+        (
+            "AMD Radeon · 0 / 8192 MB VRAM (0.0°C)",
+            "AMD Radeon · 0 / 8192 MB VRAM (0.0°C)",
+            "AMD Radeon · 0 / 8192 MB VRAM (0.0°C)",
+        ),
+        (
+            "NVIDIA GPU · 0 / 16384 MB VRAM (None°C)",
+            "NVIDIA GPU · Reported VRAM capacity: 16384 MB · VRAM usage not verified · Temperature not reported",
+            "NVIDIA GPU · Nahlášená kapacita VRAM: 16384 MB · Využití VRAM nebylo ověřeno · Teplota nebyla nahlášena",
+        ),
+        (
+            "AMD Radeon GPU · 512 / 1024 MB VRAM (0°C)",
+            "AMD Radeon GPU · 512 / 1024 MB VRAM · Temperature not reported",
+            "AMD Radeon GPU · 512 / 1024 MB VRAM · Teplota nebyla nahlášena",
+        ),
+    ];
+    for (raw, english, czech) in cases {
+        assert_eq!(check_summary("NVIDIA GPU", raw, English), english);
+        assert_eq!(check_summary("NVIDIA GPU", raw, Czech), czech);
+        assert_eq!(check_summary("Other component", raw, English), raw);
+    }
+    for raw in [
+        "No NVIDIA telemetry available",
+        "GPU · 512 / 1024 MB VRAM (44°C)",
+        "GPU · 2048 / 1024 MB VRAM (0°C)",
+        "GPU · 00 / 0 MB VRAM (0°C)",
+        "GPU · 0 / 0 MB VRAM (not observed°C)",
+    ] {
+        assert_eq!(check_summary("NVIDIA GPU", raw, English), raw);
+        assert_eq!(check_summary("NVIDIA GPU", raw, Czech), raw);
+    }
+    assert_eq!(component_title("NVIDIA GPU", English), "GPU");
+    assert_eq!(component_title("NVIDIA GPU", Czech), "GPU");
+    assert_eq!(
+        related_workspace("NVIDIA GPU"),
+        Some(("Inspect GPU", "GPU"))
+    );
+    assert_eq!(diagnostic_vram("GPU · 512 / 1024 MB VRAM (0°C)"), Some(0.5));
+    assert_eq!(diagnostic_vram("GPU · 0 / 0 MB VRAM (0°C)"), None);
+    let unknown = json!({"component":"NVIDIA GPU","status":"WARN","detail":cases[0].0});
+    assert!(check_matches(
+        &unknown,
+        "telemetrie gpu nebyla nahlášena",
+        Czech
+    ));
+    assert!(check_matches(&unknown, "nvidia gpu", English));
+}
+
+#[test]
+fn diagnostic_gpu_card_is_vendor_neutral_and_keeps_raw_record() {
+    for (locale, unavailable, memory_unknown, capacity_reported) in [
+        (
+            crate::settings::Locale::English,
+            "GPU telemetry not reported",
+            "VRAM usage and capacity not reported",
+            "Reported VRAM capacity: 8192 MB",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Telemetrie GPU nebyla nahlášena",
+            "Využití a kapacita VRAM nebyly nahlášeny",
+            "Nahlášená kapacita VRAM: 8192 MB",
+        ),
+    ] {
+        let input = json!({"success":true,"checks":[
+            {"component":"NVIDIA GPU","status":"WARN","detail":"N/A · 0 / 0 MB VRAM (0°C)"},
+            {"component":"NVIDIA GPU","status":"OK","detail":"Intel Arc · 0 / 0 MB VRAM (0°C)"},
+            {"component":"NVIDIA GPU","status":"OK","detail":"AMD Radeon · 0 / 8192 MB VRAM (0°C)"}
+        ]});
+        let mut desktop = app(input.clone());
+        desktop.locale = locale;
+        let (text, _) = render(&mut desktop, 1000.0);
+        for expected in [
+            unavailable,
+            memory_unknown,
+            capacity_reported,
+            "Intel Arc",
+            "AMD Radeon",
+        ] {
+            assert!(text.contains(expected), "Missing {expected}: {text}");
+        }
+        assert!(!text.contains("NVIDIA GPU"));
+        assert!(!text.contains("0 / 0 MB VRAM"));
+        assert!(!text.contains("(0°C)"));
+        assert_eq!(desktop.snapshot.as_ref(), Some(&input));
+    }
+}
