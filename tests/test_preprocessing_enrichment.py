@@ -4058,6 +4058,67 @@ def test_completed_provisional_root_gets_spare_enrichment_slot(tmp_path, case):
 
 
 
+@pytest.mark.parametrize("peer", ["missing", "metadata", "root_recovery", "ready", "scheduled_inventory", "parked_inventory"])
+def test_spare_enrichment_respects_only_runnable_waiters(tmp_path, peer):
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda *_a, **_kw: pytest.fail("unexpected inference"))
+    prep, root, _digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
+    try:
+        prep.max_preprocessing_projects = 1
+        other = tmp_path / ".codex" / "worktrees" / "peer"
+        if peer != "missing":
+            other.mkdir(parents=True)
+        if peer == "metadata":
+            (other / ".serena").mkdir()
+        now = time.time()
+        reason = "project_root_missing" if peer == "root_recovery" else None
+        if peer.endswith("_inventory"):
+            reason = "inventory_incomplete:time_limit"
+        with closing(prep._connect()) as con, con:
+            con.executemany(
+                "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                "next_check_at,paused,last_requested_at,registration_source,last_error) VALUES(?,?,?,?,1,0,?,?,?,0,?,'test',?)",
+                [(str(root), "cards", "complete", "complete", now, now, now + 60, now, None),
+                 (str(other), "peer", "waiting", "inventory", now, now,
+                  now - 1 if peer == "scheduled_inventory" else 0, now, reason)],
+            )
+        selected = prep._next_gpu_project()
+        checkpoint = prep._project_row(str(other))
+        if peer in {"ready", "scheduled_inventory"}:
+            assert selected is None
+            assert checkpoint["status"] == "queued"
+            assert prep._project_row(str(root))["status"] == "complete"
+        else:
+            assert selected is not None and selected["root"] == str(root)
+            assert selected["phase"] == "file_card_enrichment"
+            assert checkpoint["status"] == "waiting" and checkpoint["last_error"] == reason
+    finally:
+        prep.close()
+
+
+def test_spare_enrichment_skips_unavailable_completed_roots_beyond_first_page(tmp_path):
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda *_a, **_kw: pytest.fail("unexpected inference"))
+    prep, root, _digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
+    try:
+        prep.max_preprocessing_projects = 1
+        now = time.time()
+        missing = [str(tmp_path / f"missing-{i}") for i in range(3)]
+        with closing(prep._connect()) as con, con:
+            for index, path in enumerate([*missing, str(root)]):
+                con.execute("INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,"
+                            "updated_at,next_check_at,paused,last_requested_at,registration_source) "
+                            "VALUES(?,?,'complete','complete',1,0,?,?,?,0,?,'test')",
+                            (path, path, now, now, now + index, now))
+                if path in missing:
+                    con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                                "SELECT ?,path,content_hash,size,generation,card_key,updated_at FROM file_refs WHERE root=?",
+                                (path, str(root)))
+        selected = prep._next_gpu_project()
+        assert selected is not None and selected["root"] == str(root)
+        assert all(prep._project_row(path)["status"] == "complete" for path in missing)
+    finally:
+        prep.close()
+
+
 def test_spare_enrichment_slots_promote_at_most_one_unowned_root_per_selection(tmp_path):
     import threading
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
@@ -4091,14 +4152,18 @@ def test_spare_enrichment_slots_promote_at_most_one_unowned_root_per_selection(t
         prep.close()
 
 
-@pytest.mark.parametrize("race", ["another_root_claims_slot", "card_becomes_blocked", "retry_due", "retry_deferred", "retry_expires"])
+@pytest.mark.parametrize("race", [
+    "another_root_claims_slot", "card_becomes_blocked", "retry_due", "retry_deferred",
+    "retry_expires", "new_waiter", "restored_checkout",
+])
 def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_path, race, monkeypatch):
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
     prep, root, digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
     occupied = str(tmp_path / "occupied")
     new_root = str(tmp_path / "new-root")
     Path(occupied).mkdir()
-    Path(new_root).mkdir()
+    if race != "restored_checkout":
+        Path(new_root).mkdir()
     try:
         prep.max_preprocessing_projects = 2
         now = time.time()
@@ -4109,6 +4174,8 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
         with closing(prep._connect()) as con:
             add(con, str(root), "complete", "complete")
             add(con, occupied, "running", "file_card_enrichment")
+            if race == "restored_checkout":
+                add(con, new_root, "waiting", "files")
             con.commit()
         choose = prep._first_unowned_project
         raced = []
@@ -4119,6 +4186,10 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
                 with closing(prep._connect()) as con:
                     if race == "another_root_claims_slot":
                         add(con, new_root, "queued", "files")
+                    elif race == "new_waiter":
+                        add(con, new_root, "waiting", "files")
+                    elif race == "restored_checkout":
+                        Path(new_root).mkdir()
                     elif race in {"retry_due", "retry_deferred", "retry_expires"}:
                         add(con, new_root, "error", "files")
                         deadline = now - 1 if race == "retry_due" else now + 300
@@ -4142,6 +4213,8 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
             assert (deferred["status"], deferred["retry_after"]) == ("error", now + 300)
         else:
             assert candidate["status"] == "complete"
+        if race in {"new_waiter", "restored_checkout"}:
+            assert prep._project_row(new_root)["status"] == "queued"
         assert prep._project_row(occupied)["status"] == "running"
         assert selected["root"] in {occupied, new_root} and selected["root"] != str(root)
     finally:

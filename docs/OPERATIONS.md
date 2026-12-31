@@ -115,6 +115,11 @@ scheduler grants a slot. The error message and consecutive failure count
 remain available until progress resumes. A damaged retry timestamp pauses
 only the affected project for inspection and manual rescan.
 
+Completed projects can use spare capacity for file card enrichment after
+the scheduler admits runnable work. Missing checkouts, metadata-only worktree
+folders and projects awaiting root recovery keep their registrations without
+reserving that capacity. Selection continues past unavailable completed projects.
+
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.
 Neither phase can run on the GPU worker. Foreground CPU indexing admission

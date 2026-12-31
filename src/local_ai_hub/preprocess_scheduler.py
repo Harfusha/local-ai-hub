@@ -735,37 +735,42 @@ class PreprocessSchedulerMixin(PreprocessState):
                          )
                      )"""
             card_params = (max_bytes, *card_models, model, pipeline, now, now)
-            candidates = con.execute(
+            # Unavailable checkouts can fill an entire page. Keep scanning the
+            # same ordered snapshot without materializing every matching root.
+            page_size = max(1, self._selection_candidate_limit())
+            candidate = None
+            with services_module.closing(con.execute(
                 f"""SELECT p.root FROM projects p
                    WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
                      AND {eligible_cards}
-                   ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT ?""",
-                (now, *card_params, self._selection_candidate_limit()),
-            ).fetchall()
-            candidate = self._first_unowned_project(candidates)
+                   ORDER BY p.next_check_at, p.updated_at, p.root""",
+                (now, *card_params),
+            )) as cursor:
+                while rows := cursor.fetchmany(page_size):
+                    candidate = self._first_unowned_project(rows)
+                    if candidate is not None:
+                        break
             if candidate is None:
                 return selected
             root = str(candidate[0])
-            # The write actor uses another connection. Recheck spare capacity and
-            # project eligibility atomically at the UPDATE, and leave due waiting
-            # projects to the established slot rebalance instead of leapfrogging.
+            # Give due work first claim in the same writer transaction as the
+            # promotion. Only the rebalancer knows which waiting roots can run.
+            con.execute("BEGIN IMMEDIATE")
+            self._rebalance_processing_slots(con)
+            if self._occupied_project_slots(con) >= self._project_limit():
+                con.commit()
+                return self._first_unowned_project(runnable_rows())
             admission_time = services_module.time.time()
-            promoted = con.execute(
+            con.execute(
                 f"""UPDATE projects AS p SET status='queued',phase='file_card_enrichment',
                    next_check_at=0,updated_at=? WHERE p.root=? AND p.status='complete' AND p.phase='complete'
                    AND p.paused=0 AND p.retry_after<=? AND {eligible_cards}
                    AND (SELECT COUNT(*) FROM projects WHERE paused=0
                         AND (status IN ('queued','running') OR (status='error' AND retry_after<=?))
-                        AND phase<>?) < ?
-                   AND NOT EXISTS (SELECT 1 FROM projects WHERE paused=0 AND status='waiting'
-                                   AND phase<>? AND retry_after<=?
-                                   AND NOT (phase='inventory' AND retry_after=0
-                                            AND instr(coalesce(last_error,''),'inventory_incomplete:')=1))""",
+                        AND phase<>?) < ?""",
                 (admission_time, root, admission_time, *card_params, admission_time,
-                 self.PHASES[-1], self._project_limit(), self.PHASES[-1], admission_time),
-            ).rowcount
-            if promoted:
-                self._rebalance_processing_slots(con, preferred_root=root)
+                 self.PHASES[-1], self._project_limit()),
+            )
             con.commit()
             return self._first_unowned_project(runnable_rows())
 
