@@ -501,6 +501,134 @@ class ServiceRepositoryMixin:
             )
         return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 
+    @request_budgeted
+    def prepare_nomic_shadow_index_candidate(
+        self, workspace: str, device: str, run_id: str, valid_until: str, *,
+        priority: int = 3, wait_timeout: float = 300.0,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Build an isolated final Nomic candidate under the registered owner."""
+        import copy
+        import re
+        import threading
+        from datetime import datetime, timedelta, timezone
+
+        def held(code: str, *, unknown: bool = False) -> dict[str, Any]:
+            result = {"success": False, "error_code": code, "candidate_only": True,
+                      "production_authorized": False, "qualified": False,
+                      "activation_allowed": False, "terminal": not unknown, "retryable": False}
+            if unknown:
+                result.update(outcome_unknown=True, cleanup_unconfirmed=True)
+            else:
+                result.update(operation_not_started=True, request_not_sent=True)
+            return result
+
+        if (type(workspace) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", workspace)
+                or type(device) is not str or device not in {"cpu", "cuda:0"}
+                or type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
+                or type(valid_until) is not str or not 1 <= len(valid_until) <= 40
+                or type(priority) is not int or not 0 <= priority <= 3
+                or type(wait_timeout) not in (int, float) or not 0 < wait_timeout <= 300):
+            return held("nomic_shadow_request_invalid")
+        try:
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            now = datetime.now(timezone.utc)
+            if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
+                return held("nomic_shadow_request_expired")
+        except (TypeError, ValueError, OverflowError):
+            return held("nomic_shadow_request_expired")
+        if current_execution_budget() is None:
+            return held("nomic_shadow_execution_budget_unavailable")
+
+        owner = getattr(self, "embeddings", None)
+        run_route = getattr(self, "_run_embedding_route", None)
+        rag = getattr(self, "rag", None)
+        preprocessor = getattr(self, "preprocessor", None)
+        if (owner is None or not callable(run_route) or rag is None or preprocessor is None):
+            return held("nomic_shadow_owner_or_workspace_unavailable")
+        try:
+            from .embeddings import EmbeddingModel
+            from .rag_workspace_router import RAGWorkspaceRouter
+            if not isinstance(owner, EmbeddingModel):
+                return held("nomic_shadow_owner_unavailable")
+            if getattr(owner, "device", None) != device:
+                return held("nomic_shadow_owner_device_mismatch")
+            selected_rag = rag.store_for_workspace(workspace) if isinstance(rag, RAGWorkspaceRouter) else rag
+            con = preprocessor._connect()
+            try:
+                rows = con.execute(
+                    "SELECT root FROM projects WHERE workspace=? LIMIT 2", (workspace,),
+                ).fetchall()
+            finally:
+                con.close()
+            if len(rows) != 1 or type(rows[0]["root"]) is not str or not rows[0]["root"]:
+                return held("nomic_shadow_workspace_root_unavailable")
+            root = rows[0]["root"]
+            if selected_rag.workspace_id(root) != workspace:
+                return held("nomic_shadow_workspace_root_mismatch")
+            selected_rag.require_workspace_root(workspace=workspace, root=root)
+            inventory = selected_rag.list_original_document_source_receipts(
+                workspace, standalone_only=True,
+            )
+            if type(inventory) is not dict or inventory.get("status") != "verified":
+                return held("nomic_shadow_source_inventory_unknown")
+            receipts = inventory.get("receipts")
+            count = inventory.get("count")
+            if type(receipts) is not list or type(count) is not int or count != len(receipts):
+                return held("nomic_shadow_source_inventory_unknown")
+            if any(type(receipt) is not dict for receipt in receipts):
+                return held("nomic_shadow_source_inventory_unknown")
+            route_before = rag.route_profile(workspace) if isinstance(rag, RAGWorkspaceRouter) else None
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError):
+            return held("nomic_shadow_source_inventory_unknown")
+
+        from .nomic_candidate_execution import run_nomic_shadow_index_candidate
+        from .nomic_shadow_producer import produce_nomic_shadow_final_index
+        timeout = min(float(wait_timeout), max(0.001, (expiry - datetime.now(timezone.utc)).total_seconds()))
+
+        def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+            linked = _LinkedCancelEvent(threading.Event(), lambda: (
+                shutdown.is_set() or (cancel_event is not None and cancel_event.is_set())))
+
+            def produce(admitted_owner: Any, *, deadline: float, should_stop: Any) -> dict[str, Any]:
+                if linked.is_set() or should_stop():
+                    return held("nomic_shadow_cancelled")
+                return produce_nomic_shadow_final_index(
+                    copy.deepcopy(self.config), selected_rag, receipts, root=root, workspace=workspace,
+                    owner=admitted_owner, deadline=deadline,
+                    should_stop=lambda: linked.is_set() or should_stop(),
+                )
+
+            result = run_nomic_shadow_index_candidate(
+                owner, priority=priority, wait_timeout_seconds=timeout,
+                cancel_event=linked, callback=produce,
+            )
+            if linked.is_set() and isinstance(result, dict):
+                if result.get("cleanup_unconfirmed") is True or result.get("outcome_unknown") is True:
+                    return held("nomic_shadow_cleanup_unconfirmed", unknown=True)
+                return held("nomic_shadow_cancelled")
+            return result if type(result) is dict else held("nomic_shadow_callback_result_invalid", unknown=True)
+
+        try:
+            result = run_route(owner, run_candidate, wait_timeout=timeout, require_current_owner=True)
+            if isinstance(rag, RAGWorkspaceRouter) and rag.route_profile(workspace) != route_before:
+                return held("nomic_shadow_workspace_route_changed", unknown=True)
+            if type(result) is not dict:
+                return held("nomic_shadow_callback_result_invalid", unknown=True)
+            if result.get("success") is True:
+                if (result.get("candidate_only") is not True
+                        or result.get("production_authorized") is not False
+                        or result.get("activation_allowed") is not False
+                        or result.get("full_coverage_verified") is not False
+                        or result.get("owner_receipt_verified") is not True):
+                    return held("nomic_shadow_callback_result_invalid", unknown=True)
+                # This count is the standalone receipt inventory only; the
+                # finalizer separately rebuilds project-owned documents.
+                return {**result, "qualified": False, "source_count": count}
+            return result
+        except Exception:
+            return held("nomic_shadow_owner_or_cleanup_unconfirmed", unknown=True)
+
     def evaluate_nomic_embedding_candidate_holdout(
         self, dataset_raw: bytes, *, expected_device: str, run_id: str,
         approved_runtime_manifest_sha256: str, runtime_manifest_raw: bytes,

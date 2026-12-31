@@ -39,6 +39,37 @@ def _rejection(code: str, *, unknown: bool = False) -> dict[str, Any]:
     return result
 
 
+class _CandidateShadowCallbackFinished(Exception):
+    """Leave ordinary session code after a callback-owned candidate session."""
+
+
+def _run_candidate_shadow_callback(callback: Any, owner: Any, deadline: float,
+                                   should_stop: Any) -> dict[str, Any]:
+    """Call one private shadow producer with the exact admitted owner."""
+    def failed(code: str, *, unknown: bool = False) -> dict[str, Any]:
+        result = _rejection(code, unknown=unknown)
+        result["activation_allowed"] = False
+        return result
+
+    if not callable(callback) or owner is None:
+        return failed("nomic_shadow_candidate_callback_unavailable")
+    try:
+        result = callback(owner, deadline=deadline, should_stop=should_stop)
+    except Exception:
+        return failed("nomic_shadow_candidate_callback_failed", unknown=True)
+    if type(result) is not dict:
+        return failed("nomic_shadow_candidate_callback_result_invalid", unknown=True)
+    safe = dict(result)
+    if safe.get("success") is True:
+        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
+        terminal = terminal_method() if callable(terminal_method) else None
+        terminal_data = terminal if type(terminal) is dict else getattr(terminal, "__dict__", None)
+        if type(terminal_data) is not dict or safe.get("owner_terminal_receipt") != terminal_data:
+            return failed("nomic_shadow_candidate_terminal_receipt_unconfirmed", unknown=True)
+    safe.update(candidate_only=True, production_authorized=False, activation_allowed=False)
+    return safe
+
+
 def _positive_vectors(result: Any, receipt: dict[str, Any], count: int, *, device: str = "cuda:0") -> bool:
     if (type(result) is not dict or result.get("success") is not True
             or any(result.get(key) != value for key, value in receipt.items())
@@ -89,6 +120,23 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
                             expected_backend=expected_backend, expected_device=expected_device,
                             query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds,
                             cancel_event=cancel_event, language=language, runtime_candidate_only=True)
+
+
+def run_nomic_shadow_index_candidate(
+    embedder: Any, *, priority: int, wait_timeout_seconds: float,
+    cancel_event: Any, callback: Any,
+) -> dict[str, Any]:
+    """Run one callback-owned shadow build under the existing admitted Nomic owner."""
+    device = getattr(embedder, "device", None)
+    if device not in {"cpu", "cuda:0"}:
+        return _rejection("nomic_candidate_device_unavailable")
+    return _run_owned_nomic(
+        embedder, [], expected_model_digest=NOMIC_Q5_SHA256,
+        expected_backend="llama_cpp", expected_device=device, query=False,
+        priority=priority, wait_timeout_seconds=wait_timeout_seconds,
+        cancel_event=cancel_event, language="und", runtime_candidate_only=True,
+        shadow_index_callback=callback,
+    )
 
 
 def run_nomic_measurement_candidate(
@@ -251,7 +299,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                      measurement_workload: Any = None,
                      measurement_target: tuple[str, str] | None = None,
                      runtime_candidate_only: bool = False,
-                     cpu_heldout_workload: dict[str, Any] | None = None) -> dict[str, Any]:
+                     cpu_heldout_workload: dict[str, Any] | None = None,
+                     shadow_index_callback: Any = None) -> dict[str, Any]:
     """One actual owner session shared by distinct candidate and admitted retrieval calls.
 
     The caller cannot manufacture a production route by changing a result flag.
@@ -265,7 +314,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                     language=language, retrieval_route=retrieval_route,
                                     document_splitter=document_splitter,
                                     runtime_candidate_only=runtime_candidate_only,
-                                    cpu_heldout_workload=cpu_heldout_workload)
+                                    cpu_heldout_workload=cpu_heldout_workload,
+                                    shadow_index_callback=shadow_index_callback)
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight, check_auxiliary_budget)
     from .model_lifecycle import acquire_locks
@@ -278,6 +328,11 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
     production = retrieval_route is not None
     measured = measurement_workload is not None
     projected_measurement = measurement_target is not None
+    shadow_candidate = shadow_index_callback is not None
+    if shadow_candidate and (not callable(shadow_index_callback) or not runtime_candidate_only
+                             or production or measured or document_splitter is not None
+                             or cpu_heldout_workload is not None):
+        return _rejection("nomic_shadow_candidate_callback_invalid")
     if projected_measurement and (not measured or type(measurement_target) is not tuple
                                   or len(measurement_target) != 2 or any(type(v) is not str for v in measurement_target)):
         return _rejection("nomic_candidate_measurement_target_invalid")
@@ -313,7 +368,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             or len(language) > 64 or any(ord(char) < 32 for char in language)
             or type(wait_timeout_seconds) not in (int, float)
             or not 0 < wait_timeout_seconds <= (600 if measured else 30)
-            or type(texts) is not list or not 1 <= len(texts) <= 1024):
+            or type(texts) is not list
+            or (not (shadow_candidate and len(texts) == 0) and not 1 <= len(texts) <= 1024)):
         return _rejection("nomic_candidate_invalid_or_unqualified")
     # Runtime-candidate input is bounded before any cold load or /tokenize.
     # This never truncates or changes text; production input policy unchanged.
@@ -344,7 +400,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
             return _rejection("nomic_candidate_preset_unavailable")
         validate_managed_nomic_space(config, preset)
         # Exact prefix validation before admission, without running a tokenizer.
-        prefixed = [nomic_tokenize_payload(preset, text, query=query)["content"] for text in selected]
+        prefixed = ([] if shadow_candidate else
+                    [nomic_tokenize_payload(preset, text, query=query)["content"] for text in selected])
     except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, OverflowError):
         return _rejection("nomic_candidate_preset_or_input_invalid")
 
@@ -450,6 +507,11 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                             if not stop() and lease.current() and current_route():
                                 owner = NomicManagedOwner(config, lease)
                                 embedder._nomic_candidate_owner = owner
+                                if shadow_candidate:
+                                    inference_attempted = True
+                                    result = _run_candidate_shadow_callback(
+                                        shadow_index_callback, owner, deadline, stop)
+                                    raise _CandidateShadowCallbackFinished()
                                 if measured:
                                     measurement_workload.before_start(owner, preset, budget, deadline, stop)
                                     # Native startup may now occur; never claim an unsent operation.
@@ -551,6 +613,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                 if measured:
                                     result = measurement_workload.owner_finished(owner, session_scope)
                         # Never publish result before exit from owned session.
+                except _CandidateShadowCallbackFinished:
+                    pass
                 except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                     result = error.result()
                 except (NomicOwnerError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
@@ -562,6 +626,12 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                     result = _rejection("nomic_candidate_measurement_unconfirmed")
                 finally:
                     try:
+                        if (shadow_candidate and owner is not None and not owner.cleanup_event.is_set()
+                                and getattr(owner, "_managed_process", None) is None):
+                            try:
+                                owner.close()
+                            except Exception:
+                                pass
                         if type(reservation) is tuple and len(reservation) == 2:
                             # Exact exclusive claim only. A malformed claim is
                             # never launch authority or guessed release target.
@@ -593,6 +663,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                         output.pop("operation_not_started", None)
                         output.pop("request_not_sent", None)
                     output.update(candidate_only=True, production_authorized=False, cleanup_confirmed=True)
+                    if shadow_candidate:
+                        output.pop("cleanup_unconfirmed", None)
                     return output
                 result["cleanup_confirmed"] = True
                 if measured:
@@ -717,7 +789,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                          retrieval_route: dict[str, Any] | None,
                          document_splitter: Any = None,
                          runtime_candidate_only: bool = False,
-                         cpu_heldout_workload: dict[str, Any] | None = None) -> dict[str, Any]:
+                         cpu_heldout_workload: dict[str, Any] | None = None,
+                         shadow_index_callback: Any = None) -> dict[str, Any]:
     """CPU route through same owner session with scheduler capacity lease only."""
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight)
@@ -729,17 +802,22 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     from .nomic_managed_retrieval import production_embedding_result, qualified_nomic_retrieval_route
     from .nomic_retrieval_config import nomic_cpu_owner_config, parse_nomic_cpu_runtime_receipt
     from .request_budget import BudgetExceededError, current_execution_budget
+    shadow_candidate = shadow_index_callback is not None
     if (type(runtime_candidate_only) is not bool
             or (retrieval_route is None and not runtime_candidate_only)
             or (retrieval_route is not None and runtime_candidate_only)
             or (runtime_candidate_only and document_splitter is not None)
             or (cpu_heldout_workload is not None and (not runtime_candidate_only or document_splitter is not None))
+            or (shadow_candidate and (not callable(shadow_index_callback) or not runtime_candidate_only
+                                      or retrieval_route is not None or document_splitter is not None
+                                      or cpu_heldout_workload is not None))
             or (document_splitter is not None and (query is not False or not callable(document_splitter)))
             or expected_backend != "llama_cpp" or expected_model_digest != NOMIC_Q5_SHA256
             or (retrieval_route is not None and
                 (retrieval_route.get("backend") != "llama_cpp" or retrieval_route.get("device") != "cpu"))
             or type(query) is not bool or type(priority) is not int or type(texts) is not list
-            or not 1 <= len(texts) <= 1024 or type(language) is not str or not language
+            or (not (shadow_candidate and len(texts) == 0) and not 1 <= len(texts) <= 1024)
+            or type(language) is not str or not language
             or type(wait_timeout_seconds) not in (int, float)
             or not 0 < wait_timeout_seconds <= (600 if cpu_heldout_workload is not None else 30)
             or embedder.model_name != NOMIC_V2_MOE_MODEL or embedder.backend != "llama_cpp"
@@ -777,7 +855,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
         if preset is None:
             return _rejection("nomic_candidate_preset_unavailable")
         validate_managed_nomic_space(config, preset, cpu_owner=True)
-        prefixed = [nomic_tokenize_payload(preset, text, query=query)["content"] for text in texts]
+        prefixed = ([] if shadow_candidate else
+                    [nomic_tokenize_payload(preset, text, query=query)["content"] for text in texts])
         model_path = os.path.join(config["nomic_cpu_retrieval"]["model_dir"], NOMIC_Q5_FILENAME)
         model_size = os.stat(model_path).st_size
         if type(model_size) is not int or model_size <= 0:
@@ -827,6 +906,10 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 owner = NomicManagedOwner(config, lease)
                 embedder._nomic_candidate_active = True
                 embedder._nomic_candidate_owner = owner
+                if shadow_candidate:
+                    result = _run_candidate_shadow_callback(
+                        shadow_index_callback, owner, deadline, stop)
+                    raise _CandidateShadowCallbackFinished()
                 heldout_cold_started_ns = time.perf_counter_ns()
                 with owner.admitted_session(deadline, stop):
                     receipt = owner._receipt
@@ -1005,6 +1088,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                     result["cpu_launch_receipt_id"] = runtime_receipt["launch_receipt_id"]
                     result["cpu_cleanup_receipt_id"] = runtime_receipt["cleanup_receipt_id"]
                     result["cpu_runtime_manifest_sha256"] = runtime_receipt["runtime_manifest_sha256"]
+    except _CandidateShadowCallbackFinished:
+        pass
     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
         if (cpu_heldout_workload is not None and owner is not None
                 and not (lease.lost.is_set() and owner._job_closed and owner._marker_cleaned)):
@@ -1019,6 +1104,12 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
         else:
             result = _rejection("nomic_cpu_runtime_failed")
     finally:
+        if (shadow_candidate and owner is not None and not owner.cleanup_event.is_set()
+                and getattr(owner, "_managed_process", None) is None):
+            try:
+                owner.close()
+            except Exception:
+                pass
         if cpu_heldout_workload is not None:
             for item in cpu_heldout_workload.get("requests", []):
                 if type(item) is dict:
@@ -1042,4 +1133,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
         if (lease.lost.is_set() and owner._job_closed and owner._marker_cleaned
                 and not result.get("cleanup_unconfirmed")):
             result["cleanup_confirmed"] = True
+    if shadow_candidate and owner is not None and type(result) is dict and lease.lost.is_set():
+        result.pop("cleanup_unconfirmed", None)
+        result["cleanup_confirmed"] = True
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")

@@ -31,7 +31,7 @@ NOMIC_CPU_HELDOUT_RUNNER_VERSION = "nomic_cpu_heldout_runner.v2"
 PEAK_BASIS = "retained_windows_job_peak_memory_used_bytes"
 CPU_PEAK_RSS_BASIS = "retained_process_peak_working_set_bytes"
 _OWNER_KEYS = ("model", "model_digest", "engine_sha256", "build_info", "device", "alias",
-               "gpu_identity", "native_process_identity", "reservation_generation")
+               "gpu_identity", "native_process_identity", "reservation_generation", "runtime_fingerprint")
 _OWNER_RECEIPT_KEYS = {*_OWNER_KEYS, "embedding_execution_protocol", "embedding_input_protocol",
                        "embedding_dimension", "embedding_normalized"}
 _TERMINAL_FLAGS = ("owner_verified", "placement_confirmed", "runtime_closure_verified",
@@ -198,6 +198,8 @@ def owner_identity(owner_receipt: Any) -> dict[str, Any]:
     process = identity["native_process_identity"]
     _need(identity["model"] == NOMIC_V2_MOE_MODEL and identity["model_digest"] == NOMIC_Q5_SHA256
           and identity["engine_sha256"] == NOMIC_CUDA_ENGINE_SHA256 and identity["device"] == "CUDA0"
+          and _hex(identity["runtime_fingerprint"])
+          and identity["runtime_fingerprint"] == nomic_cuda_runtime_fingerprint()
           and type(identity["build_info"]) is str and 0 < len(identity["build_info"]) <= 512
           and NOMIC_CUDA_BUILD in identity["build_info"]
           and type(identity["alias"]) is str and 0 < len(identity["alias"]) <= 128

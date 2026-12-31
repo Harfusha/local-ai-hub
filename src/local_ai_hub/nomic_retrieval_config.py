@@ -410,3 +410,58 @@ def nomic_cpu_index_filename(full_fingerprint: str) -> str:
     if type(full_fingerprint) is not str or re.fullmatch(r"[a-f0-9]{64}", full_fingerprint) is None:
         raise ValueError("Nomic CPU RAG fingerprint must be an exact SHA-256")
     return f"rag-nomic-q5-d256-cpu-{full_fingerprint}.sqlite3"
+
+
+def nomic_shadow_candidate_identity(owner_receipt: Any, terminal_receipt: Any) -> dict[str, Any]:
+    """Bind candidate vectors to one exact closed owner session, without qualification."""
+    if type(owner_receipt) is not dict or type(terminal_receipt) is not dict:
+        raise ValueError("Nomic shadow owner receipts are required")
+    startup_device = owner_receipt.get("device")
+    expected_device = {"cpu": "cpu", "CUDA0": "cuda:0"}.get(startup_device)
+    device = terminal_receipt.get("device")
+    runtime = terminal_receipt.get("runtime_fingerprint")
+    owner_process = owner_receipt.get("native_process_identity")
+    terminal_process = terminal_receipt.get("native_process_identity")
+    valid_process = lambda value: (type(value) in (tuple, list) and len(value) == 2
+                                   and all(type(part) is int and part > 0 for part in value))
+    startup_sha = terminal_receipt.get("startup_receipt_sha256")
+    if (terminal_receipt.get("schema") != "hub-nomic-shadow-terminal-owner-receipt/1"
+            or expected_device is None or device != expected_device
+            or terminal_receipt.get("model_digest") != NOMIC_Q5_SHA256
+            or owner_receipt.get("model") != NOMIC_V2_MOE_MODEL
+            or owner_receipt.get("model_digest") != NOMIC_Q5_SHA256
+            or owner_receipt.get("runtime_fingerprint") != runtime
+            or type(runtime) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime) is None
+            or not valid_process(owner_process) or not valid_process(terminal_process)
+            or tuple(owner_process) != tuple(terminal_process)
+            or terminal_receipt.get("cleanup_confirmed") is not True
+            or type(terminal_receipt.get("terminal_ns")) is not int or terminal_receipt["terminal_ns"] < 1
+            or type(owner_receipt.get("candidate_shadow_session_id")) is not str
+            or re.fullmatch(r"[a-f0-9]{32}", owner_receipt["candidate_shadow_session_id"]) is None
+            or type(terminal_receipt.get("session_id")) is not str
+            or terminal_receipt["session_id"] != owner_receipt["candidate_shadow_session_id"]
+            or type(startup_sha) is not str or re.fullmatch(r"[a-f0-9]{64}", startup_sha) is None
+            or startup_sha != _digest(owner_receipt)):
+        raise ValueError("Nomic shadow owner identity is inconsistent")
+    return {"schema": "hub-nomic-candidate-shadow-identity/1",
+            "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+            "backend": "llama_cpp", "device": device, "runtime_fingerprint": runtime,
+            "dimension": 256, "normalized": True,
+            "input_protocol": nomic_input_protocol_id(256),
+            "owner_session_id": terminal_receipt["session_id"],
+            "owner_startup_receipt_sha256": startup_sha,
+            "native_process_identity": list(owner_process),
+            "embedding_space_id": nomic_shadow_candidate_space_id(device, runtime),
+            "identity_sha256": nomic_shadow_candidate_space_id(device, runtime),
+            "candidate_only": True, "production_authorized": False}
+
+
+def nomic_shadow_candidate_space_id(device: str, runtime_fingerprint: str) -> str:
+    """Stable candidate-only vector space, separate from production qualification."""
+    if (device not in ("cpu", "cuda:0") or type(runtime_fingerprint) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", runtime_fingerprint) is None):
+        raise ValueError("Nomic shadow runtime identity is invalid")
+    return _digest({"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+                    "backend": "llama_cpp", "device": device,
+                    "runtime_fingerprint": runtime_fingerprint, "dimension": 256,
+                    "normalized": True, "input_protocol": nomic_input_protocol_id(256)})

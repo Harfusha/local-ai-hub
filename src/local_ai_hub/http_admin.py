@@ -996,6 +996,107 @@ class HTTPAdminMixin:
         except (ValueError, KeyError, TypeError, OSError):
             return reject("recipe_nomic_review_or_publication_rejected", 409)
 
+    def _handle_nomic_shadow_index_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Prepare one private Nomic index candidate; never make it production-ready."""
+        import re
+        import threading
+        from datetime import datetime, timedelta, timezone
+        from . import http_server as services_module
+        from .request_budget import ExecutionBudget, execution_budget_scope
+
+        def held(code: str, status: int = 409, *, unknown: bool = False) -> dict[str, Any]:
+            result = {"success": False, "error_code": code, "status_code": status,
+                      "candidate_only": True, "production_authorized": False,
+                      "qualified": False, "activation_allowed": False,
+                      "terminal": not unknown, "retryable": False}
+            if unknown:
+                result.update(outcome_unknown=True, cleanup_unconfirmed=True)
+            else:
+                result.update(operation_not_started=True, request_not_sent=True)
+            return result
+
+        headers = self.headers
+        if (getattr(self, "_authorization_actor", None) != "local" or not self._loopback_client()
+                or headers.get("X-LocalAI-Client") != "desktop"
+                or any(headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))
+                or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
+            return held("nomic_shadow_local_operator_required", 403)
+        required = {"action", "confirm", "workspace", "device", "run_id", "valid_until"}
+        if (type(payload) is not dict or set(payload) != required
+                or payload.get("action") != "prepare_nomic_shadow_index_candidate"
+                or payload.get("confirm") is not True
+                or type(payload.get("workspace")) is not str
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", payload["workspace"]) is None
+                or type(payload.get("device")) is not str
+                or payload["device"] not in {"cpu", "cuda:0"}):
+            return held("nomic_shadow_request_invalid", 400)
+        run_id = payload["run_id"]
+        if (type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
+                or headers.get("X-LocalAI-Request-ID") != run_id
+                or getattr(self, "_journal_request_id", None) != run_id
+                or getattr(self, "_journal_finished", True) is not False):
+            return held("nomic_shadow_durable_request_required", 400)
+        try:
+            valid_until = payload["valid_until"]
+            if type(valid_until) is not str or not 1 <= len(valid_until) <= 40:
+                return held("nomic_shadow_expiry_invalid", 400)
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            now = datetime.now(timezone.utc)
+            if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
+                return held("nomic_shadow_expiry_invalid", 400)
+        except (OverflowError, TypeError, ValueError):
+            return held("nomic_shadow_expiry_invalid", 400)
+        services = getattr(getattr(services_module.APP, "services", None), "prepare_nomic_shadow_index_candidate", None)
+        if not callable(services):
+            return held("nomic_shadow_service_unavailable", 503)
+        wait_timeout = min(300.0, max(0.001, (expiry - datetime.now(timezone.utc)).total_seconds()))
+        budget = ExecutionBudget({"timeout_seconds": wait_timeout, "max_model_calls": 0,
+                                  "max_input_tokens_per_call": 0, "max_input_tokens": 0,
+                                  "max_output_tokens": 0, "max_retries": 0, "max_model_switches": 0,
+                                  "max_auxiliary_calls": 0, "max_auxiliary_input_tokens": 0})
+
+        def run(_payload: dict[str, Any], *, cancel_event: threading.Event) -> dict[str, Any]:
+            if cancel_event.is_set():
+                return held("nomic_shadow_cancelled", 409)
+            try:
+                with execution_budget_scope(budget):
+                    result = services(payload["workspace"], payload["device"], run_id, valid_until,
+                                      wait_timeout=wait_timeout, cancel_event=cancel_event)
+            except Exception:
+                return held("nomic_shadow_operation_unconfirmed", 503, unknown=True)
+            if type(result) is not dict:
+                return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
+            if result.get("outcome_unknown") is True or result.get("cleanup_unconfirmed") is True:
+                return held("nomic_shadow_cleanup_unconfirmed", 503, unknown=True)
+            if result.get("success") is not True:
+                code = result.get("error_code")
+                return held(code if type(code) is str and re.fullmatch(r"[a-z0-9_]{1,96}", code)
+                            else "nomic_shadow_candidate_held", 409)
+            if (result.get("candidate_only") is not True or result.get("production_authorized") is not False
+                    or result.get("qualified") is not False or result.get("activation_allowed") is not False
+                    or result.get("owner_receipt_verified") is not True):
+                return held("nomic_shadow_result_unconfirmed", 503, unknown=True)
+            safe: dict[str, Any] = {
+                "success": True, "status": "candidate_index_prepared_unqualified",
+                "candidate_only": True, "production_authorized": False,
+                "qualified": False, "activation_allowed": False, "terminal": True, "retryable": False,
+            }
+            source_count = result.get("source_count")
+            if type(source_count) is int and source_count >= 0:
+                safe["source_count"] = source_count
+            for key in ("candidate_identity_sha256", "owner_receipt_sha256"):
+                value = result.get(key)
+                if type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value):
+                    safe[key] = value
+            return safe
+
+        try:
+            return services_module._invoke_cancellable_request(
+                services_module._ACTIVE_DELEGATES, run, {}, connection=self.connection,
+            )
+        except Exception:
+            return held("nomic_shadow_operation_unconfirmed", 503, unknown=True)
+
     def _handle_nomic_measurement_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Local operator-only Nomic candidate measurements; never promote a route."""
         import base64

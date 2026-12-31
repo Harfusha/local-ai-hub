@@ -28,6 +28,12 @@ from .rag_storage import _require_nomic_index_leaves_ordinary
 _IDENTITY_META_KEY = "nomic_candidate_shadow_identity"
 
 
+def _owner_receipt_sha256(receipt: dict[str, Any]) -> str:
+    raw = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                     allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _route(identity: dict[str, Any], language: str) -> dict[str, Any]:
     return {
         "operation": "document", "language": language,
@@ -155,9 +161,11 @@ def _write_source_map(path: Path, workspace: str, rows: list[dict[str, Any]]) ->
         con.commit()
 
 
-def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]], *,
+                           allow_empty: bool = False) -> list[dict[str, Any]] | None:
     reader = getattr(source_store, "_read_original_document_source", None)
-    if not callable(reader) or type(receipts) is not list or not receipts or len(receipts) > 10000:
+    if (not callable(reader) or type(receipts) is not list
+            or (not receipts and not allow_empty) or len(receipts) > 10000):
         return None
     rows = []
     seen = set()
@@ -180,6 +188,8 @@ def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]]) ->
                 or re.fullmatch(r"ragdoc:[a-f0-9]{64}", receipt["source_id"]) is None
                 or type(receipt.get("generation")) is not int or receipt["generation"] < 1
                 or type(receipt.get("workspace")) is not str
+                or type(receipt.get("path")) is not str or not receipt["path"]
+                or receipt["path"] != receipt["path"].strip() or "\x00" in receipt["path"]
                 or type(receipt.get("root_path_sha256")) is not str
                 or re.fullmatch(r"[a-f0-9]{64}", receipt["root_path_sha256"]) is None
                 or type(receipt.get("updated_at_ns")) is not int or receipt["updated_at_ns"] < 1):
@@ -191,21 +201,149 @@ def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]]) ->
         total_bytes += len(indexed)
         if len(indexed) > 2_000_000 or total_bytes > 100_000_000:
             return None
-        rows.append({"receipt": dict(receipt), "raw_content": snapshot["raw_content"],
+        rows.append({"receipt": dict(receipt), "path": receipt["path"],
+                     "raw_content": snapshot["raw_content"], "title": snapshot["title"],
+                     "metadata_json": snapshot["metadata_json"],
                      "indexed_input": snapshot["indexed_input"]})
     rows.sort(key=lambda row: row["receipt"]["source_id"])
-    if len({row["receipt"]["workspace"] for row in rows}) != 1:
+    if rows and len({row["receipt"]["workspace"] for row in rows}) != 1:
         return None
     return rows
 
 
 def _source_set_identity(rows: list[dict[str, Any]]) -> str:
     projection = [{key: row["receipt"][key] for key in (
-        "workspace", "root_path_sha256", "source_id", "generation",
+        "workspace", "path", "root_path_sha256", "source_id", "generation",
         "raw_content_sha256", "indexed_input_sha256", "content_bytes", "updated_at_ns")}
         for row in rows]
     from .cache import stable_hash
     return stable_hash(projection)
+
+
+def _shadow_identity_from_startup(startup_receipt: dict[str, Any]) -> dict[str, Any]:
+    """Build only candidate routing identity from one active owner snapshot."""
+    if type(startup_receipt) is not dict:
+        raise ValueError("Nomic shadow startup receipt unavailable")
+    model = startup_receipt.get("model")
+    digest = startup_receipt.get("model_digest")
+    device = {"cpu": "cpu", "CUDA0": "cuda:0"}.get(startup_receipt.get("device"))
+    runtime = startup_receipt.get("runtime_fingerprint")
+    session_id = startup_receipt.get("candidate_shadow_session_id")
+    process = startup_receipt.get("native_process_identity")
+    if (model != NOMIC_V2_MOE_MODEL or digest != NOMIC_Q5_SHA256 or device is None
+            or type(runtime) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime) is None
+            or type(session_id) is not str or re.fullmatch(r"[a-f0-9]{32}", session_id) is None
+            or type(process) not in (tuple, list) or len(process) != 2
+            or any(type(value) is not int or value < 1 for value in process)):
+        raise ValueError("Nomic shadow startup identity invalid")
+    space = nomic_shadow_candidate_space_id(device, runtime)
+    return {
+        "schema": "hub-nomic-candidate-shadow-identity/1",
+        "model": model, "model_sha256": digest, "backend": "llama_cpp",
+        "device": device, "runtime_fingerprint": runtime, "dimension": 256,
+        "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+        "owner_session_id": session_id,
+        "owner_startup_receipt_sha256": _owner_receipt_sha256(startup_receipt),
+        "native_process_identity": list(process),
+        "embedding_space_id": space, "identity_sha256": space,
+        "candidate_only": True, "production_authorized": False,
+    }
+
+
+def produce_nomic_shadow_final_index(
+    config: dict[str, Any], source_store: Any, source_receipts: list[dict[str, Any]], *,
+    root: str, workspace: str, owner: Any, deadline: float, should_stop: Any = None,
+    store_factory: Any = _CandidateRAGStore,
+) -> dict[str, Any]:
+    """Build one conventional-shape staging candidate under a registered owner session."""
+    from .nomic_retrieval_config import nomic_shadow_candidate_identity
+    from .nomic_shadow_finalizer import (
+        bind_verified_nomic_terminal_receipt, build_final_nomic_candidate_index,
+    )
+
+    if type(config) is not dict or type(root) is not str or type(workspace) is not str or owner is None:
+        return {"success": False, "error_code": "nomic_final_candidate_request_invalid",
+                "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "terminal": True, "retryable": False}
+    source_rows = _read_original_sources(source_store, source_receipts, allow_empty=True)
+    if (source_rows is None or any(row["receipt"]["workspace"] != workspace for row in source_rows)):
+        return {"success": False, "error_code": "nomic_final_candidate_source_unavailable",
+                "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "terminal": True, "retryable": False}
+    snapshots = []
+    try:
+        for row in source_rows:
+            metadata = json.loads(row["metadata_json"])
+            if type(metadata) is not dict:
+                raise ValueError("Nomic original source metadata invalid")
+            snapshots.append({
+                "path": row["receipt"]["path"], "receipt": row["receipt"],
+                "raw_content": row["raw_content"], "title": row["title"],
+                "metadata": metadata, "metadata_json": row["metadata_json"],
+                "indexed_input": row["indexed_input"],
+            })
+    except (KeyError, TypeError, ValueError):
+        return {"success": False, "error_code": "nomic_final_candidate_source_invalid",
+                "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "terminal": True, "retryable": False}
+    session = getattr(owner, "candidate_shadow_session", None)
+    if not callable(session):
+        return {"success": False, "error_code": "nomic_final_candidate_owner_unavailable",
+                "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "terminal": True, "retryable": False}
+
+    startup_receipt: dict[str, Any] | None = None
+    built: dict[str, Any] | None = None
+    try:
+        with session(deadline, should_stop):
+            active = getattr(owner, "_receipt", None)
+            if type(active) is not dict:
+                raise RuntimeError("Nomic final candidate startup receipt unavailable")
+            startup_receipt = json.loads(json.dumps(
+                active, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False))
+            owner_identity = _shadow_identity_from_startup(startup_receipt)
+            services_factory = lambda identity: _CandidateServices(owner, identity, source_store)
+            built = build_final_nomic_candidate_index(
+                config=config, root=root, workspace=workspace, source_store=source_store,
+                source_snapshots=snapshots, owner_identity=owner_identity,
+                services=services_factory, store_factory=store_factory,
+            )
+        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
+        terminal = terminal_method() if callable(terminal_method) else None
+        terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
+        if built is None or built.get("success") is not True:
+            return built or {"success": False, "candidate_only": True,
+                             "production_authorized": False, "activation_allowed": False,
+                             "error_code": "nomic_final_candidate_failed",
+                             "terminal": True, "retryable": False}
+        if type(terminal_data) is not dict or startup_receipt is None:
+            raise RuntimeError("Nomic final candidate owner cleanup receipt unavailable")
+        verified = nomic_shadow_candidate_identity(startup_receipt, terminal_data)
+        final_identity = built["identity"]
+        if any(final_identity.get(key) != verified.get(key) for key in (
+                "model", "model_sha256", "backend", "device", "runtime_fingerprint",
+                "owner_session_id", "owner_startup_receipt_sha256",
+                "native_process_identity", "embedding_space_id")):
+            raise RuntimeError("Nomic final candidate owner identity drifted")
+        artifact_binding = bind_verified_nomic_terminal_receipt(
+            built["index_path"], terminal_data, verified,
+        )
+        return {**built, "owner_terminal_receipt": terminal_data,
+                "artifact_binding": artifact_binding,
+                "owner_receipt_verified": True,
+                "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "full_coverage_verified": False}
+    except Exception as exc:
+        if built and type(built.get("index_path")) is str:
+            stage = Path(built["index_path"])
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                try:
+                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return {"success": False, "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "error_code": "nomic_final_candidate_owner_rejected",
+                "error": str(exc), "terminal": True, "retryable": False}
 
 
 def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
@@ -228,11 +366,17 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
     session_result = None
     stage: Path | None = None
     materialized_root: Path | None = None
+    startup_receipt: dict[str, Any] | None = None
     try:
         with session(deadline, should_stop):
             startup = getattr(owner, "_receipt", None)
             if type(startup) is not dict:
                 raise RuntimeError("Nomic shadow startup receipt unavailable")
+            # Keep a detached canonical snapshot: the real owner clears its
+            # mutable field during close before exposing the terminal receipt.
+            startup_receipt = json.loads(json.dumps(
+                startup, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                allow_nan=False))
             terminal_before = getattr(owner, "candidate_shadow_terminal_receipt", None)
             if callable(terminal_before) and terminal_before() is not None:
                 raise RuntimeError("Nomic shadow owner session was reused")
@@ -290,8 +434,10 @@ def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
         if terminal is None or stage is None or not stage.is_file():
             raise RuntimeError("Nomic candidate shadow cleanup receipt unavailable")
         terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
-        owner_receipt = getattr(owner, "_receipt", None)
-        identity = nomic_shadow_candidate_identity(owner_receipt, terminal_data)
+        if (startup_receipt is None
+                or terminal_data.get("startup_receipt_sha256") != _owner_receipt_sha256(startup_receipt)):
+            raise RuntimeError("Nomic shadow terminal receipt does not bind captured startup")
+        identity = nomic_shadow_candidate_identity(startup_receipt, terminal_data)
         identity["source_set_sha256"] = source_set_sha256
         identity["identity_sha256"] = candidate_identity_sha256
         if identity["device"] != shadow_identity["device"] or identity["runtime_fingerprint"] != shadow_identity["runtime_fingerprint"]:

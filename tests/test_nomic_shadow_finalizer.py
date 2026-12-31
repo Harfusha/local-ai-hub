@@ -1,0 +1,346 @@
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+from local_ai_hub.nomic_retrieval_config import nomic_shadow_candidate_space_id
+from local_ai_hub.nomic_shadow_finalizer import (
+    _final_source_roster_digest, build_final_nomic_candidate_index,
+    validate_final_source_snapshots,
+)
+from local_ai_hub.nomic_shadow_producer import (
+    _owner_receipt_sha256, produce_nomic_shadow_final_index,
+)
+from local_ai_hub.rag_workspaces import _original_document_source_id
+
+WORKSPACE = "workspace-final-test"
+RUNTIME = "a" * 64
+SPACE = nomic_shadow_candidate_space_id("cpu", RUNTIME)
+
+
+def _snapshot(root: Path, *, path="doc:notes", raw="original standalone body"):
+    title = path.removeprefix("doc:")
+    indexed = f"Title: {title}\nContent:\n{raw.strip()}"
+    root_sha = hashlib.sha256(__import__("os").path.normcase(str(root)).encode()).hexdigest()
+    receipt = {
+        "schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
+        "path": path, "root_path_sha256": root_sha,
+        "source_id": _original_document_source_id(root_sha, WORKSPACE, path),
+        "generation": 3, "raw_content_sha256": hashlib.sha256(raw.encode()).hexdigest(),
+        "indexed_input_sha256": hashlib.sha256(indexed.encode()).hexdigest(),
+        "content_bytes": len(raw.encode()), "updated_at_ns": 123456789,
+    }
+    return {"path": path, "receipt": receipt, "raw_content": raw,
+            "title": title, "metadata": {}, "metadata_json": "{}", "indexed_input": indexed}
+
+
+def _owner_identity():
+    return {"schema": "hub-nomic-candidate-shadow-identity/1", "model": NOMIC_V2_MOE_MODEL,
+            "model_sha256": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cpu",
+            "runtime_fingerprint": RUNTIME, "dimension": 256, "normalized": True,
+            "input_protocol": nomic_input_protocol_id(256),
+            "embedding_space_id": SPACE, "identity_sha256": SPACE,
+            "owner_session_id": "c" * 32, "owner_startup_receipt_sha256": "d" * 64,
+            "native_process_identity": [321, 654987],
+            "candidate_only": True, "production_authorized": False}
+
+
+class _SourceStore:
+    def __init__(self, path: Path, snapshot):
+        self.path = path
+        self.snapshot = snapshot
+        self._init_db()
+
+    def _init_db(self):
+        with closing(sqlite3.connect(self.path)) as con:
+            con.executescript("""
+                CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE rag_documents(workspace TEXT,path TEXT,content_hash TEXT,language TEXT,route_id TEXT);
+                CREATE TABLE project_file_owners(workspace TEXT,root TEXT,path TEXT);
+                CREATE TABLE files(workspace TEXT,path TEXT,source_hash TEXT,language TEXT,chunk_count INTEGER);
+                CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER);
+                CREATE TABLE rag_original_sources(workspace TEXT,path TEXT,root_path_sha256 TEXT,source_id TEXT,
+                    raw_content_sha256 TEXT,indexed_input_sha256 TEXT,content_bytes INTEGER,generation INTEGER,updated_at_ns INTEGER);
+            """)
+            c = self.snapshot
+            if c is None:
+                con.commit()
+                return
+            con.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
+                        (WORKSPACE, c["path"], c["receipt"]["indexed_input_sha256"], "en", "legacy"))
+            indexed_bytes = c["indexed_input"].encode()
+            source_hash = hashlib.sha1(indexed_bytes, usedforsecurity=False).hexdigest()
+            con.execute("INSERT INTO files VALUES(?,?,?,?,?)",
+                        (WORKSPACE, c["path"], source_hash, "en", 1))
+            con.execute("INSERT INTO chunks VALUES(?,?,?)", (WORKSPACE, c["path"], 0))
+            con.execute("INSERT INTO rag_original_sources VALUES(?,?,?,?,?,?,?,?,?)",
+                        (WORKSPACE, c["path"], c["receipt"]["root_path_sha256"],
+                         c["receipt"]["source_id"], c["receipt"]["raw_content_sha256"],
+                         c["receipt"]["indexed_input_sha256"], c["receipt"]["content_bytes"],
+                         c["receipt"]["generation"], c["receipt"]["updated_at_ns"]))
+            con.commit()
+
+    def _connect(self):
+        return sqlite3.connect(self.path)
+
+    def require_workspace_root_metadata(self, *, workspace, root):
+        assert workspace == WORKSPACE and Path(root).is_dir()
+
+    @contextmanager
+    def _get_workspace_lock(self, _workspace):
+        yield
+
+    def _read_original_document_source(self, receipt):
+        if self.snapshot is None or receipt != self.snapshot["receipt"]:
+            return None
+        return {**{key: self.snapshot[key] for key in (
+            "path", "raw_content", "title", "metadata_json", "indexed_input")},
+                "receipt": dict(receipt)}
+
+    def list_original_document_source_receipts(self, workspace, *, standalone_only=True):
+        if workspace != WORKSPACE or standalone_only is not True:
+            return {"status": "unknown", "count": None, "receipts": None}
+        receipts = [] if self.snapshot is None else [dict(self.snapshot["receipt"])]
+        return {"status": "verified", "count": len(receipts), "receipts": receipts}
+
+
+class _CandidateStore:
+    def __init__(self, config, services, source_store, extra_document=False):
+        self.config = config
+        self.services = services
+        self.source_store = source_store
+        self.db_path = Path(config["nomic_candidate_shadow"]["staging_db_path"])
+        self.identity = config["nomic_candidate_shadow"]["identity"]
+        self.index_fingerprint = self.identity["identity_sha256"]
+        self._nomic_candidate_shadow_identity = self.identity
+        self.extra_document = extra_document
+        with closing(sqlite3.connect(self.db_path)) as con:
+            con.executescript("""
+                CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE rag_documents(workspace TEXT,path TEXT,content_hash TEXT,language TEXT,route_id TEXT);
+                CREATE TABLE project_file_owners(workspace TEXT,root TEXT,path TEXT);
+                CREATE TABLE files(workspace TEXT,path TEXT,source_hash TEXT,language TEXT,chunk_count INTEGER);
+                CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER);
+                CREATE TABLE rag_original_sources(workspace TEXT,path TEXT,root_path_sha256 TEXT,source_id TEXT,
+                    raw_content_sha256 TEXT,indexed_input_sha256 TEXT,content_bytes INTEGER,generation INTEGER,updated_at_ns INTEGER);
+            """)
+
+    def _embedding_retrieval_route(self, operation, *, language=None):
+        return {"operation": operation, "language": language, "model": NOMIC_V2_MOE_MODEL,
+                "backend": "llama_cpp", "device": self.identity["device"],
+                "embedding_space_id": self.identity["embedding_space_id"],
+                "candidate_identity_sha256": self.identity["identity_sha256"],
+                "candidate_only": True, "production_authorized": False}
+
+    def require_workspace_root_metadata(self, *, workspace, root):
+        assert workspace == WORKSPACE and Path(root).is_dir()
+
+    def index(self, _root, *, workspace):
+        with closing(sqlite3.connect(self.db_path)) as con, closing(self.source_store._connect()) as source:
+            for table, columns in (("rag_documents", "workspace,path,content_hash,language,route_id"),
+                                   ("project_file_owners", "workspace,root,path"),
+                                   ("files", "workspace,path,source_hash,language,chunk_count"),
+                                   ("chunks", "workspace,path,chunk_no"),
+                                   ("rag_original_sources", "workspace,path,root_path_sha256,source_id,raw_content_sha256,indexed_input_sha256,content_bytes,generation,updated_at_ns")):
+                rows = source.execute(f"SELECT {columns} FROM {table} WHERE workspace=?", (workspace,)).fetchall()
+                if table == "rag_documents" and self.extra_document:
+                    rows.append((workspace, "doc:extra", "extra-hash", "en", "candidate"))
+                con.executemany(f"INSERT INTO {table} VALUES({','.join('?' for _ in rows[0])})", rows) if rows else None
+            con.commit()
+        return {"success": True}
+
+    def ingest_document(self, **_kwargs):
+        return {"success": True}
+
+    def _connect(self):
+        return sqlite3.connect(self.db_path)
+
+
+class _Owner:
+    def __init__(self):
+        self.cpu_selected = True
+        self._receipt = {
+            "model": NOMIC_V2_MOE_MODEL, "model_digest": NOMIC_Q5_SHA256,
+            "device": "cpu", "runtime_fingerprint": RUNTIME,
+            "native_process_identity": (321, 654987),
+            "candidate_shadow_session_id": "c" * 32,
+        }
+        self.terminal = None
+
+    @contextmanager
+    def candidate_shadow_session(self, _deadline, _should_stop):
+        yield self
+        self.terminal = {
+            "schema": "hub-nomic-shadow-terminal-owner-receipt/1",
+            "session_id": self._receipt["candidate_shadow_session_id"],
+            "startup_receipt_sha256": _owner_receipt_sha256(self._receipt),
+            "runtime_fingerprint": RUNTIME, "model_digest": NOMIC_Q5_SHA256,
+            "device": "cpu", "native_process_identity": (321, 654987),
+            "terminal_ns": 123456789, "cleanup_confirmed": True,
+        }
+        self._receipt = None
+
+    def candidate_shadow_terminal_receipt(self):
+        return self.terminal
+
+
+def test_registered_owner_final_builder_binds_closed_session_and_returns_staging_only(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    owner = _Owner()
+    made = []
+
+    def factory(config, *, services):
+        store = _CandidateStore(config, services, source)
+        made.append(store)
+        return store
+
+    result = produce_nomic_shadow_final_index(
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        source, [snapshot["receipt"]], root=str(root), workspace=WORKSPACE,
+        owner=owner, deadline=123.0, store_factory=factory,
+    )
+
+    assert result["success"] is True, result
+    assert result["owner_receipt_verified"] is True
+    assert result["owner_terminal_receipt"]["session_id"] == "c" * 32
+    assert owner._receipt is None
+    assert result["candidate_only"] is True
+    assert result["production_authorized"] is False
+    assert result["activation_allowed"] is False
+    assert result["full_coverage_verified"] is False
+    assert Path(result["index_path"]).is_file()
+    binding = result["artifact_binding"]
+    assert binding["candidate_only"] is True
+    assert binding["activation_allowed"] is False
+    assert len(binding["source_roster_sha256"]) == 64
+    assert len(binding["terminal_receipt_sha256"]) == 64
+    assert hashlib.sha256(Path(result["index_path"]).read_bytes()).hexdigest() == binding["artifact_sha256"]
+    with closing(sqlite3.connect(result["index_path"])) as con:
+        persisted = dict(con.execute("SELECT key,value FROM rag_meta WHERE key LIKE 'nomic_shadow_final_%'"))
+    assert persisted["nomic_shadow_final_source_roster_sha256"] == binding["source_roster_sha256"]
+    assert persisted["nomic_shadow_final_terminal_receipt_sha256"] == binding["terminal_receipt_sha256"]
+    assert persisted["nomic_shadow_final_artifact_binding_sha256"] == binding["artifact_binding_sha256"]
+
+
+def test_registered_owner_final_builder_records_verified_zero_standalone_sources(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = _SourceStore(tmp_path / "empty-source.sqlite3", None)
+    owner = _Owner()
+
+    def factory(config, *, services):
+        return _CandidateStore(config, services, source)
+
+    result = produce_nomic_shadow_final_index(
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        source, [], root=str(root), workspace=WORKSPACE,
+        owner=owner, deadline=123.0, store_factory=factory,
+    )
+
+    assert result["success"] is True, result
+    assert result["standalone_inventory_verified"] is True
+    assert result["standalone_receipt_count"] == 0
+    assert result["activation_allowed"] is False
+    assert result["full_coverage_verified"] is False
+    assert result["artifact_binding"]["source_roster_sha256"] == result["source_roster_sha256"]
+
+
+def test_final_source_roster_digest_binds_project_owner_and_source_hash(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = _SourceStore(tmp_path / "source.sqlite3", _snapshot(root))
+    before = _final_source_roster_digest(source, WORKSPACE)
+    with closing(source._connect()) as con:
+        con.execute("INSERT INTO project_file_owners VALUES(?,?,?)",
+                    (WORKSPACE, str(root), "src/main.py"))
+        con.execute("INSERT INTO files VALUES(?,?,?,?,?)",
+                    (WORKSPACE, "src/main.py", "e" * 40, "en", 1))
+        con.commit()
+    after = _final_source_roster_digest(source, WORKSPACE)
+    assert before != after
+
+
+def test_final_candidate_builder_preserves_original_roster_and_is_not_activation(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    made = []
+
+    def factory(config, *, services):
+        store = _CandidateStore(config, services, source)
+        made.append(store)
+        return store
+
+    result = build_final_nomic_candidate_index(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        root=str(root), workspace=WORKSPACE, source_store=source,
+        source_snapshots=[snapshot], owner_identity=_owner_identity(),
+        services=object(), store_factory=factory,
+    )
+
+    assert result["success"] is True, result
+    assert result["candidate_only"] is True
+    assert result["production_authorized"] is False
+    assert result["activation_allowed"] is False
+    assert result["full_coverage_verified"] is False
+    assert result["standalone_receipt_count"] == 1
+    assert Path(result["index_path"]).is_file()
+    with closing(sqlite3.connect(result["index_path"])) as con:
+        row = con.execute("SELECT candidate_path,original_workspace,generation FROM nomic_shadow_final_source_map").fetchone()
+        assert row == ("doc:notes", WORKSPACE, 3)
+
+
+def test_final_candidate_rejects_extra_unmapped_document_and_removes_stage(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    made = []
+
+    def factory(config, *, services):
+        store = _CandidateStore(config, services, source, extra_document=True)
+        made.append(store)
+        return store
+
+    result = build_final_nomic_candidate_index(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        root=str(root), workspace=WORKSPACE, source_store=source,
+        source_snapshots=[snapshot], owner_identity=_owner_identity(),
+        services=object(), store_factory=factory,
+    )
+
+    assert result["success"] is False
+    assert result["production_authorized"] is False
+    assert result["activation_allowed"] is False
+    assert not Path(made[0].db_path).exists()
+
+
+def test_final_snapshot_validation_rejects_wrong_root_and_duplicates(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+
+    with pytest.raises(ValueError, match="identity"):
+        validate_final_source_snapshots(tmp_path, WORKSPACE, [snapshot])
+    with pytest.raises(ValueError, match="duplicates"):
+        validate_final_source_snapshots(root, WORKSPACE, [snapshot, snapshot])
+
+
+def test_final_snapshot_validation_rejects_path_relabel(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    snapshot["path"] = "doc:other"
+    with pytest.raises(ValueError, match="identity"):
+        validate_final_source_snapshots(root, WORKSPACE, [snapshot])

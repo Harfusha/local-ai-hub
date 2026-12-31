@@ -1,0 +1,92 @@
+"""Candidate shadow runner callback seam; no model, HTTP, or index I/O."""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from local_ai_hub import nomic_candidate_execution as execution
+
+
+class NomicShadowRunnerCallbackTests(unittest.TestCase):
+    def test_callback_receives_exact_cpu_and_cuda_owner_once(self):
+        for device in ("cpu", "cuda:0"):
+            deadline = object()
+            should_stop = object()
+            terminal = {"cleanup_confirmed": True, "device": device}
+            owner = SimpleNamespace(candidate_shadow_terminal_receipt=lambda: terminal)
+            calls = []
+
+            def callback(actual_owner, *, deadline, should_stop):
+                calls.append((actual_owner, deadline, should_stop))
+                return {"success": True, "owner_terminal_receipt": terminal}
+
+            result = execution._run_candidate_shadow_callback(callback, owner, deadline, should_stop)
+
+            self.assertEqual(calls, [(owner, deadline, should_stop)])
+            self.assertIs(calls[0][0], owner)
+            self.assertTrue(result["candidate_only"])
+            self.assertFalse(result["production_authorized"])
+            self.assertFalse(result["activation_allowed"])
+
+    def test_callback_exception_stays_candidate_only_and_unknown(self):
+        owner = object()
+
+        def callback(_owner, **_kwargs):
+            raise RuntimeError("synthetic callback failure")
+
+        result = execution._run_candidate_shadow_callback(callback, owner, 1.0, lambda: False)
+        self.assertFalse(result["success"])
+        self.assertTrue(result["candidate_only"])
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["activation_allowed"])
+        self.assertTrue(result["outcome_unknown"])
+        self.assertTrue(result["cleanup_unconfirmed"])
+
+    def test_success_without_owner_terminal_receipt_is_denied(self):
+        owner = SimpleNamespace(candidate_shadow_terminal_receipt=lambda: None)
+
+        def callback(_owner, **_kwargs):
+            return {"success": True, "owner_terminal_receipt": {"cleanup_confirmed": True}}
+
+        result = execution._run_candidate_shadow_callback(callback, owner, 1.0, lambda: False)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_code"], "nomic_shadow_candidate_terminal_receipt_unconfirmed")
+        self.assertTrue(result["candidate_only"])
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["activation_allowed"])
+        self.assertTrue(result["outcome_unknown"])
+
+    def test_shadow_entry_passes_no_source_text_or_synthetic_workload(self):
+        callback = lambda *_args, **_kwargs: {"success": False}
+        embedder = SimpleNamespace(device="cpu")
+        with patch.object(execution, "_run_owned_nomic", return_value={"success": False}) as run:
+            result = execution.run_nomic_shadow_index_candidate(
+                embedder, priority=2, wait_timeout_seconds=12.0,
+                cancel_event=None, callback=callback)
+
+        self.assertFalse(result["success"])
+        args, kwargs = run.call_args
+        self.assertEqual(args[1], [])
+        self.assertIs(kwargs["shadow_index_callback"], callback)
+        self.assertTrue(kwargs["runtime_candidate_only"])
+        self.assertNotIn("measurement_workload", kwargs)
+        self.assertNotIn("cpu_heldout_workload", kwargs)
+
+    def test_absent_callback_keeps_existing_candidate_dispatch(self):
+        embedder = object()
+        texts = ["ordinary candidate input"]
+        with patch.object(execution, "_run_owned_nomic", return_value={"success": True}) as run:
+            result = execution.run_nomic_runtime_candidate(
+                embedder, texts, expected_model_digest="a" * 64,
+                expected_backend="llama_cpp", expected_device="cuda:0", query=True,
+                priority=3, wait_timeout_seconds=4.0, cancel_event=None, language="en")
+
+        self.assertTrue(result["success"])
+        args, kwargs = run.call_args
+        self.assertIs(args[0], embedder)
+        self.assertIs(args[1], texts)
+        self.assertTrue(kwargs["runtime_candidate_only"])
+        self.assertNotIn("shadow_index_callback", kwargs)
+
+
+if __name__ == "__main__":
+    unittest.main()

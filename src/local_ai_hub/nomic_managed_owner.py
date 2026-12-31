@@ -684,6 +684,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         return data
 
     def _verify_loaded(self, deadline: float, should_stop: Any) -> dict[str, Any]:
+        from .nomic_retrieval_config import nomic_cuda_runtime_fingerprint
+
         props = self._request("/props", None, deadline, should_stop)
         models = self._request("/v1/models", None, deadline, should_stop)
         settings = props.get("default_generation_settings")
@@ -707,6 +709,11 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 or type(meta.get("ftype")) is not int or meta["ftype"] != 17):
             raise NomicOwnerError("Nomic native metadata does not match the direct preset")
         self._current(deadline, should_stop)
+        runtime_fingerprint = (self.runtime_observation["runtime_fingerprint"]
+                               if getattr(self, "cpu_selected", False)
+                               else nomic_cuda_runtime_fingerprint())
+        if type(runtime_fingerprint) is not str or re.fullmatch(r"[0-9a-f]{64}", runtime_fingerprint) is None:
+            raise NomicOwnerError("Nomic loaded runtime fingerprint is unavailable")
         if getattr(self, "cpu_selected", False):
             self._cpu_runtime_receipt = {
                 "schema": "hub-nomic-cpu-runtime-receipt/1",
@@ -735,6 +742,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             return {"model_digest": NOMIC_Q5_SHA256, "engine_sha256": self.runtime_observation["engine_sha256"],
                     "build_info": props["build_info"], "model": self.preset.logical,
                     "alias": self.preset.alias, "device": "cpu",
+                    "runtime_fingerprint": runtime_fingerprint,
                     "native_process_identity": self._owner_identity,
                     "reservation_generation": self.lease.generation,
                     "embedding_input_protocol": nomic_input_protocol_id(NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM),
@@ -744,6 +752,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         return {"model_digest": NOMIC_Q5_SHA256, "engine_sha256": NOMIC_CUDA_ENGINE_SHA256,
                 "build_info": props["build_info"], "model": self.preset.logical, "alias": self.preset.alias,
                 "device": "CUDA0", "gpu_identity": self._gpu_identity,
+                "runtime_fingerprint": runtime_fingerprint,
                 "native_process_identity": self._owner_identity,
                 "reservation_generation": self.lease.generation,
                 "embedding_input_protocol": nomic_input_protocol_id(NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM),
@@ -1029,6 +1038,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             startup_receipt = self._receipt
             if type(startup_receipt) is not dict:
                 raise NomicOwnerError("Nomic shadow startup receipt unavailable")
+            startup_receipt = {**startup_receipt, "candidate_shadow_session_id": session_id}
+            self._receipt = startup_receipt
             yield self
         if (type(session_id) is not str or len(session_id) != 32
                 or type(startup_receipt) is not dict

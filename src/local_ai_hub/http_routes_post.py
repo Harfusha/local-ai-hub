@@ -1865,6 +1865,10 @@ class HTTPPostRoutesMixin:
                     result = self._handle_nomic_recipe_review(payload)
                     status, body = services_module._api_result_http_response(result)
                     self._send(status, body); return
+                if type(payload.get("action")) is str and payload["action"] == "prepare_nomic_shadow_index_candidate":
+                    result = self._handle_nomic_shadow_index_action(payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] in {
                     "measure_nomic_cuda_candidate", "evaluate_nomic_holdout_candidate",
                 }:

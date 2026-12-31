@@ -128,6 +128,45 @@ per-device runtime qualification remain required. This action is not evidence
 that the currently installed Hub has registered or can run the exact Nomic
 candidate owner.
 
+## Preparing a separate Nomic candidate index
+
+`POST /api/models/manage` accepts
+`prepare_nomic_shadow_index_candidate` as a local desktop operation. The
+request must come from the loopback local operator, include no `Origin` or
+`Sec-Fetch-*` headers, set `X-LocalAI-Client: desktop` and
+`X-LocalAI-Cancel-On-Disconnect: 1`, and carry a durable request ID matching
+`run_id`. The JSON body has exactly six keys:
+
+```json
+{
+  "action": "prepare_nomic_shadow_index_candidate",
+  "confirm": true,
+  "workspace": "project-0123456789ab",
+  "device": "cpu",
+  "run_id": "<32 lowercase hex characters>",
+  "valid_until": "<UTC ISO-8601 timestamp, at most 15 minutes ahead>"
+}
+```
+
+`device` must be `cpu` or `cuda:0` and must match the registered embedding
+owner. The service uses the selected workspace's canonical project root and
+builds a fresh private Nomic candidate database: project documents are rebuilt
+from that root, while standalone submissions are replayed only from verified
+original-source receipts. `source_count` reports standalone receipts only.
+When it is zero, standalone replay is skipped; project documents are still
+rebuilt.
+
+A successful response is an allowlisted metadata summary with status
+`candidate_index_prepared_unqualified`. It may include standalone
+`source_count` and candidate/owner receipt digests. It omits database paths,
+source text, raw receipts, vectors and other owner internals. The action always
+returns candidate-only state: `qualified: false`, `production_authorized:
+false` and `activation_allowed: false`. It does not claim full coverage or
+run a production route/configuration cutover. Use the separate quiescent
+coverage verifier below after the candidate database is complete. A successful
+candidate build alone does not establish held-out quality, native tokenizer fit,
+or permission to replace BGE.
+
 ## Checking the separate Nomic index
 
 Enable only one of `[nomic_cpu_retrieval]` and `[nomic_retrieval]`.
