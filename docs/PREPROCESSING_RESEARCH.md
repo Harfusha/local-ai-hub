@@ -73,8 +73,11 @@ on a local JSON object containing the keyword arguments of
 reports, exact runtime identities, pipeline and schema identities, explicit
 limits, and their SHA-256 pins. For Qwen also supply the measured DFlash2
 receipt, its pin and the original `draft_report`. Use
-`run_reviewed_qwen_speculation` to measure the same approved holdout through
-the resource owner's admitted execution callbacks. The adapter derives the
+`run_owned_reviewed_qwen_speculation` to measure the same approved holdout
+through a resource owner. The owner must admit and verify both modes, provide
+the owned loopback endpoint and memory sampler, and confirm cleanup. The
+transport never starts a server. A missing owner or unconfirmed cleanup
+prevents a usable result. The adapter derives the
 receipt from native counters, quality and memory observations. Qualification
 recomputes it and checks speculative quality by language. Missing VRAM,
 changed runtime, mismatched holdout or altered receipt prevents qualification.

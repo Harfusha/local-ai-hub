@@ -50,3 +50,55 @@ def test_draft_quality_regression_blocks_shadow():
     result = qualify_preprocessing_candidate(**args)
     assert not result["checks"]["draft/cs/quality"]
     assert result["recommendation"] == "retain_baseline"
+
+
+def test_owned_runner_checks_modes_and_cleanup(monkeypatch):
+    from test_preprocessing_holdout_adapter import fixture as holdout_fixture
+    from tools.model_training.reviewed_qwen_speculation import run_owned_reviewed_qwen_speculation
+
+    manifest, annotations, identities = holdout_fixture()
+    candidate = identities["candidate"]
+    draft_identity = {"target_sha256": candidate["artifact_sha256"], "draft_sha256": "d" * 64,
+                      **{key: candidate[key] for key in ("runtime_sha256", "hardware_sha256", "generation_sha256")}}
+
+    class Owner:
+        mode = None
+        closed = False
+        cleanup_ok = True
+
+        def admit(self, identity, mode):
+            assert identity == draft_identity
+            self.mode = mode
+            return True
+
+        def current(self, identity, mode):
+            return identity == draft_identity and self.mode == mode
+
+        def endpoint(self, identity, mode):
+            assert self.current(identity, mode)
+            return {"port": 1234, "model_alias": "fixture", "seed": 1, "max_tokens": 64,
+                    "timeout_seconds": 5, "sample_memory": lambda: (100, 50)}
+
+        def close(self):
+            self.closed = True
+            return self.cleanup_ok
+
+    def measure(*, identity, mode, prompt, current, **endpoint):
+        assert current() and "expected" not in prompt
+        draft = mode == "with_draft"
+        return {"identity": {**identity, "draft_sha256": identity["draft_sha256"] if draft else None},
+                "input_sha256": _digest(prompt["messages"]), "elapsed_ms": 30, "peak_vram_bytes": 50,
+                "response": {"choices": [{"message": {"content": '{"name":"card"}'}, "finish_reason": "stop"}],
+                             "timings": {"draft_n": 4 if draft else 0, "draft_n_accepted": 3 if draft else 0,
+                                         "predicted_n": 6 if draft else 5, "predicted_ms": 20, "prompt_ms": 5}}}
+
+    monkeypatch.setattr("tools.model_training.reviewed_qwen_speculation.measure_owned_qwen_speculation", measure)
+    kwargs = {"manifest": manifest, "annotations": annotations, "output_schema": {"type": "object"},
+              "candidate_identity": candidate, "draft_identity": draft_identity, "evidence_class": "synthetic-fixture"}
+    owner = Owner()
+    result = run_owned_reviewed_qwen_speculation(owner=owner, **kwargs)
+    assert owner.closed and result["receipt"]["accepted_tokens"] == 3
+    owner = Owner()
+    owner.cleanup_ok = False
+    with pytest.raises(RuntimeError, match="cleanup_unconfirmed"):
+        run_owned_reviewed_qwen_speculation(owner=owner, **kwargs)

@@ -1,9 +1,11 @@
 """Measure DFlash2 on the exact approved preprocessing holdout."""
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 import re
 
+from local_ai_hub.owned_qwen_speculation_measurement import measure_owned_qwen_speculation
 from local_ai_hub.preprocessing_paired_benchmark import _digest
 from .preprocessing_holdout_adapter import prepare_reviewed_preprocessing_holdout, speculation_judgments
 from .qualify_qwen_speculation import run_paired_speculation
@@ -36,6 +38,38 @@ def run_reviewed_qwen_speculation(*, manifest, annotations, output_schema, candi
     receipt = derive_dflash_receipt(report, candidate_identity=candidate_identity, metadata=metadata,
                                     case_ids=[case["id"] for case in cases])
     return {"report": report, "receipt": receipt, "receipt_sha256": _digest(receipt)}
+
+
+def run_owned_reviewed_qwen_speculation(*, owner, **kwargs):
+    """Run through a resource owner that admits and identifies each native mode.
+
+    owner.admit(identity, mode) and owner.current(identity, mode) must verify
+    the exact live model, runtime, configuration and resource lease. The
+    endpoint returns port, model_alias, seed, max_tokens, timeout_seconds and
+    sample_memory. owner.close() must confirm cleanup before releasing capacity.
+    """
+    kwargs = deepcopy(kwargs)
+    identity = kwargs["draft_identity"]
+
+    def admitted(identity, mode):
+        return owner.admit(deepcopy(identity), mode) is True and owner.current(deepcopy(identity), mode) is True
+
+    def execute(prompt, mode):
+        current = lambda: owner.current(deepcopy(identity), mode) is True
+        if not current():
+            raise RuntimeError("qwen_speculation_owner_lost")
+        endpoint = owner.endpoint(deepcopy(identity), mode)
+        if type(endpoint) is not dict or set(endpoint) != {
+                "port", "model_alias", "seed", "max_tokens", "timeout_seconds", "sample_memory"}:
+            raise ValueError("invalid owned Qwen endpoint")
+        return measure_owned_qwen_speculation(**endpoint, identity=identity, mode=mode,
+                                               prompt=prompt, current=current)
+
+    try:
+        return run_reviewed_qwen_speculation(**kwargs, admitted=admitted, execute=execute)
+    finally:
+        if owner.close() is not True:
+            raise RuntimeError("qwen_speculation_cleanup_unconfirmed")
 
 
 def derive_dflash_receipt(report, *, candidate_identity, metadata, case_ids):
