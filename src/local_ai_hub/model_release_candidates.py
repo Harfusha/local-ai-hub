@@ -1,7 +1,8 @@
 """Immutable *candidate-only* GGUF release metadata.
 
-Version 2 describes CUDA draft pairs and Nomic retrieval deployments that the
-version 1 CPU/non-spec qualification observer cannot attest.  It neither loads
+Version 2 describes CUDA draft pairs, Nomic retrieval deployments and the
+explicit stock Gemma plain Arc GGUF candidate that the version 1
+CPU/non-spec qualification observer cannot attest.  It neither loads
 nor qualifies a backend.  A receipt reference is not receipt verification.  The
 existing owner must independently verify a genuine native receipt and current
 admission before any promotion; no function here returns runnable authority.
@@ -126,8 +127,8 @@ class CandidateSelection:
 def _runtime(raw: Any) -> CandidateRuntime:
     value = _exact(raw, {"backend", "revision", "executable_sha256", "runtime_artifact_sha256",
                          "accelerator", "device_kind", "device"}, "candidate_runtime_invalid")
-    # This schema is only for GGUF. OpenVINO/ONNX/NPU is a different export
-    # format; never claim it can load the same GGUF bytes.
+    # Keep direct OpenVINO IR/ONNX/NPU exports distinct. The narrowly
+    # supported llama.cpp OpenVINO accelerator below still loads a GGUF.
     _check(value["backend"] == "llama_cpp" and _commit(value["revision"])
            and _sha(value["executable_sha256"])
            and (value["runtime_artifact_sha256"] is None or _sha(value["runtime_artifact_sha256"]))
@@ -135,11 +136,14 @@ def _runtime(raw: Any) -> CandidateRuntime:
            and type(value["device"]) is str, "candidate_runtime_invalid")
     accelerator, kind, device = value["accelerator"], value["device_kind"], value["device"]
     patterns = {"cpu": r"cpu:[A-Za-z0-9_-]{1,32}", "cuda": r"cuda:[0-9]{1,2}",
-                "sycl": r"sycl:[0-9]{1,2}", "vulkan": r"vulkan:[0-9]{1,2}"}
+                "sycl": r"sycl:[0-9]{1,2}", "vulkan": r"vulkan:[0-9]{1,2}",
+                "openvino": r"openvino:1"}
     _check(accelerator in patterns and re.fullmatch(patterns[accelerator], device) is not None
            and ((accelerator == "cpu" and kind == "cpu")
                 or (accelerator == "cuda" and kind == "gpu")
-                or (accelerator in {"sycl", "vulkan"} and kind in {"gpu", "unified"})),
+                or (accelerator in {"sycl", "vulkan"} and kind in {"gpu", "unified"})
+                or (accelerator == "openvino" and kind == "unified"
+                    and value["runtime_artifact_sha256"] is not None)),
            "candidate_runtime_invalid")
     return CandidateRuntime(**value)
 
@@ -255,6 +259,23 @@ def load_release_candidate(raw: bytes, *, expected_sha256: str) -> CandidateRele
                or (mode in ("draft-dflash2", "draft-mtp") and role != "embedding"
                    and draft is not None and value["draft_filename"] == draft.filename
                    and runtime.accelerator == "cuda"), "candidate_draft_invalid")
+        if runtime.accelerator == "openvino":
+            # This is the exact b13584 plain Gemma Arc GGUF artifact and
+            # runtime closure, not any other OpenVINO/IR/MTP route.
+            _check(role == "preprocessing" and mode == "none"
+                   and draft is None and value["model"] == "gemma4:e2b-it-qat-q4_0"
+                   and (target.filename, target.size_bytes, target.sha256,
+                        target.repository, target.revision) == (
+                       "gemma-4-E2B_q4_0-it.gguf", 3349516256,
+                       "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+                       "google/gemma-4-E2B-it-qat-q4_0-gguf",
+                       "675cff42a74c774d6cb76f76d8eacb49b48c9b93")
+                   and (runtime.revision, runtime.executable_sha256,
+                        runtime.runtime_artifact_sha256) == (
+                       "30b3543c9438d7a05f3e085a2e232e2b071ad974",
+                       "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb",
+                       "b0c54ccbdb5ec2921cca70981c1562b3c5614c431acd1e295f141e67eda375a0"),
+                   "candidate_stock_gemma_openvino_mismatch")
         chosen_draft = draft if mode != "none" else None
         used_draft |= chosen_draft is not None
         scope = _scope(value["scope"], role=role)
@@ -343,6 +364,14 @@ def select_release_candidate(raw: bytes, *, expected_sha256: str, preset_id: str
                 _check((preset.speculation, draft.filename, draft.sha256) ==
                        (expected["spec_type"], expected["spec_draft_model_filename"],
                         expected["spec_draft_model_sha256"]), "candidate_stock_draft_mismatch")
+    if preset.model == "qwen3.5:4b-q4_K_M":
+        # The registered stock Qwen4B route refuses CPU and integrated-GPU
+        # preprocessing. Its current discrete route is CUDA, not an unproven
+        # SYCL alternative. Keep historical declarations readable, but don't
+        # offer them as a provisioning selection or explicit fallback.
+        _check(all((candidate.runtime.accelerator, candidate.runtime.device_kind) == ("cuda", "gpu")
+                   for candidate in (preset, fallback) if candidate is not None),
+               "candidate_qwen4b_discrete_cuda_required")
     return CandidateSelection(release.manifest_sha256, preset, selected)
 
 

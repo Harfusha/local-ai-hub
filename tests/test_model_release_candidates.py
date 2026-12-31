@@ -223,8 +223,13 @@ class ReleaseCandidateTests(unittest.TestCase):
                 self.assertEqual(tuple(m.sha256 for m in select(value).members),
                                  (expected["model_sha256"], expected["spec_draft_model_sha256"]))
                 self.assert_held(select(value))
-                self.assertEqual(select(value, preset="cuda-target-only").members,
-                                 select(value, preset="cpu", hardware=OTHER_HW).members)
+                target_only = select(value, preset="cuda-target-only")
+                if model.startswith("qwen3.5:4b"):
+                    with self.assertRaisesRegex(BundleError, "^candidate_qwen4b_discrete_cuda_required$"):
+                        select(value, preset="cpu", hardware=OTHER_HW)
+                else:
+                    self.assertEqual(target_only.members,
+                                     select(value, preset="cpu", hardware=OTHER_HW).members)
                 for key, wrong in (("sha256", "9" * 64), ("filename", "other-target.gguf")):
                     changed = deepcopy(value)
                     changed["artifacts"][0][key] = wrong
@@ -254,6 +259,41 @@ class ReleaseCandidateTests(unittest.TestCase):
                 # their own different candidate bytes. No stock pin is imposed.
                 for p in changed["presets"]:
                     p["model"] = "fixture:new-trained-model"
+                self.assert_held(select(changed))
+
+    def test_named_stock_qwen4b_selection_requires_discrete_cuda_including_fallback(self):
+        from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
+
+        value = text_doc()
+        model = "qwen3.5:4b-q4_K_M"
+        expected = short_speculation_parameters(model)
+        value["artifacts"][0]["filename"] = expected["model_filename"]
+        value["artifacts"][1]["filename"] = expected["spec_draft_model_filename"]
+        for p in value["presets"]:
+            p.update(model=model, model_filename=expected["model_filename"])
+            if p["draft_filename"] is not None:
+                p["draft_filename"] = expected["spec_draft_model_filename"]
+        self.assert_held(select(value))
+        self.assert_held(select(value, preset="cuda-target-only"))
+
+        for accelerator, kind in (("cpu", "cpu"), ("sycl", "unified"), ("sycl", "gpu")):
+            with self.subTest(accelerator=accelerator, device_kind=kind):
+                changed = deepcopy(value)
+                alternate = {**runtime(accelerator), "device_kind": kind}
+                changed["presets"][2]["runtime"] = alternate
+                historical = load(changed)
+                self.assertEqual(historical.presets[2].runtime.device_kind, kind)
+                with self.assertRaisesRegex(BundleError, "^candidate_qwen4b_discrete_cuda_required$"):
+                    select(changed, preset="cpu", hardware=OTHER_HW)
+
+                # Explicit same-hardware target-only fallback is not a way
+                # around the stock route's device contract.
+                changed["presets"][1]["runtime"] = alternate
+                self.assertEqual(load(changed).presets[1].runtime.accelerator, accelerator)
+                for preset in ("cuda", "cuda-target-only"):
+                    with self.assertRaisesRegex(BundleError, "^candidate_qwen4b_discrete_cuda_required$"):
+                        select(changed, preset=preset)
+                changed["presets"][0]["fallback_preset_id"] = None
                 self.assert_held(select(changed))
 
     def test_digest_and_strict_schema(self):

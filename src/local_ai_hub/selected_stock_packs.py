@@ -1,0 +1,479 @@
+"""Versioned *local-only* stock model packs; never a model loader.
+
+The local manifest authenticates the retained GGUF bytes, selected backend
+closure and complete reproducible execution recipe. It does not assert missing
+publisher/conversion provenance or confer permission to distribute, load,
+promote, copy compiled caches, or write an existing index. If independently
+verified provenance is available, compose an ordinary canonical V2 declaration
+rather than inventing a public release identity.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import hashlib
+from pathlib import Path
+from typing import Any, Mapping
+
+from .model_release_bundle import (
+    BundleError, BundleMember, _canonical, _check, _sha, _verify_members,
+    managed_route_settings_digest,
+)
+from .model_release_candidates import (
+    NOMIC_DIRECT_PROTOCOL, SCHEMA as CANDIDATE_SCHEMA, select_release_candidate,
+)
+from .model_release_role_assets import _observe
+from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from .nomic_managed_preset import NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256
+from .preprocessing_speculative_presets import RUNNER_SHA256, short_speculation_parameters
+
+SCHEMA = "hub-selected-stock-local-pack/1"
+RUNTIME_REVISION = "30b3543c9438d7a05f3e085a2e232e2b071ad974"
+NOMIC = NOMIC_V2_MOE_MODEL
+QWEN = "qwen3.5:4b-q4_K_M"
+GEMMA = "gemma4:e2b-it-qat-q4_0"
+# Exact hashed files from the tested b13584 CUDA, stock CPU-on-SYCL-binary
+# and OpenVINO Arc closures respectively. CPU's additional 23 utility/extras
+# were size-observed only; do not pretend they are verified shipped members.
+_CUDA_FILES = (
+    ("cublas64_13.dll", 55212656, "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da"),
+    ("cublasLt64_13.dll", 499102832, "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f"),
+    ("cudart64_13.dll", 551024, "16ab35d8150b6105b7e49da264d360db4ece090157ad48d226c1dc7254136008"),
+    ("ggml-base.dll", 892416, "d7acc2ee21e7b66283d2ce5f490d03dedb15d4d1cc48b19675690cca2fadfd35"),
+    ("ggml-cpu-alderlake.dll", 1545728, "edfec43315cc5649efbfebe7a71fa41a5e6a353590384c5a8d544b6bbae5f3e0"),
+    ("ggml-cpu-cannonlake.dll", 1783296, "158e77785bcee3da6c09d13b7d84ec5002d6c04734ed43179783195626cd11e5"),
+    ("ggml-cpu-cascadelake.dll", 1751040, "117b3c5316858aec435fedfdabd59abf637ecee59433932720bfbd5dab764b4e"),
+    ("ggml-cpu-cooperlake.dll", 1760256, "dd64ab7b94edc40572d7231e211526df68a8535e683b7f7d5975f66b1888aba7"),
+    ("ggml-cpu-haswell.dll", 1554432, "1b179375b34e9a52e5b4fdc5f2b1a506205ba8120c91d1e21d2badf0f29b5f79"),
+    ("ggml-cpu-icelake.dll", 1761792, "a42029abeb5d550cd9018a93332da0c46e5e50f8c7dae833de4a0ae2bfc5a03c"),
+    ("ggml-cpu-ivybridge.dll", 1420800, "9f9d359e163bb017959ab51b0f9a51d922d17cc0027428bf2731fd22cba463b4"),
+    ("ggml-cpu-piledriver.dll", 1415680, "2c211bdf5e19a7439fc6d78204b085de130ce5212d97d9645320ec9d20746639"),
+    ("ggml-cpu-sandybridge.dll", 1392128, "e721b3d7bb3833b91e796fd71e2c44c06d4a0360fb1561f32abc12a961aa7a14"),
+    ("ggml-cpu-sapphirerapids.dll", 2040320, "291e6cd4d07157c52e5bf22ac318538c3b00cdff13d7c9643226414d9533003d"),
+    ("ggml-cpu-skylakex.dll", 1775104, "02998f547342bc66ca035320fd74c22ce0b40d47459400a69d807fcb05e6679c"),
+    ("ggml-cpu-sse42.dll", 1014272, "5fa55c0ff6068a641c3801e90b4df6dcdf059bff83164683a0a6aa60bdb7accd"),
+    ("ggml-cpu-x64.dll", 1002496, "6c369c7c4c1a2862b47481da0c0030110c29f8e6f8a173504cb0fb873181a8f1"),
+    ("ggml-cpu-zen4.dll", 1771008, "c6329b3af4c9f823f354a023ce8f863e049e27cb60f33d85ad848f8a1ef87acb"),
+    ("ggml-cuda.dll", 228551168, "8932c741203663872ce9f50134f3fafb4346961acf31fa849fad914ad88e1094"),
+    ("ggml-rpc.dll", 253952, "f4ff556185cfa882cc3fc425134e8e21abdcfb3995614c712dc0feb04c2aadf5"),
+    ("ggml.dll", 78848, "1999c86984780da4c1bf1249c910acee43b6447f5b07eafb50eacc372f39c9fb"),
+    ("libomp.dll", 856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+    ("llama-common.dll", 8915456, "39b43930afa40d52dacc956457aff237ee3447aa24d6e5932abc0c6677b70cfb"),
+    ("llama-server-impl.dll", 10655232, "4268b87bd1671ba56921ee0a45c009d8ecf748eaefb1f6db5d0e43d3ef5c4d92"),
+    ("llama-server.exe", 10240, "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"),
+    ("llama.dll", 4719104, "4c533ab5ea4b755caae506f9d2a419eaf7348f05a58d6e819b4f99335a6fe335"),
+    ("mtmd.dll", 3515904, "9b4001c5279cc518b6737b701f909f7234aa4533fc0045a26b1bddc3ecfbbeeb"),
+)
+
+_CPU_FILES = (
+    ("dnnl.dll", 77463616, "dd23370321852ef9d732468e4f77b8aad8b4c16209e86ba95915fec1b27b4760"),
+    ("ggml-base.dll", 892416, "d7acc2ee21e7b66283d2ce5f490d03dedb15d4d1cc48b19675690cca2fadfd35"),
+    ("ggml-cpu-alderlake.dll", 1545728, "edfec43315cc5649efbfebe7a71fa41a5e6a353590384c5a8d544b6bbae5f3e0"),
+    ("ggml-cpu-cannonlake.dll", 1783296, "158e77785bcee3da6c09d13b7d84ec5002d6c04734ed43179783195626cd11e5"),
+    ("ggml-cpu-cascadelake.dll", 1751040, "117b3c5316858aec435fedfdabd59abf637ecee59433932720bfbd5dab764b4e"),
+    ("ggml-cpu-cooperlake.dll", 1760256, "dd64ab7b94edc40572d7231e211526df68a8535e683b7f7d5975f66b1888aba7"),
+    ("ggml-cpu-haswell.dll", 1554432, "1b179375b34e9a52e5b4fdc5f2b1a506205ba8120c91d1e21d2badf0f29b5f79"),
+    ("ggml-cpu-icelake.dll", 1761792, "a42029abeb5d550cd9018a93332da0c46e5e50f8c7dae833de4a0ae2bfc5a03c"),
+    ("ggml-cpu-ivybridge.dll", 1420800, "9f9d359e163bb017959ab51b0f9a51d922d17cc0027428bf2731fd22cba463b4"),
+    ("ggml-cpu-piledriver.dll", 1415680, "2c211bdf5e19a7439fc6d78204b085de130ce5212d97d9645320ec9d20746639"),
+    ("ggml-cpu-sandybridge.dll", 1392128, "e721b3d7bb3833b91e796fd71e2c44c06d4a0360fb1561f32abc12a961aa7a14"),
+    ("ggml-cpu-sapphirerapids.dll", 2040320, "291e6cd4d07157c52e5bf22ac318538c3b00cdff13d7c9643226414d9533003d"),
+    ("ggml-cpu-skylakex.dll", 1775104, "02998f547342bc66ca035320fd74c22ce0b40d47459400a69d807fcb05e6679c"),
+    ("ggml-cpu-sse42.dll", 1014272, "5fa55c0ff6068a641c3801e90b4df6dcdf059bff83164683a0a6aa60bdb7accd"),
+    ("ggml-cpu-x64.dll", 1002496, "6c369c7c4c1a2862b47481da0c0030110c29f8e6f8a173504cb0fb873181a8f1"),
+    ("ggml-cpu-zen4.dll", 1771008, "c6329b3af4c9f823f354a023ce8f863e049e27cb60f33d85ad848f8a1ef87acb"),
+    ("ggml-rpc.dll", 253952, "f4ff556185cfa882cc3fc425134e8e21abdcfb3995614c712dc0feb04c2aadf5"),
+    ("ggml-sycl.dll", 95438848, "d3542e390f5084e4158f34af81889ff702412b07327729167f5ea5d8315e04a0"),
+    ("ggml.dll", 78848, "1999c86984780da4c1bf1249c910acee43b6447f5b07eafb50eacc372f39c9fb"),
+    ("libhwloc-15.dll", 285072, "40c3cc41b7ee4181569a9eb253581e3a0c9751b3124cb6524aa9422ade21fb0e"),
+    ("libimalloc.dll", 20400, "03e8bede1bca77333211c04788d8e86d80ddb188a02f8ed603452d227d03f451"),
+    ("libiomp5md.dll", 1633408, "b0d2c2beac01b5c2d0f74912cb3e5bc50ab0b060d9d5ceb62b76fdfa690ceec5"),
+    ("libmmd.dll", 4608128, "58fa9910f6b502792ccca9fd9d01e2046a39a08aef518299bff648f3c1e9f1e8"),
+    ("libomp.dll", 856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+    ("llama-batched-bench-impl.dll", 63488, "63b5402de229f3a57b663fd8d3372eb242473e92b605465c6e86aff2e529402c"),
+    ("llama-bench-impl.dll", 409088, "dbfc41a9700d87fe1834e1fdf3dfbff74618976c07ee58b6b20c66610d8426d1"),
+    ("llama-cli-impl.dll", 3441664, "953637b53a57c224f59ddfa14c060348425770cfbfad9470a92b1f15a4d63d19"),
+    ("llama-common.dll", 8915456, "39b43930afa40d52dacc956457aff237ee3447aa24d6e5932abc0c6677b70cfb"),
+    ("llama-completion-impl.dll", 143360, "4488916dc2840c6939ff3b25f8cd6ac864d69944076ba0eb0d811c890ea3b245"),
+    ("llama-fit-params-impl.dll", 49152, "9bfdf7d110e14cd48b0b9859eb19efce6eb208bbdf675eb15085e5105c8a8d3b"),
+    ("llama-perplexity-impl.dll", 199168, "74f7a110256eb1000635a3083129000d33ea0020ad709fed636e2b8e00534ec0"),
+    ("llama-quantize-impl.dll", 175104, "11841eae366e757b471c18ab8453a17b87f14a518b43ab7b37b0353ed16cbcae"),
+    ("llama-server-impl.dll", 10655232, "4268b87bd1671ba56921ee0a45c009d8ecf748eaefb1f6db5d0e43d3ef5c4d92"),
+    ("llama-server.exe", 10240, "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"),
+    ("llama.dll", 4719104, "4c533ab5ea4b755caae506f9d2a419eaf7348f05a58d6e819b4f99335a6fe335"),
+    ("mkl_avx2.3.dll", 49621936, "5bf5c233703aa047ad2f84e38b501b22746f12ba81214151230a14f778602ab0"),
+    ("mkl_core.3.dll", 72625072, "fbab8c2e67626a1efdbeff613058d347e35c071bdda09015848a0c8c39693a8b"),
+    ("mkl_def.3.dll", 40286128, "9434bcb829031d31ebb098ea0ae9500b8a3be347a220bbe41056d04620c54b9f"),
+    ("mkl_intel_thread.3.dll", 40840112, "529bdc2a66b1756f67d1dd868121b01a0c82bb40c014d51d7c27cf17d61475af"),
+    ("mkl_sycl_blas.6.dll", 50274736, "f8ed32c67203f5bcbe55cadf27dd39d29d2a10e778cc0e31d1c1221d25cbdfc0"),
+    ("mkl_tbb_thread.3.dll", 30906288, "7ceec3391f05ab9227f3bcab9d728cd694860853fd008ecf141dd4b6dd97360d"),
+    ("mtmd.dll", 3515904, "9b4001c5279cc518b6737b701f909f7234aa4533fc0045a26b1bddc3ecfbbeeb"),
+    ("svml_dispmd.dll", 21677184, "cfea037f818b44008fec51adeaf964554e9905d70e72cb642fe2aaa664fb07a3"),
+    ("sycl9.dll", 5216896, "3030c5c87f6ea09934a90eff64c29b96449862ec21671961fbd0131c4f6d9ee9"),
+    ("tbb12.dll", 353952, "67f8277a3fe2d08387a2ad0ff6d82795fff712906d72d10e1f329f6276487d58"),
+    ("tcm.dll", 205472, "effe3e373b2f7fd10f946b4f6541cd61caf0e74defb89707bf8dcc70cf92d8e9"),
+    ("umf.dll", 209720, "12f87c69a3cc2e6810c6aefcaf1ce03178d732523910ccbc6347dc62224a0973"),
+    ("ur_adapter_level_zero_v2.dll", 1727616, "83ecf2ab8c9b2025c7e37e405936ba851a6bac5de4f2834da46e4a5bc3caca5a"),
+    ("ur_adapter_level_zero.dll", 1696896, "3c855957e55baa997c078e82909c268b8919f6b260fb4837e756ef77318eed67"),
+    ("ur_loader_shared.dll", 1865344, "00d7ade6cfc75875927da763308119f2c898fa4098db8a20cf4328fe40bb7d81"),
+    ("ur_win_proxy_loader.dll", 76928, "13f179776c13fe943fd0952c6f9db93fb3e7d76bcaad3fb164401fdba09853fe"),
+)
+
+_ARC_FILES = (
+    ("ggml-base.dll", 892416, "d7acc2ee21e7b66283d2ce5f490d03dedb15d4d1cc48b19675690cca2fadfd35"),
+    ("ggml-cpu-alderlake.dll", 1545728, "edfec43315cc5649efbfebe7a71fa41a5e6a353590384c5a8d544b6bbae5f3e0"),
+    ("ggml-cpu-cannonlake.dll", 1783296, "158e77785bcee3da6c09d13b7d84ec5002d6c04734ed43179783195626cd11e5"),
+    ("ggml-cpu-cascadelake.dll", 1751040, "117b3c5316858aec435fedfdabd59abf637ecee59433932720bfbd5dab764b4e"),
+    ("ggml-cpu-cooperlake.dll", 1760256, "dd64ab7b94edc40572d7231e211526df68a8535e683b7f7d5975f66b1888aba7"),
+    ("ggml-cpu-haswell.dll", 1554432, "1b179375b34e9a52e5b4fdc5f2b1a506205ba8120c91d1e21d2badf0f29b5f79"),
+    ("ggml-cpu-icelake.dll", 1761792, "a42029abeb5d550cd9018a93332da0c46e5e50f8c7dae833de4a0ae2bfc5a03c"),
+    ("ggml-cpu-ivybridge.dll", 1420800, "9f9d359e163bb017959ab51b0f9a51d922d17cc0027428bf2731fd22cba463b4"),
+    ("ggml-cpu-piledriver.dll", 1415680, "2c211bdf5e19a7439fc6d78204b085de130ce5212d97d9645320ec9d20746639"),
+    ("ggml-cpu-sandybridge.dll", 1392128, "e721b3d7bb3833b91e796fd71e2c44c06d4a0360fb1561f32abc12a961aa7a14"),
+    ("ggml-cpu-sapphirerapids.dll", 2040320, "291e6cd4d07157c52e5bf22ac318538c3b00cdff13d7c9643226414d9533003d"),
+    ("ggml-cpu-skylakex.dll", 1775104, "02998f547342bc66ca035320fd74c22ce0b40d47459400a69d807fcb05e6679c"),
+    ("ggml-cpu-sse42.dll", 1014272, "5fa55c0ff6068a641c3801e90b4df6dcdf059bff83164683a0a6aa60bdb7accd"),
+    ("ggml-cpu-x64.dll", 1002496, "6c369c7c4c1a2862b47481da0c0030110c29f8e6f8a173504cb0fb873181a8f1"),
+    ("ggml-cpu-zen4.dll", 1771008, "c6329b3af4c9f823f354a023ce8f863e049e27cb60f33d85ad848f8a1ef87acb"),
+    ("ggml-openvino.dll", 2230784, "c43bb26b8059309dace4ffbcb8d595544b412d33bbde7673327d3a4d2e57078b"),
+    ("ggml-rpc.dll", 253952, "f4ff556185cfa882cc3fc425134e8e21abdcfb3995614c712dc0feb04c2aadf5"),
+    ("ggml.dll", 78848, "1999c86984780da4c1bf1249c910acee43b6447f5b07eafb50eacc372f39c9fb"),
+    ("libomp.dll", 856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+    ("llama-batched-bench-impl.dll", 63488, "63b5402de229f3a57b663fd8d3372eb242473e92b605465c6e86aff2e529402c"),
+    ("llama-bench-impl.dll", 409088, "dbfc41a9700d87fe1834e1fdf3dfbff74618976c07ee58b6b20c66610d8426d1"),
+    ("llama-cli-impl.dll", 3441664, "953637b53a57c224f59ddfa14c060348425770cfbfad9470a92b1f15a4d63d19"),
+    ("llama-common.dll", 8915456, "39b43930afa40d52dacc956457aff237ee3447aa24d6e5932abc0c6677b70cfb"),
+    ("llama-completion-impl.dll", 143360, "4488916dc2840c6939ff3b25f8cd6ac864d69944076ba0eb0d811c890ea3b245"),
+    ("llama-fit-params-impl.dll", 49152, "9bfdf7d110e14cd48b0b9859eb19efce6eb208bbdf675eb15085e5105c8a8d3b"),
+    ("llama-perplexity-impl.dll", 199168, "74f7a110256eb1000635a3083129000d33ea0020ad709fed636e2b8e00534ec0"),
+    ("llama-quantize-impl.dll", 175104, "11841eae366e757b471c18ab8453a17b87f14a518b43ab7b37b0353ed16cbcae"),
+    ("llama-server-impl.dll", 10655232, "4268b87bd1671ba56921ee0a45c009d8ecf748eaefb1f6db5d0e43d3ef5c4d92"),
+    ("llama-server.exe", 10240, "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"),
+    ("llama.dll", 4719104, "4c533ab5ea4b755caae506f9d2a419eaf7348f05a58d6e819b4f99335a6fe335"),
+    ("mtmd.dll", 3515904, "9b4001c5279cc518b6737b701f909f7234aa4533fc0045a26b1bddc3ecfbbeeb"),
+    ("OpenCL.dll", 56320, "d351cde111c2239d86f5a62097b243f1bf1fd232bd93e5559d00b43554e9ead7"),
+    ("openvino_auto_batch_plugin.dll", 208656, "5c51a7dba0c2e9ea19f45fe5ed756659b34611b796a706750f91a911521e7fff"),
+    ("openvino_auto_plugin.dll", 840456, "87a2dc7879d9bb46605279b41d26b5f656a7b5e5bcec33f01490c17b44efda7b"),
+    ("openvino_c.dll", 234248, "f95eaeb91975599caab1f57dbb90754ac3a4b336d9002c0d227d07619f8532b5"),
+    ("openvino_gguf_frontend.dll", 2728712, "13854a9989027f4aacefde6d27b7f1c4a8e02ef7d142e799870e1cddb41765a1"),
+    ("openvino_hetero_plugin.dll", 576776, "fe9edd304493363ca1c81e0781cdf136a0ab9484a4d0fd64d7da6ee30237e484"),
+    ("openvino_intel_cpu_plugin.dll", 48327440, "de13142a03d350758129394f3b1c9081b802eeff8aa35866d26ece9e440e4114"),
+    ("openvino_intel_gpu_plugin.dll", 34412808, "1e872c731caf31dcc6dbe3865497a4024cd04d606797fb4fa56e77e23dbb0cf6"),
+    ("openvino_intel_npu_compiler_loader.dll", 576776, "a0c0759a4d9d4bb634684070376256bde0c0503f1a97d334a59cd596d79ba39a"),
+    ("openvino_intel_npu_compiler.dll", 100927240, "e82ecdb324797e5467200082f549d803ae076b61092cb55540d30f0178e2fd36"),
+    ("openvino_intel_npu_plugin.dll", 8856336, "b0c98247f25a31c0f893e0147606412ff533c99a2e6e84ade6a93484c1ece1a8"),
+    ("openvino_intel_npu_vm_runtime.dll", 561928, "0febac4a5a37411100f3591a0bbb4fb3fffbf0b5f13c36cb73d3022a6f02d1d0"),
+    ("openvino_ir_frontend.dll", 508688, "b42d943a27c4fa84ee6636e9685685f12d7e3771f613d61daaa84a730eb33b3b"),
+    ("openvino_onnx_frontend.dll", 5503752, "7585af3ea53ab2350285e344a93277b9d6d9ceb4f56d02faa7c317b0a5ab3431"),
+    ("openvino_paddle_frontend.dll", 1714448, "1efd3afc9c74ad0e2c2a4ef4ed87fa02cae6a2b002e188bc9f71231155a8835f"),
+    ("openvino_pytorch_frontend.dll", 2937096, "7dba3752e005863ff4a5d7f71e78835f49fad8df3c056722a85b1eb9b7c34fd4"),
+    ("openvino_tensorflow_frontend.dll", 4127504, "f2456090453a507987b8671b6d7bdb7423c98b200c2a26c5cf279f3e3454679d"),
+    ("openvino_tensorflow_lite_frontend.dll", 1266448, "9be410235eed65432706cf85598b60136bc87972091bffb7ca159cb62e3d0922"),
+    ("openvino.dll", 17079560, "d6e3dceec36ae7c9b99c27058b6397c890832f7208ca1a64de0774498d6e9e65"),
+    ("tbb12_debug.dll", 1293584, "96400b394ef3ca8bb54cb408a5e4c62a3bd7e1d7f19d639945cb9f6166ca7b00"),
+    ("tbb12.dll", 337168, "a6a5587ce493df6174a61f16be52569548d0a054da2d0ab253e81eec14d596b9"),
+    ("tbbbind_2_5_debug.dll", 456456, "07e3f0b926c9b2a2e9bc8b5b22d2488ea58335ceffae2d7663820dcdb899e077"),
+    ("tbbbind_2_5.dll", 209160, "b583c485b67890c9a6f6440fb748599ebffb543e6821431feb6dbeeccf26af63"),
+    ("tbbmalloc_debug.dll", 359688, "eaa746f65cc062690738a287144e599f205a3533fb2faeac7af97d2c41532a91"),
+    ("tbbmalloc_proxy_debug.dll", 125712, "59ae66e8e1a36f6ab039b35c143a7f7869801e3ed02b357265a4d551f1d791c5"),
+    ("tbbmalloc_proxy.dll", 41744, "12d5ab4c5a4b93788850ae1194d8907fc572487e0f5ff0c4901bacea76fb6de6"),
+    ("tbbmalloc.dll", 119048, "3b4048491e1197ebe4f5f86ff56bd41e27592c8b5256a2de9a2b04e3c07f056c"),
+)
+
+_ARC_ARCHIVE = "5d952b023b9f03030643062541679775d8dcc770d2e147106dc75f9590489ccb"
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _artifact(filename: str, size: int, sha: str, kind: str,
+              repository: str | None = None, revision: str | None = None) -> dict[str, Any]:
+    return {"filename": filename, "size_bytes": size, "sha256": sha, "kind": kind,
+            "repository": repository, "revision": revision}
+
+
+def _artifacts(model: str) -> list[dict[str, Any]]:
+    if model == NOMIC:
+        return [_artifact(NOMIC_Q5_FILENAME, 370828256, NOMIC_Q5_SHA256, "model")]
+    named = short_speculation_parameters(model)
+    if model == QWEN:
+        return [
+            _artifact(named["model_filename"], 3032091584, named["model_sha256"], "model",
+                      "ggml-org/Qwen3.5-4B-GGUF", "8d43d974efc48399cb58957ad49c8b26bf5a109c"),
+            _artifact(named["spec_draft_model_filename"], 464893600,
+                      named["spec_draft_model_sha256"], "draft"),
+        ]
+    _check(model == GEMMA, "stock_pack_profile_unknown")
+    return [_artifact(named["model_filename"], 3349516256, named["model_sha256"], "model",
+                      "google/gemma-4-E2B-it-qat-q4_0-gguf",
+                      "675cff42a74c774d6cb76f76d8eacb49b48c9b93")]
+
+
+def _runtime(accel: str) -> tuple[dict[str, Any], tuple[tuple[str, int, str], ...]]:
+    rows = {"cuda": _CUDA_FILES, "cpu": _CPU_FILES, "openvino": _ARC_FILES}[accel]
+    kind, device = {"cuda": ("gpu", "cuda:0"), "cpu": ("cpu", "cpu:amd64"),
+                    "openvino": ("unified", "openvino:1")}[accel]
+    return ({"backend": "llama_cpp", "revision": RUNTIME_REVISION,
+             "executable_sha256": RUNNER_SHA256,
+             "runtime_artifact_sha256": _digest(rows),
+             "accelerator": accel, "device_kind": kind, "device": device}, rows)
+
+
+def _nomic_settings(cuda: bool) -> dict[str, Any]:
+    settings = {
+        "embedding": True, "model_filename": NOMIC_Q5_FILENAME, "model_sha256": NOMIC_Q5_SHA256,
+        "context_length": 512, "parallel": 1, "batch_size": 512, "ubatch_size": 512,
+        "threads": 2 if cuda else 12, "threads_batch": 2 if cuda else 12,
+        "gpu_layers": 99 if cuda else 0, "fit": "off", "cache_type_k": "f16", "cache_type_v": "f16",
+        "spec_type": "none", "pooling": "mean", "embd_normalize": 2,
+        "cache_ram": 0, "context_shift": False,
+    }
+    if cuda:
+        settings["flash_attention"] = "on"
+    return settings
+
+
+def _profile(profile_id: str) -> dict[str, Any]:
+    """The ID selects one exact local recipe; no silent substitute or fallback."""
+    if profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12"):
+        cuda = profile_id == "nomic-cuda-batch64-t2"
+        model, accel = NOMIC, "cuda" if cuda else "cpu"
+        route = _nomic_settings(cuda)
+        execution = {
+            "native_device": "CUDA0" if cuda else "none",
+            "embedding_input_protocol": nomic_input_protocol_id(256),
+            "raw_dimensions": 768, "dimensions": 256, "pooling": "mean",
+            "normalization": "slice_l2", "truncate": False,
+            "max_input_tokens": 512, "http_batch": 64 if cuda else 1,
+            "managed_wire_default": "float",
+            "base64_historical_comparison_only": cuda,
+            "process_local_env": {"KMP_BLOCKTIME": "0"} if cuda else {},
+            "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift"],
+            "cross_device_same_space": False,
+        }
+        receipt = ("0d0726c4a491f7189319fb68227112bad203287dddc5f50adf1ffa1a219c1756" if cuda
+                   else "9818cc4c5de144f07ed6452396db4b7b5b95ad6bfc17ef3a3f609b06e3bb1166")
+        evidence = ("historical_native_retrieval_102_queries_scope" if cuda else
+                    "native_frozen24_cpu_reference")
+        role, scope, status = "embedding", "retrieval_256d", "preferred_native_reference"
+        archive = None
+    elif profile_id in ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7"):
+        long = profile_id == "qwen-cuda-long-q4-dflash2-n7"
+        model, accel = QWEN, "cuda"
+        route = short_speculation_parameters(model, profile="long-q4" if long else "short-q4")
+        # Exact historical cache policy differs between the two native
+        # screens: --cache-ram 0 in both; only short disables cache_prompt
+        # in argv, while long explicitly selects it on each request.
+        execution = {"native_device": "CUDA0", "prompt_cache_mib": 0, "temperature": 0,
+                     "seed": 310, "historical_request_output_cap": 128 if long else 512,
+                     "historical_cache_prompt": "explicit_per_request_boolean" if long else False,
+                     "native_args": ["--no-context-shift", "--no-mmproj", "--no-slots",
+                                     "--log-verbosity", "4"] + ([] if long else ["--no-cache-prompt"]),
+                     "target_draft_common_root_required": True, "exclusive_admission_required": True,
+                     "require_local_artifacts": True, "shared_resource_upper_bound": False}
+        receipt = ("77b5fcfaf085aeafaeb1f573b0b0c493a746640946be1e79c97833cccbbb44a7" if long
+                   else "0549c318ae2463453459284870468282000bba3d767384087109e254f59d09ae")
+        evidence = "native_long4_paired_screen" if long else "native_broad44_structural_prior_gold_citation_diagnostic"
+        role, scope, status = "preprocessing", "file_card", "preferred_candidate_exclusive_owner_hold"
+        archive = None
+    elif profile_id in ("gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"):
+        model, accel = GEMMA, "openvino"
+        long = profile_id == "gemma-notebook-arc-ov-16384"
+        route = {"model_filename": _artifacts(model)[0]["filename"],
+                 "model_sha256": _artifacts(model)[0]["sha256"], "context_length": 16384 if long else 4096,
+                 "parallel": 1, "threads": 12, "threads_batch": 12, "batch_size": 256,
+                 "ubatch_size": 256, "gpu_layers": 99, "fit": "off", "cache_type_k": "f16",
+                 "cache_type_v": "f16", "flash_attention": "auto", "spec_type": "none",
+                 "reasoning": "off", "reasoning_budget": 0, "context_shift": False}
+        execution = {"native_device": "OPENVINO1", "openvino_version": "2026.5.1",
+                     "prompt_cache_mib": 0, "cache_compilation_policy": "host_local_cold_then_cache_only_warm",
+                     "ship_compiled_cache": False, "cache_files": [],
+                     "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
+                                     "--no-warmup", "--no-mmproj"],
+                     "process_local_env": {
+                         "GGML_OPENVINO_DEVICE": "GPU", "GGML_OPENVINO_REDUCE_COMPILE_MEM": "1",
+                         "GGML_OPENVINO_COMPILE_MEM_SPILL": "0",
+                         "GGML_OPENVINO_GPU_CONFIG": "COMPILATION_NUM_THREADS=2"},
+                     "warm_env": {"GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY": "1"},
+                     "max_output_tokens": 3072 if long else None,
+                     "input_reserve_tokens": 2048 if long else None,
+                     "mmap_override": None, "strict_schema": True, "truncate": False}
+        if long:
+            execution["process_local_env"]["GGML_OPENVINO_ENABLE_FALLBACK"] = "0"
+        receipt = "586e9ff23d993e4317247a6711b9bdace94b730073b3d2452d72b155fceeec18"
+        evidence = "native_4096_short3_exact_long_strict_hold" if not long else "16384_not_native_qualified"
+        role, scope, status = "preprocessing", "file_card", "preferred_candidate_managed_owner_hold"
+        archive = _ARC_ARCHIVE
+    else:
+        raise BundleError("stock_pack_profile_unknown")
+    runtime, files = _runtime(accel)
+    return {
+        "profile_id": profile_id, "model": model, "role": role, "scope": scope,
+        "artifacts": _artifacts(model), "runtime": runtime,
+        "runtime_files": files, "runtime_archive_sha256": archive,
+        "route_settings": route, "execution": execution, "selection_state": status,
+        "historical_evidence_scope": evidence, "historical_receipt_sha256": receipt,
+        "production_qualified": False, "activation_allowed": False,
+        "other_backends": ({"arc-sycl": "experimental_not_same_space", "npu-openvino-direct-graph":
+                            "experimental_not_same_space"} if model == NOMIC else {}),
+    }
+
+
+def compose_local_stock_pack(profile_id: str, *, hardware_fingerprint: str) -> tuple[bytes, str]:
+    """Canonical reusable local manifest; hardware fingerprint must be explicit."""
+    _check(_sha(hardware_fingerprint), "stock_pack_hardware_required")
+    profile = _profile(profile_id)
+    raw = _canonical({"schema": SCHEMA, "hardware_fingerprint": hardware_fingerprint,
+                      "profile": profile, "external_distribution_allowed": False})
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def _read_local(raw: bytes, *, expected_sha256: str, profile_id: str,
+                hardware_fingerprint: str) -> dict[str, Any]:
+    # Rebuild from immutable exact source. No permissive untrusted parser,
+    # no external references, and no caller-provided hashes as truth.
+    canonical, digest = compose_local_stock_pack(profile_id, hardware_fingerprint=hardware_fingerprint)
+    _check(type(raw) is bytes and _sha(expected_sha256) and digest == expected_sha256 and raw == canonical,
+           "stock_pack_manifest_mismatch")
+    return _profile(profile_id)
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedLocalStockPack:
+    manifest_sha256: str
+    profile_id: str
+    member_count: int
+    runtime_file_count: int
+    selected_bytes: int
+    layout_state: str
+
+    @property
+    def execution_ready(self) -> bool:
+        return False
+
+    @property
+    def promotion_allowed(self) -> bool:
+        return False
+
+
+def _inspect_local_stock_pack(
+    raw: bytes, *, expected_sha256: str, profile_id: str, hardware_fingerprint: str,
+    locations: Mapping[str, str], runtime_root: str,
+) -> VerifiedLocalStockPack:
+    """Verify exact existing local bytes; never copy, link, install or load.
+
+    The caller keeps its serialized owner fence and must recheck actual
+    loaded modules and physical admission before launch. A Qwen pair can
+    verify split existing locations but needs one common owned model_dir
+    before the current registered paired route can use it.
+    """
+    p = _read_local(raw, expected_sha256=expected_sha256, profile_id=profile_id,
+                    hardware_fingerprint=hardware_fingerprint)
+    _check(isinstance(locations, Mapping) and set(locations) == {m["sha256"] for m in p["artifacts"]},
+           "stock_pack_locations_mismatch")
+    observations = []
+    directories = set()
+    for row in p["artifacts"]:
+        # Local-only source provenance can be absent, but content/name/size
+        # are always exact. Existing verifier does not consult the publisher.
+        member = BundleMember(**row)
+        loc = locations[member.sha256]
+        _check(type(loc) is str and 0 < len(loc) <= 32768 and "\x00" not in loc,
+               "stock_pack_location_invalid")
+        path = Path(loc)
+        _check(path.is_absolute() and path.name == member.filename and str(path) == loc
+               and path.resolve(strict=True) == path, "stock_pack_location_invalid")
+        root = path.parent
+        before = _observe(root, member)
+        _verify_members(root, (member,), ("selected-stock-local-pack", member.sha256))
+        _check(_observe(root, member) == before, "stock_pack_member_drift")
+        directories.add(root)
+        observations.append((root, member, before))
+    _check(type(runtime_root) is str and 0 < len(runtime_root) <= 32768 and "\x00" not in runtime_root,
+           "stock_pack_runtime_root_invalid")
+    root = Path(runtime_root)
+    _check(root.is_absolute() and str(root) == runtime_root, "stock_pack_runtime_root_invalid")
+    runtime = tuple(BundleMember(name, sha, size, "runtime", "ggml-org/llama.cpp", RUNTIME_REVISION)
+                    for name, size, sha in p["runtime_files"])
+    before = tuple(_observe(root, member) for member in runtime)
+    _verify_members(root, runtime, ("selected-stock-runtime", p["runtime"]["runtime_artifact_sha256"]))
+    _check(tuple(_observe(root, item) for item in runtime) == before, "stock_pack_runtime_drift")
+    for path, item, prior in observations:
+        _check(_observe(path, item) == prior, "stock_pack_member_drift")
+    layout = ("requires_common_owned_model_directory" if p["model"] == QWEN and len(directories) != 1
+              else "verified_local_references_owner_required")
+    return VerifiedLocalStockPack(expected_sha256, profile_id, len(observations), len(runtime),
+                                  sum(m.size_bytes for _, m, _ in observations)
+                                  + sum(m.size_bytes for m in runtime), layout)
+
+
+def inspect_local_stock_pack(
+    raw: bytes, *, expected_sha256: str, profile_id: str, hardware_fingerprint: str,
+    locations: Mapping[str, str], runtime_root: str,
+) -> VerifiedLocalStockPack:
+    """Verify exact existing local bytes; typed absence or drift is a HOLD."""
+    try:
+        return _inspect_local_stock_pack(
+            raw, expected_sha256=expected_sha256, profile_id=profile_id,
+            hardware_fingerprint=hardware_fingerprint, locations=locations, runtime_root=runtime_root,
+        )
+    except BundleError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        raise BundleError("stock_pack_files_unverified") from None
+
+
+def compose_stock_release_candidate(
+    profile_id: str, *, hardware_fingerprint: str, release: str,
+    provenance: dict[str, Any], artifacts: list[dict[str, Any]],
+    route: dict[str, Any], scope: dict[str, Any],
+) -> tuple[bytes, str]:
+    """Optional V2 composition only with explicit independently verified provenance.
+
+    No historical receipt is rebound to a new host. The owner must supply
+    genuine source provenance and proposed route/scope; this checks exact
+    local asset identity and measured required settings, then calls the
+    ordinary canonical V2 selection. It does not authenticate provenance,
+    configure, provision, or activate the backend.
+    """
+    compose_local_stock_pack(profile_id, hardware_fingerprint=hardware_fingerprint)
+    p = _profile(profile_id)
+    _check(type(artifacts) is list and len(artifacts) == len(p["artifacts"]),
+           "stock_pack_artifact_roster_mismatch")
+    for actual, expected in zip(artifacts, p["artifacts"]):
+        _check(type(actual) is dict and set(actual) == set(expected)
+               and all(type(actual[k]) is type(v) and actual[k] == v
+                       for k, v in expected.items() if v is not None),
+               "stock_pack_artifact_roster_mismatch")
+    _check(type(route) is dict and all(type(route.get(k)) is type(v) and route.get(k) == v
+                                    for k, v in p["route_settings"].items()),
+           "stock_pack_settings_mismatch")
+    # Do not let unrelated runtime flags ride in a stock recipe.
+    _check(set(route) <= set(p["route_settings"]) | {"model_dir", "url", "served_model"},
+           "stock_pack_settings_mismatch")
+    _check(type(scope) is dict and type(scope.get("max_context_tokens")) is int
+           and scope["max_context_tokens"] == p["route_settings"]["context_length"],
+           "stock_pack_scope_mismatch")
+    if p["model"] == GEMMA and profile_id.endswith("16384"):
+        _check(type(scope.get("max_input_tokens")) is int and scope["max_input_tokens"] <= 11264
+               and scope.get("max_output_tokens") == 3072, "stock_pack_scope_mismatch")
+    embed = None
+    if p["role"] == "embedding":
+        embed = {"input_protocol": nomic_input_protocol_id(256), "raw_dimensions": 768,
+                 "dimensions": 256, "pooling": "mean", "normalization": "slice_l2", "truncate": False,
+                 "execution_protocol": NOMIC_DIRECT_PROTOCOL if p["runtime"]["accelerator"] == "cuda" else None}
+    target, *draft = artifacts
+    value = {"schema": CANDIDATE_SCHEMA, "release": release, "provenance": provenance,
+             "artifacts": artifacts, "presets": [{
+                 "preset_id": profile_id, "role": p["role"], "model": p["model"],
+                 "model_filename": target["filename"], "draft_filename": draft[0]["filename"] if draft else None,
+                 "speculation": p["route_settings"]["spec_type"],
+                 "hardware_fingerprint": hardware_fingerprint, "runtime": p["runtime"],
+                 "route_settings_sha256": managed_route_settings_digest(route), "scope": scope,
+                 "embedding": embed, "fallback_preset_id": None, "native_receipt": None,
+             }]}
+    raw = _canonical(value)
+    digest = hashlib.sha256(raw).hexdigest()
+    selection = select_release_candidate(raw, expected_sha256=digest, preset_id=profile_id,
+                                         hardware_fingerprint=hardware_fingerprint)
+    _check(not selection.runnable and not selection.promotion_allowed, "stock_pack_candidate_authority")
+    return raw, digest
