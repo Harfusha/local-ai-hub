@@ -812,6 +812,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     heldout_vectors: list[dict[str, Any]] = []
     heldout_rows: list[dict[str, Any]] = []
     heldout_cold_started_ns = heldout_ready_ns = 0
+    heldout_dispatched = False
     try:
         auxiliary_preflight(config, kind="embedding", model=NOMIC_V2_MOE_MODEL,
                             purpose="query" if query else "document")
@@ -882,6 +883,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                             input_sha = candidate_input_digest(preset, [text], query=item_query)
                             started_ns = time.perf_counter_ns()
                             with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
+                                heldout_dispatched = True
                                 part = owner.embed([text], query=item_query, deadline=deadline, should_stop=stop)
                             if not _positive_vectors(part, receipt, 1, device="cpu"):
                                 raise NomicOwnerError("Nomic CPU held-out vector identity mismatch")
@@ -1031,4 +1033,12 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 if cpu_heldout_workload is None:
                     result = _rejection("nomic_cpu_cleanup_unconfirmed", unknown=True)
             embedder._nomic_candidate_active = False
+    if heldout_dispatched and type(result) is dict and result.get("success") is not True:
+        # A later admission or receipt failure cannot undo an earlier call.
+        # Dispatch alone does not establish that the server received the input.
+        result.pop("operation_not_started", None)
+        result.pop("request_not_sent", None)
+        if (owner is not None and lease.lost.is_set() and owner._job_closed and owner._marker_cleaned
+                and not result.get("cleanup_unconfirmed")):
+            result["cleanup_confirmed"] = True
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")

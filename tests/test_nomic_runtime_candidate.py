@@ -1471,7 +1471,13 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
         self.assertEqual(called, [])
 
     def test_cpu_heldout_uses_one_retained_fake_owner_and_samples_before_close(self):
-        from contextlib import contextmanager
+        self._exercise_cpu_heldout(duplicate_inputs=False)
+
+    def test_cpu_heldout_invalid_receipt_after_dispatch_reports_started(self):
+        self._exercise_cpu_heldout(duplicate_inputs=True)
+
+    def _exercise_cpu_heldout(self, *, duplicate_inputs):
+        from contextlib import contextmanager, nullcontext
         from datetime import datetime, timedelta, timezone
         from local_ai_hub.nomic_candidate_measurements import (
             NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, nomic_cpu_capability_fingerprint)
@@ -1570,8 +1576,8 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
               patch.object(native, "nomic_cpu_runtime_files_current", return_value=True),
               patch("local_ai_hub.nomic_retrieval_config.nomic_cpu_owner_config", return_value=projected),
               patch.object(c, "managed_nomic_preset", return_value=SimpleNamespace(alias="nomic-fixture")),
-              patch.object(c, "nomic_tokenize_payload", return_value={"content":"prefixed"}),
-              patch("local_ai_hub.nomic_candidate_observer.nomic_tokenize_payload", return_value={"content":"prefixed"}),
+              (patch("local_ai_hub.nomic_candidate_observer.candidate_input_digest", return_value="1" * 64)
+               if duplicate_inputs else nullcontext()),
               patch.object(c, "validate_managed_nomic_space"), patch.object(c.os, "stat", return_value=SimpleNamespace(st_size=1)),
               patch("local_ai_hub.auxiliary_execution.auxiliary_preflight"),
               patch("local_ai_hub.auxiliary_execution.admit_auxiliary"),
@@ -1583,6 +1589,17 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
                     priority=3, wait_timeout_seconds=120, cancel_event=None,
                     language="cs", runtime_candidate_only=True, cpu_heldout_workload=workload)
 
+        if duplicate_inputs:
+            self.assertFalse(result["success"])
+            self.assertEqual(result["error_code"], "nomic_cpu_heldout_measurement_unavailable")
+            self.assertFalse(result.get("operation_not_started"))
+            self.assertFalse(result.get("request_not_sent"))
+            self.assertTrue(result["cleanup_confirmed"])
+            self.assertTrue(result["terminal"])
+            self.assertNotIn("rankings_vectors", result)
+            self.assertEqual(events.count("embed"), 80)
+            self.assertEqual(events[-2:], ["memory_snapshot", "session_closed"])
+            return
         self.assertTrue(result["success"], (result, events))
         self.assertEqual(len(result["rankings_vectors"]), 80)
         self.assertEqual(result["cpu_terminal_receipt"]["request_count"], 80)

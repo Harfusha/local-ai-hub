@@ -1048,21 +1048,20 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             self.assertEqual(group["warm_requests"], 20)
             self.assertEqual(group["cold_requests"], 0)
             self.assertNotIn("qualification_receipt_id", group["host_measurement_draft"])
-        duplicate = json.loads(json.dumps(binding))
-        query_rows = [i for i, row in enumerate(duplicate["planned_requests"])
-                      if row["role"] == "query" and row["language"] == "cs"]
-        first, second = query_rows[:2]
-        duplicate["planned_requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
-        duplicate["observation"]["requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
-        plan = duplicate["planned_requests"][second]
-        duplicate["observation"]["requests"][second]["owner_result_identity_sha256"] = adapter.canonical_digest({
-            "owner_identity_sha256": adapter.canonical_digest(adapter.owner_identity(duplicate["owner_receipt"])),
-            "plan": plan, "dimension": 256, "normalized": True, "query": True,
-        })
-        duplicate["expected_observation_sha256"] = adapter.canonical_digest(duplicate["observation"])
-        with self.assertRaisesRegex(adapter.MeasurementHold, "less_than_20_distinct_inputs"):
-            adapter.aggregate_candidate_measurements([duplicate], languages=["cs", "en"],
-                                                      budgets=budgets, now=now.isoformat())
+        for second in (1, 20):  # Same language, then the first English query.
+            first = 0
+            duplicate = json.loads(json.dumps(binding))
+            duplicate["planned_requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
+            duplicate["observation"]["requests"][second]["input_sha256"] = duplicate["planned_requests"][first]["input_sha256"]
+            plan = duplicate["planned_requests"][second]
+            duplicate["observation"]["requests"][second]["owner_result_identity_sha256"] = adapter.canonical_digest({
+                "owner_identity_sha256": adapter.canonical_digest(adapter.owner_identity(duplicate["owner_receipt"])),
+                "plan": plan, "dimension": 256, "normalized": True, "query": True,
+            })
+            duplicate["expected_observation_sha256"] = adapter.canonical_digest(duplicate["observation"])
+            with self.assertRaisesRegex(adapter.MeasurementHold, "less_than_20_distinct_inputs"):
+                adapter.aggregate_candidate_measurements([duplicate], languages=["cs", "en"],
+                                                          budgets=budgets, now=now.isoformat())
         with self.assertRaises(adapter.MeasurementHold):
             adapter.collect_candidate_session(**{**binding, "terminal": None}, now=now.isoformat())
 
@@ -1315,6 +1314,18 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
         self.assertTrue(receipt["cleanup_confirmed"])
         self.assertEqual(receipt["cleanup_receipt_id"], "cleanup-1")
         self.assertFalse(receipt["activation_allowed"])
+        for second in (1, 20, 60):
+            repeated = [dict(row) for row in rows]
+            repeated[second]["input_sha256"] = rows[0 if second < 40 else 40]["input_sha256"]
+            with self.subTest(second=second), self.assertRaisesRegex(ValueError, "less_than_20_distinct_inputs"):
+                cpu_heldout_terminal_receipt(
+                    run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+                    process_identity=(42, 123.0), cpu_capabilities=caps,
+                    cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+                    measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+                    now="2026-12-31T12:01:00+00:00", request_rows=repeated,
+                    preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+                    cold_started_ns=0, ready_ns=1_000_000, terminal_ns=200_000_000)
         invalid_clock_cases = (
             ("pre_cold", 2_500_000, 2_600_000, 200_000_000),
             ("pre_ready", 0, 3_500_000, 200_000_000),

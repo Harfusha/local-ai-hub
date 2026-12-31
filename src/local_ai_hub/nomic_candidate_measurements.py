@@ -342,7 +342,7 @@ def _aggregate_verified_sessions(sessions: list[dict[str, Any]], languages: list
     keys = ("run_id", "dataset_sha256", "host_fingerprint", "runtime_fingerprint", "started_at", "valid_until")
     common = {k: sessions[0][k] for k in keys}
     groups = {(r, lang): [] for r in EMBEDDING_RETRIEVAL_PURPOSES for lang in languages}
-    owners, requests = set(), set()
+    owners, requests, inputs = set(), set(), set()
     for s in sessions:
         owner = s["owner_identity_sha256"]
         _need(all(s[k] == v for k, v in common.items()) and owner not in owners, "session_invalid_or_replayed")
@@ -351,6 +351,10 @@ def _aggregate_verified_sessions(sessions: list[dict[str, Any]], languages: list
             _need(row["request_id"] not in requests and (row["role"], row["language"]) in groups,
                   "request_invalid_or_replayed")
             requests.add(row["request_id"])
+            # Language labels and owner sessions do not change encoder inputs.
+            identity = (row["role"], row["input_sha256"])
+            _need(identity not in inputs, "less_than_20_distinct_inputs")
+            inputs.add(identity)
             groups[(row["role"], row["language"])].append((s, row))
     reports = []
     for (role, language), rows in groups.items():
@@ -359,8 +363,6 @@ def _aggregate_verified_sessions(sessions: list[dict[str, Any]], languages: list
               and _positive_number(budget["latency_budget_ms"]) and _positive_int(budget["memory_budget_bytes"]),
               "explicit_budgets_missing")
         _need(len(rows) >= 20, "less_than_20_independent_requests")
-        _need(len({row["input_sha256"] for _, row in rows}) == len(rows),
-              "less_than_20_distinct_inputs")
         warm = [r["total_ms"] for _, r in rows if r["load_state"] == "warm"]
         cold = [r["total_ms"] for _, r in rows if r["load_state"] == "cold"]
         startup = _p95(list({s["owner_identity_sha256"]: s["cold_load_ms"] for s, _ in rows}.values()))
@@ -465,6 +467,7 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
     _need(type(request_rows) is list and 80 <= len(request_rows) <= 160,
           "cpu_heldout_request_receipts_invalid")
     seen: set[str] = set()
+    inputs: set[tuple[str, str]] = set()
     counts = {(role, lang): 0 for role in ("query", "document") for lang in ("cs", "en")}
     clean_requests = []
     _need(_ns(cold_started_ns) and _ns(ready_ns) and _ns(terminal_ns)
@@ -489,6 +492,9 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
           "cpu_heldout_request_receipt_invalid")
         _need(row["completed_ns"] <= terminal_ns, "cpu_heldout_request_after_terminal")
         seen.add(row["request_id"])
+        identity = (row["role"], row["input_sha256"])
+        _need(identity not in inputs, "less_than_20_distinct_inputs")
+        inputs.add(identity)
         previous_completed_ns = row["completed_ns"]
         counts[(row["role"], row["language"])] += 1
         clean_requests.append(dict(row))
