@@ -121,7 +121,7 @@ def test_next_batch_skips_live_jobs_and_respects_disabled_teacher():
     store = SimpleNamespace(
         list_teacher_queue=lambda **_: rows,
         get_record=lambda key, **_: {"sample": next(r["sample"] for r in rows if r["record_id"] == key)},
-        get_teacher_job=lambda *_args, **_kwargs: {"status": "queued"},
+        get_teacher_job=lambda *_args, **_kwargs: {"status": "queued", "task": "decision"},
     )
     app = SimpleNamespace(model_pipeline=store, scheduler=SimpleNamespace(enqueue=enqueue),
         runtime=SimpleNamespace(chat=lambda *_: None),
@@ -139,6 +139,34 @@ def test_next_batch_skips_live_jobs_and_respects_disabled_teacher():
     finally:
         for job in jobs:
             job.done.set()
+
+
+def test_enqueue_once_rejects_recycled_store_identity():
+    from local_ai_hub import training_teacher_service
+
+    store = SimpleNamespace()
+    stale_store = SimpleNamespace()
+    queue_id = "f" * 32
+    stale_job = SimpleNamespace(done=threading.Event())
+    fresh_job = SimpleNamespace(done=threading.Event())
+    stale_scheduler = SimpleNamespace()
+    scheduler = SimpleNamespace(enqueue=lambda *_args, **_kwargs: fresh_job)
+    key = (id(store), queue_id)
+    previous = training_teacher_service._scheduled.get(key)
+    training_teacher_service._scheduled[key] = (
+        training_teacher_service._store_reference(stale_store), stale_scheduler, stale_job
+    )
+    try:
+        result = training_teacher_service._enqueue_once(
+            scheduler, store, queue_id, "fixture", lambda: None
+        )
+        assert result is fresh_job
+        assert training_teacher_service._scheduled[key][0]() is store
+    finally:
+        if previous is None:
+            training_teacher_service._scheduled.pop(key, None)
+        else:
+            training_teacher_service._scheduled[key] = previous
 
 
 def test_http_selection_validates_exclusive_action(monkeypatch):

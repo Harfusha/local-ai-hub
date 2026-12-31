@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,23 +14,38 @@ from .training_teacher_worker import OllamaTeacherGenerator, TeacherQueueWorker
 # Scheduler jobs remain queued before the persistent worker claims them.
 # Reuse their live handles to avoid duplicate admission requests in this host.
 _scheduled_lock = threading.Lock()
-_scheduled: dict[tuple[int, str], tuple[Any, Any]] = {}
+_scheduled: dict[tuple[int, str], tuple[Any, Any, Any]] = {}
+
+
+def _store_reference(store: Any) -> Any:
+    try:
+        return weakref.ref(store)
+    except TypeError:
+        # Some extension-backed stores do not support weak references. Holding
+        # those objects is bounded by the same scheduler tracking cap.
+        return lambda: store
 
 
 def _enqueue_once(scheduler: Any, store: Any, queue_id: str, model_id: str, execute: Any) -> Any:
     key = (id(store), queue_id)
     with _scheduled_lock:
-        for old_key, (_, job) in list(_scheduled.items()):
-            if job.done.is_set():
+        for old_key, (store_ref, _, job) in list(_scheduled.items()):
+            if store_ref() is None or job.done.is_set():
                 del _scheduled[old_key]
-        if key in _scheduled:
-            return _scheduled[key][1]
+        existing = _scheduled.get(key)
+        if existing is not None:
+            store_ref, _, old_job = existing
+            if store_ref() is store:
+                return old_job
+            # Object IDs can be reused after a store is collected. Do not let a
+            # stale handle for the prior store suppress the new store's work.
+            del _scheduled[key]
         if len(_scheduled) >= 1024:
             raise RuntimeError("teacher scheduler tracking capacity reached")
         job = scheduler.enqueue(model_id, source="model_training_teacher", execute=execute,
                                 priority=0, background=True)
         if callable(getattr(getattr(job, "done", None), "is_set", None)):
-            _scheduled[key] = (scheduler, job)
+            _scheduled[key] = (_store_reference(store), scheduler, job)
         return job
 
 
@@ -178,8 +194,8 @@ def schedule_teacher_next_batch(app: Any, *, limit: int = 8, offset: int = 0,
     # Offsets refer to the unfiltered queue. Only load matching samples.
     scan_limit = 1024 if task is not None else 128
     with _scheduled_lock:
-        pending = {qid for (store_id, qid), (_, job) in _scheduled.items()
-                   if store_id == id(store) and not job.done.is_set()}
+        pending = {qid for (store_id, qid), (store_ref, _, job) in _scheduled.items()
+                   if store_id == id(store) and store_ref() is store and not job.done.is_set()}
     while scanned < scan_limit and len(rows) < 128 and cursor <= 1_000_000:
         take = min(128, scan_limit - scanned)
         page = store.list_teacher_queue(status="queued", limit=take, offset=cursor)
