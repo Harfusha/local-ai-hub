@@ -8,6 +8,7 @@ from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.tfidf_decisions import decision_text
 from tools.model_training.train_decision_classical import train_manifest, write_artifact
 from tools.model_training.train_decision_tfidf import train
+from tools.model_training.select_decision_candidate import select
 from tools.model_training.prepare_decision_qualification import prepare
 from tools.model_training.bind_classical_qualification import bind
 from test_decision_pipeline_capture import _app, _evaluate
@@ -58,9 +59,22 @@ def test_tfidf_candidate_trains_loads_and_binds_on_synthetic_data(tmp_path):
     model = LinearDecisionModel.load(path)
     assert model.predict({"text": "unseenword"}, artifact["linear"]["options"]).reason == "unknown_vocabulary"
     assert model.predict({}, artifact["linear"]["options"]).reason == "invalid_text"
-    baseline, _ = train_manifest(manifest, role="context_budget")
+    baseline, baseline_report = train_manifest(manifest, role="context_budget")
     baseline_path = tmp_path / "typed.json"
-    write_artifact(baseline_path, baseline)
+    baseline_report["artifact_sha256"] = write_artifact(baseline_path, baseline)
+    baseline_training = tmp_path / "typed-training.json"
+    baseline_training.write_text(json.dumps(baseline_report), encoding="utf-8")
+    candidates = [{"artifact": baseline_path, "training": baseline_training}, {"artifact": path, "training": training}]
+    limits = {"min_macro_f1": 0.0, "min_coverage": 0.0, "max_false_accept_rate": 1.0}
+    selection = select(manifest, "context_budget", candidates, limits)
+    assert selection["split"] == "dev" and selection["selected_index"] in (0, 1)
+    assert selection["activation"] == "not_performed"
+    rejected = select(manifest, "context_budget", candidates,
+                      {**limits, "min_macro_f1": 1.0, "min_coverage": 1.0,
+                       "max_false_accept_rate": 0.0})
+    assert rejected["split"] == "dev" and rejected["selected_index"] is None
+    with pytest.raises(ValueError, match="receipt mismatch"):
+        select(manifest, "context_budget", [{"artifact": path, "training": baseline_training}], limits)
     config = prepare(manifest, "context_budget", baseline_path, path, tmp_path / "evidence", {"coverage": 0.0})
     assert not bind(manifest, training, path, baseline_path, config, evidence_class="synthetic-fixture")["activation_eligible"]
     artifact["idf"]["brief"] = float("nan")
