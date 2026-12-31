@@ -48,6 +48,14 @@ def test_concurrent_single_and_batch_reuse_live_scheduler_handle():
     calls[1][0].done.set()
 
 
+def test_teacher_repair_limit_matches_validator_before_scheduling():
+    app, calls = fixture()
+    app.config["training_capture"]["teacher"]["max_repairs"] = 4
+    with pytest.raises(ValueError, match="max_repairs"):
+        schedule_teacher_queue_item(app, "a" * 32)
+    assert not calls
+
+
 def test_disabled_teacher_never_schedules_batch():
     app, calls = fixture()
     app.config = {}

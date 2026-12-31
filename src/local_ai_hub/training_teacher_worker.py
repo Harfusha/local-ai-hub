@@ -71,8 +71,8 @@ class TeacherQueueWorker:
     ) -> None:
         if not callable(admit):
             raise ValueError("teacher worker requires resource admission callback")
-        if type(max_repairs) is not int or not 0 <= max_repairs <= 5:
-            raise ValueError("max_repairs must be an integer from 0 through 5")
+        if type(max_repairs) is not int or not 0 <= max_repairs <= 3:
+            raise ValueError("max_repairs must be an integer from 0 through 3")
         self.store = store
         self.worker_id = worker_id
         self.generator = generator

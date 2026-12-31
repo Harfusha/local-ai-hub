@@ -118,6 +118,19 @@ def test_embedding_labels_require_available_disjoint_candidates() -> None:
     assert not validate_teacher_proposal(proposal).verified
 
 
+@pytest.mark.parametrize("ids", [None, "d1", ["d1", {}], ["d1", []]])
+def test_embedding_malformed_candidate_ids_abstain_without_crashing(ids) -> None:
+    proposal = _proposal("embedding")
+    proposal["input"] = {
+        "query": "symbol lookup", "candidate_ids": ids,
+        "candidate_texts": ["one", "two"], "contract_version": "retrieval-v1",
+    }
+    proposal["label"] = {"positive_ids": ["d1"], "negative_ids": ["d2"]}
+    result = validate_teacher_proposal(proposal)
+    assert result.status == "abstained"
+    assert result.errors
+
+
 def test_embedding_teacher_rejects_empty_or_duplicated_triplet_sides() -> None:
     proposal = _proposal("embedding")
     proposal["input"] = {

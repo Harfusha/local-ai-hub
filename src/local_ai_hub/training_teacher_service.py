@@ -62,8 +62,8 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
     if type(lease_seconds) is not int or not 10 <= lease_seconds <= 3600:
         raise ValueError("teacher.lease_seconds must be an integer from 10 through 3600")
     max_repairs = teacher.get("max_repairs", 2)
-    if type(max_repairs) is not int or not 0 <= max_repairs <= 5:
-        raise ValueError("teacher.max_repairs must be an integer from 0 through 5")
+    if type(max_repairs) is not int or not 0 <= max_repairs <= 3:
+        raise ValueError("teacher.max_repairs must be an integer from 0 through 3")
     if store is None or not callable(getattr(store, "get_teacher_job", None)):
         raise RuntimeError("shared model pipeline store is unavailable")
     if scheduler is None or not callable(getattr(scheduler, "enqueue", None)):

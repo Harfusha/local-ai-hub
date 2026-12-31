@@ -151,7 +151,9 @@ def validate_teacher_proposal(proposal: Mapping[str, Any], *, source_text: str |
                     or len(set(positive)) != len(positive) or len(set(negative)) != len(negative)
                     or set(positive) & set(negative)):
                 errors.append("embedding labels need unique positive and negative ids in disjoint non-empty sets")
-            elif not set(positive + negative) <= set(embedding_input["candidate_ids"]):
+            elif (not isinstance(embedding_input["candidate_ids"], list)
+                  or any(not _is_text(item) for item in embedding_input["candidate_ids"])
+                  or not set(positive + negative) <= set(embedding_input["candidate_ids"])):
                 errors.append("embedding labels reference unavailable candidates")
     elif task == "preprocessing":
         preprocess_input = _object(inputs, {"source", "contract_version"}, "input", errors)
