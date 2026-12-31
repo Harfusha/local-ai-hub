@@ -318,7 +318,28 @@ def test_cli_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypa
         "artifact_set_sha256": "a" * 64, "runtime_distribution_manifest": {},
         "artifact_provenance": [], "runtime_supported_parameters": ["threads"],
     }
-    hardware = {"capabilities": {"cuda": True}, "available_resources": {"ram_mib": 8192}}
+    hardware = {
+        "capabilities": {"cuda": True, "avx2": True, "igpu": True, "npu": True, "openvino": True},
+        "available_resources": {"ram_mib": 8192, "vram_mib": 2048, "disk_free_bytes": 64 * 1024**3},
+        "static_inventory": {
+            "os": "windows", "platform": "windows-x64", "architecture": "x86_64",
+            "cpu": {"logical_threads": 8, "isa_flags": ["avx2"]},
+            "accelerators": {
+                "gpus": [{"inventory_index": 0, "kind": "igpu", "vendor": "intel",
+                          "backend": "openvino", "architecture": "xe", "compute_capability": None,
+                          "integrated": True, "shared_memory": True, "reported_memory_mib": 2048,
+                          "memory_kind": "shared", "runtime_available": True,
+                          "supported_operations": ["embedding"], "supported_precisions": ["fp16"],
+                          "runtime_binding_verified": False}],
+                "npus": [{"inventory_index": 0, "kind": "npu", "vendor": "intel",
+                          "backend": "openvino", "architecture": "npu", "compute_capability": None,
+                          "integrated": None, "shared_memory": True, "reported_memory_mib": None,
+                          "memory_kind": "shared", "runtime_available": True,
+                          "supported_operations": None, "supported_precisions": None,
+                          "runtime_binding_verified": False}],
+            },
+        },
+    }
     monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate])
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
         "candidate_catalog": "selected_stock_models", "hardware": hardware, "role": "embedding",
