@@ -489,12 +489,14 @@ def rollback_portable_stage(receipt: PortableStageReceipt, *, model_root: str,
 
 def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
     """Project approved-model recipes into existing recipe-discovery contract."""
-    if role not in {"embedding", "preprocessing"}:
+    profile_ids_by_role = {
+        "embedding": ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"),
+        "preprocessing": ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k"),
+        "vision": ("qwen-vision-nvfp4-b13584-cuda",),
+    }
+    profile_ids = profile_ids_by_role.get(role)
+    if profile_ids is None:
         raise PortablePackError("recipe_discovery_role_invalid")
-    profile_ids = (
-        ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4") if role == "embedding" else
-        ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k")
-    )
     result: list[dict[str, Any]] = []
     for profile_id in profile_ids:
         profile = stock._profile(profile_id)
@@ -514,6 +516,9 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "recipe": dict(profile["route_settings"]),
             "experiment_options": [],
             "source_profile_id": profile_id,
+            "profile_selection_state": profile["selection_state"],
+            "historical_evidence_scope": profile["historical_evidence_scope"],
+            "production_qualified": profile["production_qualified"],
             "qualification_evidence": profile.get("historical_receipt_sha256"),
             "activation_authorized": False,
         })

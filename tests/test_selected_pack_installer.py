@@ -244,6 +244,19 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     assert plan["execution"]["performed"] is False
 
 
+def test_recipe_discovery_exposes_vision_profile_with_partial_evidence_only():
+    candidates = install.selected_stock_recipe_candidates("vision")
+
+    assert [row["id"] for row in candidates] == ["qwen-vision-nvfp4-b13584-cuda"]
+    candidate = candidates[0]
+    assert candidate["model_id"].startswith("qwen3.5:9b-nvfp4-vision@sha256:")
+    assert candidate["profile_selection_state"] == "candidate_partial_quality_gap"
+    assert candidate["historical_evidence_scope"] == "managed_red_cold_warm_and_5_visual_cases_partial_not_qualified"
+    assert candidate["production_qualified"] is False
+    assert candidate["activation_authorized"] is False
+    assert candidate["experiment_options"] == []
+
+
 @pytest.mark.parametrize("override", [
     {"platform": "linux"},
     {"architecture": "aarch64"},
