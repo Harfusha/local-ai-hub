@@ -30,6 +30,9 @@ class _Rag:
     index_reset = False
     def workspace_id(self, root): return "w"
 
+    def indexed_paths(self, *, workspace, paths):
+        return set()
+
 
 class _Scheduler:
     def foreground_busy(self): return False

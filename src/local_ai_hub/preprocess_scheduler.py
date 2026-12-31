@@ -227,6 +227,18 @@ class PreprocessSchedulerMixin(PreprocessState):
             locked = sum(lock.locked() for lock in self._step_locks.values())
         return self._project_limit() + locked
 
+    def _first_available_completed(self, cursor: sqlite3.Cursor) -> sqlite3.Row | None:
+        """Scan one ordered snapshot in pages, closing it before any update."""
+        from . import preprocess as services_module
+
+        with services_module.closing(cursor):
+            page_size = max(1, self._selection_candidate_limit())
+            while rows := cursor.fetchmany(page_size):
+                candidate = self._first_unowned_project(rows)
+                if candidate is not None:
+                    return candidate
+        return None
+
     def _next_cpu_project(self, *, rebalance: bool = True, cpu_index_only: bool = False) -> sqlite3.Row | None:
         from . import preprocess as services_module
         now = services_module.time.time()
@@ -370,7 +382,7 @@ class PreprocessSchedulerMixin(PreprocessState):
             # Rebuild a card with changed policy even while the GPU is busy:
             # the CPU step can publish source candidates and clear stale waits.
             disabled = structured_synthesis_disabled(self)
-            pending = con.execute(
+            pending = self._first_available_completed(con.execute(
                 """SELECT p.*,
                           COALESCE(json_extract(CASE WHEN json_valid(c.card_json) THEN c.card_json END,
                                                 '$.synthesis_disabled'), 0) <> ? AS policy_changed
@@ -379,12 +391,10 @@ class PreprocessSchedulerMixin(PreprocessState):
                      AND p.status='complete' AND p.phase='complete'
                      AND (policy_changed OR json_extract(
                             CASE WHEN json_valid(c.card_json) THEN c.card_json END, '$.synthesis_pending')=1)
-                   ORDER BY p.next_check_at,p.root LIMIT 1""", (disabled, now, now),
-            ).fetchone()
+                   ORDER BY p.next_check_at,p.root""", (disabled, now, now),
+            ))
             if pending is not None:
                 if pending["policy_changed"] or not self._gpu_yield():
-                    if self._first_unowned_project([pending]) is None:
-                        return None
                     # Resume directly without restarting the entire inventory.
                     con.execute(
                         "UPDATE projects SET status='queued',phase='project',next_check_at=0,updated_at=? "
@@ -445,13 +455,13 @@ class PreprocessSchedulerMixin(PreprocessState):
             if not watcher_active:
                 # Periodic inventory remains the fallback when watching is
                 # disabled or unavailable.
-                due_project: sqlite3.Row | None = con.execute(
+                due_project = self._first_available_completed(con.execute(
                     """SELECT * FROM projects
                        WHERE paused=0 AND next_check_at<=? AND retry_after<=?
                          AND status='complete' AND phase='complete'
-                       ORDER BY next_check_at ASC LIMIT 1""",
+                       ORDER BY next_check_at,root""",
                     (now, now),
-                ).fetchone()
+                ))
             else:
                 # Projects beyond the OS watch budget still need periodic inventory.
                 watched = tuple(sorted(getattr(self, "_watched_roots", frozenset())))
@@ -459,11 +469,11 @@ class PreprocessSchedulerMixin(PreprocessState):
                     watched_filter = ""
                 else:
                     watched_filter = " AND root NOT IN (" + ",".join("?" for _ in watched) + ")"
-                unwatched: sqlite3.Row | None = con.execute(
+                unwatched = self._first_available_completed(con.execute(
                     """SELECT * FROM projects WHERE paused=0 AND next_check_at<=? AND retry_after<=?
                        AND status='complete' AND phase='complete'""" + watched_filter +
-                    " ORDER BY next_check_at ASC LIMIT 1", (now, now, *watched),
-                ).fetchone()
+                    " ORDER BY next_check_at,root", (now, now, *watched),
+                ))
                 if unwatched is not None:
                     return unwatched
         if not watcher_active:
@@ -481,14 +491,14 @@ class PreprocessSchedulerMixin(PreprocessState):
             return project if periodic_inventory else None
         if project is None:
             with self._db_lock, services_module.closing(self._connect()) as con:
-                project = con.execute(
+                project = self._first_available_completed(con.execute(
                     """SELECT root,workspace,generation,next_check_at
                        FROM projects
                        WHERE paused=0 AND retry_after<=? AND next_check_at<=?
                          AND status='complete' AND phase='complete'
-                       ORDER BY next_check_at ASC,root ASC LIMIT 1""",
+                       ORDER BY next_check_at,root""",
                     (now, now),
-                ).fetchone()
+                ))
         if project is None:
             return None
 
@@ -735,21 +745,13 @@ class PreprocessSchedulerMixin(PreprocessState):
                          )
                      )"""
             card_params = (max_bytes, *card_models, model, pipeline, now, now)
-            # Unavailable checkouts can fill an entire page. Keep scanning the
-            # same ordered snapshot without materializing every matching root.
-            page_size = max(1, self._selection_candidate_limit())
-            candidate = None
-            with services_module.closing(con.execute(
+            candidate = self._first_available_completed(con.execute(
                 f"""SELECT p.root FROM projects p
                    WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
                      AND {eligible_cards}
                    ORDER BY p.next_check_at, p.updated_at, p.root""",
                 (now, *card_params),
-            )) as cursor:
-                while rows := cursor.fetchmany(page_size):
-                    candidate = self._first_unowned_project(rows)
-                    if candidate is not None:
-                        break
+            ))
             if candidate is None:
                 return selected
             root = str(candidate[0])

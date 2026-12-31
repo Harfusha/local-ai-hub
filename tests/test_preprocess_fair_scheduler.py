@@ -279,6 +279,57 @@ def test_unwatched_complete_projects_still_get_periodic_inventory(scheduler):
     assert instance._next_cpu_project(rebalance=False)["root"] == "unwatched"
 
 
+@pytest.mark.parametrize("lane", ["periodic", "unwatched", "rag", "synthesis"])
+def test_completed_maintenance_skips_unavailable_and_owned_heads(scheduler, tmp_path, lane):
+    from types import SimpleNamespace
+
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 2
+    instance._watcher_active = lane != "periodic"
+    missing = tmp_path / "missing"
+    alias = tmp_path / ".codex" / "worktrees" / "alias"
+    (alias / ".serena").mkdir(parents=True)
+    locked, uncertain, ready = (tmp_path / name for name in ("locked", "uncertain", "ready"))
+    for root in (locked, uncertain, ready):
+        root.mkdir()
+    roots = [str(path) for path in (missing, alias, locked, uncertain, ready)]
+    lock = threading.Lock()
+    instance._step_locks_guard = threading.Lock()
+    instance._step_locks = {str(locked): lock}
+    instance._unconfirmed_writes = {str(uncertain)}
+    instance._watched_roots = frozenset(roots) if lane == "rag" else frozenset()
+    instance.rag = None
+    probes = []
+    if lane == "rag":
+        instance.deterministic = None
+        instance._project_phase_allowed = lambda *_: True
+        instance.rag = SimpleNamespace(indexed_paths=lambda **kw: probes.append(kw["workspace"]) or set())
+    for root in roots:
+        add(connect, root, "complete", updated_at=0, last_requested_at=0, status="complete")
+    with closing(connect()) as con, con:
+        con.execute("ALTER TABLE projects ADD COLUMN workspace TEXT")
+        con.execute("ALTER TABLE projects ADD COLUMN generation INTEGER DEFAULT 1")
+        con.execute("ALTER TABLE file_refs ADD COLUMN rag_hash TEXT")
+        for index, root in enumerate(roots):
+            con.execute("UPDATE projects SET next_check_at=?,workspace=root WHERE root=?", (index, root))
+            if lane == "synthesis":
+                con.execute("INSERT INTO project_cards VALUES(?, '{}')", (root,))
+            if lane == "rag":
+                con.execute("INSERT INTO file_refs(root,path,content_hash,rag_hash) VALUES(?,'a.py','h','h')", (root,))
+
+    with lock:
+        selected = instance._next_cpu_project(rebalance=False)
+    if lane == "synthesis":
+        assert selected is None
+    else:
+        assert selected is not None and selected["root"] == str(ready)
+    assert probes == ([str(ready)] if lane == "rag" else [])
+    with closing(connect()) as con:
+        rows = con.execute("SELECT root,phase,next_check_at FROM projects ORDER BY rowid").fetchall()
+        assert [(row["phase"], row["next_check_at"]) for row in rows[:-1]] == [("complete", i) for i in range(4)]
+        assert rows[-1]["phase"] == {"rag": "rag", "synthesis": "project"}.get(lane, "complete")
+
+
 def test_active_files_precede_optional_phases(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]

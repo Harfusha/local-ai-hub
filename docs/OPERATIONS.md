@@ -118,7 +118,9 @@ only the affected project for inspection and manual rescan.
 Completed projects can use spare capacity for file card enrichment after
 the scheduler admits runnable work. Missing checkouts, metadata-only worktree
 folders and projects awaiting root recovery keep their registrations without
-reserving that capacity. Selection continues past unavailable completed projects.
+reserving that capacity. Periodic inventory, RAG integrity checks and card
+updates skip unavailable checkouts, projects with a running step and projects
+with an unconfirmed write. Skipped projects retain their due times.
 
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.
