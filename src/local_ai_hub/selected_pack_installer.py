@@ -830,6 +830,18 @@ def _authorize_local_qualified_pack(
         raise PortablePackError("managed_install_profile_not_authorized")
     candidate, record = candidates[0], records[0]
     review = record.get("qualification_review")
+    if (isinstance(review, dict) and review.get("status") == "promotion_ready"
+            and "preprocessing" in candidate.get("roles", ())):
+        from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+        try:
+            projected = qualified_preprocessing_candidates(
+                root, [candidate], hardware, trusted_public_keys=trusted_public_keys, preferred_version=version,
+            )[0]
+        except ValueError as exc:
+            raise PortablePackError("managed_install_profile_not_authorized") from exc
+        if projected.get("qualification_evidence") != version:
+            raise PortablePackError("managed_install_profile_not_authorized")
+        return
     if (record.get("qualification_status") != "qualified" or not isinstance(review, dict)
             or review.get("status") != "eligible_for_review"
             or not isinstance(review.get("portable_requirements"), dict)

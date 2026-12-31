@@ -122,6 +122,50 @@ def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     request_file.write_text(json.dumps(request), encoding="utf-8")
     cli_plan = cli._read_input(str(request_file), state_dir=str(state))
     assert cli_plan["baseline"]["candidate_id"] == base["id"]
+    from local_ai_hub import recipe_stock_installation as installation, selected_pack_installer as packs
+    hardware["capabilities"] = {"cpu": True}
+    hardware["available_resources"] = {"ram_mib": 8192}
+    actual = {"platform": "windows", "architecture": "x86_64", "backend": "cpu",
+              "vendor": "cpu", "family": "x86_64", "driver_major": None}
+    inventory = dict(hardware=hardware, hardware_ceiling={"ram_mib": 8192}, actual_capabilities=[actual])
+    plan = installation.plan_qualified_stock_installation(state, "preprocessing", **inventory)
+    assert plan["qualified_version"] == version
+    assert plan["recipe"]["threads"] == 2
+    packs._authorize_local_qualified_pack(base["id"], state_dir=state, version=version,
+        trusted_public_keys=(), hardware=hardware, activation_authorized=True)
+    transaction = dict(artifact_store=None, model_root="models", runtime_root="runtime",
+        prior_active_revision=None, owner_idle=lambda: True, register=lambda _: {},
+        unregister=lambda _: True, activate=lambda *_: "active", restore_active=lambda _: True,
+        expected_plan_sha256=plan["plan_sha256"], install_authorized=True, activation_authorized=True)
+    with pytest.raises(packs.PortablePackError, match="registry_adapter_required"):
+        installation.install_qualified_stock_recipe(state, "preprocessing", **inventory, **transaction)
+    calls = []
+    from types import SimpleNamespace
+    from local_ai_hub import recipe_stock_command as commands, selected_stock_packs as stock
+    digest = stock._profile(base["id"])["runtime"]["executable_sha256"]
+    stage = SimpleNamespace(profile_id=base["id"], members=[
+        SimpleNamespace(kind="runtime", sha256=digest, destination="server.exe")])
+    def smoke_factory(executable, candidate, spec, identity, **kwargs):
+        assert executable == "server.exe" and candidate["recipe"]["threads"] == 2
+        assert spec["config"] == candidate["recipe"]
+        assert kwargs["authorized_experiment_id"] == identity
+        return lambda _stage, timeout: {"status": "passed", "timeout": timeout}
+    monkeypatch.setattr(commands, "create_recipe_stock_smoke", smoke_factory)
+    monkeypatch.setattr(packs, "serialize_stage_receipt", lambda _: (b"stage", "a" * 64))
+    monkeypatch.setattr(installation, "_record_evidence", lambda *_: None)
+    def install_stub(_raw, **kwargs):
+        assert kwargs["smoke"](stage, 30) == {"status": "passed", "timeout": 30}
+        calls.append(kwargs["register"]("stage"))
+        assert kwargs["qualified_version"] == version
+        return "receipt"
+    monkeypatch.setattr(installation, "install_managed_stock_pack_from_store", install_stub)
+    monkeypatch.setattr(installation, "_record_install_receipt", lambda *_: None)
+    def register_qualified(stage, candidate, qualified_version):
+        assert (stage, candidate["recipe"]["threads"], qualified_version) == ("stage", 2, version)
+        return {"model_id": "m", "runtime_id": "r", "recipe_id": "q"}
+    assert installation.install_qualified_stock_recipe(state, "preprocessing", **inventory,
+        **transaction, register_qualified=register_qualified) == "receipt"
+    assert len(calls) == 1
     assert qualified_preprocessing_candidates(state, [base], incompatible) == [base]
     with pytest.raises(ValueError, match="incompatible_or_unavailable"):
         qualified_preprocessing_candidates(state, [base], incompatible, preferred_version=version)

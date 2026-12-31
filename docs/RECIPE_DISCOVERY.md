@@ -157,7 +157,11 @@ It grants no installation or activation permission.
 installation and activation authorization. It delegates staging, native smoke,
 registration and rollback to the existing managed installer and shared artifact
 store. Registry and owner-admission callbacks must be supplied by the owning
-integration. No download or activation occurs during planning. The local
+integration. For preprocessing, the plan also binds the exact recipe settings.
+The installation requires a `register_qualified(stage, candidate, version)`
+adapter that registers those settings and returns the model, runtime and recipe
+IDs. The bounded native smoke uses the same settings. No download or activation
+occurs during planning. The local
 installer verifies the signed recipe against the exact stock model, runtime
 and settings before preparing artifacts.
 

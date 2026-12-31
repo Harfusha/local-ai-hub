@@ -28,6 +28,11 @@ def plan_qualified_stock_installation(
     candidates = owned_qualified_stock_candidates(
         state_dir, selected_stock_recipe_candidates(role), trusted_public_keys=trusted_public_keys,
     )
+    if role == "preprocessing":
+        from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+        candidates = qualified_preprocessing_candidates(
+            state_dir, candidates, hardware, trusted_public_keys=trusted_public_keys,
+        )
     compatible, actual_by_id = [], {}
     for candidate in candidates:
         if candidate.get("qualification_status") != "qualified":
@@ -57,6 +62,8 @@ def plan_qualified_stock_installation(
             "profile_id": pack.profile_id, "manifest_sha256": pack.manifest_sha256,
             "qualified_version": candidate["qualification_evidence"],
             "actual_capability": actual_by_id[candidate["id"]]}
+    if role == "preprocessing":
+        plan["recipe"] = candidate["recipe"]
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**plan, "plan_sha256": digest, "install_authorized": False, "activation_authorized": False}
 
@@ -283,7 +290,7 @@ def install_qualified_stock_recipe(
     artifact_store: Any, model_root: str, runtime_root: str, prior_active_revision: str | None,
     owner_idle: Any, register: Any, unregister: Any, activate: Any, restore_active: Any,
     artifact_paths: Mapping[str, str] | None = None, artifact_urls: Mapping[str, str] | None = None,
-    smoke: Any = None,
+    smoke: Any = None, register_qualified: Any = None,
 ) -> Any:
     """Revalidate the selected version and delegate the transaction to the managed installer."""
     if install_authorized is not True or activation_authorized is not True:
@@ -294,12 +301,47 @@ def install_qualified_stock_recipe(
     )
     if plan["plan_sha256"] != expected_plan_sha256:
         raise PortablePackError("qualified_install_plan_changed")
+    if role == "preprocessing" and not callable(register_qualified):
+        raise PortablePackError("qualified_install_recipe_registry_adapter_required")
     from .recipe_nomic_publication import ensure_qualified_recipe_local
     ensure_qualified_recipe_local(state_dir, plan["qualified_version"], trusted_public_keys=trusted_public_keys)
     pack = compose_portable_stock_pack(plan["profile_id"])
     from .selected_pack_installer import serialize_stage_receipt
 
-    native_smoke = smoke if smoke is not None else smoke_staged_qualified_stock_pack
+    qualified_candidate = None
+    if role == "preprocessing":
+        from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+        base = next(c for c in selected_stock_recipe_candidates(role) if c["id"] == plan["profile_id"])
+        try:
+            qualified_candidate = qualified_preprocessing_candidates(
+                state_dir, [base], {**hardware, "available_resources": dict(hardware_ceiling)},
+                trusted_public_keys=trusted_public_keys, preferred_version=plan["qualified_version"],
+            )[0]
+        except ValueError as exc:
+            raise PortablePackError("qualified_install_plan_changed") from exc
+        if qualified_candidate["recipe"] != plan["recipe"]:
+            raise PortablePackError("qualified_install_plan_changed")
+
+    def native_preprocessing_smoke(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
+        from .recipe_stock_command import create_recipe_stock_smoke
+        from .selected_pack_installer import stock
+        digest = stock._profile(stage.profile_id)["runtime"]["executable_sha256"]
+        executables = [m.destination for m in stage.members if m.kind == "runtime" and m.sha256 == digest]
+        if len(executables) != 1:
+            raise PortablePackError("qualified_install_executable_invalid")
+        spec = {"role": role, "config": qualified_candidate["recipe"], "seed": 0,
+                "workload": {"suite_id": "managed-install-smoke", "data_sha256": plan["plan_sha256"]},
+                "methodology": {"id": "startup-identity-cleanup/1"}}
+        from .recipe_candidate_store import canonical_experiment_identity
+        identity = canonical_experiment_identity(qualified_candidate, spec)
+        runner = create_recipe_stock_smoke(executables[0], qualified_candidate, spec, identity,
+                                           authorized_experiment_id=identity)
+        return runner(stage, timeout_seconds)
+
+    native_smoke = smoke if smoke is not None else (
+        native_preprocessing_smoke if qualified_candidate is not None else smoke_staged_qualified_stock_pack)
+    register_selected = (lambda stage: register_qualified(stage, qualified_candidate, plan["qualified_version"])) \
+        if qualified_candidate is not None else register
 
     def recorded_smoke(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
         raw, digest = serialize_stage_receipt(stage)
@@ -311,7 +353,7 @@ def install_qualified_stock_recipe(
         actual_capability=plan["actual_capability"], artifact_store=artifact_store,
         artifact_paths=artifact_paths, artifact_urls=artifact_urls, model_root=model_root,
         runtime_root=runtime_root, prior_active_revision=prior_active_revision, owner_idle=owner_idle,
-        register=register, unregister=unregister, activate=activate, restore_active=restore_active,
+        register=register_selected, unregister=unregister, activate=activate, restore_active=restore_active,
         smoke=recorded_smoke,
         qualification_state_dir=state_dir, qualified_version=plan["qualified_version"],
         trusted_public_keys=trusted_public_keys, qualification_hardware={
