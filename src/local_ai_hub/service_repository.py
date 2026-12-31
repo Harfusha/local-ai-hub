@@ -537,6 +537,20 @@ class ServiceRepositoryMixin:
                     "operation_not_started": True, "terminal": True, "retryable": False}
         try:
             dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
+
+            def producer_hashes():
+                from pathlib import Path
+                from . import embedding_retrieval_eval, nomic_candidate_execution
+                try:
+                    return {name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                            for name, path in (("source_sha256", nomic_candidate_execution.__file__),
+                                               ("evaluator_sha256", embedding_retrieval_eval.__file__),
+                                               ("service_sha256", __file__))}
+                except (OSError, TypeError):
+                    raise ValueError("CPU measurement source unavailable") from None
+
+            if expected_device == "cpu":
+                producer = producer_hashes()
             if (heldout_attestation.get("schema") != "nomic_operator_heldout_attestation.v1"
                     or heldout_attestation.get("operator_id") != dataset["operator_id"]
                     or heldout_attestation.get("dataset_sha256") != dataset_sha256
@@ -705,6 +719,8 @@ class ServiceRepositoryMixin:
                 if row["role"] == "query" and identities[row["request_id"]] == case["case_id"])]
                 for case in cases}
             evaluation = evaluate_retrieval_vectors(documents, doc_vectors, cases, query_vectors, full_relevance=True)
+            if expected_device == "cpu" and producer_hashes() != producer:
+                raise ValueError("CPU measurement source changed")
             owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
             cleanup_receipt_id = (metadata["owner_receipt"]["cleanup_receipt_id"]
                                   if expected_device == "cpu" else None)
@@ -754,6 +770,7 @@ class ServiceRepositoryMixin:
         }
         if expected_device == "cpu":
             candidate_measurement.update({
+                "producer": producer,
                 "cpu_capabilities_sha256": metadata["cpu_terminal_receipt"]["cpu_capabilities_sha256"],
                 "preclose_peak_rss_bytes": measured["preclose_peak_rss_bytes"],
                 "runtime_roster_sha256": metadata["cpu_terminal_receipt"]["runtime_roster_sha256"],

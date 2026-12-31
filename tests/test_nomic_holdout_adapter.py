@@ -141,7 +141,10 @@ def test_cpu_holdout_rejects_bad_attestation_before_owner_route():
     assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
 
 
-def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster():
+def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path):
+    from local_ai_hub.nomic_candidate_measurements import canonical_digest
+    from local_ai_hub.nomic_contract import apply_nomic_prefix
+    from tools import qualify_embedding_retrieval as qualification
     from local_ai_hub.nomic_candidate_measurements import (
         NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, cpu_heldout_owner_identity,
         cpu_heldout_terminal_receipt, nomic_cpu_capability_fingerprint,
@@ -228,7 +231,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster():
             rows.append({
                 "request_id": request["request_id"], "role": request["role"],
                 "language": request["language"],
-                "input_sha256": hashlib.sha256(request["text"].encode()).hexdigest(),
+                "input_sha256": canonical_digest([apply_nomic_prefix(request["text"], query=request["role"] == "query")]),
                 "started_ns": start, "completed_ns": start + 1_000_000,
                 "latency_ms": 1.0, "owner_identity_sha256": owner_sha,
                 "result_verified": True,
@@ -277,6 +280,39 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster():
     assert result["candidate_measurement"]["preclose_peak_rss_bytes"] == 900_000_000
     assert route_calls == [(owner, 600.0, True)]
     assert all(not request["text"] for request in run_capture["requests"])
+
+    dataset_path, candidate, policy_path = (tmp_path / name for name in ("dataset", "candidate", "policy"))
+    dataset_path.write_bytes(raw)
+    candidate.write_text(json.dumps(result), encoding="utf-8")
+    limits = {"max_query_embedding_p95_ms": 1, "max_retained_job_peak_bytes": 950_000_000}
+    policy = {
+        "schema": "embedding_retrieval_reviewer_policy.v1", "decision": "approve_candidate",
+        "reviewer_id": "reviewer", "expires_at": valid_until,
+        "bindings": {**result["candidate_measurement"]["producer"], "dataset_sha256": dataset_sha,
+                     "candidate_report_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                     "run_id": "a" * 32, "model_tree_sha256": NOMIC_Q5_SHA256, "host_fingerprint": host},
+        "dataset_review": {"operator_id": "operator-1", "held_out_confirmed": True, "label_provenance": "fixture"},
+        "quality_thresholds_by_language": {
+            lang: {"min_case_count": 20, "minimums": dict.fromkeys(qualification.RETRIEVAL_METRICS, 0.1)}
+            for lang in ("cs", "en")},
+        "candidate_measurement_limits": limits,
+    }
+
+    def review():
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        return qualification.review_candidate_report(candidate, dataset_path, policy_path)
+
+    checked = review()
+    assert checked["review_result"] == "candidate_review_passed", checked["reasons"]
+    assert checked["activation_allowed"] is False
+    assert checked["observations"]["query_embedding_p95_ms"] == 1
+    assert checked["observations"]["retained_job_peak_bytes"] == 950_000_000
+    limits["max_retained_job_peak_bytes"] -= 1
+    assert "review_candidate_measurement_memory_limit_exceeded" in review()["reasons"]
+    limits["max_query_embedding_plus_bruteforce_p95_ms"] = limits.pop("max_query_embedding_p95_ms")
+    assert "review_candidate_measurement_latency_limit_missing_or_invalid" in review()["reasons"]
+    policy["bindings"]["service_sha256"] = "0" * 64
+    assert "review_binding_mismatch:service_sha256" in review()["reasons"]
 
     wrong_manifest = service.evaluate_nomic_embedding_candidate_holdout(
         raw, expected_device="cpu", run_id="b" * 32,

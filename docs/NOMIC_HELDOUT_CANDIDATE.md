@@ -105,7 +105,7 @@ unverified provenance and cannot qualify a route by itself.
 The retained-owner workload accepts 80-160 distinct role/language requests
 and records one request latency per item inside a single owner job. Its
 terminal contract requires owner cleanup receipts and a pre-close retained-job
-observation. A registered-owner CPU candidate runner and admin route now exist
+observation. A registered-owner CPU candidate runner and service method now exist
 in source, with isolated candidate-only evidence. They have not been exercised
 against a real held-out dataset or installed Hub. The NTB standalone observer
 remains observer-only and cannot substitute for managed-owner receipts.
@@ -124,9 +124,26 @@ owner receipts, process creation identity, timing, 80-160 ordered request rows,
 pre-close retained process and Job peaks, and positive cleanup receipt. It
 contains no request text or vectors.
 
-The CPU runner is wired through the registered owner and admin service in
-source, and focused fake-owner tests cover receipt construction and rejection.
+The CPU runner is wired through the registered owner in the service layer.
+HTTP admission still requires the AdamPC CUDA roster. Focused fake-owner
+tests cover receipt construction and rejection.
 This is source evidence only: no NTB managed-owner receipt, independent
 held-out dataset evaluation, complete shadow-index coverage, or production
 switch is claimed. The standalone NTB observer receipt has grouped HTTP timing
 and no managed lease/cleanup IDs, so it cannot qualify the Hub candidate.
+
+## Offline review of CPU service output
+
+Pass the saved successful `nomic_embedding_retrieval_candidate.v1` service
+result directly to `tools/qualify_embedding_retrieval.py --candidate-report`
+with `--dataset`, `--review-policy` and `--output`. Bind the exact saved bytes.
+Use all three hashes in `candidate_measurement.producer` as policy bindings
+alongside the run, host, dataset, model and report hashes. These identify
+the execution, ranking and service files on disk around the measurement.
+They do not attest the installed process.
+
+Set `max_query_embedding_p95_ms` and `max_retained_job_peak_bytes` in
+`candidate_measurement_limits`. The query timing excludes ranking. The Job
+peak includes the managed job, distinct from process working set. Offline
+review never grants activation. Synthetic integration coverage lives in
+`tests/test_nomic_holdout_adapter.py`.
