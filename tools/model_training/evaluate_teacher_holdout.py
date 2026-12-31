@@ -55,9 +55,10 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
     body = {key: value for key, value in manifest.items() if key != "sha256"}
     if manifest.get("sha256") != _digest(body) or manifest.get("schema_version") != 1:
         raise ValueError("invalid sealed holdout manifest")
-    task = manifest.get("task_type")
-    if task not in {"decision", "embedding", "preprocessing"}:
+    manifest_task = manifest.get("task_type")
+    if not isinstance(manifest_task, str) or not manifest_task.strip():
         raise ValueError("unsupported teacher task")
+    task = manifest_task if manifest_task in {"decision", "embedding", "preprocessing"} else "decision"
     examples = manifest.get("examples")
     if type(examples) is not list or not 1 <= len(examples) <= 100_000:
         raise ValueError("bounded manifest examples required")
@@ -66,6 +67,12 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
         if (type(row) is not dict or type(row.get("record_id")) is not str
                 or type(row.get("group_id")) is not str or row.get("split") not in {"train", "dev", "test"}):
             raise ValueError("invalid manifest row")
+        if manifest_task != task:
+            sample = row.get("sample")
+            if (not isinstance(sample, dict) or sample.get("role") != manifest_task
+                    or not isinstance(row.get("task_types"), list) or manifest_task not in row["task_types"]
+                    or not isinstance(sample.get("allowed_options"), list)):
+                raise ValueError("manifest role does not identify a decision example")
         if row["record_id"] in seen_records:
             raise ValueError("duplicate manifest record")
         seen_records.add(row["record_id"])
@@ -109,6 +116,9 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
             if saved is None or saved["group_id"] != item["group_id"]:
                 raise ValueError("holdout record identity changed")
             sample = json.loads(saved["sample_json"])
+            if manifest_task != task and (sample.get("role") != manifest_task
+                    or manifest_task not in sample.get("task_types", [])):
+                raise ValueError("stored decision role differs from manifest")
             if (_digest(sample["input"]) != _digest(item["sample"]["input"])
                     or sample["contract_version"] != item["sample"]["contract_version"]
                     or sample.get("allowed_options") != item["sample"].get("allowed_options")):
@@ -161,7 +171,7 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 counts["positive_tp"] += len(truth & guess)
                 counts["positive_fp"] += len(guess - truth)
                 counts["positive_fn"] += len(truth - guess)
-    return {"schema": "teacher-holdout-evaluation-v1", "task": task,
+    return {"schema": "teacher-holdout-evaluation-v1", "task": task, "manifest_task_type": manifest_task,
             "teacher": {"model": teacher_model, "revision": teacher_revision},
             "manifest_sha256": manifest["sha256"], "gold_sha256": _digest(gold),
             "validator_version": TEACHER_VALIDATOR_VERSION,
