@@ -3,7 +3,7 @@ import copy
 import pytest
 
 from local_ai_hub import selected_pack_installer as packs
-from local_ai_hub.recipe_runtime_syntax import attach_stock_runtime_syntax
+from local_ai_hub.recipe_runtime_syntax import _command_template, attach_stock_runtime_syntax
 
 
 def fixture():
@@ -17,8 +17,12 @@ def fixture():
         "runtime_executable_sha256": profile["runtime"]["executable_sha256"],
         "runtime_roster_sha256": "a" * 64,
         "advertised_options": ["--threads"],
+        "command_template": ["server", "--threads", str(candidate["recipe"]["threads"])],
+        "command_error": None,
     }
-    plan = {"experiments": [{"candidate_id": candidate["id"], "execution_authorized": False,
+    changes = {"threads": candidate["recipe"]["threads"] // 2}
+    plan = {"experiments": [{"id": "change", "candidate_id": candidate["id"], "parameters": changes,
+                             "execution_authorized": False, "scheduler_input": {"test": True},
                              "runtime_knob_evidence": {"proposed": ["threads", "batch_size", "other"]}},
                             {"candidate_id": "other", "runtime_knob_evidence": {"proposed": ["threads"]}}]}
     return candidates, observation, plan
@@ -34,6 +38,8 @@ def test_syntax_is_bound_to_exact_stock_runtime_and_never_authorizes():
     assert evidence["values_verified"] is False
     assert evidence["device_placement_verified"] is False
     assert result["experiments"][0]["execution_authorized"] is False
+    assert result["experiments"][0]["command_template"] == ["server", "--threads", str(candidates[-1]["recipe"]["threads"] // 2)]
+    assert result["experiments"][0]["scheduler_input"] is not None
     assert "cli_syntax" not in result["experiments"][1]["runtime_knob_evidence"]
 
 
@@ -47,6 +53,30 @@ def test_rejects_changed_identity_and_candidate():
     next(c for c in changed if c["id"] == observation["profile_id"])["recipe"]["threads"] = 999
     with pytest.raises(ValueError, match="candidate_mismatch"):
         attach_stock_runtime_syntax(plan, changed, observation)
+
+
+def test_command_template_rejects_missing_flags_and_mismatched_values():
+    observation = {"command_template": ["server", "--threads", "8"], "advertised_options": ["--threads"]}
+    baseline = {"threads": 8, "batch_size": 16}
+    assert _command_template(observation, baseline, {"threads": 4}) == ["server", "--threads", "4"]
+    assert _command_template(observation, baseline, {"batch_size": 8}) is None
+    assert _command_template(observation, baseline, {"threads": True}) is None
+    assert _command_template(observation, {"threads": 9}, {"threads": 4}) is None
+
+
+def test_missing_syntax_or_failed_baseline_blocks_scheduler_inputs():
+    candidates, observation, plan = fixture()
+    plan["benchmark"] = {"schedule": [
+        {"candidate_id": observation["profile_id"], "kind": "baseline", "scheduler_input": {"test": True}},
+        {"candidate_id": observation["profile_id"], "kind": "optimization", "experiment_id": "change",
+         "scheduler_input": {"test": True}},
+    ]}
+    observation["command_error"] = "missing option"
+    result = attach_stock_runtime_syntax(plan, candidates, observation)
+    assert result["experiments"][0]["scheduler_input"] is None
+    assert result["experiments"][0]["command_template"] is None
+    assert all(item["scheduler_input"] is None and item["runtime_command_state"] == "unavailable"
+               for item in result["benchmark"]["schedule"])
 
 
 def test_cli_probe_requires_stock_catalog_and_separate_request(tmp_path, monkeypatch):

@@ -19,6 +19,29 @@ _FLAGS = {
 }
 
 
+def _command_template(observation: Mapping[str, Any], baseline: Mapping[str, Any],
+                      changes: Mapping[str, Any]) -> list[str] | None:
+    """Adjust only catalog-bounded numeric values in a probed stock command."""
+    template = observation.get("command_template")
+    options = observation.get("advertised_options")
+    if (observation.get("command_error") is not None or not isinstance(template, list)
+            or not template or any(type(arg) is not str for arg in template)
+            or not isinstance(changes, Mapping) or not changes):
+        return None
+    argv = list(template)
+    for key, value in changes.items():
+        flag = _FLAGS.get(key)
+        original = baseline.get(key)
+        if (flag is None or flag not in options or argv.count(flag) != 1
+                or type(value) is not int or type(original) is not int or not 1 <= value < original):
+            return None
+        index = argv.index(flag) + 1
+        if index >= len(argv) or argv[index] != str(original):
+            return None
+        argv[index] = str(value)
+    return argv
+
+
 def attach_stock_runtime_syntax(
     plan: dict[str, Any], candidates: Sequence[Mapping[str, Any]], observation: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -47,9 +70,18 @@ def attach_stock_runtime_syntax(
     canonical = [item for item in packs.selected_stock_recipe_candidates(roles[0]) if item["id"] == profile_id]
     if len(canonical) != 1 or dict(candidate) != canonical[0]:
         raise ValueError("recipe_runtime_syntax_candidate_mismatch")
+    commands = {}
+    allowed_options = [option["parameters"] for option in candidate.get("experiment_options", [])]
     for experiment in plan.get("experiments", []):
         if experiment.get("candidate_id") != candidate["id"]:
             continue
+        changes = experiment.get("parameters")
+        command = (_command_template(observation, candidate["recipe"], changes)
+                   if changes in allowed_options else None)
+        commands[experiment["id"]] = command
+        experiment["command_template"] = command
+        if command is None:
+            experiment["scheduler_input"] = None
         evidence = experiment["runtime_knob_evidence"]
         proposed = evidence["proposed"]
         evidence["cli_syntax"] = {
@@ -62,4 +94,18 @@ def attach_stock_runtime_syntax(
             "values_verified": False,
             "device_placement_verified": False,
         }
+    baseline_command = observation.get("command_template")
+    baseline_valid = (observation.get("command_error") is None
+                      and isinstance(baseline_command, list) and bool(baseline_command)
+                      and all(type(arg) is str for arg in baseline_command))
+    for item in plan.get("benchmark", {}).get("schedule", []):
+        if item.get("candidate_id") != candidate["id"]:
+            continue
+        command = (list(baseline_command) if baseline_valid else None) if item.get("kind") == "baseline" else commands.get(item.get("experiment_id"))
+        item["command_template"] = command
+        if command is None:
+            item["scheduler_input"] = None
+            item["runtime_command_state"] = "unavailable"
+        else:
+            item["runtime_command_state"] = "syntax_only"
     return plan
