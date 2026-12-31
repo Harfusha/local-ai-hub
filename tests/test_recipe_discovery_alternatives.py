@@ -17,6 +17,24 @@ def test_preferred_model_ids_reject_malformed_values(preferred):
         plan_discovery_alternatives({"baseline": None}, [], preferred_model_ids=preferred)
 
 
+def test_runtime_syntax_is_attached_only_to_matching_probed_schedule_rows():
+    candidate = {"id": "cpu", "model_id": "m", "backend_id": "llama_cpp:rev:cpu",
+                 "recipe": {}, "artifact_provenance": []}
+    plan = {"baseline": None, "rejected_candidates": [{"candidate_id": "cpu", "reasons": ["candidate_not_qualified"]}],
+            "benchmark": {"schedule": [
+                {"candidate_id": "cpu", "experiment_id": "one", "kind": "baseline",
+                 "runtime_command_state": "syntax_only", "command_template": ["server", "--help"]},
+                {"candidate_id": "other", "experiment_id": "two", "kind": "baseline",
+                 "runtime_command_state": "syntax_only", "command_template": ["other"]},
+                {"candidate_id": "cpu", "experiment_id": "three", "kind": "optimization",
+                 "runtime_command_state": "unavailable", "command_template": None},
+            ]}}
+    result = plan_discovery_alternatives(plan, [candidate])
+    assert result["alternatives"][0]["runtime_syntax_evidence"] == [
+        {"experiment_id": "one", "kind": "baseline", "command_template": ["server", "--help"],
+         "state": "syntax_only"}]
+
+
 def test_unknown_capabilities_do_not_become_runnable_alternatives():
     candidates = [
         {"id": "cpu", "model_id": "existing", "backend_id": "llama_cpp:rev:cpu",
