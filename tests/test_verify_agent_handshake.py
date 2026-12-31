@@ -272,6 +272,42 @@ def test_opencode_verifier_matches_setup_profile_and_route_selection(tmp_path, m
     assert verify_agent_handshake.check_opencode_config(profile)[0] == "INVALID_CONFIG"
 
 
+def test_opencode_native_registration_and_goal_plugin_share_no_extra_mcp(tmp_path):
+    profile = tmp_path / "opencode.json"
+    server = {"command": ["python", "-m", "local_ai_hub.mcp_server"], "cwd": "root",
+              "environment": {"private": "do-not-print"}}
+    direct = {"type": "local", **server, "codemode": False}
+    goal = {"package": r"C:\Users\example\.local-ai-hub\tools\opencode_goal"}
+    plugin = {"package": r"C:\Users\example\.local-ai-hub\plugins\opencode\local-ai-hub",
+              "options": {"server": {**server, "nativeMcp": True}}}
+
+    def check(plugins, servers, expected):
+        content = json.dumps({"plugins": plugins, "mcp": {"servers": servers}})
+        profile.write_text(content, encoding="utf-8")
+        status, detail = verify_agent_handshake.check_opencode_config(tmp_path)
+        assert status == expected, detail
+        assert "do-not-print" not in detail
+        assert profile.read_text(encoding="utf-8") == content
+        return detail
+
+    for other in (goal, "local-ai-hub-frontend", "/tmp/local-ai-hub/unrelated"):
+        check([other], {}, "CONFIG_PRESENT_NO_HUB_ROUTE")
+    native = {"local-ai-hub": direct}
+    detail = check([plugin, goal], native, "HUB_ROUTE_CONFIGURED")
+    assert "native MCP" in detail and "standalone" not in detail
+    check([plugin], {}, "INVALID_CONFIG")
+    check([plugin], {"local-ai-hub": {**direct, "cwd": "other"}}, "INVALID_CONFIG")
+    check([plugin], {"local-ai-hub": {**direct, "enabled": False}}, "INVALID_CONFIG")
+    check([plugin], {"local-ai": direct, **native}, "INVALID_CONFIG")
+    check([plugin, plugin], native, "INVALID_CONFIG")
+    check([], {"local-ai": {**direct, "enabled": False}}, "CONFIG_PRESENT_NO_HUB_ROUTE")
+    check([], {"local-ai": None}, "INVALID_CONFIG")
+    check([], {"local-ai": direct, **native}, "INVALID_CONFIG")
+    check(["local-ai-hub"], native, "INVALID_CONFIG")
+    (tmp_path / "opencode.jsonc").write_text('{"mcp":{"servers":{"local-ai":{"type":"local"}}}}')
+    check([plugin], native, "INVALID_CONFIG")
+
+
 def test_opencode_configuration_check_uses_jsonc_and_explicit_home(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     opencode_home = tmp_path / "custom-opencode"

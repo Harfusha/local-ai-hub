@@ -37,6 +37,13 @@ through its supported merge helpers. Standalone MCP entries use
 its MCP options. Do not copy a historical `%APPDATA%` or temporary fixture path
 into the live profile. Project configuration remains project-scoped.
 
+When the plugin sets `server.nativeMcp = true`, OpenCode supplies the
+transport through `mcp.servers.local-ai-hub`. The verifier treats this
+pair as one route and compares the command, working directory and
+environment. A goal plugin alone supplies no MCP transport. Resolve
+competing registrations in JSON and JSONC before relying on the result.
+The verifier leaves both files unchanged.
+
 During a managed update, the Hub refreshes an existing standalone
 `mcp.servers.local-ai` entry only when setup recorded the plugin as unselected,
 the current plugin route is disabled, and the entry still matches its ownership

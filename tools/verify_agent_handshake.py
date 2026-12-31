@@ -561,15 +561,58 @@ def check_opencode_config(config_dir: Path) -> tuple[str, str]:
     if not files:
         return "CONFIGURED_WHEN_OPENCODE_INSTALLED", f"No user config found in {config_dir}"
     setup = _opencode_setup()
+    direct = []
+    plugins = []
     try:
-        direct = setup.opencode_hub_mcp_paths(config_dir)
-        plugins = setup.opencode_hub_plugin_paths(config_dir)
+        for path in files:
+            data = setup._load_opencode_config(path)
+            mcp = data.get("mcp", {})
+            servers = mcp.get("servers", {}) if isinstance(mcp, dict) else {}
+            if not isinstance(servers, dict):
+                return "INVALID_CONFIG", f"Invalid MCP servers in {path.name}"
+            for name in ("local-ai", "local-ai-hub"):
+                if name not in servers:
+                    continue
+                route = servers[name]
+                if not isinstance(route, dict) or type(route.get("enabled", True)) is not bool:
+                    return "INVALID_CONFIG", f"Invalid Hub MCP entry in {path.name}"
+                if route.get("enabled", True):
+                    direct.append((path.name, name, route))
+            for key in ("plugin", "plugins"):
+                entries = data.get(key, [])
+                for entry in entries if isinstance(entries, list) else [entries]:
+                    package = entry.get("package") if isinstance(entry, dict) else entry
+                    if not isinstance(package, str):
+                        continue
+                    # A goal plugin can live under .local-ai-hub without providing MCP.
+                    leaf = package.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+                    if leaf not in {"local-ai-hub", "local-ai-hub-opencode-mcp"}:
+                        continue
+                    options = entry.get("options", {}) if isinstance(entry, dict) else {}
+                    server = options.get("server", {}) if isinstance(options, dict) else None
+                    if not isinstance(server, dict) or type(server.get("nativeMcp", False)) is not bool:
+                        return "INVALID_CONFIG", f"Invalid Hub plugin options in {path.name}"
+                    plugins.append((path.name, server))
     except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
-        return "INVALID_CONFIG", str(exc)
-    hub_routes = [f"standalone MCP in {path.name}" for path in direct]
-    hub_routes.extend(f"plugin in {path.name}" for path in plugins)
-    if hub_routes:
-        return "HUB_ROUTE_CONFIGURED", "Hub MCP route configured: " + "; ".join(hub_routes)
+        return "INVALID_CONFIG", f"Cannot inspect {path.name} ({type(exc).__name__})"
+    if len(direct) > 1 or len(plugins) > 1:
+        return "INVALID_CONFIG", "Multiple OpenCode Hub registrations require review"
+    if plugins and plugins[0][1].get("nativeMcp"):
+        # The bundled plugin delegates transport to the native MCP entry.
+        if not direct or direct[0][1] != "local-ai-hub":
+            return "INVALID_CONFIG", "Hub plugin requires an enabled native local-ai-hub MCP entry"
+        filename, _, route = direct[0]
+        server = plugins[0][1]
+        if (route.get("type") != "local" or not route.get("command")
+                or any(route.get(key) != server.get(key) for key in ("command", "cwd", "environment"))):
+            return "INVALID_CONFIG", "Hub plugin and native MCP settings differ"
+        return "HUB_ROUTE_CONFIGURED", f"Hub MCP route configured: native MCP in {filename} with Hub plugin"
+    if direct and plugins:
+        return "INVALID_CONFIG", "Standalone Hub MCP and plugin-managed MCP both configured"
+    if direct:
+        return "HUB_ROUTE_CONFIGURED", f"Hub MCP route configured: standalone MCP in {direct[0][0]}"
+    if plugins:
+        return "HUB_ROUTE_CONFIGURED", f"Hub MCP route configured: plugin in {plugins[0][0]}"
     return "CONFIG_PRESENT_NO_HUB_ROUTE", ", ".join(path.name for path in files)
 
 
