@@ -164,6 +164,34 @@ def test_empty_or_unknown_inventory_does_not_prove_accelerator_absence():
     assert "npu_device_present" not in result["capabilities"]
 
 
+def test_recipe_predicate_distinguishes_reported_cuda_architecture_from_unknown():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    candidate = {
+        "id": "blackwell", "model_id": "approved/model",
+        "backend_id": "llama_cpp:rev:cuda", "roles": ["embedding"],
+        "qualification_status": "candidate", "requires": ["sm_120"], "recipe": {},
+    }
+    detected, _ = _providers(detector={
+        "cpu": {"logical_cores": 8},
+        "gpus": [{"vendor": "nvidia", "backend": "cuda", "compute_cap": 12.0}],
+        "npus": [],
+    })
+    observed = build_recipe_discovery_plan(hardware=detected, candidates=[candidate], role="embedding")
+    unknown_hw, _ = _providers(detector={
+        "cpu": {"logical_cores": 8},
+        "gpus": [{"vendor": "nvidia", "backend": "cuda"}],
+        "npus": [],
+    })
+    unknown = build_recipe_discovery_plan(hardware=unknown_hw, candidates=[candidate], role="embedding")
+    unsupported_hw = {**detected, "capabilities": {**detected["capabilities"], "sm_120": False}}
+    unsupported = build_recipe_discovery_plan(hardware=unsupported_hw, candidates=[candidate], role="embedding")
+
+    assert observed["rejected_candidates"][0]["reasons"] == ["candidate_not_qualified"]
+    assert "missing_capability:sm_120" in unknown["rejected_candidates"][0]["reasons"]
+    assert "unsupported_capability:sm_120" in unsupported["rejected_candidates"][0]["reasons"]
+
+
 def test_windows_cpu_isa_uses_documented_positive_feature_ids():
     result = _windows_cpu_isa(lambda feature_id: feature_id in {40, 41})
     assert result == {"avx2": True, "avx512f": True}
