@@ -78,3 +78,10 @@ def test_cpu_receipt_keeps_cuda_owner_out_of_cpu_contract():
     args["runtime_receipt"] = {**args["runtime_receipt"], "device": "CUDA0"}
     with pytest.raises(ValueError, match="cpu_heldout_runtime_receipt_invalid"):
         cpu_heldout_terminal_receipt(**args)
+
+
+@pytest.mark.parametrize("created", [10**400, float("inf"), float("nan"), True])
+def test_cpu_owner_rejects_invalid_process_creation_time(created):
+    args = _case()
+    with pytest.raises(ValueError, match="cpu_heldout_process_identity_invalid"):
+        cpu_heldout_owner_identity(args["runtime_receipt"], (42, created))

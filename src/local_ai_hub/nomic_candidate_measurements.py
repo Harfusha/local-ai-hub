@@ -427,7 +427,7 @@ def cpu_heldout_owner_identity(runtime_receipt: Any, process_identity: Any) -> s
     _need(type(process_identity) is tuple and len(process_identity) == 2
           and _positive_int(process_identity[0])
           and type(process_identity[1]) in (int, float)
-          and math.isfinite(process_identity[1]) and process_identity[1] > 0
+          and 0 < process_identity[1] < 2**63
           and runtime_receipt.get("owner_pid") == process_identity[0],
           "cpu_heldout_process_identity_invalid")
     return canonical_digest({
