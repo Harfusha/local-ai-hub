@@ -54,9 +54,17 @@ absolute `root`. Set `mcp_http.enabled = false` to retain stdio. REST
 [`build_codex_mcp_entries`](../tools/setup.py) and
 [the Codex bundle](../plugins/codex/local-ai-hub/README.md).
 
+Run `python tools/verify_agent_handshake.py --probe-mcp-http` to check the
+configured shared listener independently of stdio. The probe initializes
+one loopback session, compares the advertised tool names with the generic
+HTTP adapter's effective catalog and closes its session. A mismatch or
+unconfirmed close returns a nonzero exit code. This check calls no tools
+and cannot establish IDE trust, model readiness or individual action access.
+The separate `--probe-mcp` option starts a temporary stdio server.
+
 ## The public tool families
 
-There are seven tool families. Feature and hardware profiles can omit a tool or
+The current source defines eight tool families. Feature and hardware profiles can omit a tool or
 individual actions; a table row is not permission to call every action.
 
 | Family | Purpose | Important boundary |
@@ -67,6 +75,7 @@ individual actions; a table row is not permission to call every action.
 | `local_ai_rag` | Root-scoped semantic retrieval and document ingestion | Semantic candidate counts are approximate; use lexical repository search for exact source matches. |
 | `local_ai_coord` | Plans, task lifecycle, scoped memory, leases and verification | Read current revisions before mutations; never manufacture evidence or ownership. |
 | `local_ai_task` | Configured model work, routing, evaluation and async controls | Check action-specific inputs, configured backend/model availability, request limits and runtime resources. Quality evaluations do not gate ordinary dispatch. `compress` is not a substitute for review. |
+| `local_ai_recipe_candidates` | Recipe discovery, candidate versions and qualification evidence | Planning requires authorization. These actions cannot execute experiments or activate a recipe. |
 | `local_ai_work` | Bounded delegated work and existing work lifecycle | `submit` requires the bounded-work feature, explicit task/path scope, applicable authorization and request limits. Evaluation evidence is informational. |
 
 The [API registry](API_REGISTRY.md), [HTTP guide](HTTP_API.md) and

@@ -640,6 +640,88 @@ def probe_mcp_stdio(repo_root: Path, *, timeout_seconds: float = 15.0) -> tuple[
         return False, f"MCP handshake advertised disabled tools: {', '.join(unexpected)}"
     return True, f"MCP stdio handshake OK ({len(names)} tools: {', '.join(sorted(names))})"
 
+def _http_catalog(port: int) -> set[str]:
+    """List the local shared Hub catalog without starting a server or invoking tools."""
+    import http.client
+
+    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+    def exchange(method, payload=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request(method, "/mcp", body=json.dumps(payload) if payload else None, headers=headers)
+            response = connection.getresponse()
+            if response.status == 200 and payload and payload.get("method") == "initialize":
+                session = response.getheader("Mcp-Session-Id")
+                if not session or not re.fullmatch(r"[!-~]{1,256}", session):
+                    raise ValueError("Missing MCP session")
+                headers["Mcp-Session-Id"] = session
+            if response.status not in ((200, 204) if method == "DELETE" else (200, 202, 204)):
+                raise ValueError("Unexpected MCP HTTP status")
+            if not payload or "id" not in payload:
+                return None
+            raw = response.read(2_097_153)
+            if len(raw) > 2_097_152 or response.status != 200:
+                raise ValueError("Invalid MCP response")
+            data = json.loads(raw)
+            if (data.get("jsonrpc") != "2.0" or type(data.get("id")) is not int
+                    or data["id"] != payload["id"] or "error" in data or type(data.get("result")) is not dict):
+                raise ValueError("Invalid MCP envelope")
+            return data["result"]
+        finally:
+            connection.close()
+
+    try:
+        version = "2025-03-26"
+        result = exchange("POST", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": version, "capabilities": {},
+            "clientInfo": {"name": "local-ai-hub-handshake-check", "version": "1"},
+        }})
+        if (result["serverInfo"]["name"] != "Local AI Hub (compact)"
+                or result["protocolVersion"] != version):
+            raise ValueError("Unexpected MCP identity")
+        headers["MCP-Protocol-Version"] = version
+        exchange("POST", {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        listing = exchange("POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools = listing["tools"]
+        if type(tools) is not list or listing.get("nextCursor") is not None:
+            raise ValueError("Incomplete MCP catalog")
+        names = {tool["name"] for tool in tools}
+        if len(names) != len(tools) or any(type(name) is not str or not name for name in names):
+            raise ValueError("Invalid MCP tool names")
+        return names
+    finally:
+        if "Mcp-Session-Id" in headers:
+            exchange("DELETE")
+
+
+def probe_mcp_http() -> tuple[bool, str]:
+    """Compare the shared listener with the generic HTTP adapter's effective tool set."""
+    try:
+        url = _configured_codex_http_url()
+        if not url:
+            return False, "Shared MCP HTTP is disabled"
+        from urllib.parse import urlsplit
+        from local_ai_hub.client_adapters.registry import ClientRegistry
+        from local_ai_hub.config import load_mcp_config
+        from local_ai_hub.features import FeatureSet
+
+        root = Path(__file__).resolve().parents[1]
+        explicit = os.environ.get("LOCAL_AI_CONFIG")
+        config = root / Path(explicit).expanduser() if explicit else root / "config.toml"
+        if not explicit and not config.is_file():
+            config = Path.home() / ".local-ai-hub" / "config.toml"
+        features = FeatureSet.from_config(load_mcp_config(config))
+        expected = set(ClientRegistry.get(client_id="generic_mcp").filter_tools(features.enabled_tools))
+        names = _http_catalog(urlsplit(url).port)
+    except Exception as exc:
+        return False, f"MCP HTTP handshake or session cleanup failed ({type(exc).__name__})"
+    if names != expected:
+        missing = ", ".join(sorted(expected - names)) or "none"
+        return False, f"MCP HTTP catalog mismatch (missing {missing}, unexpected count {len(names - expected)})"
+    return True, f"MCP HTTP handshake and session cleanup OK ({len(names)} tools)"
+
+
 def probe_hub_readiness() -> tuple[bool, str]:
     """Check only the selected local listener without auto-start or redirects."""
     import http.client
@@ -683,6 +765,8 @@ def main() -> int:
         action="store_true",
         help="Launch bundled MCP stdio and verify the tool catalog for the effective configuration.",
     )
+    parser.add_argument("--probe-mcp-http", action="store_true",
+                        help="Verify the configured shared loopback MCP catalog without launching stdio.")
     args = parser.parse_args(sys.argv[1:])
 
     print("=" * 60)
@@ -844,6 +928,10 @@ def main() -> int:
     else:
         print("[SKIP] MCP stdio handshake skipped; pass --probe-mcp to opt in.")
 
+    if args.probe_mcp_http:
+        ok, detail = probe_mcp_http()
+        print(f"[{'OK' if ok else 'FAIL'}] {detail}")
+        mcp_failed = mcp_failed or not ok
     print("=" * 60)
     return 1 if hub_failed or mcp_failed else 0
 
