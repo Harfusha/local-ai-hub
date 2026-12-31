@@ -377,6 +377,28 @@ class HubControl:
                         data["overview_resident_models"] = resident
                 except (OSError, RuntimeError, ValueError):
                     pass  # The overview remains available when inventory cannot be read.
+            if view == "Models & search":
+                try:
+                    training_status = client.get(
+                        "/api/model-training/status",
+                        timeout=1.5,
+                        requires_heavy_work=False,
+                    )
+                    if (isinstance(training_status, dict)
+                            and training_status.get("success") is True
+                            and training_status.get("storage_status") in {"available", "unavailable"}
+                            and not training_status.get("outcome_unknown")):
+                        data["model_training_status"] = training_status
+                    else:
+                        data["model_training_status"] = {
+                            "success": False,
+                            "storage_status": "unavailable",
+                        }
+                except (OSError, RuntimeError, ValueError):
+                    data["model_training_status"] = {
+                        "success": False,
+                        "storage_status": "unavailable",
+                    }
             if view == "Overview":
                 try:
                     endpoints = client.get(_endpoint_stats_path(root), timeout=1.5, requires_heavy_work=False)
