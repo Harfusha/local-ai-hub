@@ -176,7 +176,10 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
         else row["resource_estimate"]["artifact_bytes"] or 0,
         row["candidate_id"],
     ))
-    return {"status": "qualification_required" if alternatives else "capability_evidence_required",
+    status = ("qualification_required" if alternatives else
+              "capability_evidence_required" if capability_evidence_gaps else
+              "no_suitable_alternative")
+    return {"status": status,
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
             "capability_evidence_gaps": sorted(capability_evidence_gaps, key=lambda row: row["candidate_id"]),
             "execution_authorized": False, "installation_authorized": False}

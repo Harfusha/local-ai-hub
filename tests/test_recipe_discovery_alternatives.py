@@ -92,6 +92,24 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     assert result["installation_authorized"] is False
 
 
+def test_unknown_capability_and_confirmed_unsupported_statuses_are_distinct():
+    candidate = {"id": "gpu", "backend_id": "llama_cpp:rev:cuda", "qualification_status": "candidate"}
+    unknown = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "gpu", "reasons": ["candidate_not_qualified", "missing_capability:cuda"],
+    }]}, [candidate])
+    unsupported = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "gpu", "reasons": ["candidate_not_qualified", "unsupported_capability:cuda"],
+    }]}, [candidate])
+
+    assert unknown["status"] == "capability_evidence_required"
+    assert unknown["capability_evidence_gaps"][0]["confidence"] == "unknown"
+    assert unsupported["status"] == "no_suitable_alternative"
+    assert unsupported["capability_evidence_gaps"] == []
+    assert unsupported["excluded"] == [{
+        "candidate_id": "gpu", "reasons": ["unsupported_capability:cuda"],
+    }]
+
+
 @pytest.mark.parametrize("status", ["rejected", "retired", "blocked", None])
 def test_explicit_noncandidate_status_is_not_proposed_as_alternative(status):
     from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
