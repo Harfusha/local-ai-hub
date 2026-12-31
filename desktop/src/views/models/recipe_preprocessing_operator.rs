@@ -6,6 +6,7 @@ struct Inputs {
     path: String,
     sha256: String,
     confirmed: bool,
+    smoke: bool,
 }
 
 fn label(locale: Locale, english: &'static str, czech: &'static str) -> &'static str {
@@ -40,11 +41,23 @@ pub(super) fn controls(
             "Porovnání CPU preprocessing receptů",
         ),
         |ui| {
-            ui.small(label(
-                locale,
-                "Runs a reviewed comparison on an already staged pack. No download or activation.",
-                "Spustí schválené porovnání na připraveném packu. Bez stahování a aktivace.",
-            ));
+            ui.small(if inputs.smoke {
+                label(locale,
+                    "Runs one native smoke check on a staged pack. No download or activation.",
+                    "Spustí jeden nativní smoke test připraveného packu. Bez stahování a aktivace.")
+            } else {
+                label(locale,
+                    "Runs a reviewed comparison on an already staged pack. No download or activation.",
+                    "Spustí schválené porovnání na připraveném packu. Bez stahování a aktivace.")
+            });
+            let previous_smoke = inputs.smoke;
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut inputs.smoke, false, label(locale, "Comparison", "Porovnání"));
+                ui.radio_value(&mut inputs.smoke, true, label(locale, "Staged smoke", "Smoke připraveného packu"));
+            });
+            if previous_smoke != inputs.smoke {
+                inputs.confirmed = false;
+            }
             ui.label(label(
                 locale,
                 "Reviewed request file under C:/AI/benchmarks",
@@ -60,8 +73,8 @@ pub(super) fn controls(
                 &mut inputs.confirmed,
                 label(
                     locale,
-                    "I authorize this exact CPU comparison.",
-                    "Schvaluji toto přesné CPU porovnání.",
+                    if inputs.smoke { "I authorize this exact staged CPU smoke." } else { "I authorize this exact CPU comparison." },
+                    if inputs.smoke { "Schvaluji tento přesný CPU smoke." } else { "Schvaluji toto přesné CPU porovnání." },
                 ),
             );
             let ready =
@@ -69,7 +82,11 @@ pub(super) fn controls(
             if ui
                 .add_enabled(
                     ready,
-                    egui::Button::new(label(locale, "Run comparison", "Spustit porovnání")),
+                    egui::Button::new(if inputs.smoke {
+                        label(locale, "Run staged smoke", "Spustit smoke")
+                    } else {
+                        label(locale, "Run comparison", "Spustit porovnání")
+                    }),
                 )
                 .clicked()
             {
@@ -77,7 +94,7 @@ pub(super) fn controls(
                 request = Some(super::request(
                     "model_manage",
                     json!({
-                        "action": "evaluate_cpu_preprocessing_recipes",
+                        "action": if inputs.smoke { "smoke_staged_cpu_preprocessing" } else { "evaluate_cpu_preprocessing_recipes" },
                         "confirmed": true,
                         "request_path": inputs.path,
                         "request_sha256": inputs.sha256

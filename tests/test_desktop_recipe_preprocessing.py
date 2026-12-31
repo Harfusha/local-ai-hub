@@ -30,6 +30,17 @@ def test_request_requires_confirmation_and_exact_file(tmp_path):
         m.prepare_request(args, root=tmp_path / "missing")
 
 
+def test_desktop_routes_explicit_smoke_confirmation(monkeypatch):
+    from tools.desktop_dispatch_models import dispatch_models
+
+    monkeypatch.setattr(m, "dispatch_recipe_preprocessing", lambda control, args: (control, args))
+    args = {"action": "smoke_staged_cpu_preprocessing", "confirmed": True,
+            "request_path": "request.json", "request_sha256": "a" * 64}
+    assert dispatch_models(None, "control", "model_manage", args) == ("control", args)
+    with pytest.raises(ValueError):
+        dispatch_models(None, "control", "model_manage", {**args, "confirmed": False})
+
+
 def test_smoke_request_requires_its_own_pinned_fields(tmp_path):
     data = {"expected_plan_sha256": "a" * 64, "stage_receipt_sha256": "b" * 64, "memory_limit_mib": 4096}
     raw = json.dumps(data).encode()

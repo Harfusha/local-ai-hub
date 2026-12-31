@@ -108,7 +108,7 @@ def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) ->
             from tools.desktop_dispatch_teacher_queue import dispatch_teacher_queue
 
             return dispatch_teacher_queue(control, args)
-        if action == "evaluate_cpu_preprocessing_recipes":
+        if action in ("evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing"):
             from tools.desktop_dispatch_recipe_preprocessing import dispatch_recipe_preprocessing
 
             return dispatch_recipe_preprocessing(control, args)
