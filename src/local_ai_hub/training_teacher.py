@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
-from typing import Any, Iterable, Literal, Mapping
+from typing import Any, Callable, Iterable, Literal, Mapping
 
 
 TeacherStatus = Literal["proposed", "verified", "abstained"]
@@ -28,6 +28,16 @@ class TeacherValidation:
     @property
     def verified(self) -> bool:
         return self.status == "verified"
+
+
+@dataclass(frozen=True)
+class TeacherRepairResult:
+    validation: TeacherValidation
+    attempts: tuple[TeacherValidation, ...]
+
+    @property
+    def verified(self) -> bool:
+        return self.validation.verified
 
 
 def _is_text(value: Any) -> bool:
@@ -158,6 +168,68 @@ def validate_teacher_proposal(proposal: Mapping[str, Any], *, source_text: str |
     except (TypeError, ValueError):
         errors.append("proposal must contain finite JSON values")
     return TeacherValidation("abstained" if errors else "verified", frozen_copy, tuple(errors))
+
+
+def validate_with_repair(
+    proposal: Mapping[str, Any],
+    *,
+    repair: Callable[[Mapping[str, Any], tuple[str, ...], int], Mapping[str, Any]],
+    source_text: str | None = None,
+    max_repairs: int = 2,
+) -> TeacherRepairResult:
+    """Run bounded response repair while preserving input and teacher identity.
+
+    Repair callback receives the last proposal, deterministic validation errors,
+    and 1-based repair number. Every response is revalidated. This helper never
+    approves a label; human review remains a separate explicit transition.
+    """
+    if not callable(repair):
+        raise ValueError("repair must be callable")
+    if type(max_repairs) is not int or not 0 <= max_repairs <= 3:
+        raise ValueError("max_repairs must be an integer from 0 through 3")
+    current = validate_teacher_proposal(proposal, source_text=source_text)
+    original = deepcopy(dict(current.proposal))
+    attempts = [current]
+    immutable_keys = ("example_id", "task", "input", "raw_output", "teacher")
+    for repair_number in range(1, max_repairs + 1):
+        if current.verified:
+            break
+        try:
+            candidate = repair(deepcopy(dict(current.proposal)), current.errors, repair_number)
+        except Exception as exc:
+            current = TeacherValidation(
+                "abstained", deepcopy(dict(current.proposal)),
+                (f"repair attempt {repair_number} failed: {type(exc).__name__}",),
+            )
+            attempts.append(current)
+            break
+        if not isinstance(candidate, Mapping):
+            current = TeacherValidation(
+                "abstained", deepcopy(dict(current.proposal)),
+                (f"repair attempt {repair_number} did not return an object",),
+            )
+            attempts.append(current)
+            break
+        try:
+            candidate_copy = deepcopy(dict(candidate))
+        except (TypeError, ValueError):
+            current = TeacherValidation(
+                "abstained", deepcopy(dict(current.proposal)),
+                (f"repair attempt {repair_number} did not return a copyable object",),
+            )
+            attempts.append(current)
+            break
+        changed = [key for key in immutable_keys if candidate_copy.get(key) != original.get(key)]
+        if changed:
+            current = TeacherValidation(
+                "abstained", candidate_copy,
+                (f"repair attempt {repair_number} changed immutable identity fields: {', '.join(changed)}",),
+            )
+            attempts.append(current)
+            break
+        current = validate_teacher_proposal(candidate_copy, source_text=source_text)
+        attempts.append(current)
+    return TeacherRepairResult(current, tuple(attempts))
 
 
 def record_human_review(validation: TeacherValidation, *, reviewer_id: str, approved: bool, reason: str) -> TeacherValidation:

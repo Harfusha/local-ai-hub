@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from local_ai_hub.training_teacher import record_human_review, validate_teacher_proposal
+from local_ai_hub.training_teacher import record_human_review, validate_teacher_proposal, validate_with_repair
 
 
 def _proposal(task: str = "decision") -> dict:
@@ -55,6 +55,41 @@ def test_human_approval_is_a_separate_explicit_transition() -> None:
     rejected = record_human_review(result, reviewer_id="operator-1", approved=False, reason="Label is wrong")
     assert approved.human_approved and approved.reviewer_id == "operator-1"
     assert not rejected.human_approved and rejected.status == "abstained"
+
+
+def test_bounded_repair_revalidates_response_and_never_approves_label() -> None:
+    proposal = _proposal("preprocessing")
+    proposal["evidence"] = [{"start": 0, "end": 5, "quote": "wrong"}]
+    calls = []
+
+    def repair(last, errors, number):
+        calls.append((number, errors))
+        fixed = dict(last)
+        fixed["evidence"] = [{"start": 6, "end": 7, "quote": "A"}]
+        return fixed
+
+    result = validate_with_repair(proposal, repair=repair, source_text="class A {}", max_repairs=2)
+    assert result.verified
+    assert len(result.attempts) == 2
+    assert calls[0][0] == 1 and calls[0][1]
+    assert result.validation.human_approved is False
+
+
+def test_repair_cannot_change_sample_identity_and_is_bounded() -> None:
+    proposal = _proposal()
+    proposal["label"]["selected"] = "not-legal"
+    calls = []
+
+    def repair(last, _errors, number):
+        calls.append(number)
+        return {**last, "input": {"options": ["changed"]}}
+
+    result = validate_with_repair(proposal, repair=repair, max_repairs=3)
+    assert not result.verified
+    assert calls == [1]
+    assert "immutable identity fields: input" in result.validation.errors[0]
+    with pytest.raises(ValueError, match="max_repairs"):
+        validate_with_repair(proposal, repair=repair, max_repairs=4)
 
 
 def test_unverified_proposal_cannot_be_human_approved() -> None:

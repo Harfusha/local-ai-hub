@@ -65,16 +65,36 @@ def test_rejected_example_cannot_be_promoted_and_is_not_exported(tmp_path):
 def test_job_checkpoint_is_revision_gated_and_manifest_is_write_once(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
     manifest_sha = "a" * 64
-    assert store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "running", {"epoch": 1}) == 1
+    assert store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "queued") == 1
+    assert store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "running", {"epoch": 1}, expected_revision=1) == 2
     assert store.get_job("job-1")["checkpoint"] == {"epoch": 1}
-    assert store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "paused", {"epoch": 2}, expected_revision=1) == 2
+    assert store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "paused", {"epoch": 2}, expected_revision=2) == 3
     with pytest.raises(ValueError, match="revision changed"):
-        store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "running", expected_revision=1)
+        store.save_job("job-1", {"kind": "decision", "seed": 7}, manifest_sha, "running", expected_revision=2)
     target = tmp_path / "manifest.json"
     digest = store.write_manifest(target, {"schema_version": 1})
     assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
     with pytest.raises(FileExistsError):
         store.write_manifest(target, {"schema_version": 1})
+
+
+def test_job_resume_keeps_recipe_and_manifest_and_enforces_terminal_states(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    recipe = {"kind": "decision", "seed": 7}
+    digest = "b" * 64
+    assert store.save_job("job-2", recipe, digest, "queued") == 1
+    with pytest.raises(ValueError, match="expected_revision"):
+        store.save_job("job-2", recipe, digest, "running")
+    assert store.save_job("job-2", recipe, digest, "running", expected_revision=1) == 2
+    assert store.save_job("job-2", recipe, digest, "paused", {"epoch": 2}, expected_revision=2) == 3
+    assert store.save_job("job-2", recipe, digest, "running", {"epoch": 2}, expected_revision=3) == 4
+    with pytest.raises(ValueError, match="immutable"):
+        store.save_job("job-2", {**recipe, "seed": 8}, digest, "paused", expected_revision=4)
+    with pytest.raises(ValueError, match="immutable"):
+        store.save_job("job-2", recipe, "c" * 64, "paused", expected_revision=4)
+    assert store.save_job("job-2", recipe, digest, "complete", {"epoch": 4}, expected_revision=4) == 5
+    with pytest.raises(ValueError, match="invalid job state transition"):
+        store.save_job("job-2", recipe, digest, "running", expected_revision=5)
 
 
 def test_approval_requires_human_evidence_and_split_fails_closed_for_tiny_data(tmp_path):

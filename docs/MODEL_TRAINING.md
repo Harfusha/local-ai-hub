@@ -34,9 +34,13 @@ The report includes development tuning and a one-time untouched test evaluation.
 
 Decision capture is also opt-in: set `training_capture.enabled=true`, `training_capture.mode="personal"`, and name the exact authorized repository in `training_capture.personal_roots`. The Hub stores only typed decision features, legal options, deterministic baseline, result and task/session/evidence provenance. It omits `training_content`; records start at `raw` with `quality.status=unreviewed`. A baseline or model prediction is not a training label. Human approval is required before a grouped manifest can include a row. Metadata-only mode and the shipped disabled default store no example content.
 
+`training_teacher.validate_with_repair` provides a bounded response-repair boundary for local teacher integrations. It revalidates each response against the task schema and source offsets, stops after at most three repair calls, and rejects changes to example ID, task, input, raw output, or teacher identity. A verified proposal remains unapproved; `record_human_review` and the shared store's approved transition remain required. This helper does not start a teacher or create a Decision model.
+
 ## Shared pipeline operator CLI
 
 The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher, infer labels, or train a model. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
+
+The shared store's job receipts are metadata only; they do not execute or schedule training. A new job starts as `queued`, then follows explicit state transitions. Resume updates require the latest revision and preserve the original recipe and manifest digest; a changed recipe or dataset needs a new job ID. `complete` and `cancelled` are terminal.
 
 ```powershell
 python -m tools.model_training.pipeline_cli --state-dir $stateDir summary

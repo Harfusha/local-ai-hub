@@ -26,6 +26,14 @@ _STAGE_EDGES = {
     "rejected": frozenset(),
 }
 _JOB_STATES = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
+_JOB_STATE_EDGES = {
+    "queued": frozenset({"running", "cancelled"}),
+    "running": frozenset({"paused", "failed", "complete", "cancelled"}),
+    "paused": frozenset({"running", "cancelled"}),
+    "failed": frozenset({"queued", "cancelled"}),
+    "complete": frozenset(),
+    "cancelled": frozenset(),
+}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _RECORD_ID = re.compile(r"[0-9a-f]{32}\Z")
 
@@ -343,8 +351,19 @@ class ModelPipelineStore:
         now, checkpoint_json, recipe_json = time.time(), _json(dict(checkpoint or {})), _json(dict(recipe))
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT revision FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            revision = (current["revision"] if current else 0)
+            current = db.execute("SELECT revision, recipe, manifest_sha256, state FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            revision = current["revision"] if current else 0
+            if current is None and state != "queued":
+                raise ValueError("new job must start queued")
+            if current is None and expected_revision not in (None, 0):
+                raise ValueError("new job revision must be zero")
+            if current is not None:
+                if expected_revision is None:
+                    raise ValueError("existing job update needs expected_revision")
+                if json.loads(current["recipe"]) != dict(recipe) or current["manifest_sha256"] != manifest_sha256:
+                    raise ValueError("job recipe and manifest are immutable; create a new job")
+                if state not in _JOB_STATE_EDGES[current["state"]]:
+                    raise ValueError(f"invalid job state transition: {current['state']} -> {state}")
             if expected_revision is not None and revision != expected_revision:
                 raise ValueError("job revision changed; reload before resuming")
             revision += 1
