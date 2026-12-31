@@ -1367,10 +1367,11 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     if registered:
         measurement = report["candidate_measurement"]
         identity["service_sha256"] = measurement["producer"]["service_sha256"]
-        if registered_cuda:
-            for field in ("observation_sha256", "terminal_sha256", "operator_attestation_sha256",
-                          "runtime_manifest_sha256"):
-                identity[field] = measurement[field]
+        device_fields = (("observation_sha256",) if registered_cuda
+                         else ("runtime_roster_sha256", "cpu_capabilities_sha256"))
+        for field in ("terminal_sha256", "operator_attestation_sha256", "runtime_manifest_sha256",
+                      *device_fields):
+            identity[field] = measurement.get(field)
     if evaluator.get("id") != ("embedding_retrieval_eval.v1" if registered else "qualify_embedding_retrieval.v1"):
         incomplete.append("candidate_evaluator_id_invalid")
     if source.get("path") != ("src/local_ai_hub/nomic_candidate_execution.py" if registered
@@ -1438,7 +1439,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     reviewer_id = policy.get("reviewer_id")
     if not isinstance(reviewer_id, str) or not reviewer_id.strip():
         incomplete.append("reviewer_id_missing")
-    elif registered_cuda and reviewer_id.strip().casefold() == dataset["operator_id"].strip().casefold():
+    elif registered and reviewer_id.strip().casefold() == dataset["operator_id"].strip().casefold():
         incomplete.append("independent_reviewer_required")
     dataset_review = policy.get("dataset_review") if isinstance(policy.get("dataset_review"), dict) else {}
     review["reviewer_claim"] = {

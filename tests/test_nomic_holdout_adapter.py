@@ -550,7 +550,10 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
         "reviewer_id": "reviewer", "expires_at": valid_until,
         "bindings": {**result["candidate_measurement"]["producer"], "dataset_sha256": dataset_sha,
                      "candidate_report_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
-                     "run_id": "a" * 32, "model_tree_sha256": NOMIC_Q5_SHA256, "host_fingerprint": host},
+                     "run_id": "a" * 32, "model_tree_sha256": NOMIC_Q5_SHA256, "host_fingerprint": host,
+                     **{field: result["candidate_measurement"][field] for field in (
+                         "terminal_sha256", "operator_attestation_sha256", "runtime_manifest_sha256",
+                         "runtime_roster_sha256", "cpu_capabilities_sha256")}},
         "dataset_review": {"operator_id": "operator-1", "held_out_confirmed": True, "label_provenance": "fixture"},
         "quality_thresholds_by_language": {
             lang: {"min_case_count": 20, "minimums": dict.fromkeys(qualification.RETRIEVAL_METRICS, 0.1)}
@@ -567,6 +570,17 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert checked["activation_allowed"] is False
     assert checked["observations"]["query_embedding_p95_ms"] == 1
     assert checked["observations"]["retained_job_peak_bytes"] == 950_000_000
+    policy["reviewer_id"] = " OPERATOR-1 "
+    assert "independent_reviewer_required" in review()["reasons"]
+    policy["reviewer_id"] = "reviewer"
+    for field in ("terminal_sha256", "operator_attestation_sha256", "runtime_manifest_sha256",
+                  "runtime_roster_sha256", "cpu_capabilities_sha256"):
+        expected = policy["bindings"].pop(field)
+        assert f"review_binding_missing:{field}" in review()["reasons"]
+        policy["bindings"][field] = "0" * 64
+        assert f"review_binding_mismatch:{field}" in review()["reasons"]
+        policy["bindings"][field] = expected
+    assert review()["review_result"] == "candidate_review_passed"
     limits["max_retained_job_peak_bytes"] -= 1
     assert "review_candidate_measurement_memory_limit_exceeded" in review()["reasons"]
     limits["max_query_embedding_plus_bruteforce_p95_ms"] = limits.pop("max_query_embedding_p95_ms")

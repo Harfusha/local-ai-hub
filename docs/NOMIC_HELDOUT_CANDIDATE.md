@@ -208,11 +208,16 @@ alongside the run, host, dataset, model and report hashes. These identify
 the execution, ranking and service files on disk around the measurement.
 They do not attest the installed process.
 
-For CUDA, also copy the independently checked `observation_sha256`,
-`terminal_sha256`, `operator_attestation_sha256` and `runtime_manifest_sha256`
-from `candidate_measurement` into the review policy's `bindings`. Use a reviewer
-distinct from the dataset operator. The tool checks the claimed IDs but cannot
-authenticate people or establish that a review was blind. It replays the
+For both devices, independently check and bind `terminal_sha256`,
+`operator_attestation_sha256` and `runtime_manifest_sha256` from
+`candidate_measurement`. CUDA also requires `observation_sha256`. CPU requires
+`runtime_roster_sha256` and `cpu_capabilities_sha256`. Both CPU qualification
+records and their matching host measurements must carry the same capability
+digest. The audit host can differ from the deployment host.
+
+For both devices use a reviewer distinct from the dataset operator.
+The tool checks the claimed IDs but cannot authenticate people or establish
+that a review was blind. For CUDA it replays the
 unexpired CUDA session, reconstructs the ordered request IDs and input hashes
 from the supplied dataset, checks public latencies and cleanup against that
 session, then recomputes relevance from the reported rankings. It cannot
