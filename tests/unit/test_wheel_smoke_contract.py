@@ -26,7 +26,7 @@ def test_smoke_fails_if_installed_planner_schema_is_missing(monkeypatch, tmp_pat
         wheel_smoke.run_smoke()
 
 
-def _install_fake_stdio_client(monkeypatch, payload: dict[str, object]) -> None:
+def _install_fake_stdio_client(monkeypatch, payload: dict[str, object], *, damage=None) -> None:
     class FakeServerParameters:
         def __init__(self, **_kwargs) -> None:
             pass
@@ -47,10 +47,17 @@ def _install_fake_stdio_client(monkeypatch, payload: dict[str, object]) -> None:
         async def list_tools(self):
             return SimpleNamespace(tools=[SimpleNamespace(name=name) for name in (
                 "local_ai_artifact", "local_ai_coord", "local_ai_rag", "local_ai_repo",
-                "local_ai_status", "local_ai_task", "local_ai_work",
-            )])
+                "local_ai_status", "local_ai_task", "local_ai_work", "local_ai_recipe_candidates",
+            ) if damage != "missing" or name != "local_ai_recipe_candidates"],
+                nextCursor="next" if damage == "partial" else None)
 
         async def call_tool(self, _name, _arguments):
+            if _name == "local_ai_recipe_candidates":
+                assert _arguments == {"action": "list"}
+                return SimpleNamespace(isError=damage == "error", structuredContent={
+                    "success": True, "candidate_versions": ["unexpected"] if damage == "populated" else [],
+                    "execution": {"performed": damage == "executed", "activation_performed": damage == "active"},
+                })
             return SimpleNamespace(
                 isError=False,
                 content=[SimpleNamespace(text=json.dumps(payload))],
@@ -193,12 +200,19 @@ def test_stdio_roundtrip_accepts_compact_status_without_retired_metrics(monkeypa
 
     assert result == {
         "server_name": "local-ai",
-        "tool_count": 7,
+        "tool_count": 8,
         "ollama_online": False,
         "status_success": True,
         "hub_online": True,
         "degraded": False,
     }
+
+
+@pytest.mark.parametrize("damage", ["missing", "partial", "error", "populated", "executed", "active"])
+def test_wheel_rejects_incomplete_catalog_or_unconfirmed_recipe_listing(monkeypatch, tmp_path, damage):
+    _install_fake_stdio_client(monkeypatch, {"success": True, "ollama_online": False}, damage=damage)
+    with pytest.raises(wheel_smoke.SmokeError, match="catalog mismatch|recipe listing"):
+        asyncio.run(wheel_smoke._stdio_roundtrip(tmp_path / "smoke.toml", cwd=tmp_path, timeout=1))
 
 
 def test_stdio_roundtrip_reports_degraded_but_online_status(monkeypatch, tmp_path) -> None:

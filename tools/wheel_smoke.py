@@ -237,6 +237,7 @@ async def _stdio_roundtrip(config_path: Path, *, cwd: Path, timeout: float) -> d
 
     env = os.environ.copy()
     env["LOCAL_AI_CONFIG"] = str(config_path)
+    env.pop("LOCAL_AI_AGENT", None)
     params = StdioServerParameters(
         command=sys.executable,
         args=["-I", "-c", _mcp_child_source()],
@@ -250,8 +251,17 @@ async def _stdio_roundtrip(config_path: Path, *, cwd: Path, timeout: float) -> d
                     initialized = await asyncio.wait_for(session.initialize(), timeout=timeout)
                     tools = await asyncio.wait_for(session.list_tools(), timeout=timeout)
                     tool_names = {tool.name for tool in tools.tools}
-                    if "local_ai_status" not in tool_names:
-                        raise SmokeError("installed MCP server did not advertise local_ai_status")
+                    expected = {
+                        "local_ai_artifact", "local_ai_coord", "local_ai_rag", "local_ai_recipe_candidates",
+                        "local_ai_repo", "local_ai_status", "local_ai_task", "local_ai_work",
+                    }
+                    catalog_ok = (tool_names == expected and len(tools.tools) == len(expected)
+                                  and getattr(tools, "nextCursor", None) is None)
+                    recipes = None
+                    if catalog_ok:
+                        recipes = await asyncio.wait_for(
+                            session.call_tool("local_ai_recipe_candidates", {"action": "list"}), timeout=timeout,
+                        )
                     result = await asyncio.wait_for(
                         session.call_tool("local_ai_status", {"detail": "brief", "extra_fields": ["queued", "cache_hits"]}),
                         timeout=timeout,
@@ -259,6 +269,16 @@ async def _stdio_roundtrip(config_path: Path, *, cwd: Path, timeout: float) -> d
     except asyncio.TimeoutError as exc:
         raise SmokeError("MCP stdio roundtrip exceeded its deadline") from exc
 
+    if not catalog_ok:
+        missing = ", ".join(sorted(expected - tool_names)) or "none"
+        raise SmokeError(f"installed MCP catalog mismatch (missing {missing}, count {len(tools.tools)})")
+    listing = getattr(recipes, "structuredContent", None)
+    if (getattr(recipes, "isError", False) or not isinstance(listing, dict)
+            or listing.get("success") is not True or listing.get("candidate_versions") != []
+            or not isinstance(listing.get("execution"), dict)
+            or listing["execution"].get("performed") is not False
+            or listing["execution"].get("activation_performed") is not False):
+        raise SmokeError("installed MCP recipe listing did not confirm an empty, inactive store")
     if getattr(result, "isError", False):
         raise SmokeError("local_ai_status returned an MCP error")
     content = getattr(result, "content", ())
