@@ -107,6 +107,12 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "recipe": dict(candidate.get("recipe", {})),
             "runtime_supported_parameters": list(candidate.get("runtime_supported_parameters", [])),
             "runtime_parameter_evidence": "candidate_declared_unverified",
+            "runtime_fingerprint_evidence": {
+                "status": "not_observed",
+                "confidence": "unknown",
+                "sha256": None,
+                "declared_identity": candidate.get("runtime_identity"),
+            },
             "runtime_syntax_evidence": [
                 {"experiment_id": item.get("experiment_id"), "kind": item.get("kind"),
                  "command_template": item.get("command_template"), "state": "syntax_only"}

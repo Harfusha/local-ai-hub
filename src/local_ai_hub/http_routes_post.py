@@ -264,7 +264,7 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
-        "snapshot": detected_hardware,
+        "snapshot": hardware,
     }
     result["attempt_history"] = {
         "source": ("caller_and_local_store" if payload.get("attempted_experiment_ids") and persisted_attempts

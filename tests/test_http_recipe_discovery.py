@@ -17,6 +17,10 @@ def test_selected_model_catalog_stays_candidate_only_until_qualified():
     assert result["baseline"] is None or result["baseline"]["safe_fallback_eligible"] is False
     assert all("candidate_not_qualified" in row["reasons"] for row in result["rejected_candidates"])
     assert result["execution"]["performed"] is False
+    assert result["hardware_evidence"] == {
+        "source": "caller_supplied", "verified_physical_device": False,
+        "snapshot": {"capabilities": [], "available_resources": {"ram_gib": 16}},
+    }
 
 
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():

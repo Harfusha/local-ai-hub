@@ -290,6 +290,10 @@ def test_cli_discovery_uses_selected_stock_catalog_without_caller_candidate_json
     result = cli._read_input("-")
 
     assert result["discovery_next_steps"]["execution_authorized"] is False
+    assert result["hardware_evidence"] == {
+        "source": "caller_supplied", "verified_physical_device": False,
+        "snapshot": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32}},
+    }
     assert result["catalog_sources"]["catalog"] == "selected_stock_models"
     assert result["catalog_sources"]["availability_verified"] is False
     assert result["catalog_sources"]["activation_authorized"] is False

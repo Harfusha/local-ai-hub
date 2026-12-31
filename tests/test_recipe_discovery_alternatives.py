@@ -17,6 +17,26 @@ def test_preferred_model_ids_reject_malformed_values(preferred):
         plan_discovery_alternatives({"baseline": None}, [], preferred_model_ids=preferred)
 
 
+def test_runtime_fingerprint_is_explicitly_unknown_without_runtime_observation():
+    candidate = {
+        "id": "cpu", "model_id": "m", "backend_id": "llama_cpp:rev:cpu",
+        "qualification_status": "candidate", "recipe": {}, "artifact_provenance": [],
+        "runtime_identity": {"runtime": "llama.cpp", "revision": "rev"},
+    }
+    plan = {
+        "baseline": None,
+        "rejected_candidates": [{"candidate_id": "cpu", "reasons": ["candidate_not_qualified"]}],
+        "benchmark": {"schedule": []},
+    }
+
+    result = plan_discovery_alternatives(plan, [candidate])
+
+    assert result["alternatives"][0]["runtime_fingerprint_evidence"] == {
+        "status": "not_observed", "confidence": "unknown", "sha256": None,
+        "declared_identity": {"runtime": "llama.cpp", "revision": "rev"},
+    }
+
+
 def test_runtime_syntax_is_attached_only_to_matching_probed_schedule_rows():
     candidate = {"id": "cpu", "model_id": "m", "backend_id": "llama_cpp:rev:cpu",
                  "recipe": {}, "artifact_provenance": []}

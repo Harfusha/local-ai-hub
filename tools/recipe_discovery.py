@@ -133,7 +133,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
-        "snapshot": detected_hardware,
+        "snapshot": hardware,
     }
     result["attempt_history"] = {
         "source": ("caller_and_local_store" if value.get("attempted_experiment_ids") and persisted_attempts
