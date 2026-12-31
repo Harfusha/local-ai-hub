@@ -1223,6 +1223,50 @@ impl Desktop {
                     translations::text(self.locale, "Approved groups"), count("/approved_group_count"),
                     translations::text(self.locale, "Teacher queue"), count("/teacher_queue/total"),
                     translations::text(self.locale, "Training jobs"), count("/training_jobs/open")));
+                let control_id = egui::Id::new(("teacher_queue_control", &self.scope_id));
+                let (mut queue_id, mut revision, mut operation, mut approve) = ui.ctx()
+                    .data(|data| data.get_temp::<(String, String, String, bool)>(control_id))
+                    .unwrap_or_else(|| (String::new(), String::new(), "pause".into(), false));
+                ui.collapsing("Teacher queue control", |ui| {
+                    if let Some(items) = training.pointer("/teacher_queue/items").and_then(Value::as_array) {
+                        ui.small("First 25 queue entries");
+                        for item in items {
+                            if let (Some(id), Some(rev), Some(task), Some(status)) = (
+                                item["queue_id"].as_str(), item["revision"].as_u64(),
+                                item["task"].as_str(), item["status"].as_str(),
+                            ) {
+                                if ui.button(format!("{task} · {status} · {id}")).clicked() {
+                                    queue_id = id.to_owned();
+                                    revision = rev.to_string();
+                                    approve = false;
+                                }
+                            }
+                        }
+                    }
+                    ui.label("Queue ID");
+                    let mut changed = ui.text_edit_singleline(&mut queue_id).changed();
+                    ui.label("Expected revision");
+                    changed |= ui.text_edit_singleline(&mut revision).changed();
+                    ui.small("Use the ID and revision from the teacher queue list.");
+                    let previous = operation.clone();
+                    egui::ComboBox::from_id_salt(control_id).selected_text(&operation).show_ui(ui, |ui| {
+                        for choice in ["pause", "resume", "cancel", "requeue"] {
+                            ui.selectable_value(&mut operation, choice.into(), choice);
+                        }
+                    });
+                    if changed || previous != operation { approve = false; }
+                    ui.checkbox(&mut approve, "Confirm this queue operation");
+                    let valid_id = queue_id.len() == 32 && queue_id.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                    let rev = revision.parse::<u64>().ok().filter(|n| *n > 0);
+                    if ui.add_enabled(approve && valid_id && rev.is_some(),
+                        egui::Button::new("Apply teacher queue control")).clicked() {
+                        approve = false;
+                        self.submit(ui.ctx(), "Teacher queue control".into(), request("training_teacher_control",
+                            json!({"confirmed": true, "queue_id": queue_id, "revision": rev, "operation": operation})));
+                    }
+                });
+                ui.ctx().data_mut(|data| data.insert_temp(control_id, (queue_id, revision, operation, approve)));
                 let confirmation_id = egui::Id::new(("training_teacher_confirm", &self.scope_id));
                 let mut confirmed = ui.ctx().data(|data| data.get_temp::<bool>(confirmation_id)).unwrap_or(false);
                 let task_id = confirmation_id.with("task");

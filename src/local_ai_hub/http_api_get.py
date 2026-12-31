@@ -249,6 +249,23 @@ class HttpGetMixin:
 
         teacher_statuses = frozenset({"queued", "running", "paused", "verified", "abstained", "cancelled"})
         job_statuses = frozenset({"queued", "running", "paused", "failed", "complete", "cancelled"})
+        import sqlite3
+
+        queue_reader = getattr(getattr(app, "model_pipeline", None), "list_teacher_queue", None)
+        queue_items = None
+        if callable(queue_reader):
+            try:
+                rows = queue_reader(limit=25, offset=0)
+                queue_items = [
+                    {key: row.get(key) for key in ("queue_id", "task", "status", "revision")}
+                    for row in rows if isinstance(row, dict)
+                    and isinstance(row.get("queue_id"), str) and re.fullmatch(r"[0-9a-f]{32}", row["queue_id"])
+                    and row.get("task") in ("decision", "embedding", "preprocessing")
+                    and isinstance(row.get("status"), str) and row["status"] in teacher_statuses
+                    and type(row.get("revision")) is int and row["revision"] > 0
+                ]
+            except (OSError, RuntimeError, ValueError, TypeError, sqlite3.Error):
+                queue_items = None
         teacher_counts = _training_count_map(status.get("teacher_queue_by_status"), allowed=teacher_statuses)
         job_counts = _training_count_map(status.get("training_jobs_by_status"), allowed=job_statuses)
         self._send(200, {
@@ -265,6 +282,7 @@ class HttpGetMixin:
             },
             "teacher_queue": {
                 "total": _training_count(status.get("teacher_queue_count")),
+                "items": queue_items,
                 "by_status": teacher_counts,
             },
             "training_jobs": {
