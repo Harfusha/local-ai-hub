@@ -75,3 +75,19 @@ def test_exact_manifest_can_be_written_once_and_replayed(tmp_path, capsys):
     assert replay["output_sha256"] == train_manifest(json.loads(raw))["output_sha256"]
     with pytest.raises(FileExistsError):
         main(["--write-manifest", str(manifest_path)])
+
+
+def test_adapter_binds_manifest_and_rejects_real_data_relabeling():
+    fixture = synthetic_manifest()
+    adapter = orchestrator_adapter(fixture)
+    with pytest.raises(ValueError, match="manifest digest differs"):
+        adapter({
+            "manifest_sha256": "0" * 64,
+            "recipe": {"trainer": "portable_reference_embedding_smoke"},
+        })
+
+    relabelled = {**fixture, "dataset_kind": "approved_real"}
+    body = {key: value for key, value in relabelled.items() if key != "sha256"}
+    relabelled["sha256"] = _sha256(_canonical(body))
+    with pytest.raises(ValueError, match="synthetic_fixture only"):
+        train_manifest(relabelled)
