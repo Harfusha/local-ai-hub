@@ -780,3 +780,43 @@ def test_indexed_chunk_paths_reads_chunk_rows_not_file_rows(tmp_path):
     assert store.indexed_chunk_paths(
         workspace="ws", paths=["indexed.py", "missing-chunk.py", "other-workspace.py"],
     ) == {"indexed.py"}
+
+
+def test_stale_registration_does_not_remove_skipped_rag_paths(prep, tmp_path):
+    root = str(tmp_path)
+    add_completed_project(prep, root)
+    add_pending(prep, root, "settings.toml")
+    with closing(prep._connect()) as con:
+        con.execute("ALTER TABLE projects ADD COLUMN registered_at REAL")
+        con.execute(
+            "UPDATE projects SET phase='rag',registered_at=1.0 WHERE root=?", (root,),
+        )
+        con.commit()
+    prep._audit_rag_sync_batch = Mock(return_value=False)
+
+    def stale_registration_before_remove(*_args):
+        with closing(prep._connect()) as con:
+            con.execute(
+                "UPDATE projects SET workspace=? WHERE root=?",
+                ("replacement-workspace", root),
+            )
+            con.commit()
+        return False
+
+    prep.deterministic = SimpleNamespace(semantic_needed=Mock(side_effect=stale_registration_before_remove))
+    row = {
+        "root": root,
+        "workspace": "repo-workspace",
+        "registered_at": 1.0,
+        "generation": 7,
+        "phase": "rag",
+        "inventory_completed_generation": 0,
+    }
+
+    assert prep._step_rag(row) is False
+    prep.rag.remove_paths.assert_not_called()
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT rag_hash FROM file_refs WHERE root=? AND path=?", (root, "settings.toml"),
+        ).fetchone()
+    assert row["rag_hash"] == ""

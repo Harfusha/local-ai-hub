@@ -481,13 +481,16 @@ class PreprocessRAGMixin(PreprocessState):
                 if not needed:
                     skipped.append(rel)
         if skipped:
-            if callable(getattr(active_rag, "remove_paths", None)):
-                active_rag.remove_paths(workspace=workspace, paths=skipped)
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.execute("BEGIN IMMEDIATE")
                 if not current_registration(con):
                     return False
+                # Keep the registration snapshot locked through both RAG cleanup
+                # and its acknowledgement. Otherwise a re-registration between
+                # the guard and remove_paths() can delete rows for the new owner.
+                if callable(getattr(active_rag, "remove_paths", None)):
+                    active_rag.remove_paths(workspace=workspace, paths=skipped)
                 con.executemany(
                     "UPDATE file_refs SET rag_hash=?,updated_at=? WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                     [(pending_hashes[rel], now, root, rel, pending_hashes[rel]) for rel in skipped],
