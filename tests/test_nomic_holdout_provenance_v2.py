@@ -76,6 +76,45 @@ def _verify(parts, callback=lambda *_: True):
     )
 
 
+def _timed_setup(freeze_time, exposure_time, measured_time):
+    parts = _setup()
+    receipt, _, _, _, measurement = parts
+    freeze_statement = {
+        "kind": "freeze", "timestamp": freeze_time,
+        "statement": {key: receipt[key] for key in (
+            "schema", "dataset_sha256", "manifest_sha256", "candidate_roster", "prior_inventory")},
+    }
+    freeze_sha = _sha(freeze_statement)
+    exposure_statement = {
+        "kind": "first_candidate_score_exposure", "timestamp": exposure_time,
+        "dataset_sha256": receipt["dataset_sha256"], "freeze_statement_sha256": freeze_sha,
+    }
+    receipt["freeze"].update(timestamp=freeze_time, statement_sha256=freeze_sha)
+    receipt["exposure"].update(timestamp=exposure_time, statement_sha256=_sha(exposure_statement))
+    measurement.update(measured_at=measured_time, freeze_statement_sha256=freeze_sha)
+    return parts
+
+
+@pytest.mark.parametrize("measured", ["2026-12-30T10:00:00Z", "2026-12-30T10:00:00.1Z"])
+def test_fractional_utc_measurement_inclusive_bounds(measured):
+    parts = _timed_setup("2026-12-30T10:00:00Z", "2026-12-30T10:00:00.1Z", measured)
+    assert _verify(parts)["status"] == "STRUCTURAL_CHECK_ONLY"
+
+
+def test_fractional_utc_freeze_must_precede_exposure():
+    parts = _timed_setup("2026-12-30T10:00:00.1Z", "2026-12-30T10:00:00Z",
+                         "2026-12-30T10:00:00Z")
+    with pytest.raises(ValueError, match="freeze must precede"):
+        _verify(parts)
+
+
+@pytest.mark.parametrize("measured", ["2026-12-30T09:59:59.999999Z", "2026-12-30T10:00:00.100001Z"])
+def test_fractional_utc_measurement_outside_bounds(measured):
+    parts = _timed_setup("2026-12-30T10:00:00Z", "2026-12-30T10:00:00.1Z", measured)
+    with pytest.raises(ValueError, match="measurement timestamp outside"):
+        _verify(parts)
+
+
 def test_structural_success_never_authenticates_or_promotes():
     result = _verify(_setup())
     assert result["status"] == "STRUCTURAL_CHECK_ONLY"

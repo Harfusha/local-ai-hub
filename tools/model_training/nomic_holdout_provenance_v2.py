@@ -5,6 +5,7 @@ authenticate custody, signatures, split completeness or promotion eligibility.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -44,7 +45,6 @@ def _timestamp(value: Any, label: str) -> str:
     if (type(value) is not str or re.fullmatch(
             r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", value) is None):
         raise ValueError(f"{label} must be UTC Z")
-    from datetime import datetime
     try:
         datetime.fromisoformat(value[:-1] + "+00:00")
     except ValueError:
@@ -212,7 +212,7 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
         raise ValueError("independent signer identities invalid")
     freeze_time = _timestamp(freeze["timestamp"], "freeze timestamp")
     exposure_time = _timestamp(exposure["timestamp"], "exposure timestamp")
-    if freeze_time >= exposure_time:
+    if datetime.fromisoformat(freeze_time) >= datetime.fromisoformat(exposure_time):
         raise ValueError("freeze must precede first exposure")
     _require_sha(freeze["statement_sha256"], "freeze statement hash")
     _require_sha(exposure["statement_sha256"], "exposure statement hash")
@@ -238,7 +238,7 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
             or measurement["freeze_statement_sha256"] != freeze["statement_sha256"]):
         raise ValueError("measurement identity binding mismatch")
     measured = _timestamp(measurement["measured_at"], "measurement timestamp")
-    if not freeze_time <= measured <= exposure_time:
+    if not datetime.fromisoformat(freeze_time) <= datetime.fromisoformat(measured) <= datetime.fromisoformat(exposure_time):
         raise ValueError("measurement timestamp outside freeze/exposure interval")
     if not callable(verify_external):
         raise ValueError("external verifier required for structural handshake")
