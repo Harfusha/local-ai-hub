@@ -411,6 +411,18 @@ def test_managed_route_requires_one_reviewed_dataset_and_distinct_receipts(monke
         assert service._embedding_candidate_route_calls == service._embedding_route_calls == 0
 
     through_service(True)
+    if device == "cpu":
+        # A different audit host is valid only with the same portable CPU
+        # capability digest on both qualification and measurement rows.
+        assert host != matrix.host_fingerprint(cfg["_hardware"])
+        for key in ("embedding_retrieval_qualifications", "embedding_retrieval_host_results"):
+            for row in evidence[key]:
+                digest = row.pop("cpu_capabilities_sha256")
+                through_service(False)
+                row["cpu_capabilities_sha256"] = "9" * 64
+                through_service(False)
+                row["cpu_capabilities_sha256"] = digest
+        through_service(True)
     for features in ({"rag": False}, {"local_models": False}, {"rag": 1}, None):
         cfg["features"] = features
         through_service(False)

@@ -592,6 +592,7 @@ def _embedding_host_status(host: Mapping[str, Any]) -> str:
 def _embedding_retrieval_cell(
     config: Mapping[str, Any], qualifications: Sequence[Mapping[str, Any]] = (),
     host_results: Sequence[Mapping[str, Any]] = (),
+    *, portable_cpu_capabilities_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Resolve reviewed retrieval evidence for the configured model and host."""
     features = config.get("features", {})
@@ -606,6 +607,9 @@ def _embedding_retrieval_cell(
     current_host = host_fingerprint(config.get("_hardware", config.get("hardware", {})))
     if not _text(expected_model) or not current_host:
         return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
+    portable_cpu = portable_cpu_capabilities_sha256 is not None
+    if (portable_cpu and (not _sha256_digest(portable_cpu_capabilities_sha256))):
+        return {"state": "grey", "reason": "cpu_capability_identity_unavailable", "routes": []}
 
     model_revision = models.get("embedding_revision")
     weight_sha256 = models.get("embedding_sha256")
@@ -653,6 +657,10 @@ def _embedding_retrieval_cell(
         if not _text(backend) or not _text(device):
             incomplete = True
             continue
+        if portable_cpu and (backend != "llama_cpp" or device != "cpu"
+                             or record.get("cpu_capabilities_sha256") != portable_cpu_capabilities_sha256):
+            incomplete = True
+            continue
         candidates = [host for host in _safe_records(host_results)
                       if host.get("model") == expected_model
                       and host.get("model_digest") == record.get("model_digest")
@@ -661,7 +669,9 @@ def _embedding_retrieval_cell(
                       and host.get("runtime_fingerprint") == record.get("runtime_fingerprint")
                       and host.get("purpose") == purpose and host.get("language") == language
                       and host.get("dataset_hash") == record.get("dataset_hash")
-                      and host.get("host_fingerprint") == current_host]
+                      and (host.get("cpu_capabilities_sha256") == portable_cpu_capabilities_sha256
+                           and _sha256_digest(host.get("host_fingerprint"))
+                           if portable_cpu else host.get("host_fingerprint") == current_host)]
         statuses = {_embedding_host_status(item) for item in candidates}
         # Conflicting fresh measurements cannot establish a safe route.
         if "latency_over_budget" in statuses or "memory_over_budget" in statuses:
@@ -683,7 +693,8 @@ def _embedding_retrieval_cell(
             "purpose": purpose, "language": language, "backend": backend, "device": device,
             "runtime_fingerprint": record["runtime_fingerprint"],
             "artifact_attestation": dict(artifact), "receipt_id": record["receipt_id"],
-            "host_fingerprint": current_host,
+            "host_fingerprint": host.get("host_fingerprint") if portable_cpu else current_host,
+            **({"cpu_capabilities_sha256": portable_cpu_capabilities_sha256} if portable_cpu else {}),
             "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
             "effective_p95_total_ms": _retrieval_latency_total(host), "load_state": host["load_state"],
             "peak_memory_bytes": host["peak_memory_bytes"], "memory_budget_bytes": host["memory_budget_bytes"],
