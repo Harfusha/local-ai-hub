@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import zipfile
 
 import pytest
 
@@ -148,6 +149,85 @@ def test_managed_install_rejects_duplicate_provenance_member(tmp_path, monkeypat
         )
 
     assert fetches == []
+
+
+def test_managed_install_extracts_verified_runtime_closure_from_cached_release_archive(tmp_path, monkeypatch):
+    model_bytes = b"verified model bytes"
+    runtime_bytes = b"verified runtime bytes"
+    model_digest = hashlib.sha256(model_bytes).hexdigest()
+    runtime_digest = hashlib.sha256(runtime_bytes).hexdigest()
+    members = (
+        install.PackMember("model", "model.gguf", len(model_bytes), model_digest),
+        install.PackMember("runtime", "llama-server.exe", len(runtime_bytes), runtime_digest),
+    )
+    manifest = {
+        "capability": {},
+        "runtime": {"accelerator": "cpu"},
+        "artifact_provenance": [{
+            "filename": "model.gguf", "size_bytes": len(model_bytes), "sha256": model_digest,
+            "repository": "test/model", "revision": "a" * 40,
+        }],
+    }
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    pack = install.PortableStockPack(
+        manifest_sha256=hashlib.sha256(raw).hexdigest(),
+        profile_id="synthetic-profile", capability_id="synthetic-capability", members=members,
+        route={}, manifest_bytes=raw,
+    )
+    monkeypatch.setattr(install, "_read_manifest", lambda *_args: pack)
+    monkeypatch.setattr(install, "_capability_matches", lambda *_args: True)
+
+    archive_path = tmp_path / "release.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("bin/llama-server.exe", runtime_bytes)
+    store = ManagedArtifactStore(tmp_path / "shared-store")
+    archive_raw = archive_path.read_bytes()
+    archive_sha = hashlib.sha256(archive_raw).hexdigest()
+    store.import_file(archive_path, "release.zip", expected_sha256=archive_sha, size_bytes=len(archive_raw))
+
+    class _Runtime:
+        @staticmethod
+        def distribution_manifest():
+            return {
+                "platform": "windows-amd64",
+                "sources": [{
+                    "filename": "release.zip", "size_bytes": len(archive_raw),
+                    "sha256": archive_sha, "source_url": "https://example.invalid/release.zip",
+                }],
+            }
+
+    monkeypatch.setitem(install.stock.RUNTIME_MANIFESTS, "cpu", _Runtime())
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(model_bytes)
+    captured = {}
+    monkeypatch.setattr(
+        install, "install_managed_stock_pack",
+        lambda _raw, **kwargs: captured.update(kwargs) or "installed",
+    )
+
+    result = install.install_managed_stock_pack_from_store(
+        raw,
+        expected_sha256=hashlib.sha256(raw).hexdigest(),
+        profile_id="synthetic-profile",
+        actual_capability={},
+        artifact_store=store,
+        artifact_paths={"model:model.gguf": str(model_path)},
+        artifact_urls={},
+        model_root=str(tmp_path / "models"),
+        runtime_root=str(tmp_path / "runtime"),
+        prior_active_revision=None,
+        owner_idle=lambda: True,
+        smoke=lambda *_: {"status": "passed"},
+        register=lambda *_: {},
+        unregister=lambda *_: True,
+        activate=lambda *_: "active",
+        restore_active=lambda *_: True,
+    )
+
+    assert result == "installed"
+    runtime_cas_path = Path(captured["source_locations"]["runtime:llama-server.exe"])
+    assert runtime_cas_path.read_bytes() == runtime_bytes
+    assert Path(captured["source_locations"]["model:model.gguf"]).read_bytes() == model_bytes
 
 
 def test_managed_install_from_store_rejects_missing_member_source_before_transaction(tmp_path, monkeypatch):

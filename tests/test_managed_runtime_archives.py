@@ -1,0 +1,90 @@
+import hashlib
+from pathlib import Path
+import zipfile
+
+import pytest
+
+from local_ai_hub.managed_artifact_store import ManagedArtifactStore
+from local_ai_hub.managed_runtime_archives import (
+    ManagedRuntimeArchiveError,
+    import_runtime_members_from_archives,
+)
+from local_ai_hub.selected_pack_installer import PackMember
+
+
+def _archive(tmp_path: Path, entries: dict[str, bytes]) -> Path:
+    path = tmp_path / "runtime.zip"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return path
+
+
+def _member(name: str, data: bytes) -> PackMember:
+    return PackMember("runtime", name, len(data), hashlib.sha256(data).hexdigest())
+
+
+def _source(path: Path) -> dict[str, object]:
+    raw = path.read_bytes()
+    return {
+        "filename": "runtime.zip",
+        "size_bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "source_url": "https://example.invalid/runtime.zip",
+    }
+
+
+def _cached_store(tmp_path: Path, archive: Path) -> ManagedArtifactStore:
+    store = ManagedArtifactStore(tmp_path / "cas")
+    source = _source(archive)
+    cached = store.import_file(
+        archive, source["filename"], expected_sha256=source["sha256"], size_bytes=source["size_bytes"],
+    )
+    store.ensure_artifact = lambda *_args, **_kwargs: cached
+    return store
+
+
+def test_imports_only_exact_runtime_members_from_pinned_archives(tmp_path):
+    server, runtime = b"server closure", b"cuda runtime"
+    archive_path = _archive(tmp_path, {
+        "llama-b13584/bin/llama-server.exe": server,
+        "llama-b13584/bin/cudart64_13.dll": runtime,
+        "ignored.txt": b"not imported",
+    })
+    store = _cached_store(tmp_path, archive_path)
+    source = _source(archive_path)
+
+    result = import_runtime_members_from_archives(
+        store, [_member("llama-server.exe", server), _member("cudart64_13.dll", runtime)], [source],
+    )
+
+    assert set(result) == {"runtime:llama-server.exe", "runtime:cudart64_13.dll"}
+    assert Path(result["runtime:llama-server.exe"]).read_bytes() == server
+    assert Path(result["runtime:cudart64_13.dll"]).read_bytes() == runtime
+    assert not (store.root / "names" / hashlib.sha256(b"not imported").hexdigest() / "ignored.txt").exists()
+
+
+@pytest.mark.parametrize("entries, error", [
+    ({"../llama-server.exe": b"server closure"}, "managed_runtime_archive_path_unsafe"),
+    ({"llama-server.exe": b"wrong"}, "managed_runtime_archive_member_size_mismatch"),
+    ({"other.dll": b"ignored"}, "managed_runtime_archive_member_missing"),
+    ({"x/llama-server.exe": b"server closure", "y/llama-server.exe": b"server closure"},
+     "managed_runtime_archive_member_ambiguous"),
+])
+def test_rejects_archive_entries_that_do_not_prove_exact_runtime_closure(tmp_path, entries, error):
+    server = b"server closure"
+    archive_path = _archive(tmp_path, entries)
+    store = _cached_store(tmp_path, archive_path)
+
+    with pytest.raises(ManagedRuntimeArchiveError, match=error):
+        import_runtime_members_from_archives(store, [_member("llama-server.exe", server)], [_source(archive_path)])
+
+
+def test_member_digest_mismatch_fails_cas_import(tmp_path):
+    server = b"server closure"
+    archive_path = _archive(tmp_path, {"llama-server.exe": server})
+    store = _cached_store(tmp_path, archive_path)
+    bad = PackMember("runtime", "llama-server.exe", len(server), "0" * 64)
+
+    with pytest.raises(ManagedRuntimeArchiveError, match="member_import_failed:ArtifactIntegrityError"):
+        import_runtime_members_from_archives(store, [bad], [_source(archive_path)])

@@ -812,11 +812,15 @@ def install_managed_stock_pack_from_store(
         if key in remote_urls and remote_urls[key] != pinned_url:
             raise PortablePackError("managed_artifact_source_mismatch")
         remote_urls.setdefault(key, pinned_url)
-    if set(local_paths) | set(remote_urls) != required_keys:
-        raise PortablePackError("managed_artifact_source_roster_mismatch")
     unpinned_model_urls = {key for key in remote_urls if key.startswith("model:")} - set(pinned_model_urls)
     if unpinned_model_urls:
         raise PortablePackError("managed_artifact_source_unpinned")
+    unavailable_nonruntime = {
+        key for key in required_keys - (set(local_paths) | set(remote_urls))
+        if not key.startswith("runtime:")
+    }
+    if unavailable_nonruntime:
+        raise PortablePackError("managed_artifact_source_roster_mismatch")
     try:
         idle = owner_idle()
     except Exception as exc:
@@ -833,6 +837,31 @@ def install_managed_stock_pack_from_store(
             raise PortablePackError("managed_install_native_smoke_adapter_required")
         from .managed_stock_smoke import create_selected_stock_pack_smoke
         smoke = create_selected_stock_pack_smoke(Path(runtime_root) / "llama-server.exe")
+    runtime_members = [
+        member for member in pack.members
+        if member.kind == "runtime" and f"runtime:{member.name}" not in local_paths
+        and f"runtime:{member.name}" not in remote_urls
+    ]
+    if runtime_members:
+        runtime = manifest_value.get("runtime")
+        runtime_id = runtime.get("accelerator") if isinstance(runtime, dict) else None
+        runtime_manifest = stock.RUNTIME_MANIFESTS.get(runtime_id) if type(runtime_id) is str else None
+        if runtime_manifest is None:
+            raise PortablePackError("managed_runtime_source_unavailable")
+        distribution = runtime_manifest.distribution_manifest()
+        if distribution.get("platform") != "windows-amd64":
+            raise PortablePackError("managed_runtime_source_platform_unsupported")
+        from .managed_runtime_archives import import_runtime_members_from_archives
+        try:
+            local_paths.update(import_runtime_members_from_archives(
+                artifact_store, runtime_members, distribution.get("sources", ()),
+            ))
+        except PortablePackError:
+            raise
+        except Exception as exc:
+            raise PortablePackError(f"managed_runtime_source_prepare_failed:{type(exc).__name__}") from exc
+    if set(local_paths) | set(remote_urls) != required_keys:
+        raise PortablePackError("managed_artifact_source_roster_mismatch")
     source_locations: dict[str, str] = {}
     try:
         for member in pack.members:
