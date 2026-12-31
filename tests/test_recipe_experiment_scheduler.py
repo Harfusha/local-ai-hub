@@ -32,6 +32,19 @@ def test_scheduler_rejects_cross_runtime_baseline_before_admission(tmp_path):
     assert calls == []
 
 
+def test_discovery_rejects_mismatched_experiment_identity(tmp_path):
+    import pytest
+    from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
+
+    candidate, spec = _candidate("other"), _spec()
+    plan = {"benchmark": {"schedule": [{
+        "candidate_id": "other", "kind": "baseline", "experiment_id": "f" * 64,
+        "scheduler_input": {"candidate": candidate, "spec": spec},
+    }]}}
+    with pytest.raises(RecipeExperimentScheduleError, match="identity_mismatch"):
+        plan_recipe_discovery_experiments(RecipeCandidateStore(tmp_path), plan, max_experiments=1)
+
+
 def test_select_independent_candidate_schedule(tmp_path):
     from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
 

@@ -353,6 +353,12 @@ def plan_recipe_discovery_experiments(
             continue
         if not isinstance(experiment_id, str) or _SHA256.fullmatch(experiment_id) is None:
             raise RecipeExperimentScheduleError("recipe_discovery_experiment_identity_invalid")
+        try:
+            actual_id = canonical_experiment_identity(candidate, spec)
+        except RecipeCandidateStoreError as exc:
+            raise RecipeExperimentScheduleError(str(exc)) from exc
+        if experiment_id != actual_id:
+            raise RecipeExperimentScheduleError("recipe_discovery_experiment_identity_mismatch")
         if experiment_id in seen_ids:
             raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
         seen_ids.add(experiment_id)
