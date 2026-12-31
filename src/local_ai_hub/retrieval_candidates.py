@@ -33,6 +33,10 @@ CANDIDATE_SCHEMA = {
         export_id TEXT PRIMARY KEY, repository_scope TEXT NOT NULL,
         candidate_ids_json TEXT NOT NULL, created_at REAL NOT NULL
     )""",
+    "retrieval_pipeline_links": """CREATE TABLE retrieval_pipeline_links (
+        candidate_id TEXT NOT NULL, record_id TEXT NOT NULL,
+        PRIMARY KEY(candidate_id, record_id)
+    )""",
 }
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 MAX_PENDING_PER_ROOT = 10000
@@ -97,10 +101,148 @@ class ReviewConflictError(ValueError):
 
 
 class RetrievalCandidateStore:
-    def __init__(self, state_store: Any):
+    def __init__(self, state_store: Any, *, model_pipeline: Any = None,
+                 capture_personal_roots: Any = ()):
         self.state_store = state_store
         self.path = Path(state_store.db_path).resolve()
+        self.model_pipeline = model_pipeline
+        from .laya_training_collector import _canonical_personal_root
+        authorized_roots = set()
+        for root in capture_personal_roots:
+            if not isinstance(root, (str, Path)) or not str(root).strip():
+                continue
+            try:
+                canonical = _canonical_personal_root(root)
+            except (OSError, TypeError, ValueError):
+                continue
+            if canonical:
+                authorized_roots.add(canonical)
+        self.capture_personal_roots = frozenset(authorized_roots)
         self._schema_ready = False
+
+    def _replace_pipeline_links(self, candidate_id: str, record_ids: list[str]) -> None:
+        """Replace links after a successful idempotent shared-store capture."""
+        with closing(self._connect()) as con, write_transaction(
+                con, max_duration_seconds=5.0, rollback_label="retrieval pipeline links"):
+            old_ids = {row["record_id"] for row in con.execute(
+                "SELECT record_id FROM retrieval_pipeline_links WHERE candidate_id=?", (candidate_id,)
+            )}
+            new_ids = set(record_ids)
+            for record_id in sorted(old_ids - new_ids):
+                other = con.execute(
+                    "SELECT 1 FROM retrieval_pipeline_links WHERE record_id=? AND candidate_id<>? LIMIT 1",
+                    (record_id, candidate_id),
+                ).fetchone()
+                if other is None:
+                    if self.model_pipeline is None:
+                        raise RuntimeError("shared training store unavailable during retrieval unlink")
+                    self.model_pipeline.delete_record(record_id, deletion_authorized=True)
+            con.execute("DELETE FROM retrieval_pipeline_links WHERE candidate_id=?", (candidate_id,))
+            con.executemany(
+                "INSERT OR IGNORE INTO retrieval_pipeline_links(candidate_id,record_id) VALUES(?,?)",
+                [(candidate_id, record_id) for record_id in sorted(new_ids)],
+            )
+
+    def _remove_pipeline_links(self, con: sqlite3.Connection, candidate_id: str) -> None:
+        linked = [row["record_id"] for row in con.execute(
+            "SELECT record_id FROM retrieval_pipeline_links WHERE candidate_id=?", (candidate_id,)
+        )]
+        for record_id in linked:
+            other = con.execute(
+                "SELECT 1 FROM retrieval_pipeline_links WHERE record_id=? AND candidate_id<>? LIMIT 1",
+                (record_id, candidate_id),
+            ).fetchone()
+            if other is None:
+                if self.model_pipeline is None:
+                    raise RuntimeError("shared training store unavailable during retrieval deletion")
+                self.model_pipeline.delete_record(record_id, deletion_authorized=True)
+        con.execute("DELETE FROM retrieval_pipeline_links WHERE candidate_id=?", (candidate_id,))
+
+    def _capture_reviewed(self, root: str, observed: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
+        if self.model_pipeline is None or root not in self.capture_personal_roots:
+            return {"status": "disabled", "record_ids": []}
+        documents = {item["document_id"]: item for item in observed["documents"]}
+        created_ids: list[tuple[str, bool]] = []
+        try:
+            positive_ids = sorted(
+                document_id for document_id, label in receipt["judgments"].items()
+                if label == "relevant"
+            )
+            negative_ids = sorted(
+                document_id for document_id, label in receipt["judgments"].items()
+                if label == "nonrelevant"
+            )
+            candidate_ids = [item["document_id"] for item in observed["documents"]]
+            source_hashes = receipt["source_sha256"]
+            if (not positive_ids or not negative_ids):
+                self._replace_pipeline_links(receipt["candidate_id"], [])
+                return {"status": "insufficient_labels", "record_ids": []}
+            if (len(candidate_ids) != len(set(candidate_ids))
+                    or set(candidate_ids) != set(source_hashes)
+                    or any(identity not in documents for identity in positive_ids + negative_ids)
+                    or any(not isinstance(source_hashes.get(identity), str) for identity in candidate_ids)):
+                raise ValueError("reviewed retrieval source identity is incomplete")
+            group_id = hashlib.sha256(os.path.normcase(os.path.realpath(root)).encode("utf-8")).hexdigest()
+            contract_version = "nomic-retrieval-observation-v1"
+            label = {"positive_ids": positive_ids, "negative_ids": negative_ids}
+            saved = self.model_pipeline.record({
+                "input": {
+                    "query": receipt["query"],
+                    "candidate_ids": candidate_ids,
+                    "candidate_texts": [documents[identity]["text"] for identity in candidate_ids],
+                    "contract_version": contract_version,
+                },
+                "result": label,
+                "task_types": ["embedding"],
+                "contract_version": contract_version,
+                "group_id": group_id,
+                "provenance": {
+                    "source": "authorized-local-rag",
+                    "repository_sha256": group_id,
+                    "candidate_order": "retrieval_observed_not_judged",
+                    "candidate_id": receipt["candidate_id"],
+                    "judgment_id": receipt["judgment_id"],
+                    "source_sha256": source_hashes,
+                },
+                "quality": {"status": "human_reviewed", "label_source": "human_reviewed"},
+            }, capture_authorized=True)
+            record_id = saved["record_id"]
+            created_ids.append((record_id, not saved["duplicate"]))
+            stage = saved["stage"]
+            if stage == "raw":
+                self.model_pipeline.transition(record_id, "normalized", {
+                    "normalizer": "human-reviewed-retrieval-v1",
+                    "source_sha256": source_hashes,
+                })
+                stage = "normalized"
+            if stage == "normalized":
+                self.model_pipeline.transition(record_id, "candidate", {
+                    "source": "human_reviewed_retrieval",
+                    "label_source": "human_reviewed",
+                    "judgment_id": receipt["judgment_id"],
+                })
+                stage = "candidate"
+            if stage == "candidate":
+                self.model_pipeline.transition(record_id, "approved", {
+                    "reviewer": receipt["reviewer"],
+                    "reason": "Human reviewed source-current retrieval relevance labels.",
+                    "label": canonical_json(label),
+                    "label_source": "human_reviewed",
+                })
+                stage = "approved"
+            if stage not in {"approved", "train", "verification"}:
+                raise ValueError("retrieval example is not in an approvable shared-pipeline state")
+            record_ids = [record_id]
+            self._replace_pipeline_links(receipt["candidate_id"], record_ids)
+            return {"status": "captured", "record_ids": record_ids}
+        except Exception as exc:
+            for record_id, newly_created in created_ids:
+                if newly_created:
+                    try:
+                        self.model_pipeline.delete_record(record_id, deletion_authorized=True)
+                    except Exception:
+                        pass
+            return {"status": "failed", "error": type(exc).__name__, "record_ids": []}
 
     def _connect(self) -> sqlite3.Connection:
         if not self.state_store.enabled:
@@ -331,7 +473,9 @@ class RetrievalCandidateStore:
             self._invalidate_exports(con, root, candidate_id)
             con.execute("UPDATE retrieval_candidates SET status='reviewed',labels_json=?,updated_at=? WHERE candidate_id=?",
                         (canonical_json(receipt), time.time(), candidate_id))
-        return {"candidate_id": candidate_id, "status": "reviewed", "judgment_id": receipt["judgment_id"]}
+        pipeline_capture = self._capture_reviewed(root, observed, receipt)
+        return {"candidate_id": candidate_id, "status": "reviewed", "judgment_id": receipt["judgment_id"],
+                "pipeline_capture": pipeline_capture}
 
     def reject(self, policy: Any, root: str | Path, candidate_id: str, *,
                expected_revision: str | None = None) -> None:
@@ -339,6 +483,7 @@ class RetrievalCandidateStore:
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval reject"):
             self._check_review_revision(self._row(con, root, candidate_id), expected_revision)
             self._invalidate_exports(con, root, candidate_id)
+            self._remove_pipeline_links(con, candidate_id)
             con.execute("UPDATE retrieval_candidates SET status='rejected',labels_json=NULL,updated_at=? WHERE candidate_id=?", (time.time(), candidate_id))
 
     def delete(self, policy: Any, root: str | Path, candidate_id: str, *,
@@ -347,6 +492,7 @@ class RetrievalCandidateStore:
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval deletion"):
             self._check_review_revision(self._row(con, root, candidate_id), expected_revision)
             self._invalidate_exports(con, root, candidate_id)
+            self._remove_pipeline_links(con, candidate_id)
             con.execute("DELETE FROM retrieval_candidates WHERE candidate_id=?", (candidate_id,))
 
     def export_train(self, policy: Any, root: str | Path) -> dict[str, Any]:

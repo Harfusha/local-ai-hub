@@ -31,41 +31,78 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
                 or sample.get("contract_version") != "nomic-retrieval-observation-v1"):
             raise ValueError("embedding export requires a repository-bound authorized source")
         events = example.get("events", [])
-        candidates = [e for e in events if isinstance(e, Mapping) and e.get("stage") == "candidate"
-                      and e.get("teacher_verified") is True]
+        teacher_candidates = [e for e in events if isinstance(e, Mapping) and e.get("stage") == "candidate"
+                              and e.get("teacher_verified") is True]
+        direct_candidates = [e for e in events if isinstance(e, Mapping) and e.get("stage") == "candidate"
+                             and e.get("source") == "human_reviewed_retrieval"
+                             and e.get("label_source") == "human_reviewed"]
         approvals = [e for e in events if isinstance(e, Mapping) and e.get("stage") == "approved"]
-        if not candidates or not approvals:
+        if not approvals or (not teacher_candidates and not direct_candidates):
             raise ValueError("embedding example lacks verified human approval")
-        candidate, approval = candidates[-1], approvals[-1]
+        direct_human = not teacher_candidates and bool(direct_candidates)
+        candidate = direct_candidates[-1] if direct_human else teacher_candidates[-1]
+        approval = approvals[-1]
         if not all(isinstance(approval.get(k), str) and approval[k].strip() for k in ("reviewer", "reason", "label")):
             raise ValueError("embedding example lacks explicit human review")
         try:
             label = json.loads(approval["label"])
         except ValueError as exc:
             raise ValueError("approved embedding label must be JSON") from exc
-        chosen = approval.get("approved_proposal")
-        if chosen is not None:
-            receipt = approval.get("review_receipt")
-            if not isinstance(receipt, Mapping):
-                raise ValueError("approved embedding proposal lacks review receipt")
-            hashes = receipt.get("proposal_sha256")
-            decision = approval.get("decision")
-            if (approval.get("human_approved") is not True or decision not in ("primary", "secondary")
-                    or not isinstance(hashes, list) or len(hashes) != 2 or not isinstance(chosen, Mapping)
-                    or receipt.get("status") not in ("agreement", "disagreement")
-                    or _digest(dict(chosen)) != hashes[0 if decision == "primary" else 1]):
-                raise ValueError("approved embedding proposal is not bound to review")
-            proposal = dict(chosen)
+        inputs = sample.get("input")
+        if not isinstance(inputs, Mapping):
+            raise ValueError("embedding input is not an object")
+        if direct_human:
+            quality = sample.get("quality")
+            positive_ids = label.get("positive_ids") if isinstance(label, Mapping) else None
+            negative_ids = label.get("negative_ids") if isinstance(label, Mapping) else None
+            candidate_ids = inputs.get("candidate_ids")
+            candidate_texts = inputs.get("candidate_texts")
+            source_hashes = provenance.get("source_sha256")
+            if (approval.get("label_source") != "human_reviewed"
+                    or not isinstance(quality, Mapping) or quality.get("label_source") != "human_reviewed"
+                    or not isinstance(label, Mapping) or set(label) != {"positive_ids", "negative_ids"}
+                    or not isinstance(inputs.get("query"), str) or not inputs["query"].strip()
+                    or not isinstance(candidate_ids, list) or not 2 <= len(candidate_ids) <= 16
+                    or any(not isinstance(identity, str) or len(identity) != 64
+                           or set(identity) - set("0123456789abcdef") for identity in candidate_ids)
+                    or len(set(candidate_ids)) != len(candidate_ids)
+                    or not isinstance(candidate_texts, list) or len(candidate_texts) != len(candidate_ids)
+                    or any(not isinstance(text, str) or not text.strip() or len(text) > 16_384 for text in candidate_texts)
+                    or not isinstance(source_hashes, Mapping) or set(source_hashes) != set(candidate_ids)
+                    or any(not isinstance(value, str) or len(value) != 64
+                           or set(value) - set("0123456789abcdef") for value in source_hashes.values())
+                    or not isinstance(positive_ids, list) or not positive_ids
+                    or not isinstance(negative_ids, list) or not negative_ids
+                    or any(not isinstance(identity, str) or identity not in candidate_ids
+                           for identity in positive_ids + negative_ids)
+                    or len(set(positive_ids)) != len(positive_ids)
+                    or len(set(negative_ids)) != len(negative_ids)
+                    or set(positive_ids) & set(negative_ids)):
+                raise ValueError("invalid direct human-reviewed embedding labels")
+            bound = inputs
         else:
-            proposal = {"schema_version": candidate.get("proposal_schema_version"),
-                        "example_id": example["record_id"], "task": candidate.get("task"),
-                        **{k: candidate.get(k) for k in ("input", "raw_output", "ideal_output", "label",
-                                                         "reason", "confidence", "teacher", "evidence")}}
-        if (proposal.get("example_id") != example["record_id"] or proposal.get("task") != "embedding"
-                or proposal.get("label") != label or not validate_teacher_proposal(proposal).verified):
-            raise ValueError("invalid approved embedding proposal")
-        inputs = sample["input"]
-        bound = proposal["input"]
+            chosen = approval.get("approved_proposal")
+            if chosen is not None:
+                receipt = approval.get("review_receipt")
+                if not isinstance(receipt, Mapping):
+                    raise ValueError("approved embedding proposal lacks review receipt")
+                hashes = receipt.get("proposal_sha256")
+                decision = approval.get("decision")
+                if (approval.get("human_approved") is not True or decision not in ("primary", "secondary")
+                        or not isinstance(hashes, list) or len(hashes) != 2 or not isinstance(chosen, Mapping)
+                        or receipt.get("status") not in ("agreement", "disagreement")
+                        or _digest(dict(chosen)) != hashes[0 if decision == "primary" else 1]):
+                    raise ValueError("approved embedding proposal is not bound to review")
+                proposal = dict(chosen)
+            else:
+                proposal = {"schema_version": candidate.get("proposal_schema_version"),
+                            "example_id": example["record_id"], "task": candidate.get("task"),
+                            **{k: candidate.get(k) for k in ("input", "raw_output", "ideal_output", "label",
+                                                             "reason", "confidence", "teacher", "evidence")}}
+            if (proposal.get("example_id") != example["record_id"] or proposal.get("task") != "embedding"
+                    or proposal.get("label") != label or not validate_teacher_proposal(proposal).verified):
+                raise ValueError("invalid approved embedding proposal")
+            bound = proposal["input"]
         if (any(bound.get(k) != inputs.get(k) for k in ("query", "candidate_ids", "candidate_texts"))
                 or bound.get("contract_version") != sample.get("contract_version")):
             raise ValueError("approved embedding input differs from capture")

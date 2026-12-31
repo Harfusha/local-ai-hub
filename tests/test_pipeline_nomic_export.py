@@ -96,3 +96,58 @@ def test_synthetic_export_is_sealed_and_cannot_be_mistaken_for_real_data(tmp_pat
     manifest["examples"][0]["group_id"] = "changed"
     with pytest.raises(ValueError, match="seal mismatch"):
         export_nomic_triplets(manifest, synthetic_fixture=True)
+
+
+def test_direct_human_retrieval_labels_export_without_teacher_claim(tmp_path):
+    store = ModelPipelineStore(tmp_path / "human-reviewed.sqlite3")
+    cases = [
+        ("Find arithmetic addition", "def add(a,b): return a+b", "class Garden: flowers = []"),
+        ("Find invoice payment status", "SELECT paid FROM invoices", "def render_tree(node): pass"),
+        ("Find network retry backoff", "delay = min(60, 2 ** attempt)", "struct Pixel { int red; }"),
+    ]
+    for index, (query, positive, negative) in enumerate(cases):
+        group = hashlib.sha256(f"reviewed-repository-{index}".encode()).hexdigest()
+        positive_id = hashlib.sha256(positive.encode()).hexdigest()
+        negative_id = hashlib.sha256(negative.encode()).hexdigest()
+        labels = {"positive_ids": [positive_id], "negative_ids": [negative_id]}
+        sample = {
+            "task_types": ["embedding"],
+            "contract_version": "nomic-retrieval-observation-v1",
+            "group_id": group,
+            "provenance": {
+                "source": "authorized-local-rag",
+                "repository_sha256": group,
+                "candidate_order": "retrieval_observed_not_judged",
+                "source_sha256": {
+                    positive_id: hashlib.sha256(positive.encode()).hexdigest(),
+                    negative_id: hashlib.sha256(negative.encode()).hexdigest(),
+                },
+            },
+            "quality": {"status": "human_reviewed", "label_source": "human_reviewed"},
+            "input": {
+                "query": query,
+                "candidate_ids": [negative_id, positive_id],
+                "candidate_texts": [negative, positive],
+                "contract_version": "nomic-retrieval-observation-v1",
+            },
+            "result": labels,
+        }
+        record = store.record(sample, capture_authorized=True)
+        store.transition(record["record_id"], "normalized", {"source_current": True})
+        store.transition(record["record_id"], "candidate", {
+            "source": "human_reviewed_retrieval", "label_source": "human_reviewed",
+        })
+        store.transition(record["record_id"], "approved", {
+            "reviewer": "local_operator",
+            "reason": "Explicit source-current retrieval relevance review.",
+            "label": json.dumps(labels, sort_keys=True),
+            "label_source": "human_reviewed",
+        })
+
+    rows = export_nomic_triplets(store.build_manifest(task_type="embedding"))
+
+    assert len(rows) == 3
+    assert all(row["label_source"] == "human_reviewed" for row in rows)
+    assert all(row["hard_negative"] is True for row in rows)
+    assert {row["positive"] for row in rows} == {case[1] for case in cases}
+    assert {row["negative"] for row in rows} == {case[2] for case in cases}

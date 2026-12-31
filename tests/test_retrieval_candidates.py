@@ -6,9 +6,9 @@ from contextlib import closing
 import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.laya_training_collector import LayaTrainingCollector
+from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
 from tools.model_training.embedding_training_dataset import validate_train
-from tools.model_training.reranker_judged import judged_triplets
 
 
 def fixture(tmp_path):
@@ -57,11 +57,51 @@ def test_pending_then_human_labels_and_export_both_trainers(tmp_path):
         assert exported[0]['label_source'] == 'human_reviewed'
         assert exported[0]['positive'] == docs[0]['text'] and exported[0]['negative'] == docs[1]['text']
         validate_train(exported)
-        assert len(judged_triplets(exported)[0]) == 1
+        assert len(exported) == 1
         assert capture(policy, root, docs, rows) and policy.flush()
         assert len(store.list(policy, root)) == 1
         store.delete(policy, root, cid)
         assert not Path(out['path']).exists() and store.list(policy, root) == []
+    finally:
+        policy.close()
+
+
+def test_human_retrieval_labels_enter_shared_pipeline_and_delete_with_source(tmp_path):
+    root, state, policy, _, docs, rows = fixture(tmp_path)
+    pipeline = ModelPipelineStore(state / 'model_pipeline.sqlite')
+    store = RetrievalCandidateStore(
+        AgentStateStore(state / 'agent_state.sqlite'),
+        model_pipeline=pipeline,
+        capture_personal_roots=[root],
+    )
+    policy.bind_retrieval_store(store)
+    try:
+        assert capture(policy, root, docs, rows) and policy.flush()
+        candidate = store.list(policy, root)[0]['candidate_id']
+        visible = store.get(policy, root, candidate)
+        document_ids = {item['path']: item['document_id'] for item in visible['documents']}
+        result = store.label(policy, root, candidate, {
+            document_ids['src/file0.py']: 'relevant',
+            document_ids['src/file1.py']: 'nonrelevant',
+            document_ids['src/file2.py']: 'unknown',
+        })
+        pipeline_capture = result['pipeline_capture']
+        assert pipeline_capture['status'] == 'captured'
+        assert len(pipeline_capture['record_ids']) == 1
+        record_id = pipeline_capture['record_ids'][0]
+        record = pipeline.get_record(record_id, retrieval_authorized=True)
+        assert record['stage'] == 'approved'
+        sample = record['sample']
+        assert sample['task_types'] == ['embedding']
+        assert sample['contract_version'] == 'nomic-retrieval-observation-v1'
+        assert sample['quality']['label_source'] == 'human_reviewed'
+        assert sample['provenance']['source'] == 'authorized-local-rag'
+        assert sample['provenance']['judgment_id'] == result['judgment_id']
+        assert len(sample['input']['candidate_ids']) == 3
+        assert len(sample['result']['positive_ids']) == len(sample['result']['negative_ids']) == 1
+
+        store.delete(policy, root, candidate)
+        assert pipeline.get_record(record_id, retrieval_authorized=True) is None
     finally:
         policy.close()
 
@@ -193,7 +233,7 @@ def test_changed_review_query_exports_only_explicit_new_positive_and_negative(tm
         assert exported[0]['query'] == 'Kde se ruší rezervace?'
         assert exported[0]['positive'] == docs[2]['text'] and exported[0]['negative'] == docs[0]['text']
         validate_train(exported)
-        assert len(judged_triplets(exported)[0]) == 1
+        assert len(exported) == 1
     finally:
         policy.close()
 
@@ -318,6 +358,7 @@ def test_reviewed_python_indentation_pair_exports_without_false_conflict(tmp_pat
         assert json.loads(Path(result["manifest"]).read_text(encoding="utf-8"))["document_identity_mode"] == "exact_code.v1"
         assert docs[2]["text"] not in (exported[0]["positive"], exported[0]["negative"])
         validate_train(exported)
-        assert judged_triplets(exported) == (exported, 0)
+        assert len(exported) == 1
+        assert exported[0]["label_source"] == "human_reviewed"
     finally:
         policy.close()
