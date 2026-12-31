@@ -181,3 +181,76 @@ def run_recipe_experiment_schedule(
         },
         "results": results,
     }
+
+
+def plan_recipe_experiment_schedule(
+    store: RecipeCandidateStore,
+    experiments: Sequence[Mapping[str, Any]],
+    *,
+    max_experiments: int,
+) -> dict[str, Any]:
+    """Build portable exact experiment IDs without authorizing or executing work.
+
+    This read-only plan preserves baseline-first order, suppresses known verified
+    identities, and bounds the candidates presented for authorization. Runtime
+    admission and trusted receipt verification remain separate gates.
+    """
+    if not isinstance(store, RecipeCandidateStore):
+        raise RecipeExperimentScheduleError("recipe_experiment_store_required")
+    if not isinstance(experiments, Sequence) or isinstance(experiments, (str, bytes)) or not experiments:
+        raise RecipeExperimentScheduleError("recipe_experiment_schedule_required")
+    if type(max_experiments) is not int or not 1 <= max_experiments <= 128:
+        raise RecipeExperimentScheduleError("recipe_experiment_budget_invalid")
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    budgeted = 0
+    for index, item in enumerate(experiments):
+        if not isinstance(item, Mapping):
+            raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
+        candidate, spec, baseline = item.get("candidate"), item.get("spec"), item.get("baseline")
+        if not isinstance(candidate, Mapping) or not isinstance(spec, Mapping) or type(baseline) is not bool:
+            raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
+        if baseline is not (index == 0):
+            raise RecipeExperimentScheduleError("recipe_experiment_baseline_order_invalid")
+        candidate, spec = deepcopy(candidate), deepcopy(spec)
+        try:
+            identity = canonical_experiment_identity(candidate, spec)
+        except RecipeCandidateStoreError as exc:
+            raise RecipeExperimentScheduleError(str(exc)) from exc
+        if identity in seen:
+            raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
+        seen.add(identity)
+
+        if not store.should_run_experiment(identity):
+            status = "verified_result_exists"
+        elif budgeted >= max_experiments:
+            status = "budget_exhausted"
+        else:
+            status = "awaiting_explicit_authorization"
+            budgeted += 1
+        model, runtime = candidate.get("model_identity"), candidate.get("runtime_identity")
+        rows.append({
+            "experiment_id": identity,
+            "candidate_id": candidate.get("id"),
+            "baseline": baseline,
+            "status": status,
+            "model_identity": deepcopy(model),
+            "runtime_identity": deepcopy(runtime),
+            "recipe": deepcopy(candidate.get("recipe")),
+            "spec": spec,
+        })
+
+    pending = sum(row["status"] == "awaiting_explicit_authorization" for row in rows)
+    return {
+        "schema": "hub-recipe-experiment-plan/1",
+        "execution": {"performed": False, "install_performed": False, "activation_performed": False},
+        "authorization_required": pending > 0,
+        "execution_blockers": [
+            "recipe_bound_task_execution_api_missing",
+            "installed_artifact_admission_unavailable",
+            "authenticated_runtime_closure_receipt_missing",
+            "cleanup_receipt_missing",
+        ],
+        "results": rows,
+    }

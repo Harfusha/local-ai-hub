@@ -77,6 +77,19 @@ def local_ai_recipe_candidates(
                     "experiment": record,
                     "execution": {"performed": False, "activation_performed": False},
                 }
+            elif action == "experiment_plan":
+                experiments = request.get("experiments") if isinstance(request, dict) else None
+                if not isinstance(experiments, list):
+                    return {"success": False, "status_code": 400,
+                            "error": "recipe_experiment_schedule_required",
+                            "terminal": True, "retryable": False}
+                from .recipe_experiment_scheduler import plan_recipe_experiment_schedule
+                result = {
+                    "success": True,
+                    "schedule": plan_recipe_experiment_schedule(
+                        store, experiments, max_experiments=request.get("max_experiments", 8),
+                    ),
+                }
             elif action == "experiment_inspect":
                 if (not isinstance(request, dict) or not isinstance(request.get("candidate"), dict)
                         or not isinstance(request.get("spec"), dict)):

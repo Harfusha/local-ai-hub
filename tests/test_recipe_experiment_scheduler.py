@@ -7,6 +7,7 @@ from local_ai_hub.recipe_candidate_store import (
 )
 from local_ai_hub.recipe_experiment_scheduler import (
     RecipeExperimentScheduleError,
+    plan_recipe_experiment_schedule,
     run_recipe_experiment_schedule,
 )
 
@@ -300,3 +301,57 @@ def test_scheduler_binds_callbacks_and_records_to_prepared_snapshot(tmp_path):
         changed_id = canonical_experiment_identity(item["candidate"], item["spec"])
         assert changed_id not in identities
         assert store.find_experiment(changed_id) is None
+
+
+def test_read_only_plan_preserves_exact_ids_budget_and_no_execution(tmp_path):
+    store = RecipeCandidateStore(tmp_path)
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    tuned = _item(_candidate("tuned", threads=8), _spec())
+
+    result = plan_recipe_experiment_schedule(store, [baseline, tuned], max_experiments=1)
+
+    assert result["execution"] == {
+        "performed": False, "install_performed": False, "activation_performed": False,
+    }
+    assert result["authorization_required"] is True
+    assert [row["experiment_id"] for row in result["results"]] == [
+        canonical_experiment_identity(item["candidate"], item["spec"])
+        for item in (baseline, tuned)
+    ]
+    assert [row["status"] for row in result["results"]] == [
+        "awaiting_explicit_authorization", "budget_exhausted",
+    ]
+    assert result["results"][0]["recipe"] == baseline["candidate"]["recipe"]
+    assert store.list_versions() == []
+
+
+def test_read_only_plan_suppresses_only_verified_results(tmp_path):
+    store = RecipeCandidateStore(tmp_path)
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    candidate = baseline["candidate"]
+    spec = baseline["spec"]
+    store.record_experiment(
+        candidate, spec, outcome={"status": "verified"},
+        evidence=TrustedRecipeEvidence._from_trusted_caller([_measurement(candidate, spec)]),
+    )
+    tuned = _item(_candidate("tuned", threads=8), _spec())
+
+    result = plan_recipe_experiment_schedule(store, [baseline, tuned], max_experiments=2)
+
+    assert [row["status"] for row in result["results"]] == [
+        "verified_result_exists", "awaiting_explicit_authorization",
+    ]
+    assert result["authorization_required"] is True
+
+
+def test_read_only_plan_rejects_non_baseline_first_schedule(tmp_path):
+    store = RecipeCandidateStore(tmp_path)
+
+    try:
+        plan_recipe_experiment_schedule(
+            store, [_item(_candidate("tuned"), _spec())], max_experiments=1,
+        )
+    except RecipeExperimentScheduleError as exc:
+        assert str(exc) == "recipe_experiment_baseline_order_invalid"
+    else:
+        raise AssertionError("candidate-only experiment plan must require baseline first")

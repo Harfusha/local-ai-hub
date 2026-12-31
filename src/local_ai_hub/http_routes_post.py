@@ -64,7 +64,7 @@ def _persisted_recipe_experiment_ids() -> tuple[list[str], bool]:
         from .recipe_candidate_store import RecipeCandidateStore
         from .state_paths import configured_state_dir
 
-        state_dir = configured_state_dir(services_module.CFG, create=False)
+        state_dir = configured_state_dir(services_module.APP.config, create=False)
         store = RecipeCandidateStore(state_dir)
         experiment_ids = store.list_persisted_experiment_ids()
         experiment_ids.extend(store.list_verified_experiment_ids())
@@ -147,6 +147,22 @@ def build_recipe_experiment_response(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("recipe experiment payload must be an object")
     action = payload.get("action")
+    if action == "experiment_plan":
+        experiments = payload.get("experiments")
+        if not isinstance(experiments, list):
+            raise ValueError("recipe experiment schedule is required")
+        from .recipe_candidate_store import RecipeCandidateStore
+        from .recipe_experiment_scheduler import plan_recipe_experiment_schedule
+        from .state_paths import configured_state_dir
+
+        state_dir = configured_state_dir(services_module.APP.config, create=False)
+        return {
+            "success": True,
+            "schedule": plan_recipe_experiment_schedule(
+                RecipeCandidateStore(state_dir), experiments,
+                max_experiments=payload.get("max_experiments", 8),
+            ),
+        }
     if action == "experiment_inspect":
         candidate, spec = payload.get("candidate"), payload.get("spec")
         if not isinstance(candidate, dict) or not isinstance(spec, dict):
@@ -160,11 +176,11 @@ def build_recipe_experiment_response(payload: Any) -> dict[str, Any]:
             ),
         }
     if action not in {"record", "get"}:
-        raise ValueError("recipe experiment action must be record, get or experiment_inspect")
+        raise ValueError("recipe experiment action must be record or get")
     from .recipe_candidate_store import RecipeCandidateStore
     from .state_paths import configured_state_dir
 
-    state_dir = configured_state_dir(services_module.CFG, create=False)
+    state_dir = configured_state_dir(services_module.APP.config, create=False)
     store = RecipeCandidateStore(state_dir)
     if action == "record":
         candidate, spec = payload.get("candidate"), payload.get("spec")

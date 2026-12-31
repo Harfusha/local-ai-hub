@@ -1735,13 +1735,13 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
     "local_ai_recipe_candidates": {
         **_tool_contract(
             "local_ai_recipe_candidates", "artifacts", "action",
-            ("list", "plan", "experiment_record", "experiment_get", "experiment_inspect"),
+            ("list", "plan", "experiment_record", "experiment_get", "experiment_inspect", "experiment_plan"),
             timeout="Hub state read, local hardware probe, or bounded recipe evidence persistence; capped by configured max_request_timeout_seconds",
-            projection="artifact", read_only=("list", "plan", "experiment_get", "experiment_inspect"), selector_required=False,
-            required={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
-            non_empty={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
+            projection="artifact", read_only=("list", "plan", "experiment_get", "experiment_inspect", "experiment_plan"), selector_required=False,
+            required={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",), "experiment_plan": ("request",)},
+            non_empty={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",), "experiment_plan": ("request",)},
             action_effects={"experiment_record": "candidate_store"},
-            allowed={"list": (), "plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
+            allowed={"list": (), "plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",), "experiment_plan": ("request",)},
             properties={
                 "action": {"type": "string", "default": "list"},
                 "request": {
@@ -1760,6 +1760,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                         "run": {"type": "object"},
                         "qualification": {"type": "object"},
                         "run_artifact_id": {"type": "string", "minLength": 1},
+                        "experiments": {"type": "array", "items": {"type": "object"}},
+                        "max_experiments": {"type": "integer", "minimum": 1, "maximum": 128},
                         "outcome": {"type": "object"},
                         "experiment_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                     },
@@ -1769,7 +1771,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             },
         ),
         "default_action": "list",
-        "description": "List recipe candidates, build a non-executing discovery plan, or persist/read an experiment attempt without executing it or trusting its result.",
+        "description": "List recipe candidates, build non-executing discovery and experiment plans, or persist/read an experiment attempt without trusting its result.",
     },
     "local_ai_artifact": {
         **_tool_contract(

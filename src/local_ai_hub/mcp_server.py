@@ -1042,7 +1042,7 @@ def _desc_artifact() -> str:
 
 
 def _desc_recipe_candidates() -> str:
-    return "Plan recipe discovery, list candidate versions, record or read attempts, and inspect task qualification evidence for missing recipe proof. Inspection treats supplied records as untrusted; no action executes experiments or activates recipes."
+    return "Plan recipe discovery and exact baseline-first experiment identities; list candidate versions; record or read attempts; inspect task qualification proof. Experiment plans are read-only and require explicit authorization; no action executes experiments or activates recipes."
 
 
 if TYPE_CHECKING:

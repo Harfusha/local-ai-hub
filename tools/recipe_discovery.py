@@ -112,6 +112,43 @@ def _get_attempt(experiment_id: str, state_dir: str) -> dict[str, Any]:
     return {"experiment": RecipeCandidateStore(state_path).find_experiment(experiment_id)}
 
 
+def _inspect_task_qualification(input_path: str) -> dict[str, Any]:
+    raw = sys.stdin.read() if input_path == "-" else Path(input_path).read_text(encoding="utf-8")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("task qualification input must be a JSON object")
+    candidate, spec = value.get("candidate"), value.get("spec")
+    if not isinstance(candidate, dict) or not isinstance(spec, dict):
+        raise ValueError("candidate and spec are required")
+    from local_ai_hub.recipe_task_qualification_adapter import inspect_task_qualification_for_recipe
+
+    return {
+        "inspection": inspect_task_qualification_for_recipe(
+            candidate, spec, value.get("run"), value.get("qualification"),
+            run_artifact_id=value.get("run_artifact_id"),
+        ),
+    }
+
+
+def _plan_experiments(input_path: str, state_dir: str) -> dict[str, Any]:
+    state_path = Path(state_dir)
+    if not state_path.is_absolute():
+        raise ValueError("--state-dir must be an absolute path")
+    raw = sys.stdin.read() if input_path == "-" else Path(input_path).read_text(encoding="utf-8")
+    value = json.loads(raw)
+    if not isinstance(value, dict) or not isinstance(value.get("experiments"), list):
+        raise ValueError("experiment plan must contain an experiments array")
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+    from local_ai_hub.recipe_experiment_scheduler import plan_recipe_experiment_schedule
+
+    return {
+        "schedule": plan_recipe_experiment_schedule(
+            RecipeCandidateStore(state_path), value["experiments"],
+            max_experiments=value.get("max_experiments", 8),
+        ),
+    }
+
+
 def _list_candidates(state_dir: str) -> dict[str, Any]:
     state_path = Path(state_dir)
     if not state_path.is_absolute():
@@ -133,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list-candidates", action="store_true", help="list persisted recipe candidate versions")
     mode.add_argument("--record-attempt", metavar="JSON", help="persist an experiment attempt from JSON file or stdin")
     mode.add_argument("--get-attempt", metavar="SHA256", help="read an experiment by portable identity")
+    mode.add_argument("--inspect-task-qualification", metavar="JSON",
+                      help="report missing recipe proof in task qualification JSON, without trusting it")
+    mode.add_argument("--plan-experiments", metavar="JSON",
+                      help="plan exact baseline-first experiment identities without running them")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
@@ -149,6 +190,12 @@ def main(argv: list[str] | None = None) -> int:
             if not args.state_dir:
                 parser.error("--state-dir is required with --get-attempt")
             result = _get_attempt(args.get_attempt, args.state_dir)
+        elif args.inspect_task_qualification is not None:
+            result = _inspect_task_qualification(args.inspect_task_qualification)
+        elif args.plan_experiments is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --plan-experiments")
+            result = _plan_experiments(args.plan_experiments, args.state_dir)
         else:
             result = _read_input(args.input, state_dir=args.state_dir)
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"

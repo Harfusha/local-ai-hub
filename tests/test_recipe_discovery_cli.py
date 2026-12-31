@@ -228,3 +228,37 @@ def test_cli_inspects_task_qualification_as_untrusted_json():
     assert inspection["trusted_measurements"] == []
     assert inspection["evidence_origin_authenticated"] is False
     assert "cleanup_receipt_unattested" in inspection["reasons"]
+    assert "live_task_measurement_missing" in inspection["reasons"]
+
+
+def test_cli_writes_exact_task_qualification_adapter_json_to_output_file(tmp_path: Path):
+    payload = json.dumps({
+        "candidate": {},
+        "spec": {},
+        "run": {"complete": True},
+        "qualification": {"passed": True, "cleanup_confirmed": True},
+    })
+    input_path = tmp_path / "qualification.json"
+    output_path = tmp_path / "inspection.json"
+    input_path.write_text(payload, encoding="utf-8")
+    stdout_result = _run("--inspect-task-qualification", "-", input_text=payload)
+
+    file_result = _run(
+        "--inspect-task-qualification", str(input_path),
+        "--output", str(output_path),
+    )
+
+    assert stdout_result.returncode == 0, stdout_result.stderr
+    assert file_result.returncode == 0, file_result.stderr
+    assert file_result.stdout == ""
+    assert json.loads(output_path.read_text(encoding="utf-8")) == json.loads(stdout_result.stdout)
+
+
+def test_cli_rejects_non_object_candidate_with_usage_error():
+    result = _run(
+        "--inspect-task-qualification", "-",
+        input_text=json.dumps({"candidate": [], "spec": {}}),
+    )
+
+    assert result.returncode == 2
+    assert "candidate and spec are required" in result.stderr

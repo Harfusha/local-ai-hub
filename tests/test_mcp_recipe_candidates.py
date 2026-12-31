@@ -60,7 +60,7 @@ def test_recipe_candidates_mcp_records_and_reads_unverified_attempt_without_exec
 
 
 def test_recipe_candidates_mcp_contract_is_registered():
-    actions = ["list", "plan", "experiment_record", "experiment_get", "experiment_inspect"]
+    actions = ["list", "plan", "experiment_record", "experiment_get", "experiment_inspect", "experiment_plan"]
     assert list(operation_actions("local_ai_recipe_candidates")) == actions
     schema = operation_tool_input_schema("local_ai_recipe_candidates")
     assert schema["properties"]["action"]["enum"] == actions
