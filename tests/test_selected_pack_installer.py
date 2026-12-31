@@ -307,3 +307,42 @@ def test_stage_rejects_old_mislabelled_capability_manifest_before_file_work(tmp_
         )
     assert not (tmp_path / "models").exists()
     assert not (tmp_path / "runtime").exists()
+
+
+def test_stage_failure_after_first_link_removes_only_new_links(monkeypatch, tmp_path):
+    pack = _pack(monkeypatch)
+    _, data = _fake_profile()
+    sources = {}
+    for name, blob in data.items():
+        source = tmp_path / "source" / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(blob)
+        kind = "runtime" if name == "llama-server.exe" else "model"
+        sources[f"{kind}:{name}"] = str(source)
+
+    models, runtime = tmp_path / "central-models", tmp_path / "runtime"
+    models.mkdir()
+    runtime.mkdir()
+    preexisting = models / "target.gguf"
+    preexisting.write_bytes(data["target.gguf"])
+
+    original_link = install.os.link
+    attempted_destinations = []
+
+    def fail_second_link(source, destination):
+        attempted_destinations.append(Path(destination))
+        if len(attempted_destinations) == 2:
+            raise OSError("injected second hardlink failure")
+        return original_link(source, destination)
+
+    monkeypatch.setattr(install.os, "link", fail_second_link)
+    with pytest.raises(OSError, match="injected second hardlink failure"):
+        install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=_actual(), source_locations=sources,
+            model_root=str(models), runtime_root=str(runtime),
+        )
+
+    assert len(attempted_destinations) == 2
+    assert all(not path.exists() for path in attempted_destinations)
+    assert preexisting.read_bytes() == data["target.gguf"]
