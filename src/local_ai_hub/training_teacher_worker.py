@@ -91,6 +91,10 @@ class TeacherQueueWorker:
         if not isinstance(contract, str) or not contract.strip():
             contract = captured.get("contract_version")
         if task == "decision":
+            options = sample.get("allowed_options")
+            if (not isinstance(options, list) or not options
+                    or any(not isinstance(item, str) or not item.strip() for item in options)):
+                raise ValueError("decision capture needs non-empty allowed_options")
             request = captured.get("request")
             if not isinstance(request, str) or not request.strip():
                 features = captured.get("features")
@@ -99,11 +103,15 @@ class TeacherQueueWorker:
                     raise ValueError("decision capture needs request text or typed role and features")
                 request = json.dumps({"role": role, "features": dict(features)},
                                      ensure_ascii=False, sort_keys=True)
-            return {"request": request, "options": sample.get("allowed_options"),
+            return {"request": request, "options": options,
                     "contract_version": contract}
         if task == "embedding":
-            return {"query": captured.get("query"), "candidate_ids": captured.get("candidate_ids"),
-                    "candidate_texts": captured.get("candidate_texts"), "contract_version": contract}
+            candidate_ids, candidate_texts = captured.get("candidate_ids"), captured.get("candidate_texts")
+            if (not isinstance(candidate_ids, list) or not candidate_ids
+                    or not isinstance(candidate_texts, list) or len(candidate_ids) != len(candidate_texts)):
+                raise ValueError("embedding capture needs aligned candidate IDs and texts")
+            return {"query": captured.get("query"), "candidate_ids": candidate_ids,
+                    "candidate_texts": candidate_texts, "contract_version": contract}
         if task == "preprocessing":
             return {"source": captured.get("source"), "contract_version": contract}
         raise ValueError("unsupported teacher task")
@@ -114,6 +122,52 @@ class TeacherQueueWorker:
         if isinstance(result, Mapping):
             return result.get("raw_output", result.get("output", result))
         return result
+
+    @staticmethod
+    def _proposal_schema(task: str, input_value: Mapping[str, Any]) -> dict[str, Any]:
+        if task == "decision":
+            label = {
+                "type": "object", "required": ["selected", "abstain"], "additionalProperties": False,
+                "properties": {
+                    "selected": {"type": ["string", "null"], "enum": [*input_value.get("options", []), None]},
+                    "abstain": {"type": "boolean"},
+                },
+            }
+        elif task == "embedding":
+            label = {
+                "type": "object", "required": ["positive_ids", "negative_ids"], "additionalProperties": False,
+                "properties": {
+                    "positive_ids": {"type": "array", "items": {"type": "string", "enum": input_value.get("candidate_ids", [])}},
+                    "negative_ids": {"type": "array", "items": {"type": "string", "enum": input_value.get("candidate_ids", [])}},
+                },
+            }
+        elif task == "preprocessing":
+            label = {"type": "object", "additionalProperties": True}
+        else:
+            raise ValueError("unsupported teacher task")
+        return {
+            "type": "object",
+            "required": ["ideal_output", "label", "reason", "confidence", "evidence"],
+            "additionalProperties": False,
+            "properties": {
+                "ideal_output": {"type": "string"},
+                "label": label,
+                "reason": {"type": "string", "minLength": 1},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "evidence": {
+                    "type": "array",
+                    "items": {
+                        "type": "object", "required": ["start", "end", "quote"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "start": {"type": "integer", "minimum": 0},
+                            "end": {"type": "integer", "minimum": 1},
+                            "quote": {"type": "string", "minLength": 1},
+                        },
+                    },
+                },
+            },
+        }
 
     def _bind_identity(
         self, generated: Mapping[str, Any], *, record_id: str, task: str,
@@ -156,6 +210,7 @@ class TeacherQueueWorker:
             "required_fields": [
                 "ideal_output", "label", "reason", "confidence", "evidence",
             ],
+            "proposal_schema": self._proposal_schema(task, input_value),
             "constraints": [
                 "preserve captured input exactly",
                 "evidence offsets and quotes must match supplied source exactly",

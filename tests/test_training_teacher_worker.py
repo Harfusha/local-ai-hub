@@ -117,7 +117,7 @@ def test_worker_uses_privacy_preserving_typed_features_for_decision_capture(tmp_
     observed = []
 
     def generate(task, payload):
-        observed.append(payload["input"]["request"])
+        observed.append(payload)
         return {
             "ideal_output": "fast_code",
             "label": {"selected": "fast_code", "abstain": False},
@@ -130,8 +130,12 @@ def test_worker_uses_privacy_preserving_typed_features_for_decision_capture(tmp_
 
     assert result["status"] == "verified"
     assert len(observed) == 1
-    assert '"features"' in observed[0] and '"role": "routing"' in observed[0]
-    assert "baseline" not in observed[0]
+    request = observed[0]["input"]["request"]
+    assert '"features"' in request and '"role": "routing"' in request
+    assert "baseline" not in request
+    assert observed[0]["proposal_schema"]["properties"]["label"]["properties"]["selected"]["enum"] == [
+        "fast_code", "reasoning", None,
+    ]
 
 
 def test_ollama_adapter_uses_existing_chat_client_and_rejects_non_json_safely() -> None:
