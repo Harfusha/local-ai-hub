@@ -385,12 +385,20 @@ fn trace_button(
     locale: crate::settings::Locale,
 ) -> Option<Destination> {
     let destination = trace_destination(result)?;
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(translations::text(locale, "Inspect request trace")),
-    )
-    .clicked()
-    .then_some(destination)
+    let (field, id) = match &destination {
+        Destination::Trace(id) => ("trace_id", id),
+        Destination::Request(id) => ("request_id", id),
+    };
+    let title = translations::text(locale, "Inspect request trace");
+    let accessible_name = format!("{title} · {field}: {id}");
+    let response = ui.add_enabled(enabled, egui::Button::new(title))
+        .on_hover_text(accessible_name.as_str());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button, ui.is_enabled() && enabled, accessible_name.as_str(),
+        )
+    });
+    response.clicked().then_some(destination)
 }
 
 fn text_block(

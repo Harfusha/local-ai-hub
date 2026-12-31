@@ -435,6 +435,57 @@ fn links_use_only_real_request_or_trace_identifiers_and_unknown_stays_visible() 
 }
 
 #[test]
+fn evaluation_case_trace_controls_identify_their_exact_destination() {
+    for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+        let title = match locale {
+            crate::settings::Locale::English => "Inspect request trace",
+            crate::settings::Locale::Czech => "Prohlédnout stopu požadavku",
+        };
+        let mut result = suite();
+        result["trace_id"] = json!("suite-trace");
+        result["cases"][0]["trace_id"] = json!("case-trace");
+        result["cases"][1]["request_id"] = json!("case-request");
+        let mut app = app("Run evaluation suite", result);
+        app.locale = locale;
+        let (_, output) = render(&mut app, 1000.0, false);
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let names = nodes.iter().filter_map(|(_, node)| {
+            (node.role() == egui::accesskit::Role::Button).then(|| node.label()).flatten()
+        }).collect::<Vec<_>>();
+        for (field, id) in [("trace_id", "suite-trace"), ("trace_id", "case-trace"), ("request_id", "case-request")] {
+            let expected = format!("{title} · {field}: {id}");
+            assert!(names.contains(&expected.as_str()), "Missing {expected}: {names:?}");
+        }
+        assert!(!names.contains(&title));
+        assert!(app.operations.is_empty());
+        assert!(app.pending.is_none());
+    }
+}
+
+#[test]
+fn disabled_trace_control_retains_identity_without_becoming_actionable() {
+    let context = egui::Context::default();
+    theme::install(&context);
+    context.enable_accesskit();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+        ..Default::default()
+    };
+    let result = json!({"request_id":"blocked-request"});
+    let draw = |ui: &mut egui::Ui| {
+        assert_eq!(trace_button(ui, &result, false, crate::settings::Locale::English), None);
+    };
+    let _ = crate::run_ui_frame(&context, input(), draw);
+    let output = crate::run_ui_frame(&context, input(), draw);
+    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+    let button = nodes.iter().find_map(|(_, node)| {
+        (node.role() == egui::accesskit::Role::Button
+            && node.label() == Some("Inspect request trace · request_id: blocked-request")).then_some(node)
+    }).expect("Disabled trace control keeps exact destination identity");
+    assert!(button.is_disabled());
+}
+
+#[test]
 fn every_result_renders_at_compact_and_full_width_without_new_work() {
     for width in [420.0, 1000.0] {
         for (view, result) in [
