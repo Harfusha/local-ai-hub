@@ -184,3 +184,14 @@ def test_identical_duplicate_id_within_one_roster_is_rejected():
              "tuning": [_row("tune-only")]}
     with pytest.raises(ValueError, match="duplicate row identity"):
         _verify(_setup(candidate, prior))
+
+
+@pytest.mark.parametrize("scope", ["candidate", "train"])
+def test_boolean_roster_counts_are_rejected(scope):
+    parts = _setup([_row("candidate-only")])
+    receipt = parts[0]
+    roster = receipt["candidate_roster"] if scope == "candidate" else receipt["prior_inventory"][scope]
+    assert roster["count"] == 1
+    roster["count"] = True
+    with pytest.raises(ValueError, match="roster digest|inventory entry"):
+        _verify(parts)

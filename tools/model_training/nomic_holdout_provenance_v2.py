@@ -165,7 +165,9 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
     _require_sha(expected.get("dataset_sha256"), "expected dataset_sha256")
     _require_sha(expected.get("manifest_sha256"), "expected manifest_sha256")
     candidate, candidate_texts = _row_roster(candidate_rows, "candidate")
-    if receipt["candidate_roster"] != {"count": len(candidate), "sha256": _digest(candidate)}:
+    if (type(receipt["candidate_roster"]) is not dict
+            or type(receipt["candidate_roster"].get("count")) is not int
+            or receipt["candidate_roster"] != {"count": len(candidate), "sha256": _digest(candidate)}):
         raise ValueError("candidate roster digest mismatch")
     if type(prior_rosters) is not dict or set(prior_rosters) != set(_SCOPES):
         raise ValueError("prior scope inventory incomplete")
@@ -176,7 +178,8 @@ def verify_nomic_holdout_provenance_v2(*, receipt: dict[str, Any], candidate_row
     for scope in _SCOPES:
         rows, texts = _row_roster(prior_rosters[scope], f"prior {scope}")
         inventory = receipt["prior_inventory"][scope]
-        if type(inventory) is not dict or set(inventory) != {"count", "sha256"}:
+        if (type(inventory) is not dict or set(inventory) != {"count", "sha256"}
+                or type(inventory["count"]) is not int):
             raise ValueError("prior inventory entry invalid")
         if inventory != {"count": len(rows), "sha256": _digest(rows)}:
             raise ValueError("prior inventory digest mismatch")
