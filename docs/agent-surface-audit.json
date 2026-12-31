@@ -1225,6 +1225,28 @@
         "action_literals": []
       }
     },
+    "GET /api/recipe-candidates": {
+      "decision": "retain",
+      "role": "operator",
+      "reason": "Inspect candidate versions without activating a model.",
+      "response_policy": "Keep version identities, explicit execution and activation flags, and store errors.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_get_recipe_candidates",
+        "literal_response_fields": [
+          "activation_performed",
+          "candidate_versions",
+          "error_code",
+          "execution",
+          "performed",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [],
+        "action_literals": []
+      }
+    },
     "GET /api/refactor_impact": {
       "decision": "retain",
       "role": "agent",
@@ -3744,6 +3766,138 @@
           "success",
           "terminal",
           "workspace"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.experiment_get": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Retrieve a recorded recipe experiment.",
+      "response_policy": "Keep experiment identity and recorded outcome separate from verified execution.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.experiment_inspect": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Inspect the experiment identified by a candidate and specification.",
+      "response_policy": "Preserve identity, prior attempt state and store errors. Inspection grants no execution authority.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.experiment_plan": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Schedule candidate experiments for review.",
+      "response_policy": "Keep selected and deferred experiments and scheduling reasons distinct from completed work.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.experiment_record": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Persist a supplied candidate, specification and optional outcome.",
+      "response_policy": "Report the stored experiment and explicit non-execution flags. Recording a claim cannot authenticate it or activate a model.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.list": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "List available recipe candidates.",
+      "response_policy": "Keep candidate versions, availability and error status without implying activation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_recipe_candidates.plan": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Plan recipe discovery against supplied or detected hardware.",
+      "response_policy": "Keep capability constraints and prior attempt exclusions. A proposed recipe is not a qualified route.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
         ]
       }
     },
@@ -8586,19 +8740,64 @@
         "action_literals": []
       }
     },
+    "POST /api/model-training/teacher/queue": {
+      "decision": "retain",
+      "role": "operator",
+      "reason": "Inspect the operator's teacher queue.",
+      "response_policy": "Preserve job states, pagination and counts. A queue entry alone provides no training evidence.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_model_training_teacher_queue_1",
+        "literal_response_fields": [
+          "count",
+          "error",
+          "jobs",
+          "limit",
+          "offset",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [],
+        "action_literals": []
+      }
+    },
+    "POST /api/model-training/teacher/run": {
+      "decision": "retain",
+      "role": "operator_control",
+      "reason": "Schedule a teacher queue item.",
+      "response_policy": "Retain scheduling identity, admission errors and retry state. Do not equate admission with completion or retry an uncertain write.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_model_training_teacher_run_1",
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "local:result",
+          "schedule_teacher_queue_item"
+        ],
+        "action_literals": []
+      }
+    },
     "POST /api/models/manage": {
       "decision": "retain",
       "role": "readiness_or_control",
-      "reason": "Authenticated operator surface lists models and performs explicit pull/delete operations.",
-      "response_policy": "Preserve model operation outcomes including pulled/deleted counts, backend availability and outcome_unknown. Require operator authorization; never treat pull/delete as safe read retries.",
+      "reason": "Manage local models, measure Nomic candidates and explicitly activate or roll back Decision artifacts.",
+      "response_policy": "Keep action outcomes, budget usage, cleanup uncertainty and candidate restrictions. Measurement does not grant activation. Never retry an uncertain mutation automatically.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_models_manage_1",
         "literal_response_fields": [
+          "action",
           "count",
           "deleted",
           "error",
           "error_code",
+          "measurement_budget_usage",
           "models",
           "operation_not_started",
           "outcome_unknown",
@@ -8610,14 +8809,25 @@
           "terminal"
         ],
         "response_producers": [
+          "_invoke_cancellable_request",
+          "activate_candidate",
+          "hold",
+          "local:body",
           "response_holder.get",
+          "rollback_role",
+          "self._handle_decision_artifact_admin_action",
           "self._handle_models_action",
           "self._handle_models_list",
+          "self._handle_nomic_measurement_action",
+          "services.evaluate_nomic_embedding_candidate_holdout",
+          "services.probe_nomic_embedding_measurement_workload",
           "urllib.request.urlopen"
         ],
         "action_literals": [
+          "activate_decision_candidate",
           "delete",
-          "pull"
+          "pull",
+          "rollback_decision_role"
         ]
       }
     },
@@ -8866,6 +9076,48 @@
           "local:response",
           "local:result",
           "service_method"
+        ],
+        "action_literals": []
+      }
+    },
+    "POST /api/recipe-discovery": {
+      "decision": "retain",
+      "role": "operator",
+      "reason": "Plan experiments for compatible hardware and candidate recipes.",
+      "response_policy": "Preserve attempted identities, exclusions and plan status without inferring execution or qualification.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_recipe_discovery_1",
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "build_recipe_discovery_response",
+          "local:result"
+        ],
+        "action_literals": []
+      }
+    },
+    "POST /api/recipe-experiments": {
+      "decision": "retain",
+      "role": "operator_control",
+      "reason": "Inspect, schedule or record recipe experiments.",
+      "response_policy": "Distinguish stored claims from execution and activation. Retain validation errors and avoid duplicate writes on uncertain outcomes.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_recipe_experiments_1",
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "build_recipe_experiment_response",
+          "local:result"
         ],
         "action_literals": []
       }

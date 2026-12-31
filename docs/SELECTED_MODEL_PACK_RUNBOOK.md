@@ -55,7 +55,7 @@ case passes with valid structured output and stable resource/latency receipts.
 
 The prepared CUDA closure is the exact b13584 runtime revision
 `30b3543c9438d7a05f3e085a2e232e2b071ad974`, under
-`C:\Users\Adam\.local-ai-hub\state\runtime\llama.cpp-b13584-cuda\bin`.
+`%USERPROFILE%\.local-ai-hub\state\runtime\llama.cpp-b13584-cuda\bin`.
 Its 27 manifest members total 835,303,248 B and have closure digest
 `231a45f2918c34a5d6b767777a300350d9b70766391a11b917200d8410b6709d`.
 Runtime files belong in the existing runtime store, not under `C:\AI\models`.
@@ -82,10 +82,12 @@ or activates anything.
 from hashlib import sha256
 from pathlib import Path
 import json
+import tempfile
 
 from local_ai_hub.selected_stock_packs import inspect_local_stock_pack
 
-manifest_path = Path(r"C:\Users\Adam\AppData\Local\Temp\hub-stock-pack-3ea2fa96-20261230-cache-v2-a1\qwen-cuda-long-q4-dflash2-n7.json")
+manifest_path = (Path(tempfile.gettempdir()) / "hub-stock-pack-3ea2fa96-20261230-cache-v2-a1"
+                 / "qwen-cuda-long-q4-dflash2-n7.json")
 raw = manifest_path.read_bytes()
 manifest = json.loads(raw)
 profile_id = manifest["profile"]["profile_id"]
@@ -102,7 +104,7 @@ result = inspect_local_stock_pack(
     profile_id=profile_id,
     hardware_fingerprint=actual_host_fingerprint,
     locations=artifact_locations,
-    runtime_root=r"C:\Users\Adam\.local-ai-hub\state\runtime\llama.cpp-b13584-cuda\bin",
+    runtime_root=str(Path.home() / ".local-ai-hub" / "state" / "runtime" / "llama.cpp-b13584-cuda" / "bin"),
 )
 print(result)
 assert result.execution_ready is False
