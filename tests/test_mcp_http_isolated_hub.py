@@ -27,6 +27,9 @@ def _exercise_isolated_hub(directory: Path) -> None:
         from local_ai_hub import http_server
 
         hub_http = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(128)
         config = directory / "config.toml"
         fixture_root = directory / "fixture"
         fixture_root.mkdir()
@@ -36,6 +39,8 @@ def _exercise_isolated_hub(directory: Path) -> None:
         config.write_text(
             "[local_ai_hub]\nconfig_schema_version = 1\n[server]\nauto_start_ollama = false\n"
             f"port = {hub_http.server_address[1]}\nstate_dir = {json.dumps((directory / 'state').as_posix())}\n"
+            f"[mcp_http]\nenabled = true\nport = {listener.getsockname()[1]}\n"
+            "[features]\nartifacts = true\n[artifacts]\nenabled = true\n"
             "[ollama]\nenabled = false\n[prewarm]\nenabled = false\n"
             "[preprocessing]\nenabled = false\nfs_watcher_enabled = false\n"
             "[resilience]\nwatchdog_enabled = false\n[code_intelligence]\nenabled = false\n"
@@ -44,17 +49,18 @@ def _exercise_isolated_hub(directory: Path) -> None:
         os.environ["LOCAL_AI_CONFIG"] = str(config)
         from local_ai_hub.app import LocalAIApp
         from local_ai_hub.client import HubClient
-        from local_ai_hub import mcp_server
+        from local_ai_hub.mcp_transport_identity import shared_http_bootstrap
         from local_ai_hub.mcp_http import create_app
+        from tools.verify_agent_handshake import probe_mcp_http
+
+        with shared_http_bootstrap():
+            from local_ai_hub import mcp_server
 
         app = LocalAIApp(str(config))
         http_server.APP = app
         mcp_server.CLIENT = mcp_server._MCPHubClientAdapter(HubClient(config_path=str(config), auto_start=False))
         hub_thread = threading.Thread(target=hub_http.serve_forever, daemon=True)
         hub_thread.start()
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(128)
         runner = uvicorn.Server(uvicorn.Config(create_app(), log_level="error", lifespan="on"))
         mcp_thread = threading.Thread(target=runner.run, kwargs={"sockets": [listener]}, daemon=True)
         mcp_thread.start()
@@ -62,6 +68,9 @@ def _exercise_isolated_hub(directory: Path) -> None:
         while not runner.started and mcp_thread.is_alive() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert runner.started
+        ok, detail = probe_mcp_http()
+        assert ok, detail
+        assert mcp_server._SHARED_HTTP_TRANSPORT
         url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
         headers = {"Accept": "application/json, text/event-stream"}
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -152,6 +161,16 @@ def _exercise_isolated_hub(directory: Path) -> None:
                 denied_secret = response.json()["result"]["structuredContent"]
                 assert denied_secret.get("success") is False, denied_secret
                 assert "synthetic-only" not in json.dumps(denied_secret)
+            response = client.post(url, headers=headers, json={
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "local_ai_recipe_candidates", "arguments": {"action": "list"}},
+            })
+            response.raise_for_status()
+            recipes = response.json()["result"]["structuredContent"]
+            assert recipes.get("success") is True, recipes
+            assert recipes["candidate_versions"] == []
+            assert recipes["execution"] == {"performed": False, "activation_performed": False}
+            assert client.delete(url, headers=headers).status_code in (200, 204)
             http_root = f"http://127.0.0.1:{hub_http.server_address[1]}"
             response = client.post(http_root + "/api/repo/file_info", json={
                 "root": str(fixture_root), "path": "example.py",
@@ -186,7 +205,9 @@ def _exercise_isolated_hub(directory: Path) -> None:
 def test_mcp_http_status_with_isolated_hub(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(root / "src")
+    env["PYTHONPATH"] = os.pathsep.join((str(root / "src"), str(root)))
+    env["LOCAL_AI_CONFIG"] = str(tmp_path / "config.toml")
+    env.pop("LOCAL_AI_AGENT", None)
     result = subprocess.run(
         [sys.executable, "-B", str(Path(__file__).resolve()), str(tmp_path)],
         cwd=root, env=env, capture_output=True, text=True, timeout=60,
