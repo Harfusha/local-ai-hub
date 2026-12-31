@@ -136,7 +136,7 @@ def test_discovery_plan_auto_binds_baseline_and_options_to_store_schedule(monkey
     assert planned["execution"]["performed"] is False
     assert [row["baseline"] for row in planned["results"]] == [True, False]
     assert [row["status"] for row in planned["results"]] == [
-        "awaiting_explicit_authorization", "awaiting_explicit_authorization",
+        "awaiting_explicit_authorization", "baseline_required",
     ]
     assert [row["parameters"] for row in planned["results"]] == [
         {"threads": 4}, {"threads": 8},
