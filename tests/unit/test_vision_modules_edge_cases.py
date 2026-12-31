@@ -95,6 +95,55 @@ def test_vision_payload_edge_cases() -> None:
     assert payload["response"] == ""
 
 
+def test_verified_vision_payload_carries_exact_managed_model_and_projector_digests() -> None:
+    model_sha256 = "a" * 64
+    mmproj_sha256 = "b" * 64
+    payload = vision_success_payload(
+        model="qwen3.5:9b-nvfp4-vision",
+        raw_output="{}",
+        parsed={},
+        prompt_context="test",
+        image_artifact_id=None,
+        bundle_artifact_id=None,
+        raw_output_artifact_id=None,
+        identity_verified=True,
+        model_sha256=model_sha256,
+        mmproj_sha256=mmproj_sha256,
+    )
+    assert payload["model_sha256"] == model_sha256
+    assert payload["mmproj_sha256"] == mmproj_sha256
+
+    malformed = vision_success_payload(
+        model="qwen3.5:9b-nvfp4-vision",
+        raw_output="{}",
+        parsed={},
+        prompt_context="test",
+        image_artifact_id=None,
+        bundle_artifact_id=None,
+        raw_output_artifact_id=None,
+        identity_verified=True,
+        model_sha256="bad",
+        mmproj_sha256=mmproj_sha256,
+    )
+    assert "model_sha256" not in malformed
+    assert "mmproj_sha256" not in malformed
+
+    unverified = vision_success_payload(
+        model="qwen3.5:9b-nvfp4-vision",
+        raw_output="{}",
+        parsed={},
+        prompt_context="test",
+        image_artifact_id=None,
+        bundle_artifact_id=None,
+        raw_output_artifact_id=None,
+        identity_verified=False,
+        model_sha256=model_sha256,
+        mmproj_sha256=mmproj_sha256,
+    )
+    assert "model_sha256" not in unverified
+    assert "mmproj_sha256" not in unverified
+
+
 def test_vision_request_select_model_edge_cases() -> None:
     # None args or None config
     model, err = select_vision_model(None, None)  # type: ignore[arg-type]

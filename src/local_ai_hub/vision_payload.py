@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from typing import Any
 
@@ -29,6 +30,8 @@ def vision_success_payload(
     bundle_artifact_id: str | None,
     raw_output_artifact_id: str | None,
     identity_verified: bool = False,
+    model_sha256: str | None = None,
+    mmproj_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the successful vision response without provider side effects."""
     raw = str(raw_output or "") if raw_output is not None else ""
@@ -57,4 +60,7 @@ def vision_success_payload(
             model_identity_verified=True,
             resident_dispatch="VERIFIED_MANAGED_NATIVE",
         )
+        if (isinstance(model_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", model_sha256)
+                and isinstance(mmproj_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", mmproj_sha256)):
+            result.update(model_sha256=model_sha256, mmproj_sha256=mmproj_sha256)
     return result
