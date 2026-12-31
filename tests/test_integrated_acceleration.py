@@ -12,6 +12,8 @@ from local_ai_hub import accelerators
 from local_ai_hub import hardware
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.hardware import _is_integrated_gpu, choose_profile, profile_overrides
+from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
+from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.ollama import OllamaRuntime
 
 
@@ -128,23 +130,33 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     base_cfg = profile_overrides("integrated")
     assert base_cfg["model_execution"]["fast"]["context_tokens"] == 8192
     assert base_cfg["model_execution"]["smart"]["max_context_tokens"] == 12288
-    assert "embedding" not in cfg["models"]
-    assert cfg["models"]["embedding_backend"] == "auto"
-    assert cfg["models"]["embedding_device"] == "auto"
+    assert cfg["models"]["embedding"] == NOMIC_V2_MOE_MODEL
+    assert cfg["models"]["embedding_sha256"] == NOMIC_Q5_SHA256
+    assert cfg["models"]["embedding_backend"] == "llama_cpp"
+    assert cfg["models"]["embedding_device"] == "cpu"
+    assert cfg["models"]["embedding_dimension"] == 256
+    assert cfg["models"]["embedding_normalized"] is True
     assert "reranker" not in cfg["models"]
     assert cfg["ollama"]["allow_integrated_gpu"] is False
     assert cfg["ollama"]["enable_vulkan"] is False
     assert cfg["ollama"]["gpu_overhead_bytes"] == 1024 * 1024 * 1024
 
 
-def test_high_nvidia_profile_keeps_embedding_on_auto_routes() -> None:
+def test_high_profile_pins_nomic_to_cuda_only_with_qualified_nvidia_topology() -> None:
     detected = {
+        "platform": "win32",
+        "arch": "AMD64",
         "gpus": [{"vendor": "nvidia", "name": "RTX", "vram_mb": 16_384, "integrated": False}],
         "npus": [],
     }
     cfg = profile_overrides("high", detected)
     models = cfg.get("models", {})
-    assert models.get("embedding_device", "auto") == "auto"
+    assert models["embedding"] == NOMIC_V2_MOE_MODEL
+    assert models["embedding_backend"] == "llama_cpp"
+    assert models["embedding_device"] == "cuda:0"
+
+    incomplete = profile_overrides("high", {"gpus": detected["gpus"], "npus": []})
+    assert incomplete["models"]["embedding_device"] == "cpu"
 
 
 def test_balanced_profile_uses_one_bounded_4b_model() -> None:
@@ -493,7 +505,11 @@ def test_auto_acceleration_pins_actual_integrated_adapter_before_cuda(monkeypatc
         ("onnx-directml", "DmlExecutionProvider:0"),
     ]
     assert accelerators.automatic_embedding_candidates({}) == expected
-    config = {"models": {"embedding_backend": "auto", "embedding_device": "auto"}}
+    config = {"models": {
+        "embedding": "BAAI/bge-small-en-v1.5",
+        "embedding_backend": "auto",
+        "embedding_device": "auto",
+    }}
     assert EmbeddingModel(config)._candidate_specs() == expected + [("sentence-transformers", "cpu")]
 
 
