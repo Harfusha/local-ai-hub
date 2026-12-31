@@ -1326,11 +1326,19 @@ class RAGIndexMixin(RAGState):
                 rel = str(path.relative_to(root_path)).replace("\\", "/")
                 current_meta[rel] = (path, int(stat.st_mtime_ns), int(stat.st_size))
             except OSError:
-                rel = path.relative_to(root_path).as_posix()
-                if rel in old_files:
-                    discovery_errors.add(rel)
+                discovery_errors.add(path.relative_to(root_path).as_posix())
                 continue
 
+        # A first scan can lose an entire subtree without hiding any known
+        # row. Never publish or prune from an incomplete enumeration.
+        if discovery_errors:
+            return {
+                "success": False, "workspace": workspace, "retryable": True,
+                "terminal": False, "error_code": "rag_discovery_incomplete",
+                "error": "RAG indexing could not inspect all project paths",
+                "discovery_error_count": len(discovery_errors),
+                "processed_paths": [], "index_preserved": True,
+            }
         report_progress(15.0, f"file discovery complete ({metadata_scanned} found)")
         current_paths = set(current_meta)
         old_paths = set(old_files)
@@ -1367,18 +1375,11 @@ class RAGIndexMixin(RAGState):
                     "request_not_sent": True, "terminal": True, "retryable": False}
         embedding_route = next(iter(routes_by_language.values()), None)
         lexical_only = embedding_route is None
-        discovery_error_hides_old_file = any(
-            not failed_path
-            or rel == failed_path
-            or rel.startswith(failed_path + "/")
-            for failed_path in discovery_errors
-            for rel in old_files
-        )
         preserved_vectors = self._paths_with_stored_vectors(
             workspace, [path for path, route in route_by_path.items() if route is None],
         )
         if lexical_only:
-            if preserved_vectors and not discovery_error_hides_old_file:
+            if preserved_vectors:
                 return {
                     "success": False, "workspace": workspace, "degraded": True,
                     "error_code": "embedding_retrieval_unavailable_index_preserved",
@@ -1386,10 +1387,7 @@ class RAGIndexMixin(RAGState):
                     "index_preserved": True, "request_not_sent": True,
                     "retryable": False, "fallback": "embedding_route_unavailable",
                 }
-            if discovery_errors and self._embedding_space_is_resolved():
-                embedding_space = self._embedding_space_id()
-            else:
-                embedding_space = stored_embedding_space or ""
+            embedding_space = stored_embedding_space or ""
         else:
             embedding_space = _space_override or self._embedding_space_id()
             if _space_override is None and len(persisted_spaces) == 1 and (
@@ -1410,20 +1408,13 @@ class RAGIndexMixin(RAGState):
                 "request_not_sent": True, "retryable": False,
                 "fallback": "embedding_route_unavailable",
             }
-        if discovery_error_hides_old_file:
-            return {
-                "success": False,
-                "retryable": True,
-                "workspace": workspace,
-                "error": "embedding-space reindex could not inspect previously indexed files",
-            }
         deleted_paths = sorted(old_paths - current_paths)
         # Never-published paths have no files row for normal policy pruning.
         # Clear an existing marker only for a demonstrably excluded regular
         # file. Missing, linked, malformed and unreadable paths stay separate.
         excluded_uncertainty: set[str] = set()
         policy_digest = getattr(project_context, "config_digest", None)
-        if not discovery_errors and policy_digest:
+        if policy_digest:
             for rel in uncertain_retry_paths - old_paths - current_paths:
                 if ("*" in rel or "\\" in rel or ":" in rel
                         or any(part in {"", ".", ".."} for part in rel.split("/"))):
@@ -1439,10 +1430,10 @@ class RAGIndexMixin(RAGState):
                         excluded_uncertainty.add(rel)
                 except (OSError, RuntimeError, ValueError):
                     continue
-        absent_unindexed_uncertainty = ({
+        absent_unindexed_uncertainty = {
             rel for rel in uncertain_retry_paths - old_paths - current_paths
             if self._uncertainty_path_is_absent(root_path, rel)
-        } if not discovery_errors else set())
+        }
         # A path that was physically missing during discovery must not be
         # silently pruned if it reappears while embeddings are computed.
         # Paths excluded by current project policy still need normal pruning.
