@@ -521,6 +521,7 @@ class ServiceRepositoryMixin:
         from .model_capability_matrix import host_fingerprint
         from .nomic_candidate_execution import NOMIC_Q5_SHA256, run_nomic_heldout_candidate
         from .nomic_candidate_measurements import canonical_digest, collect_candidate_session
+        from .nomic_managed_preset import nomic_wire_content
 
         budget = current_execution_budget()
         if (budget is None or expected_device not in {"cuda:0", "cpu"}
@@ -537,6 +538,12 @@ class ServiceRepositoryMixin:
                     "operation_not_started": True, "terminal": True, "retryable": False}
         try:
             dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
+            expected_inputs = {
+                (role, row[id_key]): canonical_digest([nomic_wire_content(row["text"], query=role == "query")])
+                for role, records, id_key in (("document", dataset["documents"], "document_id"),
+                                              ("query", dataset["cases"], "case_id"))
+                for row in records
+            }
 
             def producer_hashes():
                 from pathlib import Path
@@ -714,10 +721,12 @@ class ServiceRepositoryMixin:
                     raise ValueError("held-out vector identity invalid")
                 vector_by_id[request_id] = vector
             planned = measured["requests"]
-            if ({row["request_id"] for row in planned} != set(identities)
+            if (len(planned) != len(identities)
+                    or {row["request_id"] for row in planned} != set(identities)
                     or len(vector_by_id) != len(identities)
                     or any(row["role"] != expected_requests[row["request_id"]][0]
                            or row["language"] != expected_requests[row["request_id"]][1]
+                           or row["input_sha256"] != expected_inputs[(row["role"], identities[row["request_id"]])]
                            for row in planned)):
                 raise ValueError("held-out request roster mismatch")
             doc_vectors = [vector_by_id[next(row["request_id"] for row in planned

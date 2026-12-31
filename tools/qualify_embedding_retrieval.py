@@ -893,8 +893,8 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
         from local_ai_hub.nomic_candidate_measurements import (
             canonical_digest, cpu_heldout_owner_identity, nomic_cpu_capability_fingerprint,
         )
-        from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, apply_nomic_prefix
-        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+        from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256, nomic_wire_content
         from local_ai_hub.nomic_retrieval_config import (
             NOMIC_CPU_PROFILE, NOMIC_CPU_RUNTIME_ROSTER_SHA,
             nomic_input_protocol_id, parse_nomic_cpu_runtime_receipt,
@@ -1062,7 +1062,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                     source_sha = hashlib.sha256(source).hexdigest()
                     request_id = hashlib.sha256(
                         f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
-                    prefix = apply_nomic_prefix(record["text"], query=role == "query")
+                    prefix = nomic_wire_content(record["text"], query=role == "query")
                     input_sha = canonical_digest([prefix])
                     expected[request_id] = (role, record["language"], input_sha)
         if (type(requests) is not list or type(public_requests) is not list

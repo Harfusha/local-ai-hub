@@ -184,20 +184,20 @@ def managed_nomic_embedding_space(config: dict[str, Any], preset: NomicManagedPr
     return {**identity, "embedding_space_id": stable_hash(identity)}
 
 
-def nomic_tokenize_payload(preset: NomicManagedPreset, text: str, *, query: bool) -> dict[str, Any]:
-    """Build the exact tokenizer request, not a request dispatcher.
-
-    The native owner must use the same content for the later embedding
-    request. A conflicting caller-supplied task prefix is not silently
-    accepted as a vector in the other retrieval role.
-    """
+def nomic_wire_content(text: str, *, query: bool) -> str:
+    """Canonical input shared by tokenization, embedding and receipt verification."""
     if type(query) is not bool or not isinstance(text, str):
         raise ValueError("Invalid Nomic tokenizer input")
     text = text.replace("\r\n", "\n")
     opposite = NOMIC_DOCUMENT_PREFIX if query else NOMIC_QUERY_PREFIX
     if text.startswith(opposite):
         raise ValueError("Nomic input contains the opposite task prefix")
-    return {"model": preset.alias, "content": apply_nomic_prefix(text, query=query),
+    return apply_nomic_prefix(text, query=query)
+
+
+def nomic_tokenize_payload(preset: NomicManagedPreset, text: str, *, query: bool) -> dict[str, Any]:
+    """Build the exact tokenizer request for the managed owner."""
+    return {"model": preset.alias, "content": nomic_wire_content(text, query=query),
             "add_special": True, "parse_special": True, "with_pieces": False}
 
 

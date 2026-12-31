@@ -14,7 +14,7 @@ from local_ai_hub import service_repository
 def _holdout_bytes() -> bytes:
     documents = [
         {"document_id": f"d-{language}-{index}",
-         "text": f"doc {language} {index}", "language": language}
+         "text": f"doc\r\n{language} {index}", "language": language}
         for language in ("cs", "en") for index in range(20)
     ]
     cases = [
@@ -31,7 +31,8 @@ def _holdout_bytes() -> bytes:
     }, separators=(",", ":")).encode()
 
 
-@pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest"])
+@pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
+                                           "wrong_input", "duplicate_request"])
 def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case):
     class FakeEmbeddingModel:
         def __init__(self, config):
@@ -62,13 +63,17 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
 
     def run_owner(actual_owner, **kwargs):
         from local_ai_hub.nomic_candidate_measurements import canonical_digest
+        from local_ai_hub.nomic_contract import apply_nomic_prefix
 
         captured.update(kwargs)
         requests = kwargs["requests"]
         planned = [{
             "request_id": row["request_id"], "role": row["role"], "language": row["language"],
-            "input_sha256": hashlib.sha256(row["text"].encode()).hexdigest(), "item_count": 1,
+            "input_sha256": canonical_digest([apply_nomic_prefix(
+                row["text"].replace("\r\n", "\n"), query=row["role"] == "query")]), "item_count": 1,
         } for row in requests]
+        if producer_case == "wrong_input":
+            planned[0]["input_sha256"] = "0" * 64
         vectors = {}
         for document in requests:
             if document["role"] != "document":
@@ -111,9 +116,12 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
                 "rankings_vectors": returned_vectors}
 
     def collect(**kwargs):
+        measured = [{**row, "total_ms": 2.0} for row in kwargs["planned_requests"]]
+        if producer_case == "duplicate_request":
+            measured.append(dict(measured[0]))
         return {"owner_identity_sha256": "e" * 64, "runtime_fingerprint": "f" * 64,
                 "host_fingerprint": "c" * 64, "cold_load_ms": 19.0, "peak_memory_bytes": 1024,
-                "requests": [{**row, "total_ms": 2.0} for row in kwargs["planned_requests"]]}
+                "requests": measured}
 
     with (patch.object(service_repository, "current_execution_budget", return_value=object()),
           patch("local_ai_hub.embeddings.EmbeddingModel", FakeEmbeddingModel),
@@ -330,7 +338,8 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
             rows.append({
                 "request_id": request["request_id"], "role": request["role"],
                 "language": request["language"],
-                "input_sha256": canonical_digest([apply_nomic_prefix(request["text"], query=request["role"] == "query")]),
+                "input_sha256": canonical_digest([apply_nomic_prefix(
+                    request["text"].replace("\r\n", "\n"), query=request["role"] == "query")]),
                 "started_ns": start, "completed_ns": start + 1_000_000,
                 "latency_ms": 1.0, "owner_identity_sha256": owner_sha,
                 "result_verified": True,
