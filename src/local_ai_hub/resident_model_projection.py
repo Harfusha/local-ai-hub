@@ -102,6 +102,13 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 }
             if backend in ("ollama", "llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl", "llama.cpp-vulkan", "basalt-cuda", "magnitude"):
                 row["backend"] = backend
+            if backend in ("llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl", "llama.cpp-vulkan", "basalt-cuda"):
+                # The inventory already confirmed status=loaded above. Keep
+                # the actual runner alias separate from its mapped logical name.
+                row["status"] = "loaded"
+                alias = entry.get("served_model")
+                if isinstance(alias, str) and 0 < len(alias) <= 256 and all(c.isalnum() or c in "._:+-" for c in alias):
+                    row["served_model"] = alias
             details = entry.get("details")
             details = details if isinstance(details, dict) else {}
             for key, source in (("parameter_size", "parameter_size"), ("quantization", "quantization_level")):
@@ -117,7 +124,6 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 if type(value) is int and value > 0:
                     row[key] = value
             if backend == "basalt-cuda":
-                row["status"] = "loaded"
                 # Occupancy is independent of the exact bound artifact proof.
                 # Reuse the one observed receipt; never expose its digest or
                 # treat missing/malformed verification as a positive result.
@@ -127,9 +133,6 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                     and all(c in "0123456789abcdef" for c in digest)
                     else False if verified is False else None
                 )
-                alias = entry.get("served_model")
-                if isinstance(alias, str) and 0 < len(alias) <= 256 and all(c.isalnum() or c in "._:+-" for c in alias):
-                    row["served_model"] = alias
                 # The native plan is not a measurement of current allocated memory.
                 # Expose only selected safe estimates, never the raw native plan.
                 plan = entry.get("native_plan")
