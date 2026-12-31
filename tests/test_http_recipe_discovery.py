@@ -38,6 +38,10 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
             "id": "threads-half", "parameters": {"threads": 2}, "expected_gain": 0,
             "expected_benefit": "Compare against repeated baseline.",
             "risks": ["throughput_may_decrease"], "requires_approval": True,
+        }, {
+            "id": "unsupported", "parameters": {"gpu_layers": 8}, "requires_approval": True,
+        }, {
+            "id": "unapproved", "parameters": {"threads": 1}, "requires_approval": False,
         }],
     }
     hardware = {

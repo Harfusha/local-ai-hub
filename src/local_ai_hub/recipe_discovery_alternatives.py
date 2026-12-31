@@ -196,11 +196,16 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                                 "expected_benefit": item.get("expected_benefit"),
                                 "risks": list(item.get("risks", []))
                                 if isinstance(item.get("risks", []), list) else [],
-                                "requires_approval": item.get("requires_approval") is True,
+                                "requires_approval": True,
                                 "evidence": "candidate_declared_unverified",
                             }
                             for item in candidate.get("experiment_options", [])
                             if isinstance(item, Mapping) and isinstance(item.get("parameters"), Mapping)
+                            and item["parameters"]
+                            and isinstance(candidate.get("runtime_supported_parameters"), (list, tuple))
+                            and all(key in candidate["runtime_supported_parameters"]
+                                    for key in item["parameters"])
+                            and item.get("requires_approval") is True
                         ] if isinstance(candidate.get("experiment_options", []), list) else [],
                         "steps": [
                             {"action": "verify_capability_evidence", "status": "required",
