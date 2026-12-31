@@ -1003,9 +1003,7 @@ def install_managed_stock_pack_from_store(
         raise PortablePackError("managed_install_owner_busy")
     if smoke is None and not stage_only:
         supported_smoke_profiles = {
-            "nomic-cuda-batch64-t2",
             "nomic-notebook-cpu-batch8-t4",
-            "qwen-cuda-short-q4-dflash2-n7",
         }
         if profile_id not in supported_smoke_profiles:
             raise PortablePackError("managed_install_native_smoke_adapter_required")

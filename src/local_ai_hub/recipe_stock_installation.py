@@ -266,7 +266,7 @@ def _record_install_receipt(state_dir: Path, receipt: Any) -> Path:
     return _record_evidence(state_dir, "install", raw, digest)
 
 
-def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
+def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int, *, gpu_admission: Any = None) -> Mapping[str, Any]:
     """Run the existing bounded native smoke against the exact staged executable."""
     from .managed_stock_smoke import create_selected_stock_pack_smoke
     from .selected_pack_installer import stock
@@ -280,7 +280,13 @@ def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int) -> Mappi
         raise PortablePackError("qualified_install_executable_invalid") from exc
     if len(executables) != 1:
         raise PortablePackError("qualified_install_executable_invalid")
-    return create_selected_stock_pack_smoke(executables[0])(stage, timeout_seconds)
+    runner = create_selected_stock_pack_smoke(executables[0])
+    if runtime["accelerator"] != "cpu":
+        from .recipe_gpu_smoke_admission import GpuStockSmokeAdmission
+        if not isinstance(gpu_admission, GpuStockSmokeAdmission):
+            raise PortablePackError("qualified_install_gpu_admission_required")
+        return gpu_admission.run(runner, stage, timeout_seconds)
+    return runner(stage, timeout_seconds)
 
 
 def install_qualified_stock_recipe(
@@ -290,7 +296,7 @@ def install_qualified_stock_recipe(
     artifact_store: Any, model_root: str, runtime_root: str, prior_active_revision: str | None,
     owner_idle: Any, register: Any, unregister: Any, activate: Any, restore_active: Any,
     artifact_paths: Mapping[str, str] | None = None, artifact_urls: Mapping[str, str] | None = None,
-    smoke: Any = None, register_qualified: Any = None,
+    smoke: Any = None, register_qualified: Any = None, gpu_admission: Any = None,
 ) -> Any:
     """Revalidate the selected version and delegate the transaction to the managed installer."""
     if install_authorized is not True or activation_authorized is not True:
@@ -301,6 +307,13 @@ def install_qualified_stock_recipe(
     )
     if plan["plan_sha256"] != expected_plan_sha256:
         raise PortablePackError("qualified_install_plan_changed")
+    from .selected_pack_installer import stock
+    from .recipe_gpu_smoke_admission import GpuStockSmokeAdmission
+    gpu_required = stock._profile(plan["profile_id"])["runtime"]["accelerator"] != "cpu"
+    if gpu_required and (not isinstance(gpu_admission, GpuStockSmokeAdmission) or smoke is not None
+            or gpu_admission.profile_id != plan["profile_id"]
+            or gpu_admission.manifest_sha256 != plan["manifest_sha256"]):
+        raise PortablePackError("qualified_install_gpu_admission_required")
     if role == "preprocessing" and not callable(register_qualified):
         raise PortablePackError("qualified_install_recipe_registry_adapter_required")
     from .recipe_nomic_publication import ensure_qualified_recipe_local
@@ -336,10 +349,13 @@ def install_qualified_stock_recipe(
         identity = canonical_experiment_identity(qualified_candidate, spec)
         runner = create_recipe_stock_smoke(executables[0], qualified_candidate, spec, identity,
                                            authorized_experiment_id=identity)
-        return runner(stage, timeout_seconds)
+        return gpu_admission.run(runner, stage, timeout_seconds) if gpu_required else runner(stage, timeout_seconds)
+
+    def native_other_smoke(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
+        return smoke_staged_qualified_stock_pack(stage, timeout_seconds, gpu_admission=gpu_admission if gpu_required else None)
 
     native_smoke = smoke if smoke is not None else (
-        native_preprocessing_smoke if qualified_candidate is not None else smoke_staged_qualified_stock_pack)
+        native_preprocessing_smoke if qualified_candidate is not None else native_other_smoke)
     register_selected = (lambda stage: register_qualified(stage, qualified_candidate, plan["qualified_version"])) \
         if qualified_candidate is not None else register
 

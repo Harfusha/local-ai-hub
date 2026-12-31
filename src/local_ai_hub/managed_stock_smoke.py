@@ -458,6 +458,7 @@ class NativeStockPackSmoke:
     ) -> None:
         self.runtime_executable = Path(runtime_executable)
         self.command_factory = command_factory
+        self.authority_current: Callable[[], bool] | None = None
         self.popen_factory = popen_factory
         self.health_probe = health_probe
         self.identity_probe = identity_probe
@@ -465,6 +466,8 @@ class NativeStockPackSmoke:
         self.sleep = sleep
 
     def __call__(self, stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
+        if self.authority_current is not None and self.authority_current() is not True:
+            raise ManagedStockSmokeError("managed_stock_smoke_authority_lost")
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 60:
             raise ManagedStockSmokeError("managed_stock_smoke_timeout_invalid")
         started = self.monotonic()
@@ -513,6 +516,8 @@ class NativeStockPackSmoke:
         process_terminated = False
         deadline = started + timeout_seconds
         try:
+            if self.authority_current is not None and self.authority_current() is not True:
+                raise ManagedStockSmokeError("managed_stock_smoke_authority_lost")
             process = self.popen_factory(
                 list(invocation.argv),
                 cwd=str(self.runtime_executable.parent),
@@ -527,6 +532,8 @@ class NativeStockPackSmoke:
             health_url = invocation.base_url.rstrip("/") + "/health"
             model_url = invocation.base_url.rstrip("/") + "/v1/models"
             while self.monotonic() < deadline:
+                if self.authority_current is not None and self.authority_current() is not True:
+                    raise ManagedStockSmokeError("managed_stock_smoke_authority_lost")
                 if process.poll() is not None:
                     raise ManagedStockSmokeError("managed_stock_smoke_process_exited")
                 remaining = max(0.01, deadline - self.monotonic())
