@@ -1,0 +1,90 @@
+from contextlib import contextmanager
+import json
+import threading
+import time
+
+import pytest
+
+from local_ai_hub import qualified_preprocessing_owner as module
+from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+
+@pytest.fixture
+def owner(monkeypatch, tmp_path):
+    base = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                if c["id"] == "gemma-cpu-short-4k")
+    recipe = {**base["recipe"], "threads": 2}
+    monkeypatch.setattr(module, "preprocessing_install_binding", lambda *_a, **_: {
+        "profile_id": base["id"], "recipe": recipe})
+    monkeypatch.setattr(module, "_read_evidence", lambda _state, kind, _sha:
+                        b'{"stage_receipt_sha256":"stage"}' if kind == "install" else b"stage")
+    monkeypatch.setattr(module, "parse_stage_receipt", lambda *a, **k: "stage")
+
+    class FakeOwner:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self._lock = threading.RLock()
+            self._port, self._alias = 12440, "model-alias"
+            self.live = False
+        def admit(self, candidate, spec, identity):
+            assert candidate["recipe"]["threads"] == spec["config"]["threads"] == 2
+            assert identity in self.kwargs["authorized_ids"]
+            self.live = True
+            return True
+        def current(self, identity):
+            return self.live and identity in self.kwargs["authorized_ids"]
+        def _listener_owned(self):
+            return self.live
+        def close(self):
+            self.live = False
+            return True
+
+    monkeypatch.setattr(module, "CpuPreprocessingOwner", FakeOwner)
+    args = dict(state=tmp_path, hardware={}, hardware_ceiling={}, actual_capabilities=[],
+                expected_plan_sha256="a" * 64, install_receipt_sha256="b" * 64,
+                scheduler=object(), memory_limit_mib=8192, authority_current=lambda: True)
+    with pytest.raises(ValueError, match="activation_required"):
+        module.QualifiedPreprocessingOwner(**args, activation_authorized=False)
+    result = module.QualifiedPreprocessingOwner(**args, activation_authorized=True)
+    assert not result._owner.live
+    return result
+
+
+def test_owned_chat_pins_peer_and_preserves_exact_recipe(owner, monkeypatch):
+    payload = {"messages": [{"role": "user", "content": "Hello"}], "stream": False}
+    with pytest.raises(RuntimeError, match="unavailable"):
+        with owner.open_chat(payload, deadline=time.monotonic() + 5):
+            pass
+    assert owner.start()
+
+    @contextmanager
+    def transport(request, deadline, stopped, *, before_send):
+        assert not stopped()
+        body = json.loads(request.data)
+        assert body["model"] == "model-alias" and body["max_tokens"] == 512
+        before_send(request.full_url, ("127.0.0.1", 12440))
+        with pytest.raises(RuntimeError, match="listener_changed"):
+            before_send(request.full_url, ("127.0.0.1", 12440))
+        yield "response"
+    monkeypatch.setattr(module, "_open_interruptible_response", transport)
+    with owner.open_chat(payload, deadline=time.monotonic() + 5) as response:
+        assert response == "response"
+    assert owner.close()
+
+
+def test_rejects_bad_requests_and_wrong_peer(owner, monkeypatch):
+    owner.start()
+    for payload in ({"messages": []}, {"messages": [{"role": "user", "content": "x"}], "model": "other"},
+                    {"messages": [{"role": "user", "content": "x"}], "stream": 1}):
+        with pytest.raises(ValueError):
+            with owner.open_chat(payload, deadline=time.monotonic() + 5):
+                pass
+
+    @contextmanager
+    def wrong_peer(request, _deadline, _stopped, *, before_send):
+        before_send(request.full_url, ("127.0.0.1", 12441))
+        yield None
+    monkeypatch.setattr(module, "_open_interruptible_response", wrong_peer)
+    with pytest.raises(RuntimeError, match="listener_changed"):
+        with owner.open_chat({"messages": [{"role": "user", "content": "x"}]}, deadline=time.monotonic() + 5):
+            pass
