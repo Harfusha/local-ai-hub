@@ -99,6 +99,8 @@ def test_catalog_discovery_exposes_complete_pinned_sources_without_new_authority
         supplied = build_recipe_discovery_response({**request, "candidates": candidates})
         assert "catalog_sources" not in supplied
         catalog = plan.pop("catalog_sources")
+        next_steps = plan.pop("discovery_next_steps")
+        assert next_steps["execution_authorized"] is False
         # Informational fields must not change the proposed schedule, its
         # canonical experiment IDs, hardware decisions or qualification.
         assert plan == supplied

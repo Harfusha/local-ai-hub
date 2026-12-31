@@ -247,6 +247,7 @@ def test_cli_discovery_uses_selected_stock_catalog_without_caller_candidate_json
 
     result = cli._read_input("-")
 
+    assert result["discovery_next_steps"]["execution_authorized"] is False
     assert result["catalog_sources"]["catalog"] == "selected_stock_models"
     assert result["catalog_sources"]["availability_verified"] is False
     assert result["catalog_sources"]["activation_authorized"] is False

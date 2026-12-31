@@ -78,6 +78,9 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         attempted_experiment_ids=attempted_experiment_ids,
     )
     if candidate_catalog == "selected_stock_models":
+        from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
+
+        result["discovery_next_steps"] = plan_discovery_alternatives(result, candidates)
         result["catalog_sources"] = {
             "catalog": "selected_stock_models",
             "state": "source_declarations_only",
