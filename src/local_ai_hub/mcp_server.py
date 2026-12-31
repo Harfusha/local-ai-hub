@@ -1041,6 +1041,10 @@ def _desc_artifact() -> str:
     return describe_artifact(LEAN_SCHEMAS, operation_actions, _specialized_note)
 
 
+def _desc_recipe_candidates() -> str:
+    return "List persisted portable recipe candidate versions. This read-only action does not execute experiments or activate a recipe."
+
+
 if TYPE_CHECKING:
     TaskAction: TypeAlias = str
 else:
@@ -1346,7 +1350,7 @@ def _adoption_reason(value: Any) -> str:
 
 
 _ADOPTION_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-_ADOPTION_TOOLS = {"local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag", "local_ai_coord", "local_ai_work", "local_ai_artifact"}
+_ADOPTION_TOOLS = {"local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag", "local_ai_coord", "local_ai_work", "local_ai_artifact", "local_ai_recipe_candidates"}
 _ADOPTION_ACTIONS = {
     "local_ai_status": set(operation_actions("local_ai_status")),
     "local_ai_task": set(operation_actions("local_ai_task")),
@@ -1355,6 +1359,7 @@ _ADOPTION_ACTIONS = {
     "local_ai_coord": set(operation_actions("local_ai_coord")),
     "local_ai_work": set(operation_actions("local_ai_work")),
     "local_ai_artifact": set(operation_actions("local_ai_artifact")),
+    "local_ai_recipe_candidates": set(operation_actions("local_ai_recipe_candidates")),
 }
 
 
@@ -1705,6 +1710,10 @@ from .mcp_tools_artifact import local_ai_artifact as _local_ai_artifact
 local_ai_artifact = _instrumented_tool()(_local_ai_artifact)
 local_ai_artifact = mcp.tool()(local_ai_artifact)
 
+from .mcp_tools_recipe_candidates import local_ai_recipe_candidates as _local_ai_recipe_candidates
+local_ai_recipe_candidates = _instrumented_tool()(_local_ai_recipe_candidates)
+local_ai_recipe_candidates = mcp.tool()(local_ai_recipe_candidates)
+
 
 # Unregister tools that are disabled in current configuration so MCP clients do not receive them
 _ALL_REGISTERED_TOOLS: dict[str, Any] = (
@@ -1740,6 +1749,7 @@ _all_desc_map = {
     "local_ai_rag": _desc_rag,
     "local_ai_coord": _desc_coord,
     "local_ai_artifact": _desc_artifact,
+    "local_ai_recipe_candidates": _desc_recipe_candidates,
     "local_ai_work": _desc_work,
 }
 _initial_catalog_descriptions: dict[str, str] = {}

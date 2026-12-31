@@ -750,6 +750,7 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
         "local_ai_coord": "action",
         "local_ai_artifact": "action",
         "local_ai_work": "action",
+        "local_ai_recipe_candidates": "action",
     }
     config = _config()
     config["features"].update({

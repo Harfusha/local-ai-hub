@@ -467,7 +467,7 @@ _ARTIFACT_SCALAR_RANGE_HINT = ("Scalar get/slice accept up to 50000 chars; if MC
                                "follow next_offset and the returned effective_max_chars limit.")
 _ADOPTION_TOOL_NAMES = (
     "local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_rag",
-    "local_ai_coord", "local_ai_artifact", "local_ai_work",
+    "local_ai_coord", "local_ai_artifact", "local_ai_work", "local_ai_recipe_candidates",
 )
 
 _RESPONSE_BUDGET_PROPERTIES = {
@@ -1732,6 +1732,19 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "extra_fields": {"type": "array", "items": {"type": "string"}},
         },
     ),
+    "local_ai_recipe_candidates": {
+        **_tool_contract(
+            "local_ai_recipe_candidates", "artifacts", "action", ("list",),
+            timeout="Hub state read; capped by configured max_request_timeout_seconds",
+            projection="artifact", read_only=("list",), selector_required=False,
+            properties={
+                "action": {"type": "string", "default": "list"},
+                "extra_fields": {"type": "array", "items": {"type": "string"}},
+            },
+        ),
+        "default_action": "list",
+        "description": "List persisted portable recipe candidate versions without running or activating them.",
+    },
     "local_ai_artifact": {
         **_tool_contract(
             "local_ai_artifact", "artifacts", "action", _ARTIFACT_ACTIONS,

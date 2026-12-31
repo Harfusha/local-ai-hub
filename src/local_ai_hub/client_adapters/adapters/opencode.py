@@ -12,6 +12,7 @@ _OPENCODE_TOOLS = frozenset({
     "local_ai_task",
     "local_ai_coord",
     "local_ai_artifact",
+    "local_ai_recipe_candidates",
     "local_ai_rag",
     "local_ai_work",
 })

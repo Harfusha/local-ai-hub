@@ -1521,6 +1521,14 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "parameters": operation_parameters_schema("local_ai_work", fs),
         }
 
+    recipe_candidates_contract = operation_contract("local_ai_recipe_candidates")
+    if operation_enabled(fs, "local_ai_recipe_candidates") and recipe_candidates_contract is not None:
+        schemas["local_ai_recipe_candidates"] = {
+            "name": "local_ai_recipe_candidates",
+            "description": recipe_candidates_contract["description"],
+            "parameters": operation_parameters_schema("local_ai_recipe_candidates", fs),
+        }
+
     artifact_contract = operation_contract("local_ai_artifact")
     if operation_enabled(fs, "local_ai_artifact") and artifact_contract is not None:
         artifact_actions = fs.supported_artifact_actions()
