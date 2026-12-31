@@ -89,6 +89,9 @@ class QualifiedPreprocessingRuntime:
             context = options.get("num_ctx", self.recipe["context_length"])
             if type(context) is not int or not 1 <= context <= self.recipe["context_length"]:
                 raise ValueError("qualified context limit exceeded")
+            max_tokens = options.get("num_predict", 512)
+            if type(max_tokens) is not int or not 1 <= max_tokens < context:
+                raise ValueError("qualified output limit exceeded")
             body = LlamaCppRouter._openai_payload(endpoint, payload, {"served_model": self.model})
             if any(key in body for key in ("tools", "tool_choice", "prompt")):
                 raise ValueError("text chat required")
@@ -98,7 +101,7 @@ class QualifiedPreprocessingRuntime:
             if deadline is not None:
                 limit = min(limit, deadline)
             with self.owner.open_chat(request, deadline=limit, should_stop=should_stop,
-                max_tokens=options.get("num_predict", 512), temperature=options.get("temperature", 0),
+                max_tokens=max_tokens, temperature=options.get("temperature", 0),
                 seed=options.get("seed", 0), repeat_penalty=options.get("repeat_penalty", 1.0),
                 repeat_last_n=options.get("repeat_last_n", 64), on_dispatch=dispatched) as response:
                 return parse_chat_stream(response, model=self.model, endpoint=endpoint, alias=self.owner._owner._alias,

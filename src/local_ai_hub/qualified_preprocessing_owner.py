@@ -72,7 +72,7 @@ class QualifiedPreprocessingOwner:
                 or any(not isinstance(m, dict) or set(m) != {"role", "content"}
                        or m["role"] not in ("system", "user", "assistant")
                        or not isinstance(m["content"], str) for m in payload["messages"])
-                or type(max_tokens) is not int or not 1 <= max_tokens <= 512
+                or type(max_tokens) is not int or not 1 <= max_tokens < self._candidate["recipe"]["context_length"]
                 or type(temperature) not in (int, float) or not 0 <= temperature <= 1
                 or type(seed) is not int or not 0 <= seed <= 2**31 - 1
                 or type(repeat_penalty) not in (int, float) or not 0.1 <= repeat_penalty <= 3

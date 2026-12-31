@@ -27,7 +27,7 @@ class Owner:
         assert self.live and payload["stream"]
         assert payload["messages"][-1]["content"] == "hello"
         assert payload["response_format"]["type"] == "json_schema"
-        assert kwargs["max_tokens"] == 64
+        assert kwargs["max_tokens"] == getattr(self, "expected_max_tokens", 64)
         if kwargs["on_dispatch"]:
             kwargs["on_dispatch"](time.monotonic())
         frames = [
@@ -53,6 +53,19 @@ def test_bridge_translates_structured_generation_and_never_uses_another_model():
     assert result["done"] and result["response"] == "{}" and len(attempts) == 1
     assert runtime.request_interruptible("/api/generate", {"model": "other"}, None)["request_not_sent"]
     assert runtime.stop_managed_server() and not runtime.is_online()
+
+
+def test_bridge_preserves_file_card_output_budget():
+    runtime = QualifiedPreprocessingRuntime({}, "gemma", object(), lambda: True)
+    runtime.owner = Owner()
+    runtime.owner.expected_max_tokens = 3072
+    runtime.recipe = {"threads": 2, "context_length": 4096}
+    runtime.ensure_running()
+    payload = {"model": "gemma", "prompt": "hello", "system": "system", "think": False,
+               "format": {"type": "object"}, "options": {"num_predict": 3072, "num_ctx": 4096}}
+    assert runtime.request_interruptible("/api/generate", payload, lambda: False)["done"]
+    payload["options"]["num_ctx"] = 2048
+    assert runtime.request_interruptible("/api/generate", payload, lambda: False)["request_not_sent"]
 
 
 def test_bridge_distinguishes_validation_from_dispatched_failure():

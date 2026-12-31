@@ -72,6 +72,24 @@ def test_owned_chat_pins_peer_and_preserves_exact_recipe(owner, monkeypatch):
     assert owner.close()
 
 
+def test_output_limit_follows_qualified_context(owner, monkeypatch):
+    owner.start()
+
+    @contextmanager
+    def transport(request, _deadline, _stopped, *, before_send):
+        assert json.loads(request.data)["max_tokens"] == 3072
+        yield "response"
+
+    monkeypatch.setattr(module, "_open_interruptible_response", transport)
+    payload = {"messages": [{"role": "user", "content": "Hello"}], "stream": True}
+    with owner.open_chat(payload, deadline=time.monotonic() + 5, max_tokens=3072) as response:
+        assert response == "response"
+    for limit in (0, True, 4096, 4097):
+        with pytest.raises(ValueError):
+            with owner.open_chat(payload, deadline=time.monotonic() + 5, max_tokens=limit):
+                pass
+
+
 def test_rejects_bad_requests_and_wrong_peer(owner, monkeypatch):
     owner.start()
     for payload in ({"messages": []}, {"messages": [{"role": "user", "content": "x"}], "model": "other"},
