@@ -765,6 +765,16 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
             )
         if raw.get("degraded") and not reason:
             reason = "rag_backend_degraded"
+        collector = getattr(self, "training_collector", None)
+        if (not degraded and collector is not None and getattr(collector, "retrieval_capture_enabled", False)
+                and time.perf_counter() < deadline):
+            try:
+                from .retrieval_observation_capture import stage_retrieval_observation
+                stage_retrieval_observation(rag, collector, base, workspace, query, valid[:16],
+                                            index_revision=raw.get("index_revision"))
+            except Exception:
+                # Optional capture must never change the search response.
+                collector._skip_retrieval_candidate("decision_unavailable")
         return valid, {
             "success": True,
             "index_state": "stale" if (stale or raw.get("reindex_required")) else "available",

@@ -211,6 +211,7 @@ class LayaTrainingCollector:
         self._worker_thread: threading.Thread | None = None
 
         self._retrieval_store = None
+        self._shared_embedding_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0}
         self._candidate_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0,
                                   "full_ranked_observations": 0, "full_ranked_documents": 0}
         self._candidate_skips: Counter[str] = Counter()
@@ -543,6 +544,22 @@ class LayaTrainingCollector:
         return sorted(set(range(min(4, count))) | set(range(max(0, count-4), count))
                       | set(range(max(0, count//2-2), min(count, count//2+2))))
 
+    def _queue_shared_embedding(self, sample: dict[str, Any]) -> bool:
+        """Queue a source-bound observation for persistence, without running a teacher."""
+        if (not self.retrieval_capture_enabled or self._retrieval_store is None
+                or self._retrieval_store.model_pipeline is None):
+            return False
+        with self._lock:
+            if self._stop_event.is_set():
+                return False
+            try:
+                self._queue.put_nowait((None, {"_shared_embedding_sample": sample}))
+            except queue.Full:
+                self._shared_embedding_counts["dropped"] += 1
+                return False
+            self._shared_embedding_counts["queued"] += 1
+        return True
+
     def record_retrieval_candidate(self, root: str | Path, query: str, candidates: Sequence[Mapping],
                                    rows: Sequence[tuple], ranking: Sequence[Mapping], teacher: Mapping,
                                    *, verified_indices: Sequence[int] | None = None) -> bool:
@@ -691,6 +708,18 @@ class LayaTrainingCollector:
         """Batch write formatted samples grouped by inbox target file."""
         grouped: dict[Path, list[str]] = {}
         for path, data in batch:
+            if path is None and "_shared_embedding_sample" in data:
+                try:
+                    pipeline = self._retrieval_store.model_pipeline
+                    record = pipeline.record(data["_shared_embedding_sample"], capture_authorized=True)
+                    if record["stage"] in {"raw", "normalized"}:
+                        pipeline.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
+                    disposition = "duplicate" if record["duplicate"] else "persisted"
+                except Exception:
+                    disposition = "dropped"
+                with self._lock:
+                    self._shared_embedding_counts[disposition] += 1
+                continue
             if path is None:
                 try:
                     disposition = self._retrieval_store.insert(data)
@@ -740,6 +769,7 @@ class LayaTrainingCollector:
                 "laya_samples_collected": self._laya_count,
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,
+                "shared_embedding_capture": dict(self._shared_embedding_counts),
                 "retrieval_candidates": {**self._candidate_counts, "capture_ready": self.retrieval_capture_enabled,
                                          "skipped": dict(self._candidate_skips), "omitted": dict(self._candidate_omissions)},
                 "total_samples": self._laya_count + self._dpo_count + self._triplet_count,
