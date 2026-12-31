@@ -9,7 +9,7 @@ from local_ai_hub import selected_pack_installer as install
 from local_ai_hub.managed_artifact_store import ManagedArtifactStore, StoredArtifact
 
 
-def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinned_source=True):
+def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinned_source=True, authorized=True):
     digest = hashlib.sha256(data).hexdigest()
     member = install.PackMember("model", "model.gguf", len(data), digest)
     provenance = [{
@@ -21,7 +21,12 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
         }] if pinned_source else [{"filename": member.name, "sha256": member.sha256,
                                     "size_bytes": member.size_bytes}]
     raw = json.dumps(
-        {"capability": {}, "artifact_provenance": provenance},
+        {
+            "capability": {},
+            "artifact_provenance": provenance,
+            "external_distribution_allowed": authorized,
+            "profile": {"activation_allowed": authorized, "production_qualified": authorized},
+        },
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
@@ -36,6 +41,32 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
     monkeypatch.setattr(install, "_read_manifest", lambda *_args: pack)
     monkeypatch.setattr(install, "_capability_matches", lambda *_args: True)
     return raw, member
+
+
+def test_unqualified_pack_is_rejected_before_artifact_retrieval_or_activation(tmp_path, monkeypatch):
+    raw, _member = _synthetic_pack(monkeypatch, authorized=False)
+    store = ManagedArtifactStore(tmp_path / "shared-store")
+    calls = []
+    monkeypatch.setattr(store, "ensure_artifact", lambda *args, **kwargs: calls.append("fetch"))
+    with pytest.raises(install.PortablePackError, match="managed_install_profile_not_authorized"):
+        install.install_managed_stock_pack_from_store(
+            raw,
+            expected_sha256=hashlib.sha256(raw).hexdigest(),
+            profile_id="synthetic-profile",
+            actual_capability={},
+            artifact_store=store,
+            artifact_paths={},
+            artifact_urls={},
+            model_root=str(tmp_path / "models"),
+            runtime_root=str(tmp_path / "runtime"),
+            prior_active_revision=None,
+            owner_idle=lambda: True,
+            register=lambda *_: calls.append("register"),
+            unregister=lambda *_: True,
+            activate=lambda *_: calls.append("activate"),
+            restore_active=lambda *_: True,
+        )
+    assert calls == []
 
 
 def test_managed_install_from_store_imports_exact_pack_and_reuses_normal_transaction(tmp_path, monkeypatch):
@@ -162,6 +193,8 @@ def test_managed_install_extracts_verified_runtime_closure_from_cached_release_a
     )
     manifest = {
         "capability": {},
+        "external_distribution_allowed": True,
+        "profile": {"activation_allowed": True, "production_qualified": True},
         "runtime": {"accelerator": "cpu"},
         "artifact_provenance": [{
             "filename": "model.gguf", "size_bytes": len(model_bytes), "sha256": model_digest,

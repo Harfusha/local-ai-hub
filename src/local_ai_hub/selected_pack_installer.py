@@ -764,8 +764,14 @@ def install_managed_stock_pack_from_store(
         raise PortablePackError("managed_artifact_sources_ambiguous")
 
     pack = _read_manifest(raw, expected_sha256, profile_id)
-    required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
     manifest_value = json.loads(raw)
+    profile_value = manifest_value.get("profile")
+    if (manifest_value.get("external_distribution_allowed") is not True
+            or type(profile_value) is not dict
+            or profile_value.get("activation_allowed") is not True
+            or profile_value.get("production_qualified") is not True):
+        raise PortablePackError("managed_install_profile_not_authorized")
+    required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
     if not _capability_matches(manifest_value["capability"], actual_capability):
         raise PortablePackError("portable_capability_mismatch")
     if prior_active_revision is not None and (type(prior_active_revision) is not str
