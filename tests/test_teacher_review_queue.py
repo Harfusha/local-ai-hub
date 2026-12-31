@@ -1,0 +1,142 @@
+import hashlib
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
+from local_ai_hub.teacher_review_service import schedule_teacher_review
+from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+
+
+def fixture(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    source = "class Alpha: source defines Alpha."
+    record = store.record({
+        "input": {"source": source}, "result": {"raw_output": "private original"},
+        "contract_version": "card-v1", "model_version": "base",
+        "provenance": {"source": "fixture", "source_sha256": hashlib.sha256(source.encode()).hexdigest()},
+        "group_id": "fixture-alpha", "task_types": ["preprocessing"],
+    }, capture_authorized=True)
+    queue = store.enqueue_teacher(record["record_id"], "preprocessing", capture_authorized=True)
+
+    def generate(_task, _prompt):
+        return {"ideal_output": '{"name":"Alpha"}', "label": {"name": "Alpha"},
+                "reason": "Source names Alpha.", "confidence": .9,
+                "evidence": [{"start": 6, "end": 11, "quote": "Alpha"}]}
+
+    worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="primary",
+                                model_revision="r1", admit=lambda _: True)
+    assert worker.run_one(queue["queue_id"])["status"] == "verified"
+    return store, queue["queue_id"], record["record_id"], generate
+
+
+def test_blind_review_is_durable_idempotent_and_deleted_with_record(tmp_path):
+    store, qid, rid, generate = fixture(tmp_path)
+    assert review_status(store, qid) == []
+    with pytest.raises(ValueError, match="distinct"):
+        prepare_review(store, qid, "PRIMARY", "r2")
+    handle = prepare_review(store, qid, "secondary", "r2")
+    seen = []
+
+    def blind(task, prompt):
+        seen.append(prompt)
+        assert "raw_output" not in prompt and "label" not in prompt
+        assert "private original" not in repr(prompt)
+        return generate(task, prompt)
+
+    assert run_review(store, handle, blind)["status"] == "agreement"
+    assert run_review(store, handle, blind)["status"] == "agreement"
+    assert len(seen) == 1
+    status = review_status(store, qid)
+    assert status[0]["receipt"]["human_approved"] is False
+    assert "private original" not in repr(status)
+    assert store.delete_record(rid, deletion_authorized=True)
+    assert review_status(store, qid) == []
+
+
+def test_disagreement_and_invalid_results_are_not_approval(tmp_path):
+    store, qid, _, generate = fixture(tmp_path)
+    handle = prepare_review(store, qid, "secondary", "r2")
+
+    def disagree(task, prompt):
+        proposal = generate(task, prompt)
+        proposal["label"] = {"name": "Other"}
+        return proposal
+
+    assert run_review(store, handle, disagree)["status"] == "disagreement"
+    handle = prepare_review(store, qid, "third", "r3")
+    assert run_review(store, handle, lambda *_: {"confidence": float("nan")})["status"] == "invalid"
+    assert {row["status"] for row in review_status(store, qid)} == {"disagreement", "invalid"}
+
+
+def test_failed_review_can_resume_without_repeating_completed_work(tmp_path):
+    store, qid, _, generate = fixture(tmp_path)
+    handle = prepare_review(store, qid, "secondary", "r2")
+
+    def fail(*_args):
+        raise RuntimeError("local runtime unavailable")
+
+    with pytest.raises(RuntimeError):
+        run_review(store, handle, fail)
+    assert review_status(store, qid)[0]["status"] == "queued"
+    assert run_review(store, handle, generate)["status"] == "agreement"
+
+
+def test_http_review_status_and_schedule_are_distinct(monkeypatch):
+    from local_ai_hub import http_api_post, teacher_review_service
+
+    app, calls, responses = object(), [], []
+    monkeypatch.setattr(http_api_post, "services_module", SimpleNamespace(APP=app))
+    monkeypatch.setattr(teacher_review_service, "get_teacher_review_status",
+                        lambda actual, qid: calls.append(("status", actual, qid)) or {"success": True})
+    monkeypatch.setattr(teacher_review_service, "schedule_teacher_review",
+                        lambda actual, qid: calls.append(("schedule", actual, qid)) or {"success": True})
+    handler = http_api_post.HttpPostHelpersMixin()
+    handler._send = lambda code, body: responses.append((code, body))
+    for action, expected in (("review_status", 200), ("schedule_review", 202)):
+        handler._handle_post_model_training_teacher_run({"action": action, "queue_id": "a" * 32})
+        assert responses[-1][0] == expected
+    assert [call[0] for call in calls] == ["status", "schedule"]
+    handler._handle_post_model_training_teacher_run({"action": "schedule_review", "queue_ids": []})
+    assert responses[-1][0] == 400
+
+
+def test_scheduler_admits_separate_reviewer_and_deduplicates(tmp_path, monkeypatch):
+    import json
+
+    store, qid, _, generate = fixture(tmp_path)
+    calls = []
+    chats = []
+
+    def chat(model, *, messages, **_kwargs):
+        prompt = json.loads(messages[-1]["content"])
+        chats.append((model, prompt))
+        assert "raw_output" not in prompt
+        source = prompt["input"]["source"]
+        return {"message": {"content": json.dumps(generate("preprocessing", {"source": source}))}}
+
+    def enqueue(model, **kwargs):
+        job = SimpleNamespace(id=len(calls), done=threading.Event())
+        calls.append((model, kwargs, job))
+        return job
+
+    app = SimpleNamespace(model_pipeline=store, scheduler=SimpleNamespace(enqueue=enqueue),
+                          runtime=SimpleNamespace(chat=chat),
+                          config={"training_capture": {"teacher": {"enabled": True, "review": {
+                              "enabled": True, "model": "secondary", "revision": "r2"}}}})
+    try:
+        assert schedule_teacher_review(app, qid)["status"] == "scheduled"
+        assert schedule_teacher_review(app, qid)["status"] == "scheduled"
+        assert len(calls) == 1 and calls[0][0] == "secondary"
+        assert calls[0][1]["background"] is True and calls[0][1]["priority"] == 0
+        assert calls[0][1]["execute"]()["status"] == "agreement"
+        assert chats[0][0] == "secondary"
+        assert schedule_teacher_review(app, qid)["status"] == "agreement"
+        app.config = {}
+        with pytest.raises(PermissionError):
+            schedule_teacher_review(app, qid)
+    finally:
+        for _, _, job in calls:
+            job.done.set()

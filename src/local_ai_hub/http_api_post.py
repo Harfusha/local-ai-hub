@@ -45,6 +45,25 @@ class HttpPostHelpersMixin:
             self._send(400, {
                 "success": False, "error": "JSON object required", "terminal": True, "retryable": False,
             }); return
+        if payload.get("action") in ("schedule_review", "review_status"):
+            if set(payload) != {"action", "queue_id"}:
+                self._send(400, {"success": False, "error": "provide action and queue_id",
+                                 "terminal": True, "retryable": False}); return
+            try:
+                from .teacher_review_service import get_teacher_review_status, schedule_teacher_review
+
+                operation = schedule_teacher_review if payload["action"] == "schedule_review" else get_teacher_review_status
+                result = operation(services_module.APP, payload["queue_id"])
+            except PermissionError as exc:
+                self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+            except KeyError:
+                self._send(404, {"success": False, "error": "teacher queue item not found",
+                                 "terminal": True, "retryable": False}); return
+            except ValueError as exc:
+                self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+            except RuntimeError as exc:
+                self._send(503, {"success": False, "error": str(exc), "terminal": False, "retryable": True}); return
+            self._send(202 if payload["action"] == "schedule_review" else 200, result); return
         select_next = payload.get("action") == "schedule_next"
         if (sum(key in payload for key in ("queue_id", "queue_ids")) + int(select_next) != 1
                 or ("action" in payload and not select_next)

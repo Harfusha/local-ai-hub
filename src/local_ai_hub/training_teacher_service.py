@@ -87,7 +87,17 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
             lease_seconds=lease_seconds,
             max_repairs=max_repairs,
         )
-        return worker.run_one(queue_id)
+        result = worker.run_one(queue_id)
+        review = teacher.get("review", {})
+        if result.get("status") == "verified" and isinstance(review, Mapping) and review.get("enabled") is True:
+            from .teacher_review_service import schedule_teacher_review
+
+            try:
+                result["independent_review"] = schedule_teacher_review(app, queue_id)
+            except (ValueError, KeyError, RuntimeError, PermissionError) as exc:
+                # The primary result is already durable. Review can be scheduled explicitly later.
+                result["independent_review"] = {"status": "not_scheduled", "error_type": type(exc).__name__}
+        return result
 
     job = _enqueue_once(scheduler, store, queue_id, model_id, execute)
     return {

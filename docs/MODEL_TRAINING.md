@@ -20,6 +20,24 @@ approve data or start training.
 
 Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing SFT has exact Transformers QLoRA architecture adapters for Qwen3.5 ConditionalGeneration and Gemma4 E2B ConditionalGeneration; actual fitting still needs a compatible local trainable checkpoint and approved pair data. Exporting a Gemma QAT GGUF candidate is not implemented. Nomic has a sealed, resource-admitted shared job adapter and a model-specific local trainer callback; actual fitting still needs its exact pinned local snapshot, compatible training dependencies, and verified real triplets. The trainer rechecks the internal manifest seal, dataset hash and split validation, refuses synthetic fixtures and downloads, and does not activate outputs. Synthetic adapter tests prove lifecycle mechanics only; none qualify or activate a model. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime accepts only qualified compact CPU artifacts and no longer consults `laya.enabled`; optional `decision_ml.enabled = false` disables the route. Without an activated qualified artifact, it preserves the deterministic server baseline. Legacy Laya checkpoints produced by its trainer are not used for those requests.
 
+## Independent teacher review
+
+Set `training_capture.teacher.review.enabled` explicitly to true and supply
+`model` and `revision` in that section to request a distinct local reviewer.
+Optional `num_predict` and `lease_seconds` default to 1024 and 300.
+The reviewer gets the captured input and schema without the primary proposal
+or original output. Hub schedules it separately through background admission.
+Verified primary proposals are queued for review when enabled. No model is
+downloaded, and agreement never grants human approval or starts training.
+
+Use `POST /api/model-training/teacher/run` with
+`{"action":"schedule_review","queue_id":"<id>"}` to schedule or resume one
+review, and `{"action":"review_status","queue_id":"<id>"}` for its receipt.
+Disagreements and invalid responses remain for human review. Expired claims
+can be retried; deleting the captured record also deletes its review records.
+The receipt identifies both proposals by hash. Distinct model names do not
+prove statistical independence or qualification.
+
 ## Fine-tuning default and selection rule
 
 New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. For supported training tasks, keep existing full checkpoints and reports as comparison artifacts; do not overwrite them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.
