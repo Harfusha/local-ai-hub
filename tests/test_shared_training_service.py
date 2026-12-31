@@ -28,9 +28,13 @@ def job(tmp_path):
     for split in ("train", "dev", "test"):
         source = f"Synthetic {split} module defines a field."
         examples.append({"record_id": split, "group_id": split, "split": split,
-            "sample": {"input": {"source": source}, "contract_version": "card-v1", "model_version": "fixture",
+            "sample": {"input": {"source": source, "contract_version": "card-v1"},
+                       "contract_version": "card-v1", "model_version": "fixture",
                        "provenance": {"source": "synthetic-fixture"}},
-            "events": [{"stage": "candidate", "teacher_verified": True, "validator_version": "fixture-v1",
+            "events": [{"stage": "candidate", "task": "preprocessing", "proposal_schema_version": 1,
+                "input": {"source": source, "contract_version": "card-v1"},
+                "raw_output": "synthetic raw output", "reason": "Synthetic source checked.",
+                "teacher_verified": True, "validator_version": "fixture-v1",
                 "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
                 "evidence": [{"start": 0, "end": len(source), "quote": source}],
                 "ideal_output": '{"name":"card"}', "label": {"name": "card"}},
