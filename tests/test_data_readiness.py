@@ -65,3 +65,30 @@ def test_readiness_cli_supports_counts_only(capsys, monkeypatch, tmp_path):
     assert result["qualification"] == "not_assessed"
     assert result["target_status"] == "not_configured"
     assert set(result["roles"]) == {"decision", "embedding", "preprocessing"}
+
+
+@pytest.mark.parametrize("targets", [["embedding"], 1, True, "embedding"])
+def test_readiness_rejects_non_mapping_targets_before_database_access(tmp_path, targets):
+    with pytest.raises(ValueError, match="targets must map"):
+        readiness(tmp_path / "does-not-exist.sqlite3", targets)
+
+
+@pytest.mark.parametrize("targets", [None, ["embedding"], 1, True, "embedding"])
+def test_readiness_cli_rejects_explicit_non_object_targets(capsys, monkeypatch, tmp_path, targets):
+    import json
+    import sys
+
+    from tools.model_training.data_readiness import main
+
+    targets_file = tmp_path / "targets.json"
+    targets_file.write_text(json.dumps(targets), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "data_readiness", "--database", str(tmp_path / "does-not-exist.sqlite3"),
+        "--targets", str(targets_file),
+    ])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "--targets must contain a JSON object" in captured.err

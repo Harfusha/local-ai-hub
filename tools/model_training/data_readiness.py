@@ -16,8 +16,10 @@ def readiness(database: Path, targets: dict[str, int] | None = None) -> dict:
             "target_status": "not_configured",
             "group_count_note": "Role-bound review metadata only; label validation and split leakage checks still required.",
         }
-    if not targets or any(not isinstance(role, str) or not role or type(count) is not int or count < 1
-                          for role, count in targets.items()):
+    if not isinstance(targets, dict) or not targets or any(
+        not isinstance(role, str) or not role or type(count) is not int or count < 1
+        for role, count in targets.items()
+    ):
         raise ValueError("targets must map task types to positive group counts")
 
     counts = role_review_counts(database, targets)
@@ -35,6 +37,8 @@ def main() -> None:
     parser.add_argument("--targets", type=Path, help="Optional JSON mapping task types to required group counts")
     args = parser.parse_args()
     targets = json.loads(args.targets.read_text(encoding="utf-8")) if args.targets else None
+    if args.targets is not None and not isinstance(targets, dict):
+        parser.error("--targets must contain a JSON object mapping task types to positive group counts")
     print(json.dumps(readiness(args.database, targets), indent=2))
 
 
