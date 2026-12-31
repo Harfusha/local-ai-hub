@@ -99,6 +99,50 @@ def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only(monkeypat
     assert gemma["draft"] is None and gemma["recommendation"] == "shadow_candidate"
 
 
+def test_gate_rebuilds_full_bilingual_holdout_before_recommendation():
+    from test_pipeline_export import _example, _seal
+    from tools.model_training.preprocessing_holdout_adapter import run_reviewed_preprocessing_holdout
+
+    examples = [_example("train", "train", "Training source Alpha."),
+                _example("dev", "dev", "Development source Beta."),
+                _example("cs", "test", "Český zdroj Gamma."),
+                _example("en", "test", "English source Delta.")]
+    for row in examples:
+        row["sample"]["provenance"]["source"] = "synthetic-fixture"
+    manifest = _seal({"task_type": "preprocessing", "examples": examples})
+    schema = {"type": "object"}
+    annotations = {}
+    for row in examples[2:]:
+        source = row["sample"]["input"]["source"]
+        annotations[row["record_id"]] = {"language": row["record_id"], "phase": "warm",
+            "evidence": [{"field": "name", "start": 0, "end": len(source), "quote": source}]}
+    args = fixture("gemma4_e2b_qat_q4")
+    identities = args["identities"]
+
+    def execute(prompt, arm):
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+                "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 0}
+
+    reports = []
+    for phase in ("cold", "warm"):
+        for annotation in annotations.values():
+            annotation["phase"] = phase
+        reports.append(run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
+            output_schema=schema, identities=identities, admitted=lambda *_: True, execute=execute,
+            evidence_class="synthetic-fixture"))
+    args.update(reports=reports, report_sha256=[_digest(report) for report in reports],
+                pipeline_sha256=manifest["sha256"],
+                holdout={"manifest": manifest, "annotations": annotations, "output_schema": schema})
+    result = qualify_preprocessing_candidate(**args)
+    assert result["holdout_content_verified"] is True
+    assert result["recommendation"] == "retain_baseline"
+    for arm in ("baseline", "candidate"):
+        reports[0]["cases"][arm][0]["input_sha256"] = "0" * 64
+    args["report_sha256"][0] = _digest(reports[0])
+    with pytest.raises(ValueError, match="case input mismatch"):
+        qualify_preprocessing_candidate(**args)
+
+
 def test_export_must_identify_the_measured_quantized_weights():
     args = fixture()
     args["export_manifest"]["gguf_sha256"] = "f" * 64
