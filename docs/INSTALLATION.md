@@ -250,6 +250,12 @@ If they changed, generation stops without overwriting them. Use a
 consistent release or clean source revision.
 Keep local settings in `config.toml`.
 
+The Windows wizard reports a failed final service check in `readiness_reason`
+and in the setup log. `installation_mismatch` means a different installation
+answered. `runtime_source_mismatch` means the running package differs from
+the installed files. A null reason can also mean the check was skipped.
+Only `ready: true` confirms that the final check passed.
+
 For a headless source installation, use the platform bootstrap:
 
 ```sh

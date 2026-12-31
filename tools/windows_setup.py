@@ -532,7 +532,7 @@ def verify_review(request: dict[str, Any], work: Path) -> dict[str, Any]:
     return plan
 
 
-def _service_ready(port: int, install_dir: Path) -> bool:
+def _service_readiness_reason(port: int, install_dir: Path) -> str | None:
     try:
         # The final wizard probe must still belong to the reviewed installation.
         # A same-version listener alone is not evidence that setup activated it.
@@ -542,8 +542,7 @@ def _service_ready(port: int, install_dir: Path) -> bool:
         identity = read_install_identity(install_dir)
         expected_source = package_source_fingerprint(identity.install_root / "src" / "local_ai_hub")
     except (OSError, ValueError):
-        print("Hub readiness failed: local_identity_unavailable", file=sys.stderr)
-        return False
+        return "local_identity_unavailable"
 
     # Report only fixed categories. A listener can return arbitrary private data.
     try:
@@ -559,11 +558,10 @@ def _service_ready(port: int, install_dir: Path) -> bool:
             elif payload.get("runtime_source_sha256") != expected_source:
                 reason = "runtime_source_mismatch"
             else:
-                return True
+                return None
     except (OSError, ValueError):
         reason = "response_unavailable"
-    print(f"Hub readiness failed: {reason}", file=sys.stderr)
-    return False
+    return reason
 
 
 def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any]:
@@ -615,13 +613,17 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
         elif not manual:
             manual.append("Setup did not complete successfully. Review the result report and installation log before retrying.")
     ready = None
+    readiness_reason = None
     if code == 0 and plan["service"]:
         print("LOCAL_AI_HUB_SETUP_STAGE\tChecking that the Hub service is ready", flush=True)
-        ready = _service_ready(plan["port"], Path(plan["install_dir"]))
+        readiness_reason = _service_readiness_reason(plan["port"], Path(plan["install_dir"]))
+        ready = readiness_reason is None
+        if readiness_reason is not None:
+            print(f"Hub readiness failed: {readiness_reason}", file=sys.stderr)
     if ready is False:
         code = 1
         status = "failed"
-        manual.append("The installed Hub did not report readiness for the reviewed installation and expected runtime source. Review the installation report and log, then use Review and retry.")
+        manual.append(f"The installed Hub did not report readiness for the reviewed installation and expected runtime source ({readiness_reason}). Review the installation report and log, then use Review and retry.")
     if plan["settings"]["transcription"] and not plan["whisper_available"]:
         manual.append("Audio transcription needs the Whisper CLI on PATH. Add it and restart the Hub before using transcription.")
     if code == 0 and report:
@@ -634,7 +636,8 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
     return {
         "status": status, "exit_code": code, "report": str(report_path) if report else "",
         "needs_repair": code != 0 or setup_needs_repair(report),
-        "ready": ready, "manual_actions": manual, "desktop": report.get("desktop", {}),
+        "ready": ready, "readiness_reason": readiness_reason,
+        "manual_actions": manual, "desktop": report.get("desktop", {}),
         "laya_cpu_verified": report.get("model_provisioning", {}).get("laya_cpu_verified"),
     }
 

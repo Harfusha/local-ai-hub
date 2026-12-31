@@ -13,6 +13,20 @@ import pytest
 from tools import setup_wizard, windows_setup
 
 
+
+def test_service_readiness_reason_handles_unavailable_identity_and_response(monkeypatch, tmp_path):
+    def unavailable(*args, **kwargs):
+        raise OSError("private detail")
+
+    monkeypatch.setattr("local_ai_hub.install_identity.read_install_identity", unavailable)
+    assert windows_setup._service_readiness_reason(1234, tmp_path) == "local_identity_unavailable"
+    monkeypatch.setattr("local_ai_hub.install_identity.read_install_identity",
+                        lambda path: SimpleNamespace(install_root=path, install_id="expected"))
+    monkeypatch.setattr("local_ai_hub.runtime_source_identity.package_source_fingerprint", lambda path: "source")
+    monkeypatch.setattr(windows_setup.urllib.request, "build_opener", unavailable)
+    assert windows_setup._service_readiness_reason(1234, tmp_path) == "response_unavailable"
+
+
 def test_windows_options_cover_the_console_wizard():
     assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
 
@@ -349,7 +363,7 @@ def test_custom_install_root_does_not_read_an_unrelated_broken_config(paths):
     assert plan["state_dir"] == str(root / "state")
 
 
-def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypatch):
+def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypatch, capsys):
     home, scratch = paths
     root = home / ".local-ai-hub"
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
@@ -386,17 +400,20 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
     _mock_windows_setup_run(monkeypatch, run_setup)
     readiness_calls = []
 
-    def service_ready(port, install_dir):
+    def service_readiness_reason(port, install_dir):
         readiness_calls.append((port, install_dir))
-        return False
+        return "runtime_source_mismatch"
 
-    monkeypatch.setattr(windows_setup, "_service_ready", service_ready)
+    monkeypatch.setattr(windows_setup, "_service_readiness_reason", service_readiness_reason)
     result = windows_setup.install(request, scratch, "a" * 40)
     assert readiness_calls == [(initial_plan["port"], Path(initial_plan["install_dir"]))]
     assert result["status"] == "failed"
     assert result["exit_code"] != 0
     assert result["needs_repair"] is True
     assert result["ready"] is False
+    assert result["readiness_reason"] == "runtime_source_mismatch"
+    assert "Hub readiness failed: runtime_source_mismatch" in capsys.readouterr().err
+    assert any("runtime_source_mismatch" in action for action in result["manual_actions"])
     assert result["laya_cpu_verified"] is True
 
 
@@ -688,29 +705,29 @@ def test_ready_probe_reports_post_start_defaults_drift_without_disclosing_identi
 
     monkeypatch.setattr(windows_setup.urllib.request, "build_opener",
                         lambda *_: argparse.Namespace(open=open_ready))
-    assert windows_setup._service_ready(11435, install) is True
+    assert windows_setup._service_readiness_reason(11435, install) is None
     assert setup.sync_packaged_defaults(install) is True
-    assert windows_setup._service_ready(11435, install) is False
-    assert capsys.readouterr().err.strip() == "Hub readiness failed: runtime_source_mismatch"
+    assert windows_setup._service_readiness_reason(11435, install) == "runtime_source_mismatch"
+    assert capsys.readouterr().err == ""
     running_source = package_source_fingerprint(package)
     assert setup.sync_packaged_defaults(install) is False
-    assert windows_setup._service_ready(11435, install) is True
+    assert windows_setup._service_readiness_reason(11435, install) is None
 
 
 @pytest.mark.parametrize("changes, status, expected", [
-    ({}, 200, True),
-    ({"version": "old-version"}, 200, False),
-    ({"version": None}, 200, False),
-    ({"ready": False}, 200, False),
-    ({"ready": 1}, 200, False),
-    ({"install_id": None}, 200, False),
-    ({"install_id": "other-install"}, 200, False),
-    ({"runtime_source_sha256": None}, 200, False),
-    ({"runtime_source_sha256": "0" * 64}, 200, False),
-    ({"install_id": None, "runtime_source_sha256": None}, 200, False),
-    ({"omit_identity": True}, 200, False),
-    ({"non_object": True}, 200, False),
-    ({}, 503, False),
+    ({}, 200, None),
+    ({"version": "old-version"}, 200, "version_mismatch"),
+    ({"version": None}, 200, "version_mismatch"),
+    ({"ready": False}, 200, "not_ready"),
+    ({"ready": 1}, 200, "not_ready"),
+    ({"install_id": None}, 200, "installation_mismatch"),
+    ({"install_id": "other-install"}, 200, "installation_mismatch"),
+    ({"runtime_source_sha256": None}, 200, "runtime_source_mismatch"),
+    ({"runtime_source_sha256": "0" * 64}, 200, "runtime_source_mismatch"),
+    ({"install_id": None, "runtime_source_sha256": None}, 200, "installation_mismatch"),
+    ({"omit_identity": True}, 200, "installation_mismatch"),
+    ({"non_object": True}, 200, "not_ready"),
+    ({}, 503, "not_ready"),
 ])
 def test_ready_probe_requires_reviewed_install_and_runtime_source(tmp_path, monkeypatch, changes, status, expected):
     import io
@@ -738,7 +755,7 @@ def test_ready_probe_requires_reviewed_install_and_runtime_source(tmp_path, monk
         return argparse.Namespace(open=open_ready)
 
     monkeypatch.setattr(windows_setup.urllib.request, "build_opener", build_opener)
-    assert windows_setup._service_ready(11435, install_dir) is expected
+    assert windows_setup._service_readiness_reason(11435, install_dir) == expected
     assert calls == [("http://127.0.0.1:11435/ready", {"timeout": 5})]
     assert response.closed
 
@@ -757,7 +774,7 @@ def test_ready_probe_refuses_unverified_local_install_before_http(tmp_path, monk
         pytest.fail("unverified local installation must not query a listener")
 
     monkeypatch.setattr(windows_setup.urllib.request, "build_opener", unexpected_http)
-    assert windows_setup._service_ready(11435, install_dir) is False
+    assert windows_setup._service_readiness_reason(11435, install_dir) == "local_identity_unavailable"
 
 @pytest.mark.parametrize("component, needs_repair", [
     ({"desktop": {"status": "failed", "error": "Download failed"}}, True),
