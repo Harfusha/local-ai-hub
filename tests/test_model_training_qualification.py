@@ -44,6 +44,10 @@ def test_qualification_requires_same_heldout_cases_and_recommends_shadow(tmp_pat
     )
     assert result["recommendation"] == "shadow_candidate"
     assert result["activation"] == "not_performed"
+    assert result["schema_version"] == 2
+    assert result["activation_eligible"] is False
+    assert result["trust_class"] == "local-content-bound-not-cryptographically-authenticated"
+    assert len(result["baseline"]["cases"]) == len(result["candidate"]["cases"]) == 1
     assert result["candidate"]["metrics"]["macro_f1"] == 1.0
 
 
@@ -120,10 +124,11 @@ def test_qualification_cli_binds_synthetic_evidence_to_exact_artifact(tmp_path, 
     qualification = json.loads(output_path.read_text(encoding="utf-8"))
     assert qualification["recommendation"] == "shadow_candidate"
     assert qualification["activation"] == "not_performed"
-    assert qualification["candidate_artifacts"] == {
-        "adapter_model.safetensors": hashlib.sha256(b"synthetic weights").hexdigest(),
-    }
-    assert qualification["training_run_sha256"] == hashlib.sha256(training_run.read_bytes()).hexdigest()
+    assert qualification["activation_eligible"] is False
+    assert qualification["provenance"]["evidence_class"] == "unverified"
+    assert qualification["candidate"]["model"]["artifact_sha256"] == hashlib.sha256(b"synthetic weights").hexdigest()
+    assert len(qualification["provenance"]["candidate_artifact_bundle_sha256"]) == 64
+    assert qualification["provenance"]["training_run_sha256"] == hashlib.sha256(training_run.read_bytes()).hexdigest()
     assert len(qualification["qualification_id"]) == 64
 
 
@@ -137,9 +142,13 @@ def test_artifact_binding_changes_when_candidate_weights_change(tmp_path):
         "base_model": "Qwen/Qwen3.5-4B", "resolved_model_revision": "a" * 40,
     }), encoding="utf-8")
     result = {
-        "schema_version": 1,
+        "schema": "local-ai-hub-decision-qualification",
+        "schema_version": 2,
+        "decision_contract": {"role": "synthetic", "version": None, "legal_options": None},
+        "provenance": {"baseline_report_sha256": "1" * 64, "candidate_report_sha256": "2" * 64},
         "recommendation": "shadow_candidate",
         "activation": "not_performed",
+        "activation_eligible": False,
         "candidate": {"model": {"artifact_sha256": hashlib.sha256(b"first synthetic weights").hexdigest()}},
     }
 
@@ -163,6 +172,7 @@ def test_artifact_binding_rejects_candidate_report_for_different_weights(tmp_pat
         "base_model": "Qwen/Qwen3.5-4B", "resolved_model_revision": "a" * 40,
     }), encoding="utf-8")
     result = {
+        "provenance": {"baseline_report_sha256": "1" * 64, "candidate_report_sha256": "2" * 64},
         "candidate": {"model": {"artifact_sha256": "0" * 64}},
         "recommendation": "shadow_candidate",
         "activation": "not_performed",

@@ -53,9 +53,14 @@ def _write_publish_approval(
         "schema_version": 1,
         "recommendation": "shadow_candidate",
         "activation": "not_performed",
+        "candidate_artifacts": artifact_sha256,
         "dataset": {"sha256": "d" * 64},
         "thresholds": {"accuracy": 0.8},
         "checks": {"accuracy": True},
+        "provenance": {
+            "baseline_report_sha256": "e" * 64,
+            "candidate_report_sha256": "f" * 64,
+        },
         "baseline": {"metrics": {"accuracy": 0.5}},
         "candidate": {"model": {
             "name": "fixture-candidate",
@@ -544,3 +549,18 @@ def test_supported_explicit_download_config_routes_remain(tmp_path: Path, model_
     assert update_config_file(target, {"model_type": model_type, "local_path": str(tmp_path / "model"), "gguf_files": gguf_files}) is True
     assert expected in target.read_text(encoding="utf-8")
     assert "preprocessing_adapter" not in target.read_text(encoding="utf-8")
+
+
+def test_publish_rejects_unrecognized_absolute_path_in_allowlisted_sidecar(tmp_path: Path) -> None:
+    run_dir = tmp_path / "private-sidecar-path"
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "adapter_model.safetensors").write_text("synthetic fixture bytes", encoding="utf-8")
+    (adapter_dir / "adapter_config.json").write_text(json.dumps({
+        "base_model_name_or_path": "C:/private/base",
+        "cache_dir": "C:/private/cache/weights",
+    }), encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir, repo_id="fixture/private-sidecar-path")
+
+    with pytest.raises(ValueError, match="private local path remains in staged export"):
+        publish_run_to_hf(run_dir, "fixture/private-sidecar-path", dry_run=True)

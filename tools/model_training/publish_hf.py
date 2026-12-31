@@ -39,6 +39,12 @@ FORBIDDEN_UPLOAD_PATTERNS = [
     "*benchmark-cases*.json",
 ]
 
+# Staged exports may contain only public model identity, never local filesystem paths.
+_LOCAL_EXPORT_PATH_RE = re.compile(
+    r"(?i)(?:\b[A-Z]:[\/]|\\\\[^\/\s]+[\/]|(?<![:\w/])/(?:home|users|root|tmp|private|mnt|workspace|workspaces|var|opt|data|appdata|programdata|repos|projects)/)[^\s\"'<>;,)]*"
+)
+
+
 def _sha256(path: Path) -> str:
     return sha256_file(path)
 
@@ -70,7 +76,7 @@ def _load_publish_approval(
     if qualification_path.is_symlink() or approval.get("qualification_sha256") != _sha256(qualification_path):
         raise ValueError("publication approval qualification_sha256 must match the exact local qualification manifest")
     if (
-        qualification.get("schema_version") != 1
+        qualification.get("schema_version") not in {1, 2}
         or qualification.get("recommendation") != "shadow_candidate"
         or qualification.get("activation") != "not_performed"
     ):
@@ -441,7 +447,9 @@ def publish_run_to_hf(
         for staged_file in stage.iterdir():
             if staged_file.is_file() and staged_file.suffix in {".json", ".md", ".txt"}:
                 content = staged_file.read_text(encoding="utf-8", errors="replace")
-                if any(identity and identity in content for identity in local_identities):
+                if _LOCAL_EXPORT_PATH_RE.search(content) or any(
+                    identity and identity in content for identity in local_identities
+                ):
                     raise ValueError(f"private local path remains in staged export: {staged_file.name}")
 
         if dry_run:

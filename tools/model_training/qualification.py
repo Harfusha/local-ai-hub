@@ -57,7 +57,8 @@ def _identity(value: Any, label: str) -> str:
     return value
 
 
-def bind_artifact_identity(manifest: dict[str, Any], artifact_dir: Path, training_run_path: Path) -> dict[str, Any]:
+def bind_artifact_identity(manifest: dict[str, Any], artifact_dir: Path, training_run_path: Path,
+                           *, evidence_class: str = "unverified") -> dict[str, Any]:
     """Bind paired qualification evidence to exact weights and training receipt."""
     training = _read_json(training_run_path)
     base_model = _identity(training.get("base_model"), "training base_model")
@@ -77,15 +78,47 @@ def bind_artifact_identity(manifest: dict[str, Any], artifact_dir: Path, trainin
     bundle_digest = artifact_bundle_sha256(artifacts)
     if candidate_digest not in artifacts.values() and candidate_digest != bundle_digest:
         raise ValueError("candidate report artifact_sha256 does not match bound model files")
-    bound = {
-        **manifest,
-        "candidate_artifacts": artifacts,
+    if evidence_class not in {"unverified", "operator-reviewed-local", "synthetic-fixture"}:
+        raise ValueError("unsupported evidence_class")
+    provenance = manifest.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError("qualification evidence provenance is missing")
+    provenance_hashes = {}
+    for key in ("baseline_report_sha256", "candidate_report_sha256"):
+        digest = provenance.get(key)
+        if not isinstance(digest, str) or len(digest) != 64 or any(
+                character not in "0123456789abcdefABCDEF" for character in digest
+            ):
+            raise ValueError(f"qualification provenance needs exact {key}")
+        provenance_hashes[key] = digest.lower()
+    declared_artifacts = manifest.get("candidate_artifacts")
+    if declared_artifacts is not None and declared_artifacts != artifacts:
+        raise ValueError("qualification candidate_artifacts do not match bound model files")
+    training_run_sha256 = sha256_file(training_run_path)
+    bound = dict(manifest)
+    bound["candidate_artifacts"] = artifacts
+    bound["candidate_artifact_bundle_sha256"] = bundle_digest
+    bound["training_run_sha256"] = training_run_sha256
+    bound["base_model"] = base_model
+    bound["base_revision"] = base_revision
+    bound["provenance"] = {
+        "training_run_sha256": training_run_sha256,
         "candidate_artifact_bundle_sha256": bundle_digest,
-        "training_run_sha256": sha256_file(training_run_path),
+        "baseline_report_sha256": provenance_hashes["baseline_report_sha256"],
+        "candidate_report_sha256": provenance_hashes["candidate_report_sha256"],
         "base_model": base_model,
         "base_revision": base_revision,
+        "evidence_class": evidence_class,
     }
-    canonical = json.dumps(bound, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    # Content binding detects mutations; it does not authenticate the producer
+    # or validate the truth of caller-provided measurements.
+    bound["activation_eligible"] = bool(
+        evidence_class == "operator-reviewed-local"
+        and training.get("status") == "succeeded"
+        and manifest.get("decision_contract", {}).get("version")
+        and manifest.get("decision_contract", {}).get("legal_options")
+    )
+    canonical = json.dumps(bound, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     bound["qualification_id"] = hashlib.sha256(canonical).hexdigest()
     return bound
 
@@ -199,7 +232,9 @@ def _metrics(cases: dict[str, dict[str, Any]]) -> dict[str, float | int]:
 
 
 def qualify_candidate(*, role: str, splits: dict[str, str | Path], baseline_report: dict[str, Any],
-                      candidate_report: dict[str, Any], thresholds: dict[str, Any]) -> dict[str, Any]:
+                      candidate_report: dict[str, Any], thresholds: dict[str, Any],
+                      contract_version: str | None = None,
+                      legal_options: list[str] | tuple[str, ...] | None = None) -> dict[str, Any]:
     """Produce evidence-backed shadow qualification; never activates a model."""
     _identity(role, "role")
     if not isinstance(thresholds, dict) or not thresholds:
@@ -228,16 +263,32 @@ def qualify_candidate(*, role: str, splits: dict[str, str | Path], baseline_repo
             if value is None:
                 raise ValueError(f"unsupported threshold: {metric}")
             checks[metric] = value >= minimum if metric in {"coverage", "accuracy", "macro_f1"} else value <= minimum
+    baseline_cases = [baseline["cases"][case_id] for case_id in sorted(baseline["cases"])]
+    candidate_cases = [candidate["cases"][case_id] for case_id in sorted(candidate["cases"])]
+    if contract_version is not None and (not isinstance(contract_version, str) or not contract_version.strip()):
+        raise ValueError("contract_version must be non-empty")
+    if legal_options is not None and (not isinstance(legal_options, (list, tuple)) or
+                                      any(not isinstance(item, str) or not item for item in legal_options) or
+                                      len(set(legal_options)) != len(legal_options)):
+        raise ValueError("legal_options must be unique non-empty strings")
+    baseline_digest = hashlib.sha256(json.dumps(baseline_report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    candidate_digest = hashlib.sha256(json.dumps(candidate_report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     return {
-        "schema_version": 1,
-        "role": role,
+        "schema": "local-ai-hub-decision-qualification",
+        "schema_version": 2,
+        "trust_class": "local-content-bound-not-cryptographically-authenticated",
+        "decision_contract": {"role": role, "version": contract_version,
+                              "legal_options": sorted(legal_options) if legal_options is not None else None},
         "dataset": dataset,
-        "baseline": {"model": baseline["model"], "metrics": baseline_metrics},
-        "candidate": {"model": candidate["model"], "metrics": candidate_metrics},
+        "baseline": {"model": baseline["model"], "metrics": baseline_metrics, "cases": baseline_cases},
+        "candidate": {"model": candidate["model"], "metrics": candidate_metrics, "cases": candidate_cases},
         "thresholds": thresholds,
         "checks": checks,
         "recommendation": "shadow_candidate" if all(checks.values()) else "retain_baseline",
         "activation": "not_performed",
+        "provenance": {"baseline_report_sha256": baseline_digest,
+                       "candidate_report_sha256": candidate_digest},
+        "activation_eligible": False,
     }
 
 
@@ -321,15 +372,17 @@ def main(argv: list[str] | None = None) -> int:
     split_paths = {name: (base / value).resolve() if isinstance(value, str) else Path(value) for name, value in raw_splits.items()}
     manifest = qualify_candidate(role=config.get("role"), splits=split_paths,
                                  baseline_report=reports["baseline"], candidate_report=reports["candidate"],
-                                 thresholds=config.get("thresholds"))
-    manifest["input_sha256"] = _sha256(args.input)
+                                 thresholds=config.get("thresholds"),
+                                 contract_version=config.get("contract_version"),
+                                 legal_options=config.get("legal_options"))
     artifact_dir_value, training_run_value = config.get("candidate_artifact_dir"), config.get("training_run")
     if artifact_dir_value is not None or training_run_value is not None:
         if not isinstance(artifact_dir_value, str) or not isinstance(training_run_value, str):
             raise ValueError("artifact-bound qualification needs candidate_artifact_dir and training_run paths")
         artifact_dir = (base / artifact_dir_value).resolve()
         training_run_path = (base / training_run_value).resolve()
-        manifest = bind_artifact_identity(manifest, artifact_dir, training_run_path)
+        manifest = bind_artifact_identity(manifest, artifact_dir, training_run_path,
+                                          evidence_class=config.get("evidence_class", "unverified"))
     write_manifest(args.output, manifest)
     print(json.dumps({"recommendation": manifest["recommendation"], "manifest": str(args.output.resolve())}))
     return 0
