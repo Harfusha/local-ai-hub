@@ -1,6 +1,9 @@
 from contextlib import contextmanager
 import json
 import time
+import threading
+
+from local_ai_hub.background_gpu import IdleGPUWorker
 
 from local_ai_hub.qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
 
@@ -71,6 +74,35 @@ def test_bridge_distinguishes_validation_from_dispatched_failure():
     failed = runtime.request_interruptible("/api/generate", {
         "model": "gemma", "prompt": "hello"}, lambda: False)
     assert failed["outcome_unknown"] and not failed["request_not_sent"]
+
+
+def test_background_worker_admits_only_enabled_matching_qualified_route(monkeypatch):
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker.model = "gemma"
+    worker.supports_preprocessing_model = lambda _model: True
+    worker._setup_lock = threading.RLock()
+    worker._closed = False
+    worker.cpu_fallback_enabled = False
+    worker._cpu_retry_after = 0
+    worker._cpu_stop_unconfirmed = False
+    worker._cpu_config = {"model_execution": {"background": {}}}
+    worker.cpu_runtime = QualifiedPreprocessingRuntime({}, "gemma", object(), lambda: True)
+    calls = []
+
+    def start():
+        calls.append(True)
+        worker.cpu_runtime.recipe = {"threads": 2, "context_length": 4096}
+        return True
+
+    monkeypatch.setattr(worker.cpu_runtime, "ensure_running", start)
+    assert not worker._acquire_cpu_session()
+    worker.cpu_fallback_enabled = True
+    assert not worker._acquire_cpu_session("other")
+    assert not calls
+    assert worker._acquire_cpu_session()
+    assert calls == [True] and worker._cpu_lease
+    assert worker._cpu_resident_model == "gemma" and worker._cpu_threads == 2
+    assert worker._cpu_config["model_execution"]["background"]["context_tokens"] == 4096
 
 
 def test_disabled_authority_never_starts():

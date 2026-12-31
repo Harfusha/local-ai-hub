@@ -1609,6 +1609,12 @@ class IdleGPUWorker:
             if model != self.model:
                 return False
             with self._setup_lock:
+                if (self._closed or not self.cpu_fallback_enabled
+                        or time.monotonic() < self._cpu_retry_after):
+                    return False
+                if getattr(self, "_cpu_stop_unconfirmed", False) and not self._stop_and_release_cpu():
+                    self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
+                    return False
                 try:
                     if not self.cpu_runtime.ensure_running():
                         self._defer_cpu_session("qualified CPU owner unavailable", stop_unleased=True)
@@ -1620,8 +1626,11 @@ class IdleGPUWorker:
                     for key in ("context_tokens", "large_context_tokens", "max_context_tokens", "background_context_tokens"):
                         background[key] = context
                     self._cpu_lease = True
+                    self._cpu_resident_model = model
+                    self._cpu_retry_after = 0.0
+                    self._cpu_last_error = None
                     return True
-                except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                except Exception as exc:
                     self._defer_cpu_session(f"qualified CPU owner unavailable: {type(exc).__name__}", stop_unleased=True)
                     return False
         self._refresh_registered_cpu_route()
