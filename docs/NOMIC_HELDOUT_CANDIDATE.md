@@ -75,8 +75,12 @@ cleanup keeps the owner reserved until recovery can verify release.
 Admission requires the local desktop operator, a matching durable request ID,
 an exclusive resource-release token, idle scheduler and inference status, no
 active background CPU lease, and no active delegate. The operation has a 600
-second budget and at most 160 owner calls. Cancellation and unresolved owner
-results remain explicit.
+second budget and at most 160 owner calls. Each document and query uses one
+physical auxiliary call charged at 512 input tokens. A full 160-item run
+therefore accounts for 81,920 tokens. An inherited request budget can be
+smaller. The HTTP handler rejects mismatched call or token totals. The service
+rejects partial results, reordered measurement plans and unconfirmed cleanup.
+Failure responses omit private owner metadata and ranking vectors.
 
 Successful output contains input digests, per-request latency, owner and
 runtime fingerprints, one retained-owner peak, cold-load time, and terminal

@@ -12,18 +12,18 @@ from local_ai_hub import service_repository
 from local_ai_hub.nomic_candidate_measurements import RUNTIME_ROSTER_SHA
 
 
-def _holdout_bytes() -> bytes:
+def _holdout_bytes(per_language=20) -> bytes:
     documents = [
         {"document_id": f"d-{language}-{index}",
          "text": f"doc\r\n{language} {index}", "language": language}
-        for language in ("cs", "en") for index in range(20)
+        for language in ("cs", "en") for index in range(per_language)
     ]
     cases = [
         {"case_id": f"q-{language}-{index}", "text": f"query {language} {index}",
          "language": language, "relevant_document_ids": [f"d-{language}-{index}"],
          "judged_negative_document_ids": [row["document_id"] for row in documents
                                            if row["document_id"] != f"d-{language}-{index}"]}
-        for language in ("cs", "en") for index in range(20)
+        for language in ("cs", "en") for index in range(per_language)
     ]
     return json.dumps({
         "schema": "embedding_retrieval_dataset.v1", "held_out": True,
@@ -33,7 +33,8 @@ def _holdout_bytes() -> bytes:
 
 
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
-                                           "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count"])
+                                           "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count",
+                                           "reordered", "partial", "cleanup_unknown", "failure_vectors"])
 def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case, tmp_path):
     class FakeEmbeddingModel:
         def __init__(self, config):
@@ -82,6 +83,8 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             "input_sha256": canonical_digest([apply_nomic_prefix(
                 row["text"].replace("\r\n", "\n"), query=row["role"] == "query")]), "item_count": 1,
         } for row in requests]
+        if producer_case == "reordered":
+            planned.reverse()
         if producer_case == "wrong_input":
             planned[0]["input_sha256"] = "0" * 64
         vectors = {}
@@ -155,7 +158,12 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             "peak_observed_on_retained_job": True, "measured_at": measured_at.isoformat(),
             "requests": measured,
         }
+        if producer_case == "failure_vectors":
+            return {"success": False, "terminal": False, "outcome_unknown": True,
+                    "cleanup_unconfirmed": True, "error_code": "nomic_cpu_cleanup_unconfirmed",
+                    "rankings_vectors": returned_vectors, "metadata": {"requests": requests}}
         return {"success": True, "candidate_only": True, "production_authorized": False,
+                "cleanup_confirmed": producer_case != "cleanup_unknown", "partial": producer_case == "partial",
                 "device": "cuda:0", "metadata": {
                     "runtime_manifest_sha256": ("0" * 64 if producer_case == "wrong_manifest"
                                                 else kwargs["approved_runtime_manifest_sha256"]),
@@ -177,6 +185,13 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"manifest",
             heldout_attestation=attestation, valid_until=attestation["valid_until"])
 
+    if producer_case == "failure_vectors":
+        assert result["success"] is False and result["outcome_unknown"] is True
+        assert "rankings_vectors" not in result and "metadata" not in result
+        assert result["error_code"] == "nomic_cpu_cleanup_unconfirmed"
+        assert result["cleanup_unconfirmed"] and not result["terminal"]
+        assert all(not row["embedding"] for row in returned_vectors)
+        return
     if producer_case != "valid":
         assert result["success"] is False
         assert result["error_code"] == "nomic_holdout_candidate_receipt_invalid"
@@ -329,7 +344,7 @@ def test_cpu_holdout_rejects_bad_attestation_before_owner_route():
     assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
 
 
-def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation):
+def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation, *, skip_last=False):
     valid_until = attestation["valid_until"]
     dataset_sha = attestation["dataset_sha256"]
     raw_manifest_sha = hashlib.sha256(cpu_manifest).hexdigest()
@@ -372,7 +387,7 @@ def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation):
         assert kwargs["expected_device"] == "cpu"
         assert kwargs["runtime_manifest_raw"] == cpu_manifest
         assert kwargs["valid_until"] == attestation["valid_until"]
-        for _ in result["requests"]:
+        for _ in result["requests"][:-1] if skip_last else result["requests"]:
             with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
                 pass
         return result
@@ -405,7 +420,8 @@ def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation):
         return response
 
 
-def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path):
+@pytest.mark.parametrize("per_language", [20, 40])
+def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path, per_language):
     from local_ai_hub.nomic_candidate_measurements import canonical_digest
     from local_ai_hub.nomic_contract import apply_nomic_prefix
     from tools import qualify_embedding_retrieval as qualification
@@ -435,7 +451,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
         return callback(threading.Event())
 
     service._run_embedding_route = run_route
-    raw = _holdout_bytes()
+    raw = _holdout_bytes(per_language)
     dataset_sha = hashlib.sha256(raw).hexdigest()
     cpu_manifest = json.dumps({"schema": 1, "backend": "llama_cpp", "device": "cpu",
                                "engine": "llama-server.exe", "build": "b1384000",
@@ -542,7 +558,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert result["production_authorized"] is False
     assert result["qualification_receipt_issued"] is False
     assert result["activation_allowed"] is False
-    assert result["request_count"] == 80
+    assert result["request_count"] == 4 * per_language
     assert result["retrieval_metrics"]["recall_at_5"] == 1.0
     assert result["candidate_measurement"]["runtime_manifest_sha256"] == raw_manifest_sha
     assert result["candidate_measurement"]["preclose_peak_rss_bytes"] == 900_000_000
@@ -552,9 +568,16 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     short_cleanup = [{**result["requests"][0], "cleanup_receipt_id": "a" * 32}, *result["requests"][1:]]
     rejected = _cpu_admin_response(tmp_path, {**result, "requests": short_cleanup}, raw, cpu_manifest, attestation)
     assert rejected["success"] is False
+    missing_call = _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation, skip_last=True)
+    assert missing_call["success"] is False and missing_call["outcome_unknown"] is True
+    assert missing_call["error_code"] == "nomic_holdout_result_unconfirmed"
+    assert "requests" not in missing_call and "candidate_measurement" not in missing_call
     response = _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation)
     assert response["success"] is True, response
-    assert response["measurement_budget_usage"]["physical_calls"] == 80
+    assert response["measurement_budget_usage"] == {
+        "physical_calls": 4 * per_language, "auxiliary_calls": 4 * per_language,
+        "physical_input_tokens": 4 * per_language * 512, "auxiliary_input_tokens": 4 * per_language * 512,
+    }
 
     dataset_path, candidate, policy_path = (tmp_path / name for name in ("dataset", "candidate", "policy"))
     dataset_path.write_bytes(raw)
@@ -595,7 +618,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     for group in groups:
         draft = group["host_measurement_draft"]
         assert group["conservative_p95_ms"] == 1.000001
-        assert draft["device"] == "cpu" and draft["sample_count"] == 20
+        assert draft["device"] == "cpu" and draft["sample_count"] == per_language
         assert draft["cpu_capabilities_sha256"] == capabilities_sha
         assert draft["load_state"] == "warm" and draft["cold_load_p95_ms"] == 0.000001
         assert "qualification_receipt_id" not in draft

@@ -641,17 +641,35 @@ class ServiceRepositoryMixin:
         finally:
             for row in requests:
                 row["text"] = ""
-        if type(result) is not dict or result.get("success") is not True:
-            return dict(result) if type(result) is dict else {
-                "success": False, "error_code": "nomic_holdout_candidate_result_invalid",
-                "candidate_only": True, "production_authorized": False,
-                "outcome_unknown": True, "terminal": False, "retryable": False}
+        if type(result) is not dict:
+            return {"success": False, "error_code": "nomic_holdout_candidate_result_invalid",
+                    "candidate_only": True, "production_authorized": False,
+                    "outcome_unknown": True, "terminal": False, "retryable": False}
 
         metadata, vector_rows = result.get("metadata"), result.get("rankings_vectors")
         vector_by_id = {}
         try:
+            if result.get("success") is not True:
+                # The owner's private payload may still contain vectors and
+                # traces. Only forward typed lifecycle information on failure.
+                failure = {key: result[key] for key in (
+                    "operation_not_started", "request_not_sent", "terminal", "retryable",
+                    "outcome_unknown", "cleanup_unconfirmed", "cleanup_confirmed", "cancelled",
+                    "timed_out", "in_progress") if type(result.get(key)) is bool}
+                code = result.get("error_code")
+                if type(code) is not str or not re.fullmatch(r"[a-z0-9_]{1,128}", code):
+                    code = "nomic_holdout_candidate_result_invalid"
+                return {**failure, "success": False, "error_code": code,
+                        "candidate_only": True, "production_authorized": False,
+                        "qualification_receipt_issued": False, "activation_allowed": False}
+
             now = datetime.now(timezone.utc).isoformat()
-            if (type(metadata) is not dict or metadata.get("dataset_sha256") != dataset_sha256
+            if (result.get("candidate_only") is not True or result.get("production_authorized") is not False
+                    or result.get("cleanup_confirmed") is not True or result.get("device") != expected_device
+                    or any(result.get(key, False) is not False for key in (
+                        "partial", "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled",
+                        "timed_out", "fallback", "qualification_receipt_issued", "activation_allowed"))
+                    or type(metadata) is not dict or metadata.get("dataset_sha256") != dataset_sha256
                     or metadata.get("run_id") != run_id or metadata.get("device") != expected_device
                     or metadata.get("host_fingerprint") != runtime_identity
                     or type(vector_rows) is not list or len(vector_rows) != len(identities)):
@@ -731,7 +749,7 @@ class ServiceRepositoryMixin:
                 vector_by_id[request_id] = vector
             planned = measured["requests"]
             if (len(planned) != len(identities)
-                    or {row["request_id"] for row in planned} != set(identities)
+                    or [row["request_id"] for row in planned] != list(identities)
                     or len(vector_by_id) != len(identities)
                     or any(row["role"] != expected_requests[row["request_id"]][0]
                            or row["language"] != expected_requests[row["request_id"]][1]
