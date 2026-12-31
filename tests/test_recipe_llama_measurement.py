@@ -48,6 +48,7 @@ def test_stream_measures_complete_output_and_closes(monkeypatch):
     result = m.measure_owned_llama_chat(**args)
     assert result["text"] == '{"x":1}' and result["complete"]
     assert result["output_tokens"] == 4 and result["ram_bytes"] == 123
+    assert result["energy_j"] is None
     assert 0 <= result["ttft_ms"] <= result["elapsed_ms"]
     assert conn.closed and conn.body["seed"] == 3 and conn.body["temperature"] == 0
     assert result["input_sha256"] == m._digest(args["prompt"])
