@@ -286,7 +286,8 @@ def _distribution_platform_failures(candidate: Mapping[str, Any], hardware: Mapp
                  "windows-arm64": ("windows", {"arm64", "aarch64"}),
                  "linux-amd64": ("linux", {"amd64", "x86_64", "x64"}),
                  "linux-arm64": ("linux", {"arm64", "aarch64"}),
-                 "macos-arm64": ("darwin", {"arm64", "aarch64"})}
+                 "macos-arm64": ("darwin", {"arm64", "aarch64"}),
+                 "macos-x64": ("darwin", {"amd64", "x86_64", "x64"})}
     if not isinstance(target, str) or target not in platforms:
         return ["runtime_distribution_platform_unsupported"]
     actual = hardware.get("static_capabilities")

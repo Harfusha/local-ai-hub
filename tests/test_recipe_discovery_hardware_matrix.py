@@ -7,6 +7,24 @@ import pytest
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
+def test_runtime_distribution_accepts_supported_macos_x64_target():
+    candidate = _candidate("macos_cpu", requires=["cpu"])
+    candidate["backend_id"] = "llama_cpp:rev:cpu"
+    candidate["runtime_distribution_manifest"] = {"platform": "macos-x64"}
+    hardware = {
+        "capabilities": {"cpu": True},
+        "static_capabilities": {"os": "darwin", "architecture": "x86_64"},
+    }
+
+    plan = build_recipe_discovery_plan(hardware=hardware, candidates=[candidate], role="inference")
+
+    assert plan["compatible_candidates"] == [{
+        "candidate_id": "macos_cpu", "model_id": "approved-model@rev1",
+        "backend_id": "llama_cpp:rev:cpu", "preferred_matches": [],
+    }]
+    assert plan["rejected_candidates"] == []
+
+
 def _candidate(candidate_id: str, *, requires: list[str], minimums: dict[str, int] | None = None):
     return {
         "id": candidate_id,
