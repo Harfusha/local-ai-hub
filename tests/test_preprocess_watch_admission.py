@@ -27,6 +27,28 @@ def test_admission_change_during_dispatch_invalidates_watch_coverage():
     assert prep._missed_watch_events == {"repo": 2}
 
 
+def test_closed_admission_ignores_only_unambiguous_metadata_events(tmp_path):
+    from types import SimpleNamespace
+
+    prep = WatchAdmission()
+    prep.repo_tools = SimpleNamespace(ignore_dirs={".serena", ".local-ai-hub"})
+    repo = tmp_path / ".serena" / "repo"
+    root = str(repo)
+    metadata = str(repo / ".SERENA" / "nested")
+    state = str(repo / ".local-ai-hub")
+    assert not prep.notify_path_changed(str(repo / ".local-ai-hub" / "state.json"), root_hint=root)
+    assert not prep.notify_directory_changed(root, [metadata, state])
+    assert not prep._missed_watch_events and not prep._missed_watch_content
+
+    # A move across the boundary, an ambiguous path and a lost event still count.
+    assert not prep.notify_directory_changed(root, [metadata, str(repo / "src")])
+    assert not prep.notify_path_changed(str(repo / ".serena" / ".." / "src.py"), root_hint=root)
+    assert not prep.notify_directory_changed(root, [])
+    assert not prep.notify_path_changed(str(repo / "file.py"), root_hint=root)
+    assert prep._missed_watch_events == {root: 4}
+    assert prep._missed_watch_content == {root}
+
+
 def test_watch_revision_changes_without_ingest_cache(tmp_path):
     root = str(tmp_path.resolve())
     prep = WatchAdmission()

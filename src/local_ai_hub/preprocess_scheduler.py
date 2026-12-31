@@ -1183,7 +1183,13 @@ class PreprocessSchedulerMixin(PreprocessState):
                 if not self._preprocessor._background_work_allowed():
                     # Admission can change between observer refreshes. Preserve
                     # mutations ignored during that interval for reconciliation.
-                    self._preprocessor._defer_watch_reconciliation(self._root)
+                    from .preprocess_registry import ignored_watch_event
+                    paths = [getattr(event, "src_path", ""), getattr(event, "dest_path", "")]
+                    if not ignored_watch_event(
+                        self._preprocessor, self._root, paths,
+                        directory=getattr(event, "is_directory", False),
+                    ):
+                        self._preprocessor._defer_watch_reconciliation(self._root)
                     return
                 src = str(getattr(event, "src_path", ""))
                 dst = str(getattr(event, "dest_path", ""))

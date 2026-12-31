@@ -14,6 +14,25 @@ from .preprocess_code_index import code_index_progress_stats
 _CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
 _MAX_DIRTY_PATHS_PER_ROOT = 4096
 
+def ignored_watch_event(owner: Any, root: str, paths: list[str], *, directory: bool) -> bool:
+    """During admission holds only discard known ignored paths, without filesystem I/O."""
+    ignored = getattr(getattr(owner, "repo_tools", None), "ignore_dirs", ())
+    base = Path(root)
+    seen = False
+    for raw in paths:
+        if not raw:
+            continue
+        try:
+            parts = Path(raw).relative_to(base).parts
+        except (TypeError, ValueError):
+            return False
+        parents = parts if directory else parts[:-1]
+        if ".." in parts or not any(part.lower() in ignored for part in parents):
+            return False
+        seen = True
+    return seen
+
+
 class PreprocessRegistryMixin(PreprocessStorageMixin):
     _bound_workspace_focus: dict[str, tuple[float, float]]
     _bound_workspace_focus_cooldown: dict[str, float]
@@ -750,7 +769,8 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
         """Invalidate the whole inventory for relevant directory moves or removals."""
         from . import preprocess as services_module
         if not self._background_work_allowed():
-            self._defer_watch_reconciliation(root)
+            if not ignored_watch_event(self, root, paths, directory=True):
+                self._defer_watch_reconciliation(root)
             return False
         base = services_module.Path(root).resolve(strict=False)
         relevant = False
@@ -783,7 +803,9 @@ class PreprocessRegistryMixin(PreprocessStorageMixin):
         """Coalesce watcher events and queue only the owning registered project."""
         from . import preprocess as services_module
         if not self._background_work_allowed():
-            if root_hint is not None:
+            if root_hint is not None and not ignored_watch_event(
+                self, root_hint, [changed_path], directory=False,
+            ):
                 self._defer_watch_reconciliation(root_hint)
             return False
         try:

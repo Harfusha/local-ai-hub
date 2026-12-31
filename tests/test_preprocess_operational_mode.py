@@ -26,6 +26,7 @@ def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
             "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, phase TEXT, status TEXT, updated_at REAL, "
             "stats_json TEXT NOT NULL DEFAULT '{}', retry_after REAL, "
             "inventory_request_generation INTEGER NOT NULL DEFAULT 0, "
+            "inventory_content_recheck_generation INTEGER NOT NULL DEFAULT 0, "
             "inventory_completed_generation INTEGER NOT NULL DEFAULT 0)"
         )
         con.commit()
@@ -214,6 +215,8 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     pre._missed_watch_content = set()
     pre._watcher_active = False
     pre._stats["watcher_errors"] = 0
+    pre.repo_tools = SimpleNamespace(ignore_dirs={".serena", ".local-ai-hub"})
+    deferred_counts = []
     inventory_requests: list[tuple[str, bool]] = []
     pre.request_project_inventory = lambda watched_root, *, content_recheck=False: inventory_requests.append((watched_root, content_recheck)) or True
 
@@ -250,12 +253,15 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
             self.unscheduled.append(handle)
             if late_event and len(self.unscheduled) == 1:
                 _, handler, watched_root, _ = self.scheduled[0]
-                handler.on_any_event(SimpleNamespace(
-                    event_type="modified",
-                    is_directory=False,
-                    src_path=str(Path(watched_root) / "late.py"),
-                    dest_path="",
-                ))
+                previous = pre._missed_watch_events.get(watched_root, 0)
+                for destination in (".local-ai-hub/state.json", "late.py"):
+                    handler.on_any_event(SimpleNamespace(
+                        event_type="moved",
+                        is_directory=False,
+                        src_path=str(Path(watched_root) / ".serena" / "state.json"),
+                        dest_path=str(Path(watched_root) / destination),
+                    ))
+                    deferred_counts.append(pre._missed_watch_events.get(watched_root, 0) - previous)
 
         def stop(self):
             self.stops += 1
@@ -301,6 +307,7 @@ def test_gaming_unschedules_watcher_and_active_resyncs_once(
     assert len(observer.unscheduled) == 1
     assert observer.stops == observer.joins == 1
     assert pre._dirty_paths == {}
+    assert deferred_counts == ([0, 1] if late_event else [])
     # Both attachments follow an unobserved interval.
     assert inventory_requests == [(str(root), True), (str(root), True)]
     assert pre._missed_watch_events == {}
