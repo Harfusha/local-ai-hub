@@ -111,8 +111,8 @@ def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> s
 def _scheduled_experiment_identity(
     candidate: Mapping[str, Any], option: Mapping[str, Any], *, role: str,
     benchmark_suite: Mapping[str, Any] | None,
-) -> tuple[str, str]:
-    """Use the experiment store's identity when exact provenance and workload exist."""
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Use the experiment store's identity and payload when provenance is complete."""
     model = candidate.get("model_identity")
     runtime = candidate.get("runtime_identity")
     suite = benchmark_suite if isinstance(benchmark_suite, Mapping) else {}
@@ -125,6 +125,15 @@ def _scheduled_experiment_identity(
         and suite.get("seed") is not None and isinstance(suite.get("methodology"), Mapping)
     )
     if exact_candidate and exact_workload:
+        scheduler_candidate = {
+            "id": candidate.get("id"),
+            "qualification_status": candidate.get("qualification_status"),
+            "role": role,
+            "model_identity": dict(model),
+            "runtime_identity": dict(runtime),
+            "capability_predicates": dict(candidate["capability_predicates"]),
+            "recipe": dict(candidate.get("recipe", {})) if isinstance(candidate.get("recipe", {}), Mapping) else {},
+        }
         spec = {
             "role": role,
             "workload": {"suite_id": suite["suite_id"], "data_sha256": suite["data_sha256"]},
@@ -133,15 +142,16 @@ def _scheduled_experiment_identity(
             "config": dict(option.get("parameters", {})),
         }
         try:
-            return canonical_experiment_identity(candidate, spec), "recipe_experiment_store_v1"
+            experiment_id = canonical_experiment_identity(scheduler_candidate, spec)
+            return experiment_id, "recipe_experiment_store_v1", {"candidate": scheduler_candidate, "spec": spec}
         except (RecipeCandidateStoreError, TypeError, ValueError):
-            return _experiment_id(candidate, option), "exact_identity_invalid"
+            return _experiment_id(candidate, option), "exact_identity_invalid", None
     missing = []
     if not exact_candidate:
         missing.append("exact_model_runtime_capability_identity")
     if not exact_workload:
         missing.append("suite_data_seed_methodology")
-    return _experiment_id(candidate, option), "plan_only_missing:" + ",".join(missing)
+    return _experiment_id(candidate, option), "plan_only_missing:" + ",".join(missing), None
 
 
 def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
@@ -370,7 +380,7 @@ def build_recipe_discovery_plan(
                 continue
             if any(name not in features for name in _requirements(option.get("requires"))):
                 continue
-            experiment_id, identity_type = _scheduled_experiment_identity(
+            experiment_id, identity_type, scheduler_input = _scheduled_experiment_identity(
                 candidate, option, role=role, benchmark_suite=benchmark_suite,
             )
             if experiment_id in completed_experiment_ids:
@@ -412,6 +422,7 @@ def build_recipe_discovery_plan(
                 "candidate_rank": candidate_rank[candidate["id"]],
                 "candidate_qualification_status": candidate.get("qualification_status"),
                 "experiment_identity_type": identity_type,
+                "scheduler_input": scheduler_input,
             })
     experiments.sort(key=lambda item: (item["candidate_rank"], -item["expected_gain"], item["option_id"], item["id"]))
 
@@ -421,7 +432,7 @@ def build_recipe_discovery_plan(
     if schedule_candidate is not None:
         recipe = schedule_candidate.get("recipe", {})
         baseline_option = {"id": "baseline", "parameters": dict(recipe), "requires": []}
-        baseline_id, baseline_identity_type = _scheduled_experiment_identity(
+        baseline_id, baseline_identity_type, baseline_scheduler_input = _scheduled_experiment_identity(
             schedule_candidate, baseline_option, role=role, benchmark_suite=benchmark_suite,
         )
         schedule.append({
@@ -429,6 +440,7 @@ def build_recipe_discovery_plan(
             "candidate_id": schedule_candidate["id"],
             "candidate_qualification_status": schedule_candidate.get("qualification_status"),
             "experiment_identity_type": baseline_identity_type,
+            "scheduler_input": baseline_scheduler_input,
             "kind": "baseline",
             "parameters": dict(recipe),
             "mandatory": True,
@@ -445,6 +457,7 @@ def build_recipe_discovery_plan(
             "parameters": item["parameters"],
             "candidate_qualification_status": item["candidate_qualification_status"],
             "experiment_identity_type": item["experiment_identity_type"],
+            "scheduler_input": item["scheduler_input"],
             "requires_approval": item["requires_approval"],
             "expected_gain": item["expected_gain"],
             "execution_authorized": False,

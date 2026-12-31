@@ -86,6 +86,7 @@ def test_unqualified_but_hardware_compatible_candidate_gets_gated_baseline_and_e
     assert [item["kind"] for item in schedule] == ["baseline", "optimization", "optimization"]
     assert schedule[0]["status"] == "qualification_baseline_needed"
     assert schedule[0]["candidate_qualification_status"] == "candidate"
+    assert schedule[0]["scheduler_input"] is None
     assert all(item["execution_authorized"] is False for item in schedule)
     assert result["execution"]["performed"] is False
 
@@ -142,7 +143,15 @@ def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity():
 
     assert result["benchmark"]["schedule"][0]["experiment_id"] == expected
     assert result["benchmark"]["schedule"][0]["experiment_identity_type"] == "recipe_experiment_store_v1"
-    assert all(item["experiment_identity_type"] == "recipe_experiment_store_v1" for item in result["experiments"])
+    baseline_input = result["benchmark"]["schedule"][0]["scheduler_input"]
+    assert baseline_input is not None
+    assert canonical_experiment_identity(baseline_input["candidate"], baseline_input["spec"]) == expected
+    assert all(
+        item["experiment_identity_type"] == "recipe_experiment_store_v1"
+        and canonical_experiment_identity(item["scheduler_input"]["candidate"], item["scheduler_input"]["spec"])
+        == item["id"]
+        for item in result["experiments"]
+    )
 
 
 def test_only_supported_options_are_proposed_and_none_are_authorized():
