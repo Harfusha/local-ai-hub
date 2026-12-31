@@ -86,6 +86,7 @@ impl Desktop {
             | "Model inventory"
             | "Resident inventory"
             | "Ollama management"
+            | "Recipe discovery"
             | "Benchmark"
             | "Telemetry report"
             | "Model statistics"
