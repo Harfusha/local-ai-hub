@@ -15,6 +15,33 @@ from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.service_repository import ServiceRepositoryMixin
 
 
+def test_cpu_managed_route_binds_portable_capabilities_before_qualification(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    portable_digest = "a" * 64
+    calls = []
+    monkeypatch.setattr(nomic_managed_retrieval, "nomic_cpu_retrieval_declared", lambda _config: True)
+    monkeypatch.setattr("local_ai_hub.nomic_retrieval_config.nomic_cpu_owner_config", lambda _config: {})
+    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config: {})
+
+    def cell(_config, _qualifications, _hosts, *, portable_cpu_capabilities_sha256):
+        calls.append(portable_cpu_capabilities_sha256)
+        return {"state": "green" if portable_cpu_capabilities_sha256 == portable_digest else "pending"}
+
+    monkeypatch.setattr(model_capability_matrix, "_embedding_retrieval_cell", cell)
+    config = {"nomic_cpu_retrieval": {"cpu_capabilities_sha256": portable_digest}}
+    assert nomic_managed_retrieval.qualified_nomic_cpu_retrieval_route(
+        config, operation="query", language="en"
+    ) is None
+    assert calls == [portable_digest]
+
+    config["nomic_cpu_retrieval"]["cpu_capabilities_sha256"] = "b" * 64
+    assert nomic_managed_retrieval.qualified_nomic_cpu_retrieval_route(
+        config, operation="query", language="en"
+    ) is None
+    assert calls == [portable_digest, "b" * 64]
+
+
 def _config() -> dict:
     entry = {
         "embedding": True,

@@ -92,7 +92,8 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
         evidence = load_capability_evidence(config)
         cell = _embedding_retrieval_cell(
             config, evidence.get("embedding_retrieval_qualifications", ()),
-            evidence.get("embedding_retrieval_host_results", ()))
+            evidence.get("embedding_retrieval_host_results", ()),
+            portable_cpu_capabilities_sha256=config["nomic_cpu_retrieval"]["cpu_capabilities_sha256"])
         if cell.get("state") != "green":
             return None
         section = config["nomic_cpu_retrieval"]
@@ -101,7 +102,8 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
                      if isinstance(row, dict) and row.get("model") == NOMIC_V2_MOE_MODEL
                      and row.get("model_digest") == NOMIC_Q5_SHA256 and row.get("backend") == "llama_cpp"
                      and row.get("device") == "cpu" and row.get("language") == language
-                     and row.get("runtime_fingerprint") == section["runtime_fingerprint"]]
+                     and row.get("runtime_fingerprint") == section["runtime_fingerprint"]
+                     and row.get("cpu_capabilities_sha256") == section["cpu_capabilities_sha256"]]
         by_purpose = {purpose: [row for row in qual_rows if row.get("purpose") == purpose]
                       for purpose in (qpurpose, dpurpose)}
         if any(len(by_purpose[purpose]) != 1 for purpose in (qpurpose, dpurpose)):
@@ -123,6 +125,7 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
                 or document_row.get("launch_receipt_id") != runtime.launch_receipt_id
                 or query_row.get("runtime_manifest_sha256") != runtime.runtime_manifest_sha256
                 or document_row.get("runtime_manifest_sha256") != runtime.runtime_manifest_sha256
+                or runtime.cpu_capabilities_sha256 != section["cpu_capabilities_sha256"]
                 or query_row.get("paired_qualification_id") != document_row.get("receipt_id")
                 or document_row.get("paired_qualification_id") != query_row.get("receipt_id")
                 or runtime.runtime_fingerprint != section["runtime_fingerprint"]):
@@ -136,7 +139,8 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
             return None
         live_hosts = {row.get("host_fingerprint") for row in routes}
         if (len(live_hosts) != 1 or runtime.host_fingerprint not in live_hosts
-                or section["host_fingerprint"] not in live_hosts):
+                or any(row.get("cpu_capabilities_sha256") != section["cpu_capabilities_sha256"]
+                       for row in routes)):
             return None
         selected = query_row if operation == "query" else document_row
         paired = document_row if operation == "query" else query_row
@@ -146,6 +150,7 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
                 "runtime_fingerprint": runtime.runtime_fingerprint, "embedding_space_id": space,
                 "qualification_id": selected["receipt_id"], "paired_qualification_id": paired["receipt_id"],
                 "host_fingerprint": runtime.host_fingerprint,
+                "cpu_capabilities_sha256": runtime.cpu_capabilities_sha256,
                 "cpu_runtime_receipt_id": runtime.receipt_id,
                 "cpu_owner_pid": runtime.owner_pid,
                 "cpu_process_generation": runtime.process_generation,
@@ -167,7 +172,7 @@ def production_embedding_result(route: dict[str, Any], receipt: dict[str, Any],
     if route.get("backend") == "llama_cpp" and route.get("device") == "cpu":
         runtime = parse_nomic_cpu_runtime_receipt(receipt.get("nomic_cpu_runtime_receipt"))
         if (runtime.runtime_fingerprint != route.get("runtime_fingerprint")
-                or runtime.host_fingerprint != route.get("host_fingerprint")
+                or runtime.cpu_capabilities_sha256 != route.get("cpu_capabilities_sha256")
                 or route.get("model_digest") != NOMIC_Q5_SHA256
                 or not route.get("qualification_id") or not route.get("paired_qualification_id")
                 or not vectors or any(type(row) is not list or len(row) != 256
@@ -183,7 +188,9 @@ def production_embedding_result(route: dict[str, Any], receipt: dict[str, Any],
                 "embedding_space_id": route["embedding_space_id"],
                 "qualification_id": route["qualification_id"],
                 "paired_qualification_id": route["paired_qualification_id"],
-                "host_fingerprint": route["host_fingerprint"],
+                "host_fingerprint": runtime.host_fingerprint,
+                "qualification_host_fingerprint": route["host_fingerprint"],
+                "cpu_capabilities_sha256": runtime.cpu_capabilities_sha256,
                 "cpu_runtime_receipt_id": runtime.receipt_id,
                 "cpu_owner_pid": runtime.owner_pid,
                 "cpu_process_generation": runtime.process_generation,
