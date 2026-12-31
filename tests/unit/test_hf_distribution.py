@@ -28,12 +28,13 @@ from tools.model_training.qualification import (
 
 def _write_publish_approval(
     run_dir: Path, artifact_dir: Path, *, repo_id: str = "myuser/my-model", private: bool = True,
+    task_type: str = "preprocessing_sft",
 ) -> None:
     revision = "a" * 40
     (artifact_dir / "training_run.json").write_text(json.dumps({
         "schema": "local-ai-hub-finetune-run-v1",
         "name": "fixture-run",
-        "task_type": "decision_model",
+        "task_type": task_type,
         "base_model": "Qwen/Qwen3.5-4B",
         "resolved_model_revision": revision,
         "adapter_path": str(artifact_dir.resolve()),
@@ -602,3 +603,25 @@ def test_publish_rejects_unrecognized_absolute_path_in_allowlisted_sidecar(tmp_p
 
     with pytest.raises(ValueError, match="private local path remains in staged export"):
         publish_run_to_hf(run_dir, "fixture/private-sidecar-path", dry_run=True)
+
+
+@pytest.mark.parametrize(("artifact_name", "task_type"), [
+    ("adapter", "decision_model"),
+    ("checkpoint", "synthetic_role"),
+])
+def test_retired_neural_decision_artifact_cannot_be_published(
+    tmp_path: Path, artifact_name: str, task_type: str,
+) -> None:
+    run_dir = tmp_path / f"retired-neural-decision-{artifact_name}"
+    artifact_dir = run_dir / artifact_name
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_bytes(b"synthetic-only fixture")
+    _write_publish_approval(
+        run_dir, artifact_dir, repo_id=f"fixture/retired-neural-decision-{artifact_name}", task_type=task_type,
+    )
+
+    with patch("huggingface_hub.HfApi") as api:
+        with pytest.raises(ValueError, match="retired neural Decision"):
+            publish_run_to_hf(run_dir, f"fixture/retired-neural-decision-{artifact_name}", dry_run=True)
+        api.assert_not_called()
+    assert not (run_dir / "README.md").exists()

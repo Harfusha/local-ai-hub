@@ -369,8 +369,11 @@ def publish_run_to_hf(
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise ValueError("training_run.json is invalid") from exc
-        if isinstance(receipt, dict) and receipt.get("task_type") == "preprocess_card":
-            raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
+        if isinstance(receipt, dict):
+            if receipt.get("task_type") == "preprocess_card":
+                raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
+            if is_laya or receipt.get("task_type") == "decision_model":
+                raise ValueError("Publishing retired neural Decision models is no longer supported")
 
     training, approval, qualification = _load_publish_approval(run_path, artifact_dir, repo_id=repo_id, private=private)
     dataset = qualification["dataset"]
