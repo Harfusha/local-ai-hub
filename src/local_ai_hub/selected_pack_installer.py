@@ -807,14 +807,15 @@ def install_managed_stock_pack(
 
 def _authorize_local_qualified_pack(
     profile_id: str, *, state_dir: Any, version: str, trusted_public_keys: tuple[str, ...],
-    hardware: Mapping[str, Any], activation_authorized: bool,
+    hardware: Mapping[str, Any], activation_authorized: bool = False, staging_authorized: bool = False,
 ) -> None:
     """Authorize local installation of an exact signed qualification, without changing its manifest."""
     from .recipe_candidate_store import RecipeCandidateStore
     from .recipe_qualification_signatures import verify_recipe_record
     from .recipe_discovery import build_recipe_discovery_plan
 
-    if (activation_authorized is not True or not isinstance(trusted_public_keys, tuple)
+    if ((activation_authorized is not True and staging_authorized is not True)
+            or not isinstance(trusted_public_keys, tuple)
             or any(type(key) is not str for key in trusted_public_keys)
             or type(version) is not str or not re.fullmatch(r"[a-f0-9]{64}", version)
             or not isinstance(hardware, Mapping) or state_dir is None):
@@ -881,7 +882,10 @@ def install_managed_stock_pack_from_store(
     trusted_public_keys: tuple[str, ...] = (),
     qualification_hardware: Mapping[str, Any] | None = None,
     activation_authorized: bool = False,
-) -> ManagedInstallReceipt:
+    stage_only: bool = False,
+    staging_authorized: bool = False,
+    downloads_authorized: bool = False,
+) -> ManagedInstallReceipt | PortableStageReceipt:
     """Resolve exact pack members through shared CAS, then use normal transaction.
 
     Keys in ``artifact_paths`` and ``artifact_urls`` are ``kind:filename``.
@@ -891,6 +895,9 @@ def install_managed_stock_pack_from_store(
     """
     from .managed_artifact_store import ManagedArtifactStore
 
+    if type(stage_only) is not bool or (stage_only and (
+            staging_authorized is not True or activation_authorized is not False)):
+        raise PortablePackError("managed_staging_authorization_required")
     if not isinstance(artifact_store, ManagedArtifactStore):
         raise PortablePackError("managed_artifact_store_invalid")
     local_paths = dict(artifact_paths or {})
@@ -904,13 +911,13 @@ def install_managed_stock_pack_from_store(
     pack = _read_manifest(raw, expected_sha256, profile_id)
     manifest_value = json.loads(raw)
     profile_value = manifest_value.get("profile")
-    if not (manifest_value.get("external_distribution_allowed") is True
+    if stage_only or not (manifest_value.get("external_distribution_allowed") is True
             and type(profile_value) is dict and profile_value.get("activation_allowed") is True
             and profile_value.get("production_qualified") is True):
         _authorize_local_qualified_pack(
             profile_id, state_dir=qualification_state_dir, version=qualified_version,
             trusted_public_keys=trusted_public_keys, hardware=qualification_hardware,
-            activation_authorized=activation_authorized,
+            activation_authorized=activation_authorized, staging_authorized=stage_only and staging_authorized,
         )
     required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
     if (set(local_paths) | set(remote_urls)) - required_keys:
@@ -983,7 +990,7 @@ def install_managed_stock_pack_from_store(
         raise PortablePackError("managed_install_owner_check_failed") from exc
     if idle is not True:
         raise PortablePackError("managed_install_owner_busy")
-    if smoke is None:
+    if smoke is None and not stage_only:
         supported_smoke_profiles = {
             "nomic-cuda-batch64-t2",
             "nomic-notebook-cpu-batch8-t4",
@@ -1002,6 +1009,8 @@ def install_managed_stock_pack_from_store(
             )
             if cached is not None:
                 local_paths[key] = str(cached.path)
+    if stage_only and downloads_authorized is not True and required_keys - set(local_paths):
+        raise PortablePackError("managed_staging_download_authorization_required")
     unavailable_nonruntime = {
         key for key in required_keys - (set(local_paths) | set(remote_urls))
         if not key.startswith("runtime:")
@@ -1069,6 +1078,13 @@ def install_managed_stock_pack_from_store(
             source_locations[key] = str(stored.path)
     except Exception as exc:
         raise PortablePackError(f"managed_artifact_prepare_failed:{type(exc).__name__}") from exc
+
+    if stage_only:
+        return stage_portable_stock_pack(
+            raw, expected_sha256=expected_sha256, profile_id=profile_id,
+            actual_capability=actual_capability, source_locations=source_locations,
+            model_root=model_root, runtime_root=runtime_root, prior_active_revision=prior_active_revision,
+        )
 
     return install_managed_stock_pack(
         raw,

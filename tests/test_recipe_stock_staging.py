@@ -1,0 +1,77 @@
+from types import SimpleNamespace
+import json
+import subprocess
+import sys
+
+import pytest
+
+from local_ai_hub import recipe_stock_staging as staging
+from local_ai_hub.selected_pack_installer import PortablePackError
+
+
+def test_staging_rechecks_plan_and_records_only_pending_evidence(tmp_path, monkeypatch):
+    plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
+            "plan_sha256": "b" * 64, "qualified_version": "c" * 64,
+            "actual_capability": {"backend": "cpu"}}
+    hardware = {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}
+    monkeypatch.setattr(staging, "plan_local_qualified_stock_installation",
+                        lambda *_a, **_kw: {"plan": plan, "hardware_evidence": hardware})
+    monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
+        profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
+    monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
+    calls = []
+
+    def install(raw, **kwargs):
+        calls.append(kwargs)
+        assert raw == b"manifest" and kwargs["stage_only"] is True
+        assert kwargs.get("activation_authorized", False) is False
+        assert kwargs["register"] is None and kwargs["activate"] is None
+        return "stage"
+
+    monkeypatch.setattr(staging, "install_managed_stock_pack_from_store", install)
+    monkeypatch.setattr(staging, "serialize_stage_receipt", lambda _: (b"stage", "d" * 64))
+    records = []
+    monkeypatch.setattr(staging, "_record_evidence", lambda *args: records.append(args))
+    args = dict(expected_plan_sha256="b" * 64, artifact_store_root=tmp_path / "store",
+                model_root=tmp_path / "models", runtime_root=tmp_path / "runtime")
+    with pytest.raises(PortablePackError, match="authorization_required"):
+        staging.stage_local_qualified_stock_recipe(tmp_path, "preprocessing", **args, staging_authorized=False)
+    with pytest.raises(PortablePackError, match="plan_changed"):
+        staging.stage_local_qualified_stock_recipe(tmp_path, "preprocessing",
+            **{**args, "expected_plan_sha256": "e" * 64}, staging_authorized=True)
+    assert not calls and not records
+    result = staging.stage_local_qualified_stock_recipe(tmp_path, "preprocessing", **args, staging_authorized=True)
+    assert result["status"] == "staged_pending_smoke" and not result["runtime_active"]
+    assert not result["smoke_performed"] and not result["activation_authorized"]
+    assert records == [(tmp_path, "stage", b"stage", "d" * 64)]
+
+
+def test_cli_requires_explicit_staging_authorization(tmp_path):
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"role": "preprocessing", "expected_plan_sha256": "a" * 64,
+        "artifact_store_root": str(tmp_path / "store"), "model_root": str(tmp_path / "models"),
+        "runtime_root": str(tmp_path / "runtime")}), encoding="utf-8")
+    result = subprocess.run([sys.executable, "tools/recipe_discovery.py", "--stage-qualified-install",
+        str(request), "--state-dir", str(tmp_path / "state")], capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "qualified_staging_authorization_required" in result.stderr
+    assert not (tmp_path / "store").exists() and not (tmp_path / "models").exists()
+
+
+def test_staging_receipt_failure_preserves_stage_for_recovery(tmp_path, monkeypatch):
+    plan = {"profile_id": "fixture", "manifest_sha256": "a" * 64,
+            "plan_sha256": "b" * 64, "qualified_version": "c" * 64, "actual_capability": {}}
+    monkeypatch.setattr(staging, "plan_local_qualified_stock_installation", lambda *_a, **_kw: {
+        "plan": plan, "hardware_evidence": {"static_capabilities": {"installed_physical_ram_bytes": 1024**3}}})
+    monkeypatch.setattr(staging, "compose_portable_stock_pack", lambda _: SimpleNamespace(
+        profile_id="fixture", manifest_sha256="a" * 64, manifest_bytes=b"manifest"))
+    monkeypatch.setattr(staging, "ManagedArtifactStore", lambda path: path)
+    monkeypatch.setattr(staging, "install_managed_stock_pack_from_store", lambda *_a, **_kw: "stage")
+    monkeypatch.setattr(staging, "serialize_stage_receipt", lambda _: (b"stage", "d" * 64))
+    def fail(*_args):
+        raise OSError("disk")
+    monkeypatch.setattr(staging, "_record_evidence", fail)
+    with pytest.raises(staging.QualifiedStageReceiptUnconfirmed) as error:
+        staging.stage_local_qualified_stock_recipe(tmp_path, "preprocessing", expected_plan_sha256="b" * 64,
+            artifact_store_root=tmp_path / "store", model_root=tmp_path / "models",
+            runtime_root=tmp_path / "runtime", staging_authorized=True)
+    assert error.value.receipt == "stage"

@@ -43,6 +43,30 @@ def _synthetic_pack(monkeypatch, data: bytes = b"verified model bytes", *, pinne
     return raw, member
 
 
+def test_qualified_stage_only_never_activates_or_downloads_without_permission(tmp_path, monkeypatch):
+    raw, member = _synthetic_pack(monkeypatch, pinned_source=True, authorized=False)
+    calls = []
+    monkeypatch.setattr(install, "_authorize_local_qualified_pack", lambda *a, **k: calls.append(k))
+    store = ManagedArtifactStore(tmp_path / "store")
+    source = tmp_path / member.name
+    source.write_bytes(b"verified model bytes")
+    args = dict(expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id="synthetic-profile",
+                actual_capability={}, artifact_store=store, model_root=str(tmp_path / "models"),
+                runtime_root=str(tmp_path / "runtime"), prior_active_revision=None, owner_idle=lambda: True,
+                register=None, unregister=None, activate=None, restore_active=None, stage_only=True)
+    with pytest.raises(install.PortablePackError, match="staging_authorization_required"):
+        install.install_managed_stock_pack_from_store(raw, **args)
+    assert not calls
+    with pytest.raises(install.PortablePackError, match="download_authorization_required"):
+        install.install_managed_stock_pack_from_store(raw, **args, staging_authorized=True)
+    assert not (tmp_path / "models").exists()
+    stage = install.install_managed_stock_pack_from_store(
+        raw, **args, staging_authorized=True, artifact_paths={"model:" + member.name: str(source)})
+    assert isinstance(stage, install.PortableStageReceipt)
+    assert Path(stage.members[0].destination).read_bytes() == source.read_bytes()
+    assert all(call["staging_authorized"] is True and call["activation_authorized"] is False for call in calls)
+
+
 def test_capacity_preflight_deduplicates_and_accounts_for_temporary_bytes(tmp_path, monkeypatch):
     from local_ai_hub.managed_artifact_store import ArtifactIdentityError, ArtifactStoreSpaceError
     from types import SimpleNamespace

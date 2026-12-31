@@ -197,3 +197,22 @@ The write leaves activation pending. The normal worker must load the settings,
 verify the installation again and obtain scheduler capacity before starting its
 owned CPU process. No service restart, model download or runtime success is
 implied by a settings receipt.
+
+## Stage a qualified stock pack
+
+After inspecting `--plan-qualified-install ROLE --state-dir <absolute-state-dir>`,
+an operator can stage the exact signed plan with
+`python tools/recipe_discovery.py --stage-qualified-install request.json --state-dir <absolute-state-dir> --authorize-staging`.
+The request contains `role`, `expected_plan_sha256`, `artifact_store_root`,
+`model_root`, and `runtime_root` as absolute paths where applicable. Optional
+`artifact_paths` maps `kind:filename` to an absolute local source. The store
+and destination roots must share a volume. Model paths must use the machine's
+canonical model storage.
+
+Missing pinned artifacts require the additional
+`--authorize-artifact-downloads` flag. Imported signed versions require the
+same independently trusted `--trusted-public-key` values used for planning.
+The result records a stage receipt and reports `staged_pending_smoke`.
+Staging verifies bytes and creates immutable files. It does not run native
+smoke, register a runtime, change settings, or activate a model. Retain the
+receipt if evidence persistence fails and inspect the stage before retrying.

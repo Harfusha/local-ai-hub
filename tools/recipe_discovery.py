@@ -388,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="verify local files and preview pending Nomic CPU settings")
     mode.add_argument("--review-nomic", metavar="JSON",
                       help="review three recorded Nomic observations without publishing or activating")
+    mode.add_argument("--stage-qualified-install", metavar="JSON",
+                      help="stage a signed local recipe without smoke or activation")
     mode.add_argument("--preprocessing-settings", metavar="JSON",
                       help="preview, apply or roll back a qualified preprocessing settings projection")
     mode.add_argument("--plan-qualified-install", metavar="ROLE",
@@ -400,6 +402,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="explicitly trusted base64 Ed25519 public key for signed bundles")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
     parser.add_argument("--config-path", help="absolute Hub configuration path for settings projections")
+    parser.add_argument("--authorize-staging", action="store_true", help="authorize immutable artifact staging")
+    parser.add_argument("--authorize-artifact-downloads", action="store_true",
+                        help="allow missing pinned artifacts to be downloaded during staging")
     parser.add_argument("--authorize-settings-write", action="store_true",
                         help="authorize the requested local settings write or rollback")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
@@ -410,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         args.tune_plan is not None, args.export_qualified_version is not None, args.import_qualified is not None,
         args.probe_staged_runtime is not None, args.preview_nomic_config is not None,
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
-        args.preprocessing_settings is not None,
+        args.preprocessing_settings is not None, args.stage_qualified_install is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -442,6 +447,24 @@ def main(argv: list[str] | None = None) -> int:
             result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
         elif args.probe_staged_runtime is not None:
             result = _probe_staged_runtime(args.probe_staged_runtime)
+        elif args.stage_qualified_install is not None:
+            if not args.state_dir:
+                parser.error("--state-dir is required with --stage-qualified-install")
+            from local_ai_hub.recipe_stock_staging import stage_local_qualified_stock_recipe
+            request_path = Path(args.stage_qualified_install)
+            if request_path.stat().st_size > 65536:
+                raise ValueError("qualified_staging_request_too_large")
+            request = json.loads(request_path.read_text(encoding="utf-8"))
+            required = {"role", "expected_plan_sha256", "artifact_store_root", "model_root", "runtime_root"}
+            if not isinstance(request, dict) or not required <= set(request) or set(request) - required - {"artifact_paths"}:
+                raise ValueError("qualified_staging_request_invalid")
+            result = stage_local_qualified_stock_recipe(
+                Path(args.state_dir), request["role"], expected_plan_sha256=request["expected_plan_sha256"],
+                artifact_store_root=Path(request["artifact_store_root"]), model_root=Path(request["model_root"]),
+                runtime_root=Path(request["runtime_root"]), artifact_paths=request.get("artifact_paths"),
+                staging_authorized=args.authorize_staging, downloads_authorized=args.authorize_artifact_downloads,
+                trusted_public_keys=tuple(args.trusted_public_key),
+            )
         elif args.preprocessing_settings is not None:
             if not args.state_dir or not args.config_path:
                 parser.error("--state-dir and --config-path are required with --preprocessing-settings")
@@ -496,6 +519,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(output)
     except (OSError, ValueError) as exc:
+        from local_ai_hub.recipe_stock_staging import QualifiedStageReceiptUnconfirmed
+        if isinstance(exc, QualifiedStageReceiptUnconfirmed):
+            from local_ai_hub.selected_pack_installer import serialize_stage_receipt
+            raw, digest = serialize_stage_receipt(exc.receipt)
+            sys.stderr.write(json.dumps({"error": str(exc), "stage_receipt_sha256": digest,
+                                         "stage_receipt": json.loads(raw)}) + "\n")
+            return 2
         parser.error(str(exc))
     return 0
 
