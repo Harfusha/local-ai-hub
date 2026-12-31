@@ -336,6 +336,38 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
     }
 
 
+def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
+                         weights: Mapping[str, Mapping[str, float]], options: list[str],
+                         temperature: float) -> dict[str, Any]:
+    """Report top-label reliability before abstention on the untouched test split."""
+    bins = [{"count": 0, "confidence_sum": 0.0, "correct": 0} for _ in range(10)]
+    brier_sum = 0.0
+    labelled = 0
+    for row in rows:
+        probabilities = _predict(row["features"], bias, weights, options, temperature)
+        predicted = max(probabilities, key=probabilities.get)
+        confidence = probabilities[predicted]
+        bucket = bins[min(9, int(confidence * 10))]
+        bucket["count"] += 1
+        bucket["confidence_sum"] += confidence
+        bucket["correct"] += predicted == row["label"]
+        if row["label"] is not None:
+            labelled += 1
+            brier_sum += sum((probabilities[option] - (option == row["label"])) ** 2 for option in options)
+    reliability = [
+        {"count": bucket["count"],
+         "mean_confidence": bucket["confidence_sum"] / bucket["count"] if bucket["count"] else None,
+         "accuracy": bucket["correct"] / bucket["count"] if bucket["count"] else None}
+        for bucket in bins
+    ]
+    error = sum(bucket["count"] * abs(bucket["mean_confidence"] - bucket["accuracy"])
+                for bucket in reliability if bucket["count"]) / max(1, len(rows))
+    return {"count": len(rows), "bins": reliability, "top_label_ece": error,
+            "brier_labelled_count": labelled,
+            "multiclass_brier": brier_sum / labelled if labelled else None,
+            "abstention_policy": "abstention_is_incorrect_for_top_label"}
+
+
 def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed: int) -> tuple[float, dict[str, Any]]:
     """Select regularization on training groups only. Never inspect dev or test."""
     if any(row["split"] != "train" for row in rows):
@@ -394,6 +426,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
         "seed": seed, "split_counts": {key: len(value) for key, value in splits.items()},
         "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},
         "dev_tuning": {"temperature": temperature, **dev}, "test": test,
+        "test_calibration": _calibration_metrics(splits["test"], bias, weights, options, temperature),
         "artifact_sha256": _sha256(_canonical(artifact)),
         "qualification": "training_only_not_qualified",
         "activation": "not_performed",
