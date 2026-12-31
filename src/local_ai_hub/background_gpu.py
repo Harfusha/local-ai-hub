@@ -379,6 +379,7 @@ class IdleGPUWorker:
             idle_release_seconds = 30.0
         self._idle_release_seconds = idle_release_seconds if math.isfinite(idle_release_seconds) and idle_release_seconds >= 0 else 30.0
         self._cpu_slot = threading.Lock()
+        self._qualified_cpu_reload_pending = False
         self._cpu_pending_task: dict[str, Any] | None = None
         self._cancel = threading.Event()
         self._closed = False
@@ -519,6 +520,8 @@ class IdleGPUWorker:
                 # The registered route cannot run without its complete local
                 # role graph. Do not start a disabled provider on every retry.
                 self._cpu_route_unavailable = True
+        self._unqualified_cpu_config = copy.deepcopy(cpu_config)
+        self._unqualified_cpu_route_unavailable = self._cpu_route_unavailable
         qualified = config.get("preprocessing", {}).get("qualified_cpu_recipe")
         if qualified is not None and not (isinstance(qualified, dict) and qualified.get("enabled") is False):
             from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
@@ -1582,6 +1585,70 @@ class IdleGPUWorker:
             self._cpu_stop_unconfirmed = False
             return True
 
+    def request_qualified_cpu_reload(self) -> None:
+        """Fence new batches until the persisted CPU route can be refreshed."""
+        with self._setup_lock:
+            self._qualified_cpu_reload_pending = True
+
+    def _reload_qualified_cpu_at_batch_boundary(self) -> bool:
+        # Caller holds _setup_lock. Never wait for the CPU slot while holding
+        # that lock: an in-flight batch may need it to finish.
+        if not getattr(self, "_qualified_cpu_reload_pending", False):
+            return True
+        if self._closed or not self._cpu_slot.acquire(blocking=False):
+            return False
+        try:
+            from .config import load_config
+            from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
+
+            path = self.config.get("_config_path")
+            if type(path) is not str:
+                return False
+            effective = load_config(path, probe_hardware=False, include_capability_evidence=False)
+            preprocessing = effective.get("preprocessing", {})
+            if preprocessing.get("model") != self.config.get("preprocessing", {}).get("model"):
+                return False
+            marker = preprocessing.get("qualified_cpu_recipe")
+            enabled = marker is not None and not (isinstance(marker, dict) and marker.get("enabled") is False)
+            if enabled and (type(marker) is not dict or set(marker) != {
+                    "enabled", "plan_sha256", "install_receipt_sha256", "memory_limit_mib"}
+                    or marker["enabled"] is not True):
+                return False
+            cpu_config = copy.deepcopy(self._unqualified_cpu_config)
+            route_config = copy.deepcopy(self.config)
+            route_preprocessing = route_config.setdefault("preprocessing", {})
+            if "qualified_cpu_recipe" in preprocessing:
+                route_preprocessing["qualified_cpu_recipe"] = copy.deepcopy(marker)
+                cpu_config.setdefault("preprocessing", {})["qualified_cpu_recipe"] = copy.deepcopy(marker)
+            else:
+                route_preprocessing.pop("qualified_cpu_recipe", None)
+                cpu_config.setdefault("preprocessing", {}).pop("qualified_cpu_recipe", None)
+            if enabled:
+                cpu_config["_preprocessing_cpu"] = {"qualified": True}
+                runtime = QualifiedPreprocessingRuntime(route_config, self.model, self.scheduler,
+                                                        self._qualified_cpu_authority_current)
+            else:
+                runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
+            policy = ModelExecutionPolicy(cpu_config)
+            if (self._cpu_lease or self._cpu_stop_unconfirmed
+                    or getattr(self.cpu_runtime, "owner", None) is not None):
+                if not self._stop_and_release_cpu():
+                    return False
+            current_preprocessing = self.config.setdefault("preprocessing", {})
+            if "qualified_cpu_recipe" in route_preprocessing:
+                current_preprocessing["qualified_cpu_recipe"] = route_preprocessing["qualified_cpu_recipe"]
+            else:
+                current_preprocessing.pop("qualified_cpu_recipe", None)
+            self.cpu_runtime, self.cpu_policy, self._cpu_config = runtime, policy, cpu_config
+            self._cpu_route_unavailable = False if enabled else self._unqualified_cpu_route_unavailable
+            self._cpu_retry_after = 0.0
+            self._qualified_cpu_reload_pending = False
+            return True
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+        finally:
+            self._cpu_slot.release()
+
     def _qualified_cpu_authority_current(self) -> bool:
         if getattr(self, "_closed", False):
             return False
@@ -2315,6 +2382,11 @@ class IdleGPUWorker:
             # Fence profile replacement against session acquisition and batch
             # accounting. The active count includes queued executor work.
             with self._setup_lock:
+                if not self._reload_qualified_cpu_at_batch_boundary():
+                    all_results.extend({"success": False, "preempted": True, "idle_wait": True,
+                                        "operation_not_started": True, "retryable": True,
+                                        "error_code": "qualified_cpu_reload_pending"} for _ in tasks[batch_start:])
+                    break
                 hold = getattr(self, "admission_hold", None)
                 if hold is not None and hold.active():
                     from .background_admission_hold import background_hold_deferred
@@ -2452,15 +2524,17 @@ class IdleGPUWorker:
             finally:
                 with self._lock:
                     self._active = max(0, self._active - len(work))
-                if cpu_slot_acquired:
-                    self._cpu_slot.release()
-                self._schedule_idle_release()
+                try:
+                    if (using_cpu and self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is not True
+                            and self._cpu_foreground_requested()):
+                        with self._setup_lock:
+                            self._stop_and_release_cpu()
+                finally:
+                    if cpu_slot_acquired:
+                        self._cpu_slot.release()
+                    self._schedule_idle_release()
             if using_gpu and self._foreground_requested():
                 self.preempt_foreground()
-            if (using_cpu and self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is not True
-                    and self._cpu_foreground_requested()):
-                with self._setup_lock:
-                    self._stop_and_release_cpu()
             all_results.extend([r or {"success": False, "error": "background worker returned no result"} for r in results])
             if any(r and _background_outcome_uncertain(r) for r in results):
                 # Accepted work in this batch has been collected. Do not start

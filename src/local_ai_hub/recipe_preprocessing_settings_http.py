@@ -70,6 +70,10 @@ def handle_preprocessing_settings(handler: Any, payload: Any) -> dict:
         else:
             started = True
             result = rollback_preprocessing_activation(config_path, request["receipt"], settings_write_authorized=True)
+        if action in ("apply", "rollback"):
+            worker = getattr(app, "background_gpu", None)
+            if worker is not None:
+                worker.request_qualified_cpu_reload()
         return {"success": True, **result}
     except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError, OverflowError):
         return _hold("recipe_cpu_settings_unconfirmed", 503, uncertain=started)
