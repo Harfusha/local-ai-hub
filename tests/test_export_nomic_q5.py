@@ -2,6 +2,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from test_gguf_inspect import write_gguf
+
 import pytest
 
 from tools.model_training.export_nomic_q5 import export_nomic_q5, verify_nomic_q5_export
@@ -40,7 +42,10 @@ def test_plan_and_export_are_unqualified(inputs, monkeypatch):
         assert check and env["HF_HUB_OFFLINE"] == "1"
         calls.append(command)
         target = Path(command[command.index("--outfile") + 1] if "--outfile" in command else command[2])
-        target.write_bytes(b"GGUFsynthetic")
+        if "--outfile" in command:
+            target.write_bytes(b"GGUFsynthetic")
+        else:
+            write_gguf(target, 13)
 
     monkeypatch.setattr("tools.model_training.export_nomic_q5.subprocess.run", run)
     assert export_nomic_q5(**inputs)["status"] == "planned"

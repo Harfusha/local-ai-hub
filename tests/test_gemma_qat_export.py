@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from test_gguf_inspect import write_gguf
+
 import pytest
 
 from tools.model_training.artifact_identity import sha256_file
@@ -42,7 +44,10 @@ def test_export_bound_to_qat_receipt(inputs, monkeypatch):
         path = command[command.index("--outfile") + 1] if "--outfile" in command else command[2]
         if "--outfile" not in command:
             assert command[-1] == "Q4_0"
-        Path(path).write_bytes(b"GGUFfixture")
+        if "--outfile" in command:
+            Path(path).write_bytes(b"GGUFfixture")
+        else:
+            write_gguf(Path(path), 2)
 
     monkeypatch.setattr("tools.model_training.export_gemma_qat.subprocess.run", run)
     assert export_gemma_qat(**inputs)["status"] == "planned"

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from tools.model_training.nomic_training_runner import _tree_fingerprint
+from tools.model_training.gguf_inspect import verify_gguf_quantization
 
 MODEL_STORE = Path("C:/AI/models")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -62,6 +63,8 @@ def verify_nomic_q5_export(*, directory: Path, manifest_sha256: str,
     with model_path.open("rb") as stream:
         if stream.read(4) != b"GGUF":
             raise ValueError("export is not GGUF")
+    if verify_gguf_quantization(model_path, "Q5_K_M") != manifest.get("tensor_inspection"):
+        raise ValueError("GGUF tensor inspection differs from manifest")
     return manifest
 
 
@@ -119,7 +122,9 @@ def export_nomic_q5(*, checkpoint: Path, receipt: Path, receipt_sha256: str,
         with target.open("rb") as stream:
             if stream.read(4) != b"GGUF":
                 raise ValueError("quantizer did not produce GGUF")
-        manifest.update(status="exported_unqualified", gguf_sha256=_sha(target), gguf_bytes=target.stat().st_size)
+        inspection = verify_gguf_quantization(target, "Q5_K_M")
+        manifest.update(status="exported_unqualified", gguf_sha256=_sha(target), gguf_bytes=target.stat().st_size,
+                        tensor_inspection=inspection)
         (payload / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         if output.exists():
             raise FileExistsError(output)

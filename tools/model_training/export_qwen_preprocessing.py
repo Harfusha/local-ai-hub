@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from .artifact_identity import artifact_sha256_map, sha256_file
+from .gguf_inspect import verify_gguf_quantization
 from .epoch_checkpoint import base_snapshot_digest
 from .export_nomic_q5 import MODEL_STORE, _pinned, _within
 
@@ -105,12 +106,13 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
         target_file = payload / "model-Q4_K_M.gguf"
         subprocess.run([str(quantizer.resolve()), str(intermediate), str(target_file), "Q4_K_M"], check=True, env=env)
         _check_gguf(target_file)
+        inspection = verify_gguf_quantization(target_file, "Q4_K_M")
         (payload / "sidecars").mkdir()
         for name in sidecar_hashes:
             shutil.copyfile(sidecars / name, payload / "sidecars" / name)
             _pinned(payload / "sidecars" / name, sidecar_hashes[name])
         manifest.update(status="exported_unqualified", gguf_sha256=sha256_file(target_file),
-                        gguf_bytes=target_file.stat().st_size)
+                        gguf_bytes=target_file.stat().st_size, tensor_inspection=inspection)
         (payload / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         if output.exists():
             raise FileExistsError(output)

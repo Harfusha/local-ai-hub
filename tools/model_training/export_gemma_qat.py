@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from .artifact_identity import sha256_file
+from .gguf_inspect import verify_gguf_quantization
 from .epoch_checkpoint import base_snapshot_digest
 from .export_nomic_q5 import MODEL_STORE, _pinned, _within
 from .export_qwen_preprocessing import _check_gguf
@@ -89,11 +90,13 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
         model = payload / "model-Q4_0.gguf"
         subprocess.run([str(quantizer.resolve()), str(intermediate), str(model), "Q4_0"], check=True, env=env)
         _check_gguf(model)
+        inspection = verify_gguf_quantization(model, "Q4_0")
         (payload / "sidecars").mkdir()
         for name, digest in sidecar_hashes.items():
             shutil.copyfile(sidecars / name, payload / "sidecars" / name)
             _pinned(payload / "sidecars" / name, digest)
-        manifest.update(status="exported_unqualified", gguf_sha256=sha256_file(model), gguf_bytes=model.stat().st_size)
+        manifest.update(status="exported_unqualified", gguf_sha256=sha256_file(model), gguf_bytes=model.stat().st_size,
+                        tensor_inspection=inspection)
         (payload / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         if output.exists():
             raise FileExistsError(output)

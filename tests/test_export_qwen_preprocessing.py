@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+from test_gguf_inspect import write_gguf
+
 import pytest
 
 from tools.model_training.artifact_identity import artifact_sha256_map, sha256_file
@@ -42,7 +44,10 @@ def test_qwen_export_plan_and_atomic_export(inputs, monkeypatch):
     def run(command, *, check, env):
         assert check and env["CUDA_VISIBLE_DEVICES"] == "" and env["HF_HUB_OFFLINE"] == "1"
         path = command[command.index("--outfile") + 1] if "--outfile" in command else command[2]
-        Path(path).write_bytes(b"GGUFfixture")
+        if "--outfile" in command:
+            Path(path).write_bytes(b"GGUFfixture")
+        else:
+            write_gguf(Path(path), 12)
 
     monkeypatch.setattr("tools.model_training.export_qwen_preprocessing._merge_qwen", merge)
     monkeypatch.setattr("tools.model_training.export_qwen_preprocessing.subprocess.run", run)
