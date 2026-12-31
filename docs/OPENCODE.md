@@ -106,6 +106,17 @@ read using `local_ai_status` or a repository action with an explicit absolute
 release GPU reservations or alter a live profile merely to turn an unknown
 check into a success claim.
 
+### Isolated OpenCode host check
+
+With OpenCode 2.2.5 on PATH, set `HUB_TEST_OPENCODE_HOST=1` for
+`python -m pytest -q tests/test_opencode_host_repo_tool.py`. The test uses a
+temporary profile, repository and loopback provider. It asks the actual
+client to read a newly changed README through the plugin, native MCP and
+native Code Mode. The native cases wait for the connection event on the
+same private server before sending the turn. This checks tool dispatch and
+the returned diff. Cold first-turn availability, the user's loaded profile
+and model inference require separate evidence.
+
 ## Model and task boundaries
 
 While an OpenCode process is running, the Hub gives it priority. Large Hub

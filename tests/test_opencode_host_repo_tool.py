@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
 import json
 import os
 from pathlib import Path
@@ -19,8 +21,58 @@ from local_ai_hub.client_adapters.adapters.opencode import OpenCodeAdapter
 from tests.test_opencode_goal_checkpoint import _isolate_hardware as _isolate_hardware, live_api as live_api
 
 
+@contextmanager
+def _host_route(exe, project, stage, env, native):
+    if not native:
+        yield ["--standalone"]
+        return
+
+    # Native MCP registers asynchronously. Use one private server for workspace
+    # discovery and the subsequent turn, without starting a second cold server.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env["OPENCODE_PASSWORD"] = secrets.token_urlsafe(32)
+    route = ["--server", f"http://127.0.0.1:{port}"]
+    host = subprocess.Popen(
+        [exe, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+        cwd=project, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        log = stage / "opencode" / "log" / "opencode.log"
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            assert host.poll() is None
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("Private OpenCode server did not start")
+        subprocess.run([exe, "mcp", "list", *route], cwd=project, env=env,
+                       capture_output=True, check=True, timeout=10)
+        while time.monotonic() < deadline:
+            assert host.poll() is None
+            if log.is_file() and any(
+                "mcp connected" in line and "server=local-ai-hub" in line
+                for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("No native Hub MCP connection event in the private OpenCode profile")
+        yield route
+    finally:
+        if host.poll() is None:
+            host.terminate()
+        host.wait(timeout=8)
+
+
 @pytest.mark.skipif(os.environ.get("HUB_TEST_OPENCODE_HOST") != "1", reason="opt-in OpenCode 2 host test")
-def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path):
+@pytest.mark.parametrize("route_type", ["plugin", "native", "codemode"])
+def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path, route_type):
+    native = route_type != "plugin"
     exe = shutil.which("opencode")
     assert exe, "OpenCode 2 required for host acceptance"
     app, _ = live_api
@@ -49,6 +101,15 @@ def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path):
     server["environment"].update(LOCAL_AI_CONFIG=str(config), PYTHONPATH=str(root / "src"),
                                  PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
 
+    mcp = {}
+    if native:
+        server["nativeMcp"] = True
+        mcp = {"mcp": {"servers": {"local-ai-hub": {
+            "type": "local", "command": server["command"], "cwd": server["cwd"],
+            "environment": server["environment"], "codemode": route_type == "codemode",
+            "timeout": {"startup": 60000, "catalog": 60000},
+        }}}}
+
     requests = []
     errors = []
     call_id = "call_fixture_git_diff"
@@ -67,13 +128,25 @@ def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path):
                     # The host can prompt for a session title without tools.
                     delta, reason = {"role": "assistant", "content": "Fixture session"}, "stop"
                 elif len(requests) == 1:
-                    assert "local_ai_repo" in names, names
+                    repo_names = [name for name in names if name.endswith("local_ai_repo")]
+                    args = {"action": "git_diff", "root": str(project), "path": "README.md"}
+                    if route_type == "codemode":
+                        assert not repo_names and names.count("execute") == 1, names
+                        tool_name = "execute"
+                        args = {"code": (
+                            'const result = await tools["local-ai-hub"].local_ai_repo('
+                            + json.dumps(args) + '); return result.structuredContent ?? result;'
+                        )}
+                    else:
+                        assert len(repo_names) == 1, ", ".join(names)
+                        tool_name = repo_names[0]
+                        if not native:
+                            assert tool_name == "local_ai_repo"
                     # Publish the nonce only after the host has built its initial context.
                     assert marker not in json.dumps(messages)
                     (project / "README.md").write_text(marker + "\n", encoding="utf-8")
                     call = {"index": 0, "id": call_id, "type": "function", "function": {
-                        "name": "local_ai_repo",
-                        "arguments": json.dumps({"action": "git_diff", "root": str(project), "path": "README.md"}),
+                        "name": tool_name, "arguments": json.dumps(args),
                     }}
                     delta, reason = {"role": "assistant", "tool_calls": [call]}, "tool_calls"
                 else:
@@ -108,6 +181,7 @@ def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         config_path.write_text(json.dumps({
+            **mcp,
             "plugins": [{"package": str(plugin), "options": {"server": server}}],
             "providers": {"local-ai-hub": {
                 "name": "Local AI Hub", "package": "@opencode/ai/providers/openai-compatible",
@@ -123,10 +197,11 @@ def test_real_opencode_reads_git_diff_through_hub_mcp(live_api, tmp_path):
         worker = threading.Thread(target=provider.serve_forever, daemon=True)
         worker.start()
         try:
-            completed = subprocess.run(
-                [exe, "run", "--standalone", "--model", "local-ai-hub/fixture", "Check the README diff."],
-                cwd=project, env=env, capture_output=True, timeout=45,
-            )
+            with _host_route(exe, project, stage, env, native) as route:
+                completed = subprocess.run(
+                    [exe, "run", *route, "--model", "local-ai-hub/fixture", "Check the README diff."],
+                    cwd=project, env=env, capture_output=True, timeout=45,
+                )
         finally:
             provider.shutdown()
             worker.join(timeout=3)
