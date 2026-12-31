@@ -142,6 +142,10 @@ def test_tiered_runtime_forwards_managed_vision_attestation_to_model_owner(tmp_p
             self.events.append(("managed_vision_candidate", selected_model))
             return candidate
 
+        def _managed_vision_identity(self, selected_model: str, *, require_explicit_load: bool = False):
+            self.events.append(("_managed_vision_identity", selected_model, require_explicit_load))
+            return (selected_model, "verified-generation")
+
         def managed_vision_preflight(self, selected_model: str, selected_candidate: dict, **kwargs):
             self.events.append(("managed_vision_preflight", selected_model, selected_candidate, kwargs))
             return None
@@ -153,13 +157,35 @@ def test_tiered_runtime_forwards_managed_vision_attestation_to_model_owner(tmp_p
     tiered = TieredOllamaRuntime(config, fast_runtime=fast, smart_runtime=smart)
 
     assert tiered.managed_vision_candidate(model) is candidate
+    assert tiered._managed_vision_identity(model, require_explicit_load=True) == (
+        model, "verified-generation"
+    )
     proof = {"checked": True}
     assert tiered.managed_vision_preflight(model, candidate, proof=proof) is None
     assert fast.events == [
         ("managed_vision_candidate", model),
+        ("_managed_vision_identity", model, True),
         ("managed_vision_preflight", model, candidate, {"proof": proof}),
     ]
     assert smart.events == []
+
+
+def test_tiered_runtime_fails_closed_when_managed_vision_identity_is_missing_or_raises(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    model = "qwen3.5:9b-nvfp4-vision"
+    config = _config(tmp_path)
+    config["models"]["vision"] = model
+
+    missing = TieredOllamaRuntime(config, fast_runtime=FakeRuntime(), smart_runtime=FakeRuntime())
+    assert missing._managed_vision_identity(model, require_explicit_load=True) is None
+
+    class BrokenRuntime(FakeRuntime):
+        def _managed_vision_identity(self, selected_model: str, *, require_explicit_load: bool = False):
+            raise RuntimeError("owner verification unavailable")
+
+    broken = TieredOllamaRuntime(config, fast_runtime=BrokenRuntime(), smart_runtime=FakeRuntime())
+    assert broken._managed_vision_identity(model, require_explicit_load=True) is None
 
 
 class AttemptTelemetryRuntime(FakeRuntime):

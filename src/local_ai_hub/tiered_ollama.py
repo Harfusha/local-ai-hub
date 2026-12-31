@@ -148,6 +148,18 @@ class TieredOllamaRuntime:
         candidate = getattr(owner, "managed_vision_candidate", None)
         return candidate(model) if callable(candidate) else None
 
+    def _managed_vision_identity(self, model: str, *, require_explicit_load: bool = False) -> tuple[Any, ...] | None:
+        """Verify the current generation through the runtime that owns the model."""
+        _, owner, _ = self._runtime_for_model(model)
+        verify = getattr(owner, "_managed_vision_identity", None)
+        if not callable(verify):
+            return None
+        try:
+            identity = verify(model, require_explicit_load=require_explicit_load)
+        except Exception:
+            return None
+        return identity if identity else None
+
     def managed_vision_preflight(self, model: str, candidate: dict[str, Any], **kwargs: Any) -> dict[str, Any] | None:
         """Keep managed vision preflight on same selected runtime as candidate resolution."""
         _, owner, _ = self._runtime_for_model(model)
