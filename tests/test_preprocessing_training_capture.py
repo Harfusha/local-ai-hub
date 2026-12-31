@@ -1,0 +1,114 @@
+import hashlib
+import sqlite3
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
+
+
+def _capture_owner(root, pipeline):
+    owner = object.__new__(PreprocessCardStoreMixin)
+    owner.config = {
+        "training_capture": {
+            "enabled": True,
+            "mode": "personal",
+            "personal_roots": [str(root)],
+        }
+    }
+    owner.model_pipeline = pipeline
+    return owner
+
+
+def test_authorized_current_file_card_enters_raw_pipeline_and_teacher_queue(tmp_path):
+    root = tmp_path / "personal"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_text = "def reserve():\n    return True\n"
+    source_path.write_text(source_text, encoding="utf-8")
+    source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+
+    captured = owner._capture_preprocessing_training_example(
+        str(root),
+        {"path": "src/module.py"},
+        "f" * 64,
+        {"summary": "Defines reserve behavior.", "symbols": ["reserve"]},
+        "preprocess-fixture-model@revision",
+        source_hash,
+    )
+
+    assert captured is not None
+    record = pipeline.get_record(captured["record_id"], retrieval_authorized=True)
+    assert record["stage"] == "raw"
+    assert record["task_types"] == ["preprocessing"]
+    assert record["sample"]["input"]["source"] == source_text
+    assert record["sample"]["result"]["summary"] == "Defines reserve behavior."
+    assert record["sample"]["quality"] == {"status": "unreviewed"}
+    claim = pipeline.claim_teacher_job(captured["queue_id"], "fixture-teacher")
+    assert claim["task"] == "preprocessing"
+    assert claim["record_id"] == captured["record_id"]
+
+
+def test_stored_file_card_uses_shared_capture_hook(tmp_path):
+    root = tmp_path / "personal"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_text = "def reserve():\n    return True\n"
+    source_path.write_text(source_text, encoding="utf-8")
+    source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+    con = sqlite3.connect(tmp_path / "cards.sqlite")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        CREATE TABLE file_refs (
+            root TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL,
+            card_key TEXT, updated_at REAL NOT NULL
+        );
+        CREATE TABLE content_cards (
+            card_key TEXT PRIMARY KEY, content_hash TEXT NOT NULL, model TEXT NOT NULL,
+            analyzer_version TEXT NOT NULL, card_json TEXT NOT NULL, created_at REAL NOT NULL,
+            accessed_at REAL NOT NULL, hits INTEGER NOT NULL
+        );
+    """)
+    con.execute(
+        "INSERT INTO file_refs(root,path,content_hash,card_key,updated_at) VALUES(?,?,?,?,?)",
+        (str(root), "src/module.py", source_hash, None, 1.0),
+    )
+    item = con.execute("SELECT * FROM file_refs WHERE path=?", ("src/module.py",)).fetchone()
+    owner._write_retry = lambda action: action(con)
+    try:
+        assert owner._store_file_card(
+            str(root), item, "f" * 64,
+            {"summary": "Defines reserve behavior.", "symbols": ["reserve"]},
+            "preprocess-fixture-model@revision",
+        )
+        records = pipeline.list_records(retrieval_authorized=True, task_type="preprocessing")
+        assert len(records) == 1 and records[0]["stage"] == "raw"
+    finally:
+        con.close()
+
+
+def test_preprocessing_capture_fails_closed_for_unapproved_root_secrets_and_changed_source(tmp_path):
+    root = tmp_path / "personal"
+    source_path = root / "src" / "module.py"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_text("def reserve(): return True\n", encoding="utf-8")
+    source_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    owner = _capture_owner(root, pipeline)
+    args = (str(root), {"path": "src/module.py"}, "f" * 64)
+
+    owner.config["training_capture"]["personal_roots"] = []
+    assert owner._capture_preprocessing_training_example(
+        *args, {"summary": "safe"}, "preprocess-fixture-model", source_hash
+    ) is None
+
+    owner.config["training_capture"]["personal_roots"] = [str(root)]
+    assert owner._capture_preprocessing_training_example(
+        *args, {"summary": "api_key=SECRET_VALUE"}, "preprocess-fixture-model", source_hash
+    ) is None
+    assert owner._capture_preprocessing_training_example(
+        *args, {"summary": "safe"}, "preprocess-fixture-model", "0" * 64
+    ) is None
+    assert pipeline.list_records(retrieval_authorized=True) == []

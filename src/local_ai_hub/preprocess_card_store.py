@@ -724,7 +724,88 @@ class PreprocessCardStoreMixin(PreprocessState):
                          (card_key, now, root, item["path"], source_hash))
             return True
 
-        return bool(self._write_retry(store))
+        stored = bool(self._write_retry(store))
+        if stored:
+            self._capture_preprocessing_training_example(
+                root, item, card_key, data, model, expected_hash or str(item["content_hash"])
+            )
+        return stored
+
+    def _capture_preprocessing_training_example(
+        self, root: str, item: sqlite3.Row, card_key: str, data: dict[str, Any],
+        model: str, source_hash: str,
+    ) -> dict[str, str] | None:
+        """Persist only consented, bounded, source-current file-card candidates."""
+        pipeline = getattr(self, "model_pipeline", None)
+        capture_cfg = self.config.get("training_capture", {}) if isinstance(self.config, dict) else {}
+        if (pipeline is None or not isinstance(capture_cfg, dict)
+                or capture_cfg.get("enabled") is not True or capture_cfg.get("mode") != "personal"):
+            return None
+        from .laya_training_collector import _canonical_personal_root
+        from .training_capture import capture_payload_is_safe
+        import hashlib
+        from pathlib import Path
+        try:
+            scope = _canonical_personal_root(root)
+            allowed_roots = {
+                _canonical_personal_root(candidate)
+                for candidate in capture_cfg.get("personal_roots", [])
+                if isinstance(candidate, (str, Path)) and str(candidate).strip()
+            }
+        except (OSError, TypeError, ValueError):
+            return None
+        if not scope or scope not in allowed_roots:
+            return None
+        if (not isinstance(source_hash, str) or len(source_hash) != 64
+                or any(ch not in "0123456789abcdef" for ch in source_hash)
+                or not isinstance(model, str) or not model.strip()):
+            return None
+        relative = Path(str(item["path"]))
+        if relative.is_absolute() or not relative.parts or any(part in ("", ".", "..") for part in relative.parts):
+            return None
+        root_path = Path(scope)
+        try:
+            source_path = (root_path / relative).resolve(strict=True)
+            source_path.relative_to(root_path)
+            if source_path.stat().st_size > 16_384:
+                return None
+            raw_source = source_path.read_bytes()
+            if (len(raw_source) > 16_384
+                    or hashlib.sha256(raw_source).hexdigest() != source_hash):
+                return None
+            source_text = raw_source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        source_id = hashlib.sha256((scope + "\\0" + relative.as_posix()).encode("utf-8")).hexdigest()
+        group_id = "preprocess-" + hashlib.sha256(
+            (scope + "\\0" + relative.as_posix()).encode("utf-8")
+        ).hexdigest()[:32]
+        from . import preprocess as services_module
+        sample = {
+            "input": {"source": source_text},
+            "result": data,
+            "task_types": ["preprocessing"],
+            "contract_version": "file-card:" + str(services_module.PREPROCESS_ANALYZER_VERSION),
+            "group_id": group_id,
+            "provenance": {
+                "source": "preprocess_file_card",
+                "source_id": source_id,
+                "source_sha256": source_hash,
+                "card_key": card_key,
+                "model_version": model,
+            },
+            "quality": {"status": "unreviewed"},
+        }
+        if not capture_payload_is_safe(sample):
+            return None
+        try:
+            saved = pipeline.record(sample, capture_authorized=True)
+            queued = pipeline.enqueue_teacher(
+                saved["record_id"], "preprocessing", capture_authorized=True
+            )
+            return {"record_id": saved["record_id"], "queue_id": queued["queue_id"]}
+        except (KeyError, OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
+            return None
 
     def _record_model_failure_trace(
         self, model: str, prompt: str, system: str, schema: Any,
