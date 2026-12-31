@@ -29,6 +29,7 @@ from .preprocessing_speculative_presets import RUNNER_SHA256, short_speculation_
 SCHEMA = "hub-selected-stock-local-pack/1"
 MODEL_MANIFEST_SCHEMA = "hub-stock-model-manifest/1"
 RUNTIME_MANIFEST_SCHEMA = "hub-stock-runtime-manifest/1"
+RUNTIME_DISTRIBUTION_SCHEMA = "hub-stock-runtime-distribution/1"
 RECIPE_MANIFEST_SCHEMA = "hub-stock-recipe-manifest/1"
 RUNTIME_REVISION = "30b3543c9438d7a05f3e085a2e232e2b071ad974"
 NOMIC = NOMIC_V2_MOE_MODEL
@@ -251,6 +252,25 @@ class StockModelManifest:
 
 
 @dataclass(frozen=True, slots=True)
+class StockRuntimeSource:
+    filename: str
+    size_bytes: int
+    sha256: str
+    source_url: str
+    attestation_url: str
+
+    def compose(self) -> dict[str, Any]:
+        return {
+            "filename": self.filename,
+            "size_bytes": self.size_bytes,
+            "sha256": self.sha256,
+            "source_url": self.source_url,
+            "attestation_url": self.attestation_url,
+            "source_revision": RUNTIME_REVISION,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class StockRuntimeManifest:
     schema: str
     runtime_id: str
@@ -258,13 +278,24 @@ class StockRuntimeManifest:
     device_kind: str
     device: str
     files: tuple[tuple[str, int, str], ...]
+    sources: tuple[StockRuntimeSource, ...] = ()
 
     def compose(self) -> tuple[dict[str, Any], tuple[tuple[str, int, str], ...]]:
-        return ({"backend": "llama_cpp", "revision": RUNTIME_REVISION,
-                 "executable_sha256": RUNNER_SHA256,
-                 "runtime_artifact_sha256": _digest(self.files),
-                 "accelerator": self.accelerator, "device_kind": self.device_kind,
-                 "device": self.device}, self.files)
+        runtime = {"backend": "llama_cpp", "revision": RUNTIME_REVISION,
+                   "executable_sha256": RUNNER_SHA256,
+                   "runtime_artifact_sha256": _digest(self.files),
+                   "accelerator": self.accelerator, "device_kind": self.device_kind,
+                   "device": self.device}
+        return runtime, self.files
+
+    def distribution_manifest(self) -> dict[str, Any]:
+        return {
+            "schema": RUNTIME_DISTRIBUTION_SCHEMA,
+            "runtime_id": self.runtime_id,
+            "runtime_revision": RUNTIME_REVISION,
+            "platform": "windows-amd64",
+            "sources": [source.compose() for source in self.sources],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,9 +435,45 @@ MODEL_MANIFESTS: Mapping[str, StockModelManifest] = {
     GEMMA: StockModelManifest(MODEL_MANIFEST_SCHEMA, GEMMA, lambda: _artifacts(GEMMA)),
 }
 RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
-    "cuda": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cuda-b13584", "cuda", "gpu", "cuda:0", _CUDA_FILES),
-    "cpu": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cpu-b13584", "cpu", "cpu", "cpu:amd64", _CPU_FILES),
-    "openvino": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-2026.5.1", "openvino", "unified", "openvino:1", _ARC_FILES),
+    "cuda": StockRuntimeManifest(
+        RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cuda-b13584", "cuda", "gpu", "cuda:0", _CUDA_FILES,
+        (
+            StockRuntimeSource(
+                "llama-b13584-bin-win-cuda-13.5-x64.zip", 239833341,
+                "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd",
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-win-cuda-13.5-x64.zip",
+                "https://github.com/ggml-org/llama.cpp/attestations/84819664",
+            ),
+            StockRuntimeSource(
+                "cudart-llama-bin-win-cuda-13.5-x64.zip", 426314199,
+                "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13584/cudart-llama-bin-win-cuda-13.5-x64.zip",
+                "https://github.com/ggml-org/llama.cpp/attestations/84819664",
+            ),
+        ),
+    ),
+    "cpu": StockRuntimeManifest(
+        RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cpu-b13584", "cpu", "cpu", "cpu:amd64", _CPU_FILES,
+        (
+            StockRuntimeSource(
+                "llama-b13584-bin-win-sycl-x64.zip", 179510799,
+                "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915",
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-win-sycl-x64.zip",
+                "https://github.com/ggml-org/llama.cpp/attestations/84819664",
+            ),
+        ),
+    ),
+    "openvino": StockRuntimeManifest(
+        RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-2026.5.1", "openvino", "unified", "openvino:1", _ARC_FILES,
+        (
+            StockRuntimeSource(
+                "llama-b13584-bin-win-openvino-2026.5.1-x64.zip", 110678462,
+                "5d952b023b9f03030643062541679775d8dcc770d2e147106dc75f9590489ccb",
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-win-openvino-2026.5.1-x64.zip",
+                "https://github.com/ggml-org/llama.cpp/attestations/84819664",
+            ),
+        ),
+    ),
 }
 RECIPE_BUILDERS: Mapping[str, RecipeBuilder] = {
     "vision": _build_vision_recipe,

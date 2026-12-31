@@ -516,6 +516,9 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "requires": ([] if runtime["accelerator"] == "cpu" else [runtime["accelerator"]]),
             "preferred_capabilities": [],
             "recipe": dict(profile["route_settings"]),
+            "runtime_distribution_manifest": stock.RUNTIME_MANIFESTS[
+                runtime["accelerator"]
+            ].distribution_manifest(),
             "experiment_options": [],
             "source_profile_id": profile_id,
             "profile_selection_state": profile["selection_state"],

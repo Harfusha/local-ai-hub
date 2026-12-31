@@ -228,6 +228,7 @@ def test_normalized_host_capability_uses_profile_runtime_and_no_machine_ids():
 
 def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activates():
     from local_ai_hub.http_routes_post import build_recipe_discovery_response
+    from local_ai_hub import selected_stock_packs as stock
 
     candidates = install.selected_stock_recipe_candidates("preprocessing")
     assert [row["id"] for row in candidates] == [
@@ -235,6 +236,13 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     ]
     assert all(row["qualification_status"] == "candidate" for row in candidates)
     assert all(row["activation_authorized"] is False and row["experiment_options"] == [] for row in candidates)
+    assert all(
+        row["runtime_distribution_manifest"]["schema"] == stock.RUNTIME_DISTRIBUTION_SCHEMA
+        for row in candidates
+    )
+    assert candidates[0]["runtime_distribution_manifest"]["sources"][0]["filename"] == (
+        "llama-b13584-bin-win-cuda-13.5-x64.zip"
+    )
     plan = build_recipe_discovery_response({
         "candidate_catalog": "selected_stock_models", "role": "preprocessing",
         "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 16, "vram_gib": 12}},

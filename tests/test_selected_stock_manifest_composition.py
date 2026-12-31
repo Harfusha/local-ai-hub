@@ -66,3 +66,35 @@ def test_only_verified_nomic_source_is_declared_in_model_manifest():
     assert qwen_artifacts[0]["repository"] == "ggml-org/Qwen3.5-4B-GGUF"
     assert qwen_artifacts[0]["revision"] == "8d43d974efc48399cb58957ad49c8b26bf5a109c"
     assert qwen_artifacts[1]["repository"] is None and qwen_artifacts[1]["revision"] is None
+
+
+def test_windows_runtime_sources_are_release_attested_and_content_pinned():
+    expected = {
+        "cuda": {
+            "llama-b13584-bin-win-cuda-13.5-x64.zip": "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd",
+            "cudart-llama-bin-win-cuda-13.5-x64.zip": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+        },
+        "cpu": {
+            "llama-b13584-bin-win-sycl-x64.zip": "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915",
+        },
+        "openvino": {
+            "llama-b13584-bin-win-openvino-2026.5.1-x64.zip": "5d952b023b9f03030643062541679775d8dcc770d2e147106dc75f9590489ccb",
+        },
+    }
+    for runtime_id, expected_sources in expected.items():
+        runtime_manifest = stock.RUNTIME_MANIFESTS[runtime_id]
+        runtime, _files = runtime_manifest.compose()
+        distribution = runtime_manifest.distribution_manifest()
+        sources = distribution["sources"]
+        assert distribution["schema"] == stock.RUNTIME_DISTRIBUTION_SCHEMA
+        assert distribution["runtime_id"] == runtime_manifest.runtime_id
+        assert distribution["platform"] == "windows-amd64"
+        assert "distribution_sources" not in runtime
+        assert {item["filename"]: item["sha256"] for item in sources} == expected_sources
+        for item in sources:
+            assert item["size_bytes"] > 0
+            assert item["source_revision"] == stock.RUNTIME_REVISION
+            assert item["source_url"].startswith(
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13584/"
+            )
+            assert item["attestation_url"] == "https://github.com/ggml-org/llama.cpp/attestations/84819664"
