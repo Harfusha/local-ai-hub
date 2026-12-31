@@ -13,6 +13,33 @@ from .http_route_registry import (
 
 
 class HttpPostHelpersMixin:
+    def _handle_post_model_training_teacher_queue(self, payload: Any) -> None:
+        if not isinstance(payload, dict) or str(payload.get("action", "")).strip().lower() != "list":
+            self._send(400, {
+                "success": False, "error": "action must be list", "terminal": True, "retryable": False,
+            }); return
+        store = getattr(services_module.APP, "model_pipeline", None)
+        list_jobs = getattr(store, "list_teacher_queue", None)
+        if not callable(list_jobs):
+            self._send(503, {
+                "success": False, "error": "shared model pipeline store is unavailable",
+                "terminal": False, "retryable": True,
+            }); return
+        try:
+            jobs = list_jobs(
+                status=payload.get("status"),
+                limit=payload.get("limit", 100),
+                offset=payload.get("offset", 0),
+            )
+        except ValueError as exc:
+            self._send(400, {
+                "success": False, "error": str(exc), "terminal": True, "retryable": False,
+            }); return
+        self._send(200, {
+            "success": True, "jobs": jobs, "count": len(jobs),
+            "limit": payload.get("limit", 100), "offset": payload.get("offset", 0),
+        }); return
+
     def _handle_post_model_training_teacher_run(self, payload: Any) -> None:
         if not isinstance(payload, dict):
             self._send(400, {

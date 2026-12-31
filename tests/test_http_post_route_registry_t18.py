@@ -229,6 +229,7 @@ _CURRENT_ROUTE_PATHS = {
 }
 _CURRENT_ADDED_ROUTES = {
     'post_model_training_teacher_run_1': {'paths': ['/api/model-training/teacher/run'], 'before': 'post_chat_1'},
+    'post_model_training_teacher_queue_1': {'paths': ['/api/model-training/teacher/queue'], 'before': 'post_model_training_teacher_run_1'},
     'post_models_resident_prepare_1': {'paths': ['/api/models/resident/prepare'], 'before': 'post_reachability_dead_code_1'},
     'post_assist_1': {'paths': ['/api/assist'], 'before': 'post_second_opinion_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},

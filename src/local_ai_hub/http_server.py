@@ -738,6 +738,9 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         # Services retain deterministic work in restricted modes and gate
         # their optional model selectors separately.
         return "gaming_read"
+    if path == "/api/model-training/teacher/queue":
+        # Queue inventory contains metadata only and never invokes the teacher.
+        return "gaming_read" if str((payload or {}).get("action", "")).strip().lower() == "list" else "blocked"
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:

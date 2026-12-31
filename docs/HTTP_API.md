@@ -467,6 +467,10 @@ cannot select or download a model. Dispatch uses low background priority and
 waits for scheduler admission before invoking the local runtime. The route is
 blocked in Gaming and other restricted modes. A teacher-verified candidate
 still requires human review before it can enter an approved training export.
+`POST /api/model-training/teacher/queue` accepts
+`{action:"list",status?,limit?,offset?}` and returns queue metadata only; this
+read-only inventory is available in Gaming mode and never includes teacher
+responses or captured labels.
 
 
 ## Governed learning promotion

@@ -139,5 +139,27 @@ def test_http_route_schedules_queue_without_running_teacher(tmp_path, monkeypatc
     assert calls[0][1]["background"] is True
 
 
+def test_http_queue_route_lists_metadata_only_in_gaming_mode(tmp_path, monkeypatch) -> None:
+    store, queue_id, _source = _queued_store(tmp_path)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(model_pipeline=store))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    path = "/api/model-training/teacher/queue"
+
+    assert http_server._http_mode_policy("POST", path, {"action": "list"}) == "gaming_read"
+    assert http_server._http_mode_policy("POST", path, {"action": "get"}) == "blocked"
+    assert select_http_routes("POST", path) == ("post_model_training_teacher_queue_1",)
+    assert select_post_handler(select_http_routes("POST", path)) == "_handle_post_model_training_teacher_queue"
+    handler._handle_post_model_training_teacher_queue({"action": "list", "limit": 10})
+
+    status, response = responses[0]
+    assert status == 200
+    assert response["success"] is True
+    assert response["count"] == 1
+    assert response["jobs"][0]["queue_id"] == queue_id
+    assert "result" not in response["jobs"][0]
+
+
 def test_teacher_run_route_is_blocked_in_gaming_mode() -> None:
     assert http_server._http_mode_policy("POST", "/api/model-training/teacher/run") == "blocked"
