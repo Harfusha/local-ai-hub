@@ -254,6 +254,17 @@ def _predict(features: Mapping[str, float], bias: Mapping[str, float],
     return _softmax(scores, temperature)
 
 
+def _threshold_grid(values: list[float], limit: int = 24) -> list[float]:
+    """Bound threshold search using deterministic quantiles of dev scores."""
+    if limit < 3:
+        raise ValueError("threshold grid needs at least three points")
+    observed = sorted({round(value, 4) for value in values} - {0.0, 1.0})
+    slots = limit - 2
+    if len(observed) > slots:
+        observed = [observed[index * (len(observed) - 1) // (slots - 1)] for index in range(slots)] if slots > 1 else [observed[len(observed) // 2]]
+    return sorted({0.0, 1.0, *observed})
+
+
 def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
                     weights: Mapping[str, Mapping[str, float]], options: list[str]) -> tuple[float, float, dict[str, float]]:
     temperatures = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
@@ -269,10 +280,11 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
         if loss < best_loss:
             best_loss, best_temperature = loss, temperature
     probabilities = [_predict(row["features"], bias, weights, options, best_temperature) for row in rows]
-    probability_floors = sorted({0.0, 1.0, *(round(value, 4) for item in probabilities for value in item.values())})
-    margin_floors = sorted({0.0, *(round(sorted(item.values(), reverse=True)[0]
-                                      - sorted(item.values(), reverse=True)[1], 4)
-                            for item in probabilities)})
+    probability_floors = _threshold_grid([value for item in probabilities for value in item.values()])
+    margin_floors = _threshold_grid([
+        sorted(item.values(), reverse=True)[0] - sorted(item.values(), reverse=True)[1]
+        for item in probabilities
+    ])
     best = (-1.0, -1.0, 0.0, 0.0)
     for minimum in probability_floors:
         for margin_floor in margin_floors:
