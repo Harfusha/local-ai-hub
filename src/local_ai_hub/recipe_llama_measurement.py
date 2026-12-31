@@ -27,7 +27,7 @@ def _digest(value: object) -> str:
 def measure_owned_llama_chat(
     *, port: int, model_alias: str, identity: dict, prompt: dict, seed: int,
     max_tokens: int, timeout_seconds: float, current: Callable[[], bool],
-    sample_memory: Callable[[], tuple[int, int]],
+    sample_memory: Callable[[], tuple[int, int]], sample_power: Callable[[], float] | None = None,
 ) -> dict:
     """Return one measured response for the paired evaluator.
 
@@ -54,6 +54,7 @@ def measure_owned_llama_chat(
             raise RuntimeError("recipe_llama_measurement_owner_lost")
 
     peak = [0, 0]
+    power_samples = []
 
     def sample() -> None:
         values = sample_memory()
@@ -62,6 +63,8 @@ def measure_owned_llama_chat(
             raise ValueError("recipe_llama_measurement_memory_invalid")
         for i, value in enumerate(values):
             peak[i] = max(peak[i], value)
+        if sample_power is not None:
+            power_samples.append((time.monotonic(), sample_power()))
 
     guard()
     sample()
@@ -137,7 +140,9 @@ def measure_owned_llama_chat(
         connection.close()
     if not done or finish is None or tokens is None:
         raise ValueError("recipe_llama_measurement_incomplete_stream")
+    from .recipe_energy import integrate_power_samples
+    energy_j = integrate_power_samples(power_samples) if sample_power is not None else None
     return {"identity": dict(identity), "input_sha256": _digest(prompt), "text": "".join(chunks),
             "complete": finish == "stop" and first is not None, "elapsed_ms": (ended - started) * 1000,
-            "ttft_ms": (first - started) * 1000 if first is not None else None,
+            "ttft_ms": (first - started) * 1000 if first is not None else None, "energy_j": energy_j,
             "prefill_ms": None, "output_tokens": tokens, "ram_bytes": peak[0], "vram_bytes": peak[1]}
