@@ -132,6 +132,36 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
     return model, manifest["revision"]
 
 
+def decision_artifact_status(state_dir: str | Path) -> dict[str, Any]:
+    """Report pinned artifact integrity without exposing paths or running inference."""
+    root = _root(state_dir)
+    manifest = _manifest(root)
+    roles = {}
+    for role, record in manifest["roles"].items():
+        entry = {"contract_version": record["contract_version"],
+                 "artifact_sha256": record["artifact_sha256"],
+                 "qualification_id": record["qualification_id"],
+                 "activated_revision": record["activated_revision"]}
+        try:
+            if (record["legal_options"] != list(_registered_options(role))
+                    or record["activated_revision"] > manifest["revision"]
+                    or record["qualification_id"] != record["qualification_sha256"]):
+                raise ValueError("invalid active contract")
+            artifact = _relative_file(root, record["artifact_path"], 4 * 1024 * 1024)
+            qualification = _relative_file(root, record["qualification_path"], 2 * 1024 * 1024)
+            if (_digest(artifact) != record["artifact_sha256"]
+                    or _digest(qualification) != record["qualification_sha256"]):
+                raise ValueError("active digest changed")
+            _cached_qualification(str(qualification), record["qualification_sha256"], role,
+                                  record["artifact_sha256"], record["contract_version"])
+            entry["status"] = "files_verified"
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            entry.update(status="unverified", error_type=type(exc).__name__)
+        roles[role] = entry
+    return {"status": "available", "revision": manifest["revision"],
+            "roles": roles, "runtime_execution": "not_assessed"}
+
+
 def active_manifest_revision(state_dir: str | Path) -> int:
     """Return the validated global revision for short-lived cache identity."""
     return _manifest(_root(state_dir))["revision"]

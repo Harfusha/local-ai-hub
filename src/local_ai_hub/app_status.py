@@ -165,6 +165,19 @@ class AppStatusMixin:
         embeddings = getattr(self, "embeddings", None)
         return embeddings.status() if embeddings is not None else {}
 
+    def _decision_artifact_status(self) -> dict[str, Any]:
+        from .decision_artifacts import decision_artifact_status
+
+        config = getattr(self, "config", {})
+        server = config.get("server", {}) if isinstance(config, dict) else {}
+        state_dir = server.get("state_dir") if isinstance(server, dict) else None
+        if not isinstance(state_dir, str) or not state_dir:
+            return {"status": "unavailable", "error_type": "not_configured"}
+        try:
+            return decision_artifact_status(state_dir)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return {"status": "unavailable", "error_type": type(exc).__name__}
+
     def _model_training_pipeline_status(self) -> dict[str, Any]:
         """Expose aggregate durable state without implying jobs or capture are active."""
         store = getattr(self, "model_pipeline", None)
@@ -616,6 +629,7 @@ class AppStatusMixin:
                 "debug_traces": debug_traces,
                 "training_capture": self.training_collector.get_stats() if getattr(self, "training_collector", None) else {"enabled": False},
                 "model_training_pipeline": self._model_training_pipeline_status(),
+                "decision_artifacts": self._decision_artifact_status(),
                 "laya": dict(self.config.get("laya", {})),
                 "laya_runtime": self.laya_lifecycle.status if getattr(self, "laya_lifecycle", None) else {
                     "available": False,
@@ -998,6 +1012,7 @@ class AppStatusMixin:
                 "laya_runtime": self.laya_lifecycle.status,
                 "training_capture": self.training_collector.get_stats() if getattr(self, "training_collector", None) else {"enabled": False},
                 "model_training_pipeline": self._model_training_pipeline_status(),
+                "decision_artifacts": self._decision_artifact_status(),
                 "observability": telemetry_summary, "token_saving": ({k: v for k, v in telemetry_summary.items() if k != "sessions"} if isinstance(telemetry_summary, dict) else telemetry_summary), "debug_traces": debug_traces,
             }
             _mark_stale_activity(res)
