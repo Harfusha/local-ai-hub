@@ -90,6 +90,8 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "documentation": list(_LLAMA_DOCS),
             "resource_estimate": {"artifact_bytes": weight_bytes, "ram_bytes": None,
                                   "vram_bytes": None, "status": "artifact_size_only"},
+            "minimum_requirements": dict(candidate.get("min_resources", {}))
+            if isinstance(candidate.get("min_resources", {}), Mapping) else {},
             "recipe": dict(candidate.get("recipe", {})),
             "runtime_supported_parameters": list(candidate.get("runtime_supported_parameters", [])),
             "next_actions": ["verify_runtime_and_device_capabilities", "estimate_peak_memory",
