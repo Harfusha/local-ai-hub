@@ -70,6 +70,17 @@ def plan_recipe_tuning(
     proposals = []
     measured = [base] if base["status"] == "verified_stable" else []
 
+    def priority_values(row: dict) -> tuple:
+        values = {"quality": -row["quality"], "speed": row["duration_ms"],
+                  "energy": row["energy_j"] if row["energy_j"] is not None else math.inf}
+        return tuple(values[p] for p in priorities)
+
+    def improves_baseline(row: dict) -> bool:
+        # Missing energy cannot establish an energy improvement.
+        if "energy" in priorities and (row["energy_j"] is None) != (base["energy_j"] is None):
+            return False
+        return priority_values(row) < priority_values(base)
+
     def result() -> dict:
         def dominates(a: dict, b: dict) -> bool:
             if (a["energy_j"] is None) != (b["energy_j"] is None):
@@ -82,9 +93,7 @@ def plan_recipe_tuning(
             return all(x <= y for x, y in zip(av, bv)) and any(x < y for x, y in zip(av, bv))
 
         def rank(row: dict) -> tuple:
-            metrics = {"quality": -row["quality"], "speed": row["duration_ms"],
-                       "energy": row["energy_j"] if row["energy_j"] is not None else math.inf}
-            return (*(metrics[p] for p in priorities), row["id"])
+            return (*priority_values(row), row["id"])
 
         frontier = [row for row in measured if not any(
             dominates(other, row) for other in measured if other is not row
@@ -134,12 +143,12 @@ def plan_recipe_tuning(
         seen.add(proof["id"])
         if proof["status"] == "verified_stable":
             measured.append(proof)
-        if proof["status"] == "verified_stable" and proof["duration_ms"] < base["duration_ms"]:
+        if proof["status"] == "verified_stable" and improves_baseline(proof):
             singles.append((overrides, proof))
         elif proof["status"] == "unseen":
             propose("single", spec, proof, [])
 
-    singles.sort(key=lambda pair: (pair[1]["duration_ms"], pair[1]["id"]))
+    singles.sort(key=lambda pair: (*priority_values(pair[1]), pair[1]["id"]))
     for (left, a), (right, b) in combinations(singles, 2):
         if set(left) & set(right):
             continue

@@ -65,6 +65,29 @@ def test_tuning_requires_stable_baseline_and_combines_only_measured_improvements
     assert len(frontier["pareto_frontier"]) == 1
 
 
+def test_energy_priority_combines_measured_energy_improvements(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100, energy=100)
+    a = record(store, candidate, spec, {"threads": 2}, duration=120, energy=80)
+    b = record(store, candidate, spec, {"threads_batch": 2}, duration=130, energy=70)
+    result = plan(store, candidate, spec, priorities=("energy", "quality", "speed"))
+    assert result["recommended_experiment_id"] == b
+    assert [p["components"] for p in result["proposals"] if p["kind"] == "combined"] == [sorted([a, b])]
+    assert not [p for p in plan(store, candidate, spec, priorities=("speed", "quality", "energy"))["proposals"]
+                if p["kind"] == "combined"]
+
+
+def test_unknown_energy_cannot_justify_a_combination(tmp_path):
+    candidate, spec = inputs()
+    store = RecipeCandidateStore(tmp_path)
+    record(store, candidate, spec, {}, duration=100, energy=None)
+    record(store, candidate, spec, {"threads": 2}, duration=70, energy=80)
+    record(store, candidate, spec, {"threads_batch": 2}, duration=80, energy=70)
+    result = plan(store, candidate, spec, priorities=("energy", "speed"))
+    assert not [p for p in result["proposals"] if p["kind"] == "combined"]
+
+
 def test_tuning_prioritizes_expected_gain_per_cost_with_a_bounded_budget(tmp_path):
     candidate, spec = inputs()
     candidate["experiment_options"][0].update(expected_gain=0.1, estimated_cost_ms=100)
