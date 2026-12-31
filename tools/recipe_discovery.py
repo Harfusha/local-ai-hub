@@ -364,6 +364,40 @@ def _preview_nomic_config(input_path: str, config_path: str, state_dir: str, tru
     )
 
 
+def _nomic_settings(input_path: str, config_path: str, state_dir: str, trusted_keys: list[str],
+                    write_authorized: bool) -> dict:
+    from local_ai_hub.recipe_stock_activation import rollback_qualified_nomic_cpu_config
+    from local_ai_hub.recipe_stock_activation_evidence import (
+        apply_owned_nomic_cpu_config, preview_owned_nomic_cpu_config,
+    )
+
+    with Path(input_path).open("r", encoding="utf-8") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("nomic_settings_request_too_large")
+    request = json.loads(raw)
+    if type(request) is not dict:
+        raise ValueError("nomic_settings_request_invalid")
+    action = request.pop("action", None)
+    if action == "rollback" and set(request) == {"receipt", "expected_receipt_sha256"}:
+        revision = rollback_qualified_nomic_cpu_config(Path(config_path), request["receipt"],
+            expected_receipt_sha256=request["expected_receipt_sha256"], rollback_authorized=write_authorized)
+        return {"status": "settings_restored", "config_revision": revision, "runtime_active": False}
+    fields = {"verify_local_files", "qualified_version", "install_receipt_sha256", "expected_plan_sha256", "url"}
+    if action == "apply":
+        fields.add("expected_projection_sha256")
+    if action not in ("preview", "apply") or set(request) != fields or request["verify_local_files"] is not True:
+        raise ValueError("nomic_settings_request_invalid")
+    request.pop("verify_local_files")
+    if action == "preview":
+        return preview_owned_nomic_cpu_config(Path(config_path), Path(state_dir),
+                                               trusted_public_keys=tuple(trusted_keys), **request)
+    if write_authorized is not True:
+        raise ValueError("nomic_settings_write_authorization_required")
+    return apply_owned_nomic_cpu_config(Path(config_path), Path(state_dir), trusted_public_keys=tuple(trusted_keys),
+                                        settings_write_authorized=True, **request)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Create recipe discovery plans or list persisted portable recipe candidates."
@@ -384,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="import a signed recipe bundle without activation")
     mode.add_argument("--probe-staged-runtime", metavar="JSON",
                       help="explicitly probe pinned runtime CLI options without loading a model")
+    mode.add_argument("--nomic-settings", metavar="JSON",
+                      help="preview, apply or roll back owned Nomic CPU settings")
     mode.add_argument("--preview-nomic-config", metavar="JSON",
                       help="verify local files and preview pending Nomic CPU settings")
     mode.add_argument("--review-nomic", metavar="JSON",
@@ -415,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
         args.tune_plan is not None, args.export_qualified_version is not None, args.import_qualified is not None,
         args.probe_staged_runtime is not None, args.preview_nomic_config is not None,
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
-        args.preprocessing_settings is not None, args.stage_qualified_install is not None,
+        args.preprocessing_settings is not None, args.nomic_settings is not None, args.stage_qualified_install is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -490,6 +526,11 @@ def main(argv: list[str] | None = None) -> int:
                     settings_write_authorized=args.authorize_settings_write)
             else:
                 raise ValueError("qualified_preprocessing_request_invalid")
+        elif args.nomic_settings is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --nomic-settings")
+            result = _nomic_settings(args.nomic_settings, args.config_path, args.state_dir,
+                                     args.trusted_public_key, args.authorize_settings_write)
         elif args.preview_nomic_config is not None:
             if not args.state_dir or not args.config_path:
                 parser.error("--state-dir and --config-path are required with --preview-nomic-config")
