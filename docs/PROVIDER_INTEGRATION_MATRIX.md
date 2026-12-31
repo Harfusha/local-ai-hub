@@ -63,6 +63,10 @@ and `PLUGIN_MANIFEST_PRESENT` identify their respective configuration evidence;
 they are not successful handshakes. The optional `--probe-hub` checks
 `/ready` on loopback using the port from `LOCAL_AI_CONFIG` or the checkout's
 `config.toml` (default 11435). It requires HTTP 200 and JSON `ready: true`.
+When the verifier runs inside a managed installation, it also requires
+`success: true`, the same version, installation ID and runtime source
+fingerprint. A source tree without an ownership manifest reports only
+listener readiness. A matching version alone cannot confirm a deployment.
 The separate `--probe-mcp` initializes the bundled stdio server and checks its
 tool catalog. If either requested check fails, the command exits with code 1.
 Only a real host session can establish actual tool visibility and a successful

@@ -29,6 +29,7 @@ def test_configuration_check_does_not_probe_hub_or_claim_handshake(tmp_path, mon
 
 
 def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(verify_agent_handshake, "__file__", str(tmp_path / "tools" / "verify_agent_handshake.py"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py", "--probe-hub"])
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -69,6 +70,41 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
                 output = capsys.readouterr().out
                 assert ("[FAIL] Hub readiness" if expected else "[OK] Hub readiness") in output
             assert calls == ["/ready"] * len(cases)
+
+            from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME
+            from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+            package = tmp_path / "src" / "local_ai_hub"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_bytes(b"# reviewed")
+            (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.2.3"\n', encoding="utf-8")
+            manifest = tmp_path / INSTALL_MANIFEST_NAME
+            manifest.write_text(json.dumps({
+                "schema_version": 1, "product": "local-ai-hub", "install_id": "expected",
+                "install_root": str(tmp_path), "managed_paths": [],
+            }), encoding="utf-8")
+            server.code = 200
+            valid = {"ready": True, "success": True, "version": "1.2.3", "install_id": "expected",
+                     "runtime_source_sha256": package_source_fingerprint(package)}
+            for override, reason in [
+                ({}, "installation and runtime source verified"),
+                ({"success": 1}, "success not confirmed"),
+                ({"version": "other"}, "version_mismatch"),
+                ({"install_id": "private-value"}, "installation_mismatch"),
+                ({"runtime_source_sha256": None}, "runtime_source_mismatch"),
+                ({"runtime_source_sha256": "private-value"}, "runtime_source_mismatch"),
+            ]:
+                server.payload = json.dumps({**valid, **override}).encode()
+                ok, detail = verify_agent_handshake.probe_hub_readiness()
+                assert ok is (not override)
+                assert reason in detail and "private-value" not in detail
+            server.payload = json.dumps(valid).encode()
+            (package / "__init__.py").write_bytes(b"# changed after start")
+            assert verify_agent_handshake.main() == 1
+            assert "runtime_source_mismatch" in capsys.readouterr().out
+            manifest.write_text("{}", encoding="utf-8")
+            assert verify_agent_handshake.main() == 1
+            assert "[FAIL] Hub readiness" in capsys.readouterr().out
         finally:
             server.shutdown()
             thread.join(timeout=3)

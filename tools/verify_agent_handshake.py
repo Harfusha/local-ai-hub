@@ -730,10 +730,10 @@ def probe_hub_readiness() -> tuple[bool, str]:
     explicit = os.environ.get("LOCAL_AI_CONFIG")
     config = root / Path(explicit).expanduser() if explicit else root / "config.toml"
     port = 11435
+    source = str(root / "src")
+    if source not in sys.path:
+        sys.path.insert(0, source)
     if explicit or config.is_file():
-        source = str(root / "src")
-        if source not in sys.path:
-            sys.path.insert(0, source)
         from local_ai_hub.config import load_config
         cfg = load_config(config, probe_hardware=False, include_capability_evidence=False)
         port = int(cfg["server"]["port"])
@@ -747,8 +747,28 @@ def probe_hub_readiness() -> tuple[bool, str]:
         if len(raw) > 65536:
             return False, "Hub readiness response exceeds 64 KiB"
         data = json.loads(raw)
-        ready = isinstance(data, dict) and data.get("ready") is True
-        return ready, f"Hub readiness at 127.0.0.1:{port} (ready={ready})"
+        label = f"Hub readiness at 127.0.0.1:{port}"
+        if not isinstance(data, dict) or data.get("ready") is not True:
+            return False, f"{label} (ready=False)"
+        from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME, read_install_identity
+        from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+        try:
+            (root / INSTALL_MANIFEST_NAME).lstat()
+        except FileNotFoundError:
+            return True, f"{label} (ready=True, listener only; installation not verified)"
+        identity = read_install_identity(root)
+        version = source_hub_version()
+        if data.get("success") is not True:
+            return False, f"{label} (success not confirmed)"
+        if not version or data.get("version") != version:
+            return False, f"{label} (version_mismatch)"
+        if data.get("install_id") != identity.install_id:
+            return False, f"{label} (installation_mismatch)"
+        expected = package_source_fingerprint(identity.install_root / "src" / "local_ai_hub")
+        if data.get("runtime_source_sha256") != expected:
+            return False, f"{label} (runtime_source_mismatch)"
+        return True, f"{label} (ready=True, installation and runtime source verified)"
     finally:
         connection.close()
 
