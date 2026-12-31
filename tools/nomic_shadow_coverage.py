@@ -156,7 +156,8 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         legacy_fingerprint: str, candidate_fingerprint: str,
                         space: str, document_route: Callable[[str], dict[str, Any] | None],
                         source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
-                        candidate_config: dict[str, Any] | None = None) -> dict[str, Any]:
+                        candidate_config: dict[str, Any] | None = None,
+                        workspace_roots: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Compare exact persisted metadata and payloads in two frozen snapshots."""
     if (legacy_fingerprint == candidate_fingerprint
             or _meta(old, "embedding_reset_version") != RESET_VERSION
@@ -224,14 +225,30 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
             WHERE d.content_hash IS NOT f.source_hash OR COALESCE(d.language,'und') IS NOT COALESCE(f.language,'und')
             OR d.route_id IS NOT f.route_id LIMIT 1""").fetchone():
         raise ValueError("Nomic shadow standalone document provenance differs")
+    if workspace_roots is not None and (
+            not isinstance(workspace_roots, Mapping) or set(workspace_roots) != workspaces):
+        raise ValueError("Nomic workspace root binding inventory differs")
     for workspace in workspaces:
         generation_key = RAGIndexMixin._workspace_index_generation_key(workspace)
         publication_key = RAGIndexMixin._workspace_publication_key(workspace)
         root_key = RAGIndexMixin._workspace_root_identity_key(workspace)
         uncertainty_key = RAGIndexMixin._workspace_read_uncertainty_key(workspace)
         reindex_key = RAGIndexMixin._workspace_reindex_target_key(workspace)
-        if _meta(old, root_key) != _meta(new, root_key):
-            raise ValueError("Nomic shadow workspace root binding differs")
+        identity = _meta(old, root_key)
+        if (not identity or len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity)
+                or identity != _meta(new, root_key)):
+            raise ValueError("Nomic shadow workspace root binding missing, invalid or different")
+        if workspace_roots is not None:
+            # Only resolve operator-supplied paths. Both snapshots already agree
+            # on the stored identity, so one runtime metadata check covers both.
+            root = workspace_roots[workspace]
+            if type(root) is not str or not Path(root).is_absolute():
+                raise ValueError("Nomic workspace root binding needs an absolute path")
+            try:
+                _SourceChunker(candidate_config or {}).require_workspace_root_metadata(
+                    workspace=workspace, root=root, _connection=new)
+            except ValueError as exc:
+                raise ValueError("Nomic workspace root binding failed runtime validation") from exc
         for con in (old, new):
             generation = _meta(con, generation_key)
             publication = _meta(con, publication_key)
@@ -269,6 +286,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         _verify_source_chunks(new, candidate_config, source_snapshot)
     return {"coverage_verified": True, "lexical_rows_verified": lexical,
             "source_chunks_verified": source_snapshot is not None,
+            "workspace_roots_verified": workspace_roots is not None,
             "workspaces": len(workspaces), "files": files,
             "legacy_chunks": old_chunks, "candidate_chunks": candidate_chunks,
             "qualified_languages": len(routes), "legacy_fingerprint": legacy_fingerprint,
@@ -279,6 +297,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
 def verify_nomic_shadow_coverage(
     legacy_config: dict[str, Any], candidate_config: dict[str, Any], *,
     source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+    workspace_roots: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Use the exact prior and proposed configurations; open existing DBs read-only.
 
@@ -324,5 +343,5 @@ def verify_nomic_shadow_coverage(
             old, new, legacy_fingerprint=legacy_fingerprint,
             candidate_fingerprint=candidate_fingerprint, space=space,
             document_route=qualified_document_route, source_snapshot=source_snapshot,
-            candidate_config=candidate_config,
+            candidate_config=candidate_config, workspace_roots=workspace_roots,
         )

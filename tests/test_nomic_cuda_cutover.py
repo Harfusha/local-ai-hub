@@ -98,6 +98,32 @@ def test_same_sources_allow_different_nomic_chunk_counts_no_activation():
         assert before == (list(old.iterdump()), list(new.iterdump()))
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("root_identity", [None, "", " ", "malformed", "g" * 64, "F" * 64, " " + "f" * 64, "f" * 64 + " "])
+def test_shadow_coverage_rejects_matching_invalid_root_binding(device, root_identity):
+    route = _cpu_route if device == "cpu" else _route
+    key = RAGIndexMixin._workspace_root_identity_key(WORKSPACE)
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        for con in (old, new):
+            if root_identity is None:
+                con.execute("DELETE FROM rag_meta WHERE key=?", (key,))
+            else:
+                con.execute("UPDATE rag_meta SET value=? WHERE key=?", (root_identity, key))
+        snapshots = (list(old.iterdump()), list(new.iterdump()))
+        with pytest.raises(ValueError, match="root binding"):
+            _check(old, new, route)
+        assert snapshots == (list(old.iterdump()), list(new.iterdump()))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_shadow_coverage_accepts_matching_lowercase_root_binding_without_mutation(device):
+    route = _cpu_route if device == "cpu" else _route
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        snapshots = (list(old.iterdump()), list(new.iterdump()))
+        assert _check(old, new, route)["coverage_verified"] is True
+        assert snapshots == (list(old.iterdump()), list(new.iterdump()))
+
+
 def test_shadow_coverage_denies_each_actual_incomplete_contract():
     i = RAGIndexMixin
     changes = [
@@ -405,6 +431,8 @@ def test_public_shadow_preflight_opens_existing_indexes_read_only(tmp_path, monk
     old_path, new_path = state / "rag.sqlite3", state / "candidate.sqlite3"
     for path, candidate in ((old_path, False), (new_path, True)):
         con = _db(candidate)
+        con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
+            RAGIndexMixin._project_root_identity(tmp_path), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
         writer = sqlite3.connect(path)
         try:
             writer.executescript("\n".join(con.iterdump()))
@@ -435,17 +463,36 @@ def test_public_shadow_preflight_opens_existing_indexes_read_only(tmp_path, monk
     before = (old_path.read_bytes(), new_path.read_bytes())
     result = nomic_shadow_coverage.verify_nomic_shadow_coverage(*configs)
     assert result["coverage_verified"] is True and result["activation_allowed"] is False
+    assert result["workspace_roots_verified"] is False
     assert open_modes == [True, True]
+    roots = {WORKSPACE: str(tmp_path.resolve())}
+    checked = nomic_shadow_coverage.verify_nomic_shadow_coverage(*configs, workspace_roots=roots)
+    assert checked["workspace_roots_verified"] is True
+    assert checked["source_chunks_verified"] is checked["activation_allowed"] is False
+    for invalid in ({}, {**roots, "extra": roots[WORKSPACE]}, {WORKSPACE: "."},
+                    {WORKSPACE: str(state.resolve())}, {WORKSPACE: str(tmp_path / "missing")},
+                    {WORKSPACE: str(old_path)}, {WORKSPACE: None}):
+        with pytest.raises(ValueError, match="root binding"):
+            nomic_shadow_coverage.verify_nomic_shadow_coverage(*configs, workspace_roots=invalid)
+    assert all(open_modes)
     assert before == (old_path.read_bytes(), new_path.read_bytes())
 
 
-def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_path, monkeypatch):
+@pytest.mark.parametrize("standalone_only", [False, True])
+def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_path, monkeypatch, standalone_only):
     state = tmp_path / "state"
     state.mkdir()
     old_path = state / "rag.sqlite3"
     new_path = state / "rag-nomic-q5-d256-cpu-candidate.sqlite3"
     for path, candidate in ((old_path, False), (new_path, True)):
         con = _db(candidate, "cpu")
+        # A standalone document is also published under a repository binding.
+        if standalone_only:
+            con.execute("DELETE FROM project_file_owners")
+            con.execute("DELETE FROM files WHERE path='a.py'")
+            con.execute("DELETE FROM chunks WHERE path='a.py'")
+        con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
+            RAGIndexMixin._project_root_identity(tmp_path), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
         writer = sqlite3.connect(path)
         try:
             writer.executescript("\n".join(con.iterdump()))
@@ -469,7 +516,10 @@ def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_p
     candidate = {"server": {"state_dir": str(state)}, "nomic_cuda": False, "nomic_cpu": True}
 
     before = (old_path.read_bytes(), new_path.read_bytes())
-    result = nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy, candidate)
+    result = nomic_shadow_coverage.verify_nomic_shadow_coverage(
+        legacy, candidate, workspace_roots={WORKSPACE: str(tmp_path.resolve())})
+    assert result["files"] == (1 if standalone_only else 2)
+    assert result["workspace_roots_verified"] is True
     assert result["coverage_verified"] is True and result["activation_allowed"] is False
     assert result["embedding_space_id"] == SPACE
     assert before == (old_path.read_bytes(), new_path.read_bytes())

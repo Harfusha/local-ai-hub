@@ -126,6 +126,15 @@ When both databases omit optional full-text search, `lexical_rows_verified`
 is false. Row checks do not prove that the inverted index returns correct
 matches.
 
+Each populated workspace must have the same valid root digest in both
+databases. Pass `workspace_roots=` with a trusted mapping from every indexed
+workspace ID to its absolute canonical directory string. The check applies
+the Hub's runtime binding rules against the open read-only snapshot. Missing
+or extra entries, unavailable directories and mismatched roots fail the
+check. Without this independent inventory, `workspace_roots_verified` stays
+false even when the stored digests agree. Never derive this mapping from
+paths in the databases.
+
 For independent source comparison, pass `source_snapshot=` to
 `verify_nomic_shadow_coverage`. Supply a complete mapping keyed by
 `(workspace, path)` from an authorized, frozen inventory. Use original bytes
