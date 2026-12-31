@@ -47,6 +47,34 @@ def test_cli_lists_metadata_and_shows_only_exact_record(tmp_path, capsys):
     assert code == 0 and shown["sample"]["input"]["features"] == {"tokens": 401}
 
 
+def test_cli_reset_capture_requires_exact_preview_fingerprint(tmp_path, capsys):
+    store = _store(tmp_path)
+    inserted = store.record(_sample(2), capture_authorized=True)
+    store.enqueue_teacher(inserted["record_id"], "decision", capture_authorized=True)
+    dataset_dir = tmp_path / "model_training" / "datasets"
+    dataset_dir.mkdir()
+    managed_export = dataset_dir / ("context_budget-" + "a" * 64 + ".json")
+    managed_export.write_text('{"synthetic":true}', encoding="utf-8")
+    custom_export = tmp_path / "custom-dataset.json"
+    custom_export.write_text('{"synthetic":"custom"}', encoding="utf-8")
+
+    code, preview = _run(tmp_path, capsys, "reset-capture")
+    assert code == 0
+    assert preview["deleted"] is False
+    assert preview["counts"]["examples"] == 1
+    assert preview["counts"]["teacher_queue"] == 1
+    assert [item["name"] for item in preview["dataset_files"]] == [managed_export.name]
+
+    code, reset = _run(tmp_path, capsys, "reset-capture", "--confirm-plan", preview["plan_fingerprint"])
+    assert code == 0
+    assert reset["managed_dataset_exports_deleted"] == 1
+    assert reset["custom_exports_out_of_scope"] is True
+    assert not managed_export.exists()
+    assert custom_export.is_file()
+    assert _store(tmp_path).summary()["example_count"] == 0
+    assert _store(tmp_path).summary()["teacher_queue_count"] == 0
+
+
 def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp_path, capsys):
     store = _store(tmp_path)
     for index in range(100):
@@ -97,9 +125,13 @@ def test_teacher_queue_cli_persists_claim_and_grounded_response_in_state_dir(tmp
     assert code == 0 and claimed["status"] == "running"
     proposal = {
         "schema_version": 1, "example_id": record["record_id"], "task": "decision",
-        "input": {"request": "Review the captured routing request.", "options": sample["allowed_options"],
-                  "contract_version": sample["contract_version"]},
-        "raw_output": {"selected": "compact"}, "ideal_output": {"selected": "compact"},
+        "input": {
+            "request": json.dumps({"role": sample["role"], "features": sample["input"]["features"]},
+                                  ensure_ascii=False, sort_keys=True),
+            "options": sample["allowed_options"], "contract_version": sample["contract_version"],
+        },
+        "raw_output": None,
+        "ideal_output": {"selected": "compact", "abstain": False},
         "label": {"selected": "compact", "abstain": False},
         "reason": "Select legal option from captured contract.", "confidence": 0.7,
         "teacher": {"model": "synthetic-teacher", "revision": "fixture-v1"}, "evidence": [],

@@ -75,6 +75,8 @@ def _near_duplicate_text(value: Any, field: str = "") -> str:
 
 
 def _char_shingles(text: str) -> set[str]:
+    if len(text) > _MAX_SPLIT_SHINGLES + 3:
+        raise ValueError("split duplicate scan exceeds bounded shingle limit")
     return {text[index:index + 4] for index in range(max(0, len(text) - 3))}
 
 
@@ -345,6 +347,144 @@ class ModelPipelineStore:
             db.execute("DELETE FROM example_events WHERE record_id=?", (record_id,))
             db.execute("DELETE FROM examples WHERE record_id=?", (record_id,))
             return True
+
+    def _managed_dataset_exports(self) -> list[dict[str, Any]]:
+        """List default pipeline manifests without following links or exposing content."""
+        directory = self.path.parent / "datasets"
+        is_junction = getattr(directory, "is_junction", None)
+        if directory.is_symlink() or (callable(is_junction) and is_junction()):
+            raise ValueError("managed dataset directory cannot be a symlink or junction")
+        if not directory.exists():
+            return []
+        if not directory.is_dir():
+            raise ValueError("managed dataset path must be a directory")
+        result: list[dict[str, Any]] = []
+        pattern = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}-[0-9a-f]{64}\.json\Z")
+        for path in sorted(directory.iterdir(), key=lambda item: item.name):
+            if not pattern.fullmatch(path.name):
+                continue
+            is_junction = getattr(path, "is_junction", None)
+            if path.is_symlink() or (callable(is_junction) and is_junction()):
+                raise ValueError("managed dataset export cannot be a symlink or junction")
+            if not path.is_file():
+                raise ValueError("managed dataset export must be a regular file")
+            digest = hashlib.sha256()
+            size = 0
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    size += len(chunk)
+                    digest.update(chunk)
+            result.append({"name": path.name, "size_bytes": size, "sha256": digest.hexdigest()})
+        return result
+
+    def _capture_reset_snapshot(self, db: sqlite3.Connection) -> dict[str, Any]:
+        """Fingerprint all example, teacher, and managed dataset rows without exposing payloads."""
+        tables = (
+            ("examples", "SELECT record_id,exact_sha256,group_id,task_types,sample_json,stage,created_at,updated_at "
+             "FROM examples ORDER BY record_id"),
+            ("example_events", "SELECT seq,record_id,stage,event_json,created_at "
+             "FROM example_events ORDER BY seq"),
+            ("teacher_queue", "SELECT queue_id,record_id,task,status,attempts,revision,worker_id,lease_expires,"
+             "proposal_json,errors_json,created_at,updated_at FROM teacher_queue ORDER BY queue_id"),
+            ("teacher_queue_events", "SELECT seq,queue_id,revision,event_json,created_at "
+             "FROM teacher_queue_events ORDER BY seq"),
+            ("jobs", "SELECT job_id,revision,recipe,manifest_sha256,state,checkpoint_json,updated_at "
+             "FROM jobs ORDER BY job_id"),
+        )
+        digest = hashlib.sha256()
+        digest.update(str(self.path.resolve()).encode("utf-8") + b"\0")
+        counts: dict[str, int] = {}
+        now = time.time()
+        active_teacher_jobs = 0
+        open_training_jobs = 0
+        for table, query in tables:
+            digest.update(table.encode("ascii") + b"\0")
+            count = 0
+            for row in db.execute(query):
+                values = list(row)
+                if table == "teacher_queue" and row["status"] == "running":
+                    expiry = row["lease_expires"]
+                    if isinstance(expiry, (int, float)) and expiry > now:
+                        active_teacher_jobs += 1
+                if table == "jobs" and row["state"] in {"queued", "running", "paused"}:
+                    open_training_jobs += 1
+                encoded = _json(values).encode("utf-8")
+                digest.update(len(encoded).to_bytes(8, "big"))
+                digest.update(encoded)
+                count += 1
+            counts[table] = count
+        dataset_files = self._managed_dataset_exports()
+        digest.update(b"managed_dataset_exports\0")
+        for item in dataset_files:
+            encoded = _json(item).encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+        return {
+            "scope": "examples_teacher_queue_and_managed_datasets",
+            "counts": counts,
+            "dataset_files": dataset_files,
+            "active_teacher_jobs": active_teacher_jobs,
+            "open_training_jobs": open_training_jobs,
+            "plan_fingerprint": digest.hexdigest(),
+        }
+
+    def capture_reset_plan(self) -> dict[str, Any]:
+        """Preview exact shared capture rows eligible for an explicitly confirmed reset."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            return self._capture_reset_snapshot(db)
+
+    def reset_captured_data(self, expected_fingerprint: str, *, deletion_authorized: bool) -> dict[str, Any]:
+        """Atomically clear examples and teacher rows bound to the reviewed preview."""
+        if deletion_authorized is not True:
+            raise PermissionError("explicit authorized local deletion is required")
+        if (not isinstance(expected_fingerprint, str) or len(expected_fingerprint) != 64
+                or any(char not in "0123456789abcdef" for char in expected_fingerprint)):
+            raise ValueError("reset confirmation must be an exact plan fingerprint")
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            plan = self._capture_reset_snapshot(db)
+            if plan["active_teacher_jobs"]:
+                raise ValueError("running teacher jobs must stop before capture reset")
+            if plan["open_training_jobs"]:
+                raise ValueError("queued, running, or paused training jobs must stop before capture reset")
+            if plan["plan_fingerprint"] != expected_fingerprint:
+                raise ValueError("capture reset plan changed; preview again")
+            dataset_files = plan["dataset_files"]
+            for item in dataset_files:
+                path = self.path.parent / "datasets" / item["name"]
+                is_junction = getattr(path, "is_junction", None)
+                if path.is_symlink() or (callable(is_junction) and is_junction()):
+                    raise ValueError("managed dataset export changed during reset")
+                digest = hashlib.sha256()
+                size = 0
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        size += len(chunk)
+                        digest.update(chunk)
+                if size != item["size_bytes"] or digest.hexdigest() != item["sha256"]:
+                    raise ValueError("managed dataset export changed during reset")
+            removed_exports = 0
+            for item in dataset_files:
+                path = self.path.parent / "datasets" / item["name"]
+                try:
+                    path.unlink()
+                    removed_exports += 1
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"capture reset removed {removed_exports} of {len(dataset_files)} managed exports; "
+                        "capture rows remain for a fresh preview"
+                    ) from exc
+            deleted = {}
+            for table in ("teacher_queue_events", "teacher_queue", "example_events", "examples"):
+                deleted[table] = db.execute(f"DELETE FROM {table}").rowcount
+        return {
+            "scope": "examples_teacher_queue_and_managed_datasets",
+            "deleted": deleted,
+            "managed_dataset_exports_deleted": removed_exports,
+            "custom_exports_out_of_scope": True,
+            "plan_fingerprint": expected_fingerprint,
+        }
 
     def build_manifest(self, *, task_type: str, dev_fraction: float = 0.1,
                        test_fraction: float = 0.1) -> dict[str, Any]:

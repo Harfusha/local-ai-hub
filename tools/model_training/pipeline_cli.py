@@ -287,6 +287,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     delete = sub.add_parser("delete")
     delete.add_argument("record_id")
     delete.add_argument("--confirm-record-id", required=True)
+    reset = sub.add_parser("reset-capture")
+    reset.add_argument("--confirm-plan", help="exact fingerprint returned by a prior reset-capture preview")
     manifest = sub.add_parser("build-manifest")
     manifest.add_argument("--task-type", required=True)
     manifest.add_argument("--output")
@@ -369,6 +371,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("--confirm-record-id must exactly match record_id")
             result = {"record_id": args.record_id,
                       "deleted": store.delete_record(args.record_id, deletion_authorized=True)}
+        elif args.command == "reset-capture":
+            if args.confirm_plan is None:
+                result = {**store.capture_reset_plan(), "deleted": False,
+                          "custom_exports_out_of_scope": True}
+            else:
+                result = store.reset_captured_data(args.confirm_plan, deletion_authorized=True)
         elif args.command == "build-manifest":
             value = store.build_manifest(task_type=args.task_type)
             target = _manifest_target(state_dir, args.output, args.task_type, value["sha256"])
