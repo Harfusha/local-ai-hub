@@ -71,6 +71,31 @@ def test_mcp_experiment_plan_is_registered_and_read_only(monkeypatch, tmp_path):
     assert result["schedule"]["results"][0]["status"] == "awaiting_explicit_authorization"
 
 
+def test_mcp_discovery_plan_uses_mcp_config_without_http_app(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
+    monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
+    monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
+    monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
+    monkeypatch.setattr(http_server, "APP", None, raising=False)
+    request = {
+        "role": "embedding",
+        "candidate_catalog": "selected_stock_models",
+        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32}},
+        "benchmark_suite": {
+            "suite_id": "embed-v1", "data_sha256": "c" * 64, "seed": 7,
+            "methodology": {"id": "quality-latency-v1"}, "max_experiments": 2,
+        },
+    }
+
+    result = mcp_tools_recipe_candidates.local_ai_recipe_candidates(action="plan", request=request)
+
+    planned = result["experiment_schedule_plan"]
+    assert planned["execution"]["performed"] is False
+    assert planned["results"]
+    assert all(row["status"] == "awaiting_explicit_authorization" for row in planned["results"])
+    assert "candidate_store_unavailable" not in planned["execution_blockers"]
+
+
 def test_discovery_plan_auto_binds_baseline_and_options_to_store_schedule(monkeypatch, tmp_path):
     monkeypatch.setattr(state_paths, "configured_state_dir", lambda *_args, **_kwargs: tmp_path)
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {}}), raising=False)

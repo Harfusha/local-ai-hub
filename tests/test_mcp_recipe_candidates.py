@@ -91,7 +91,8 @@ def test_recipe_candidates_mcp_plan_uses_existing_non_executing_discovery(monkey
     monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
     monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
     monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
-    monkeypatch.setattr(http_routes_post, "build_recipe_discovery_response", lambda actual: (plan if actual == request else {}))
+    monkeypatch.setattr(http_routes_post, "build_recipe_discovery_response",
+                        lambda actual, *, config=None: (plan if actual == request else {}))
 
     result = mcp_tools_recipe_candidates.local_ai_recipe_candidates(action="plan", request=request)
 

@@ -48,7 +48,7 @@ def local_ai_recipe_candidates(
             }
         from .http_routes_post import build_recipe_discovery_response
         try:
-            result = {"success": True, **build_recipe_discovery_response(request)}
+            result = {"success": True, **build_recipe_discovery_response(request, config=services_module.CFG)}
         except (TypeError, ValueError) as exc:
             return {
                 "success": False,

@@ -58,13 +58,17 @@ def _proxy_result_status(result: Any) -> int:
     return 200
 
 
-def _persisted_recipe_experiment_ids() -> tuple[list[str], bool]:
+def _persisted_recipe_experiment_ids(config: Any = None) -> tuple[list[str], bool]:
     """Load stored experiment IDs for proposal suppression, never as proof."""
     try:
         from .recipe_candidate_store import RecipeCandidateStore
         from .state_paths import configured_state_dir
 
-        state_dir = configured_state_dir(services_module.APP.config, create=False)
+        effective_config = config
+        if effective_config is None:
+            app = services_module.APP
+            effective_config = getattr(app, "config", None) if app is not None else None
+        state_dir = configured_state_dir(effective_config, create=False)
         store = RecipeCandidateStore(state_dir)
         experiment_ids = store.list_persisted_experiment_ids()
         experiment_ids.extend(store.list_verified_experiment_ids())
@@ -73,7 +77,7 @@ def _persisted_recipe_experiment_ids() -> tuple[list[str], bool]:
         return [], False
 
 
-def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
+def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict[str, Any]:
     """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
         raise ValueError("recipe discovery payload must be an object")
@@ -92,7 +96,10 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")
     supplied_attempts = payload.get("attempted_experiment_ids", ())
-    persisted_attempts, persisted_attempts_loaded = _persisted_recipe_experiment_ids()
+    if config is None:
+        persisted_attempts, persisted_attempts_loaded = _persisted_recipe_experiment_ids()
+    else:
+        persisted_attempts, persisted_attempts_loaded = _persisted_recipe_experiment_ids(config)
     if (isinstance(supplied_attempts, (list, tuple))
             and all(isinstance(item, str) and item.strip() for item in supplied_attempts)):
         attempted_experiment_ids = sorted(set(supplied_attempts) | set(persisted_attempts))
@@ -128,12 +135,14 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
     from .recipe_experiment_scheduler import plan_recipe_discovery_experiments
     from .recipe_candidate_store import RecipeCandidateStore
 
-    app = services_module.APP
-    config = getattr(app, "config", None) if app is not None else None
+    effective_config = config
+    if effective_config is None:
+        app = services_module.APP
+        effective_config = getattr(app, "config", None) if app is not None else None
     store = None
-    if isinstance(config, dict):
+    if isinstance(effective_config, dict):
         from .state_paths import configured_state_dir
-        store = RecipeCandidateStore(configured_state_dir(config, create=False))
+        store = RecipeCandidateStore(configured_state_dir(effective_config, create=False))
     schedule_limit = payload.get("max_experiments")
     if schedule_limit is None:
         suite = payload.get("benchmark_suite")
