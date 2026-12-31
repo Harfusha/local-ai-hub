@@ -66,6 +66,25 @@ def _shorter_business_pages(draft: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield reduced.copy()
 
 
+def _scoped_preprocess_summary(status: dict[str, Any]) -> dict[str, Any]:
+    """Retain the public state and recovery decision without including raw project stats."""
+    fields = (
+        "root", "workspace", "root_available", "status", "index_status", "phase",
+        "paused", "waiting", "error_class", "error_code", "recovery_action",
+        "retry_in_seconds", "waiting_reason", "updated_at", "content_state",
+        "content_ready", "files", "hashed_files", "file_cards", "rag_files",
+        "rag_coverage_state", "rag_vector_coverage_state", "overall_progress_pct",
+        "phase_progress_measured", "status_read_complete",
+    )
+    summary = {k: status[k] for k in (
+        "success", "enabled", "paused", "request_id", "snapshot_at", "degraded",
+        "stale", "status_read_complete", "rag_coverage_deferred",
+    ) if k in status}
+    summary.update(partial=True, truncated=True, complete=False)
+    summary["projects"] = [{k: row[k] for k in fields if k in row} for row in status["projects"]]
+    return summary
+
+
 def _compact(
     value: Any, task_kind: str = "general", extra_fields: list[str] | None = None,
     *, page_key: str | None = None, identity: dict[str, Any] | None = None,
@@ -436,6 +455,24 @@ def _compact(
                 compacted[field] = raw_value[field]
     requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
     if enabled:
+        arguments = options.get("arguments") or {}
+        scoped_status = (
+            task_kind == "status" and tool == "local_ai_repo" and action == "preprocess_status"
+            and isinstance(arguments, dict) and arguments.get("root")
+            and arguments.get("mode") != "all_projects"
+            and isinstance(projected, dict) and projected.get("success") is True
+            and isinstance(projected.get("projects"), list) and len(projected["projects"]) <= 1
+            and all(isinstance(row, dict) for row in projected["projects"])
+        )
+        if scoped_status and (profile == "minimal" or services_module.json_tokens(
+                services_module._mcp_wire_view(compacted, structured=True)) > requested):
+            compacted = _scoped_preprocess_summary(projected)
+            if services_module.json_tokens(services_module._mcp_wire_view(compacted, structured=True)) > requested:
+                essential = ("root", "workspace", "root_available", "status", "phase", "paused",
+                             "error_code", "recovery_action", "retry_in_seconds", "status_read_complete")
+                compacted["projects"] = [
+                    {k: row[k] for k in essential if k in row} for row in compacted["projects"]
+                ]
         expected_context_delta = None
         repeated, previous = services_module._reuse_state(reuse_key, compacted, task_kind=task_kind)
         if profile == "delta" and previous is not None:
@@ -501,6 +538,7 @@ def _compact(
             *(SOURCE_SLICE_FIELDS if source_slice and raw_value.get("success") is True else ()),
             *(services_module._CONTEXT_PROTECTED_KEYS if task_kind in {"context", "context_compile"} else ()),
             *(services_module._STATUS_PROTECTED_KEYS if task_kind == "status" else ()),
+            *(("projects",) if scoped_status else ()),
             *(("messages",) if pubsub_messages is not None else ()),
             *(("message", "event") if wait_event is not None else ()),
             *(services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if task_kind == "hardware_benchmark" else ()),

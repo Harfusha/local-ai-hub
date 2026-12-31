@@ -56,12 +56,35 @@ def test_mcp_preprocess_registers_real_project(indexed_project):
     assert pre._project_row(str(root)) is not None
 
 
-def test_mcp_preprocess_status_reports_registered_root(indexed_project):
+def test_mcp_preprocess_status_reports_registered_root(indexed_project, monkeypatch):
+    import asyncio
+
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
     root, _, pre, _ = indexed_project
     assert pre.register(str(root))["success"] is True
-    result = local_ai_repo(action="preprocess_status", root=str(root))
-    assert _wire(result)["success"] is True
-    assert any(project["root"] == str(root) for project in result["projects"])
+    registered = pre._project_row(str(root))
+    direct = local_ai_repo(action="preprocess_status", root=str(root))
+    assert _wire(direct)["success"] is True
+    assert any(project["root"] == str(root) for project in direct["projects"])
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {"repo": True, "preprocessing": True}}))
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 1, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+    content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+        "action": "preprocess_status", "root": str(root),
+        "response_profile": "compact", "max_response_tokens": 950,
+    }))
+    wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+            "structuredContent": result, "isError": False}
+    assert mcp_server.json_tokens(wire) <= 950
+    assert result["success"] is True
+    assert len(result["projects"]) == 1
+    project = result["projects"][0]
+    assert project["root"] == str(root)
+    assert project["workspace"] == registered["workspace"]
+    assert isinstance(project["status"], str) and project["status"]
+    assert isinstance(project["phase"], str) and project["phase"]
 
 
 def test_mcp_preprocess_pause_persists_state(indexed_project):

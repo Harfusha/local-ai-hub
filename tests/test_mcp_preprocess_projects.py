@@ -14,6 +14,51 @@ def page_for(rows, offset, limit):
             "total_projects": len(rows), "offset": offset, "next_offset": end if end < len(rows) else None}
 
 
+def test_scoped_project_recovery_survives_wire_pressure(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    root = str(tmp_path)
+    row = {
+        "root": root, "workspace": "fixture", "phase": "inventory", "status": "error",
+        "error_code": "inventory_incomplete", "recovery_action": "wait_for_retry",
+        "retry_in_seconds": 21, "paused": False, "root_available": True, "files": 0,
+        "waiting_reason": "Inventory incomplete (time_limit); automatic retry scheduled",
+        "stats": {"other": "private_fixture" * 1000},
+    }
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {"repo": True, "preprocessing": True}}))
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 1, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
+        "success": True, "enabled": True, "projects": [row], "request_id": "req_fixture",
+        "queue_summary": {"other": "private_fixture" * 1000},
+    })
+    for profile, limit in (("compact", 950), ("minimal", 950), ("compact", 512), ("compact", 128)):
+        content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "preprocess_status", "root": root,
+            "response_profile": profile, "max_response_tokens": limit,
+        }))
+        wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+                "structuredContent": result, "isError": False}
+        assert mcp_server.json_tokens(wire) <= limit
+        assert "private_fixture" not in json.dumps(wire)
+        if limit == 128:
+            assert result["success"] is False
+            continue
+        assert json.loads(content[0].text) == result
+        assert result["success"] is True and result["truncated"] is True
+        assert result["request_id"] == "req_fixture"
+        assert len(result["projects"]) == 1
+        project = result["projects"][0]
+        for field in ("root", "workspace", "phase", "status", "error_code", "recovery_action",
+                      "retry_in_seconds", "paused", "root_available"):
+            assert project[field] == row[field]
+        if limit == 950:
+            assert project["files"] == 0 and project["waiting_reason"] == row["waiting_reason"]
+
+
 def test_inventory_rejects_inconsistent_registration_counts():
     page = page_for([{"root": "C:/project", "status": "ready"}], 0, 100)
     assert _preprocess_projects_page({**page, "registered_count": 3, "invalid_count": 2}, 0, 100, None)["success"]

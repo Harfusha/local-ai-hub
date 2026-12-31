@@ -1117,6 +1117,16 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
     if name == "local_ai_repo" and action == "git_diff":
         protected = (*protected, "diff_sha256", "stats_complete", "paths_complete", "comparison",
                      "rev1", "rev2", "resolved_rev1", "resolved_rev2")
+    if (name == "local_ai_repo" and action == "preprocess_status" and arguments.get("root")
+            and arguments.get("mode") != "all_projects"):
+        # A scoped row carries one indivisible recovery decision. The generic
+        # fitter reserves room for accounting even on a diagnostics-free wire.
+        if (not budget_enabled and isinstance(value, dict) and value.get("success") is True
+                and value.get("partial") is True and isinstance(value.get("projects"), list)):
+            wire = services_module._mcp_wire_view(value, structured=True)
+            if services_module.json_tokens(wire) <= requested:
+                return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], value
+        protected = (*protected, "projects")
     if name == "local_ai_repo" and action == "git_status" and arguments.get("path"):
         from .mcp_tools_repo import GIT_STATUS_SCOPE_PROTECTED_KEYS
         protected = (*protected, *GIT_STATUS_SCOPE_PROTECTED_KEYS)
