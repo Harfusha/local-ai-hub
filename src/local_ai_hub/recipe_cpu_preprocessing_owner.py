@@ -6,6 +6,7 @@ the capacity lease for operator recovery.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import os
 from pathlib import Path
 import subprocess
@@ -49,6 +50,7 @@ class CpuPreprocessingOwner:
         self._lease = self._process = self._born = self._identity = None
         self._experiment = self._port = self._alias = self._seed = self._started_ms = None
         self._used = False
+        self._binding = None
         self._cleanup_unknown = False
 
     def _live(self) -> bool:
@@ -148,6 +150,7 @@ class CpuPreprocessingOwner:
                             and alias in (_http_model_ids(base + "/v1/models", 0.5) or set())):
                         self._started_ms = (time.monotonic() - started) * 1000
                         self._used = False
+                        self._binding = deepcopy((candidate, spec))
                         return self.current(experiment_id)
                     time.sleep(0.05)
                 raise RuntimeError("recipe_cpu_owner_startup_failed")
@@ -178,7 +181,11 @@ class CpuPreprocessingOwner:
             # Each cold case requires a newly started process. Warm cases
             # require a completed request in the same process.
             if prompt.get("phase") == "cold" and self._used:
-                raise RuntimeError("recipe_cpu_owner_cold_restart_required")
+                if self._binding is None:
+                    raise RuntimeError("recipe_cpu_owner_binding_missing")
+                candidate, spec = self._binding
+                if not self.close() or not self.admit(candidate, spec, experiment_id):
+                    raise RuntimeError("recipe_cpu_owner_cold_restart_failed")
             if prompt.get("phase") == "warm" and not self._used:
                 warmup = {"id": "warmup", "language": "en", "phase": "warm",
                           "messages": [{"role": "user", "content": "Reply with OK."}]}
@@ -220,4 +227,5 @@ class CpuPreprocessingOwner:
             self._experiment = self._born = self._identity = None
             self._port = self._alias = self._seed = self._started_ms = None
             self._used = False
+            self._binding = None
             return True

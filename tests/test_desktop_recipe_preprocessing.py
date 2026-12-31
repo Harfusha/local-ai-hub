@@ -1,0 +1,52 @@
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tools import desktop_dispatch_recipe_preprocessing as m
+
+
+def request_file(root):
+    data = {"comparison_id": "a" * 64, "hardware_sha256": "b" * 64, "memory_limit_mib": 8192,
+            "arms": {}, "cases": [], "output_schema": {}, "stage_receipt_b64": "AA==",
+            "stage_receipt_sha256": "c" * 64}
+    path = root / "request.json"
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    return {"action": "evaluate_cpu_preprocessing_recipes", "confirmed": True,
+            "request_path": str(path), "request_sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def test_request_requires_confirmation_and_exact_file(tmp_path):
+    args = request_file(tmp_path)
+    payload = m.prepare_request(args, root=tmp_path)
+    assert payload["confirm"] and len(payload["run_id"]) == 32
+    with pytest.raises(ValueError):
+        m.prepare_request({**args, "confirmed": False}, root=tmp_path)
+    with pytest.raises(ValueError):
+        m.prepare_request({**args, "request_sha256": "0" * 64}, root=tmp_path)
+    with pytest.raises(ValueError):
+        m.prepare_request(args, root=tmp_path / "missing")
+
+
+def test_transport_uncertainty_never_retries(monkeypatch, tmp_path):
+    args = request_file(tmp_path)
+    prepare = m.prepare_request
+    monkeypatch.setattr(m, "prepare_request", lambda args, **kw: prepare(args, root=tmp_path))
+    events = []
+    client = SimpleNamespace(_online=lambda **kw: True, _http_port=1234, agent="test",
+                             close=lambda: events.append("client_closed"))
+    class Connection:
+        def __init__(self, *a, **kw):
+            pass
+        def request(self, method, path, body, headers):
+            events.append("sent")
+            assert headers["X-LocalAI-Cancel-On-Disconnect"] == "1"
+            raise OSError("disconnected")
+        def close(self):
+            events.append("connection_closed")
+    monkeypatch.setattr(m.http.client, "HTTPConnection", Connection)
+    result = m.dispatch_recipe_preprocessing(SimpleNamespace(_client=lambda: client), args)
+    assert result["outcome_unknown"] and result["do_not_retry"]
+    assert events == ["sent", "connection_closed", "client_closed"]

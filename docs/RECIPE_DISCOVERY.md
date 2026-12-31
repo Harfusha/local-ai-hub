@@ -62,6 +62,52 @@ The existing local desktop operator action `evaluate_nomic_holdout_candidate` ac
 
 The internal `run_recorded_nomic_cpu_recipe` bridge supports the pinned Nomic CPU baseline. It delegates to the existing held-out owner, which requires an execution budget and acquires its own capacity lease. It checks the dataset, operator attestation, exact runtime and cleanup receipts. A durable exclusive claim prevents a second run after an uncertain or completed attempt. Optimized settings and other backends require their own owner support.
 
+## Local CPU preprocessing comparison
+
+`POST /api/models/manage` accepts the operator-only action
+`evaluate_cpu_preprocessing_recipes`. It compares the pinned
+`gemma-cpu-short-4k` baseline against one catalog-supported setting on an
+already staged pack. It never downloads, installs, activates or promotes a
+recipe. The baseline must pass every grounded case before the candidate runs.
+
+The request requires `confirm: true`, a fresh 32-character hexadecimal
+`run_id`, a UTC `valid_until` at most 15 minutes ahead, `comparison_id`,
+the locally observed `hardware_sha256`, `memory_limit_mib` (1–32768),
+`arms`, `cases`, `output_schema`, and the base64 stage receipt and its
+SHA-256 in `stage_receipt_b64` and `stage_receipt_sha256`. Each arm has
+`candidate_id` and `spec`. Use the catalog recipe as the baseline config
+and one advertised experiment option as the candidate config. Both specs
+use the same workload, seed and methodology
+`{"id":"preprocessing-paired-grounded-v1"}`. Compute the workload digest
+from the canonical JSON of `{"cases": cases, "output_schema": output_schema}`
+and the comparison ID with `preprocessing_comparison_identity`.
+
+Cases contain ID, language, cold/warm phase, source, messages, expected
+output and source-span evidence. At most eight cases are accepted. Schema
+references are rejected. The stage must already exist under
+`C:/AI/models` and the Hub state runtime directory. The owner verifies
+the pinned pack, obtains a scheduler CPU lease and contains the server in a
+Windows job. The live hardware fingerprint must match. Unconfirmed cleanup
+retains the lease. A prior claim or attempt prevents automatic repetition.
+
+The local CLI submits a reviewed request file without starting the Hub:
+
+```powershell
+python tools/recipe_preprocessing_execute.py --request C:/AI/benchmarks/request.json --sha256 <reviewed-sha256> --confirm
+```
+
+The file contains only `comparison_id`, `hardware_sha256`,
+`memory_limit_mib`, `arms`, `cases`, `output_schema`,
+`stage_receipt_b64` and `stage_receipt_sha256`. The client adds a fresh
+request ID and expiry. A transport failure after dispatch requires checking
+the journal before any retry.
+
+The local caller must use the authenticated desktop channel, loopback,
+`X-LocalAI-Client: desktop`, `X-LocalAI-Cancel-On-Disconnect: 1` and
+`X-LocalAI-Request-ID` equal to `run_id`. Browser-origin requests are
+rejected. Results remain unreviewed and cannot authorize activation. Other
+backends and trusted qualification receipts remain separate work.
+
 The desktop can explicitly authorize each of three repeats using indexes 0, 1 and 2, or authorize three sequential runs together. Group execution prepares all three identities first, checks that their inputs match, and stops on an uncertain or duplicate observation. Each request retains the existing Hub admission and execution budget. Review compares the same recipe, dataset, runtime and host against operator-supplied quality and stability limits. The local desktop publication action requires confirmation and the exact review SHA-256. Publication requires live in-process observation provenance. Restarting before publication leaves the observations reviewable but cannot authorize publication. Publication creates a signed qualified version and never activates a route.
 
 Use `python tools/recipe_discovery.py --verify-staged-pack input.json` to recheck a staged stock pack. The JSON requires `role`, `candidate_id`, `receipt_path`, `receipt_sha256`, `manifest_path`, `model_root` and `runtime_root`. Supply the receipt digest from the existing installation record. This reads and hashes every pinned member, which can take time for large weights. It starts no runtime and grants no admission or activation.

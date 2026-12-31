@@ -1,0 +1,123 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub import recipe_preprocessing_http as endpoint
+from local_ai_hub.recipe_preprocessing_benchmark import METHOD, preprocessing_comparison_identity
+from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+@pytest.fixture
+def request_data():
+    cases = [{"id": "one", "language": "cs", "source": "Alpha", "phase": "cold",
+              "messages": [{"role": "user", "content": "Alpha"}], "expected": {"name": "Alpha"},
+              "evidence": [{"start": 0, "end": 5, "quote": "Alpha", "field": "name"}]}]
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+    candidate = selected_stock_recipe_candidates("preprocessing")[-1]
+    spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": digest({
+        "cases": cases, "output_schema": schema})}, "seed": 0, "methodology": {"id": METHOD}}
+    specs = {"baseline": {**spec, "config": candidate["recipe"]},
+             "candidate": {**spec, "config": {"batch_size": 128}}}
+    arms = {k: {"candidate": candidate, "spec": v} for k, v in specs.items()}
+    comparison = preprocessing_comparison_identity(
+        arms, cases=cases, output_schema=schema, hardware_sha256="a" * 64)
+    return {"action": "evaluate_cpu_preprocessing_recipes", "confirm": True, "run_id": "b" * 32,
+            "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+            "comparison_id": comparison, "hardware_sha256": "a" * 64, "memory_limit_mib": 8192,
+            "arms": {k: {"candidate_id": candidate["id"], "spec": v} for k, v in specs.items()},
+            "cases": cases, "output_schema": schema, "stage_receipt_b64": "AA==",
+            "stage_receipt_sha256": "c" * 64}
+
+
+def handler():
+    return SimpleNamespace(_authorization_actor="local", _loopback_client=lambda: True,
+                           _journal_request_id="b" * 32, _journal_finished=False, connection=object(),
+                           headers={"X-LocalAI-Client": "desktop", "X-LocalAI-Cancel-On-Disconnect": "1",
+                                    "X-LocalAI-Request-ID": "b" * 32})
+
+
+def test_requires_local_operator_and_durable_confirmation(request_data):
+    h = handler()
+    h.headers["Origin"] = "https://example.org"
+    assert endpoint.handle_cpu_preprocessing_request(h, request_data)["status_code"] == 403
+    h = handler()
+    h._journal_finished = True
+    assert endpoint.handle_cpu_preprocessing_request(h, request_data)["error_code"] == "recipe_cpu_durable_request_required"
+    request_data["confirm"] = False
+    assert endpoint.handle_cpu_preprocessing_request(handler(), request_data)["error_code"] == "recipe_cpu_explicit_confirmation_required"
+
+
+def test_comparison_mismatch_before_resource_admission(request_data):
+    request_data["comparison_id"] = "d" * 64
+    result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)
+    assert result["error_code"] == "recipe_cpu_comparison_mismatch"
+    assert result["operation_not_started"]
+
+
+def test_busy_scheduler_releases_fence(monkeypatch, tmp_path, request_data):
+    from local_ai_hub import http_server, operational_mode, state_paths
+    events = []
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "e" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda t: events.append(t),
+                           stats=lambda: {"counts": {}, "counts_truncated": False},
+                           inference_actions_active=lambda: False)
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 1})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}, async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode",
+                        lambda _: SimpleNamespace(mode="active", degraded=False))
+    result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)
+    assert result["error_code"] == "recipe_cpu_resource_busy"
+    assert events == ["e" * 32]
+
+
+def test_authorized_request_uses_live_owner_and_releases_fence(monkeypatch, tmp_path, request_data):
+    import threading
+    from local_ai_hub import hardware, http_server, model_capability_matrix, operational_mode, state_paths
+    from local_ai_hub import recipe_cpu_preprocessing_owner, recipe_preprocessing_recording
+
+    events = []
+    jobs = SimpleNamespace(try_begin_exclusive_resource_release=lambda: "e" * 32,
+                           register_resource_release_worker=lambda *a: True,
+                           end_resource_release=lambda t: events.append("release"),
+                           stats=lambda: {"counts": {}, "counts_truncated": False},
+                           inference_actions_active=lambda: False)
+    scheduler = SimpleNamespace(status=lambda: {"inflight": 0, "queued": 0, "pending_jobs_total": 0,
+        "switching": False, "background_gpu_lease": False, "gpu_admission_state": "available",
+        "background_cpu": {"active_leases": 0}})
+    mode = SimpleNamespace(mode="active", degraded=False)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={}, async_jobs=jobs, scheduler=scheduler))
+    monkeypatch.setattr(http_server, "_ACTIVE_DELEGATES", SimpleNamespace(active_count=lambda: 0))
+    monkeypatch.setattr(http_server, "_invoke_cancellable_request",
+                        lambda registry, run, payload, **kw: run(payload, cancel_event=threading.Event()))
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(operational_mode, "load_operational_mode", lambda _: mode)
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *a, **k: {})
+    monkeypatch.setattr(model_capability_matrix, "host_fingerprint", lambda _: "a" * 64)
+    monkeypatch.setattr(endpoint, "_stage_from_request", lambda *a: "verified-stage")
+    def make_owner(**kw):
+        assert kw["scheduler"] is scheduler and kw["authority_current"]()
+        assert set(kw["stages"].values()) == {"verified-stage"}
+        events.append("owner")
+        return object()
+    monkeypatch.setattr(recipe_cpu_preprocessing_owner, "CpuPreprocessingOwner", make_owner)
+    monkeypatch.setattr(recipe_preprocessing_recording, "run_recorded_preprocessing_comparison",
+                        lambda *a, **kw: {"status": "observed_unreviewed"})
+    result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)
+    assert result["success"] and result["activation_authorized"] is False
+    assert events == ["owner", "release"]
+
+
+def test_external_schema_never_reaches_scheduler(request_data):
+    request_data["output_schema"]["properties"]["name"] = {"$ref": "https://example.org/schema"}
+    result = endpoint.handle_cpu_preprocessing_request(handler(), request_data)
+    assert not result["success"] and result["operation_not_started"]

@@ -1,0 +1,72 @@
+"""Local operator dispatch for a prepared CPU preprocessing comparison."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import re
+from typing import Any
+import uuid
+
+
+def prepare_request(args: dict, *, root: Path) -> dict:
+    if (type(args) is not dict or set(args) != {"action", "confirmed", "request_path", "request_sha256"}
+            or args["action"] != "evaluate_cpu_preprocessing_recipes" or args["confirmed"] is not True
+            or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
+        raise ValueError("Explicit confirmation and a pinned request file are required.")
+    path = Path(args["request_path"])
+    try:
+        resolved, base = path.resolve(strict=True), root.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("Request or benchmark directory is unavailable.") from exc
+    if (not path.is_absolute() or resolved != path
+            or not path.is_relative_to(base) or not path.is_file()):
+        raise ValueError("Request must be an ordinary file under the benchmark directory.")
+    with path.open("rb") as stream:
+        raw = stream.read(2_000_001)
+    if len(raw) > 2_000_000 or hashlib.sha256(raw).hexdigest() != args["request_sha256"]:
+        raise ValueError("Request size or SHA-256 does not match.")
+    from local_ai_hub.preprocessing_paired_benchmark import _strict_json
+    data = _strict_json(raw.decode("utf-8"))
+    fields = {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
+              "stage_receipt_b64", "stage_receipt_sha256"}
+    if type(data) is not dict or set(data) != fields:
+        raise ValueError("Invalid comparison request fields.")
+    return {**data, "action": args["action"], "confirm": True, "run_id": uuid.uuid4().hex,
+            "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
+
+
+def dispatch_recipe_preprocessing(control: Any, args: dict) -> dict:
+    payload = prepare_request(args, root=Path("C:/AI/benchmarks"))
+    client = control._client()
+    connection = None
+    sent = False
+    try:
+        if not client._online(timeout=2.0):
+            return {"success": False, "operation_not_started": True, "terminal": True,
+                    "error_code": "hub_unavailable"}
+        connection = http.client.HTTPConnection("127.0.0.1", client._http_port, timeout=630)
+        headers = {"Content-Type": "application/json", "X-LocalAI-Client": "desktop",
+                   "X-LocalAI-Agent": client.agent, "X-LocalAI-Request-ID": payload["run_id"],
+                   "X-LocalAI-Cancel-On-Disconnect": "1"}
+        body = json.dumps(payload, allow_nan=False).encode("utf-8")
+        sent = True
+        connection.request("POST", "/api/models/manage", body, headers)
+        response = connection.getresponse()
+        raw = response.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("Response too large.")
+        result = json.loads(raw)
+        if type(result) is not dict:
+            raise ValueError("Invalid response.")
+        return result
+    except (OSError, ValueError, http.client.HTTPException):
+        return {"success": False, "outcome_unknown": sent, "do_not_retry": sent,
+                "error_code": "recipe_cpu_transport_unconfirmed", "run_id": payload["run_id"]}
+    finally:
+        if connection is not None:
+            connection.close()
+        client.close()

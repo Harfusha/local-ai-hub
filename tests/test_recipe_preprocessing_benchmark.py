@@ -82,3 +82,30 @@ def test_changed_workload_and_missing_cleanup_fail_closed(comparison):
     inputs["cases"][0]["source"] = "changed"
     with pytest.raises(ValueError, match="workload_mismatch"):
         preprocessing_comparison_identity(arms, **inputs)
+
+
+def test_bad_baseline_never_executes_candidate(comparison):
+    arms, inputs = comparison
+    owner = Owner()
+    owner.arms = arms
+    original = owner.execute
+
+    def bad_baseline(*args):
+        response = original(*args)
+        response["text"] = '{"name":"Wrong"}'
+        return response
+
+    owner.execute = bad_baseline
+    identity = preprocessing_comparison_identity(arms, **inputs)
+    with pytest.raises(RuntimeError, match="baseline_quality_gate_failed"):
+        run_recipe_preprocessing_comparison(owner, arms, authorized_comparison_id=identity, **inputs)
+    assert owner.calls == ["baseline"] and owner.closed
+
+
+def test_external_schema_reference_is_rejected_before_execution(comparison):
+    from local_ai_hub.preprocessing_paired_benchmark import validate_grounded_cases
+
+    _, inputs = comparison
+    inputs["output_schema"]["properties"]["name"] = {"$ref": "https://example.org/schema"}
+    with pytest.raises(ValueError, match="references are not allowed"):
+        validate_grounded_cases(inputs["cases"], inputs["output_schema"])

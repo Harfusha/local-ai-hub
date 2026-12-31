@@ -11,6 +11,7 @@ import statistics
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _IDENTITY = {"artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256"}
@@ -62,29 +63,32 @@ def _strict_json(raw: str) -> Any:
     return json.loads(raw, parse_constant=reject_constant, parse_float=finite_float, object_pairs_hook=unique)
 
 
-def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identities: dict,
-                             admitted: Callable[[dict, str], bool],
-                             execute: Callable[[dict, str], dict],
-                             evidence_class: str = "unverified") -> dict:
-    """Measure two exact runtimes on identical prompts. Never activates an artifact.
+def validate_grounded_output_schema(schema: dict) -> None:
+    """Reject references that could retrieve external schemas or recurse."""
+    pending = [(schema, 0)]
+    count = 0
+    while pending:
+        value, depth = pending.pop()
+        count += 1
+        if depth > 32 or count > 4096:
+            raise ValueError("output schema exceeds structural limits")
+        if type(value) is dict:
+            if any(key in value for key in ("$ref", "$dynamicRef", "$recursiveRef", "$id", "$schema")):
+                raise ValueError("output schema references are not allowed")
+            pending.extend((child, depth + 1) for child in value.values())
+        elif type(value) is list:
+            pending.extend((child, depth + 1) for child in value)
 
-    Each evidence item binds an expected output field to an exact source span.
-    Runtime callbacks receive only the prompt, never expected answers or spans.
-    """
-    if evidence_class not in ("unverified", "synthetic-fixture", "operator-reviewed-local"):
-        raise ValueError("invalid evidence class")
-    if type(identities) is not dict or set(identities) != {"baseline", "candidate"}:
-        raise ValueError("paired identities required")
-    for identity in identities.values():
-        if (type(identity) is not dict or set(identity) != _IDENTITY or
-                any(type(v) is not str or not _SHA.fullmatch(v) for v in identity.values())):
-            raise ValueError("exact artifact, runtime, hardware and generation identities required")
-    if identities["baseline"]["hardware_sha256"] != identities["candidate"]["hardware_sha256"]:
-        raise ValueError("paired runs require identical hardware")
+
+def validate_grounded_cases(cases: list[dict], output_schema: dict) -> tuple[list[dict], dict]:
     if type(cases) is not list or not cases or type(output_schema) is not dict:
         raise ValueError("cases and output schema required")
-    cases, identities, output_schema = deepcopy(cases), deepcopy(identities), deepcopy(output_schema)
-    Draft202012Validator.check_schema(output_schema)
+    cases, output_schema = deepcopy(cases), deepcopy(output_schema)
+    validate_grounded_output_schema(output_schema)
+    try:
+        Draft202012Validator.check_schema(output_schema)
+    except SchemaError as exc:
+        raise ValueError("invalid output schema") from exc
     validator = Draft202012Validator(output_schema)
     seen = set()
     for case in cases:
@@ -111,12 +115,38 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                     or type(field) is not str or not field):
                 raise ValueError("invalid source evidence span")
             _field(case["expected"], field)
+    return cases, output_schema
+
+
+def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identities: dict,
+                             admitted: Callable[[dict, str], bool],
+                             execute: Callable[[dict, str], dict],
+                             evidence_class: str = "unverified", require_baseline_pass: bool = False) -> dict:
+    """Measure two exact runtimes on identical prompts. Never activates an artifact.
+
+    Each evidence item binds an expected output field to an exact source span.
+    Runtime callbacks receive only the prompt, never expected answers or spans.
+    """
+    if evidence_class not in ("unverified", "synthetic-fixture", "operator-reviewed-local"):
+        raise ValueError("invalid evidence class")
+    if type(identities) is not dict or set(identities) != {"baseline", "candidate"}:
+        raise ValueError("paired identities required")
+    for identity in identities.values():
+        if (type(identity) is not dict or set(identity) != _IDENTITY or
+                any(type(v) is not str or not _SHA.fullmatch(v) for v in identity.values())):
+            raise ValueError("exact artifact, runtime, hardware and generation identities required")
+    if identities["baseline"]["hardware_sha256"] != identities["candidate"]["hardware_sha256"]:
+        raise ValueError("paired runs require identical hardware")
+    cases, output_schema = validate_grounded_cases(cases, output_schema)
+    validator = Draft202012Validator(output_schema)
+    identities = deepcopy(identities)
+
     dataset_hash, schema_hash = _digest(cases), _digest(output_schema)
     results = {"baseline": [], "candidate": []}
-    for case in cases:
-        prompt = {key: case[key] for key in ("id", "language", "messages", "phase")}
-        input_hash = _digest(prompt)
-        for arm in ("baseline", "candidate"):
+    for arm in ("baseline", "candidate"):
+        for case in cases:
+            prompt = {key: case[key] for key in ("id", "language", "messages", "phase")}
+            input_hash = _digest(prompt)
             if admitted(deepcopy(identities[arm]), arm) is not True:
                 raise RuntimeError("runtime admission denied")
             response = execute(deepcopy(prompt), arm)
@@ -149,6 +179,10 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                 "output_sha256": _digest(response["text"]), "complete": response["complete"],
                 "schema_pass": valid, "exact_match": valid and _digest(parsed) == _digest(case["expected"]),
                 "required_fact_hits": hits, "required_fact_count": len(case["evidence"]), **timing})
+        if require_baseline_pass and arm == "baseline" and not all(
+            row["complete"] and row["schema_pass"] and row["exact_match"] for row in results[arm]
+        ):
+            raise RuntimeError("baseline_quality_gate_failed")
     metrics = {}
     for arm, rows in results.items():
         elapsed = sorted(row["elapsed_ms"] for row in rows)

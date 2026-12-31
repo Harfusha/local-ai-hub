@@ -1804,6 +1804,12 @@ class HTTPPostRoutesMixin:
                     self._send(200, result); return
                 self._send(200, services_module.APP.services.task_scaffold(payload)); return
             if 'post_models_manage_1' in post_route_ids:
+                if type(payload.get("action")) is str and payload["action"] == "evaluate_cpu_preprocessing_recipes":
+                    from .recipe_preprocessing_http import handle_cpu_preprocessing_request
+
+                    result = handle_cpu_preprocessing_request(self, payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] in {"review_nomic_recipe", "publish_nomic_recipe"}:
                     result = self._handle_nomic_recipe_review(payload)
                     status, body = services_module._api_result_http_response(result)

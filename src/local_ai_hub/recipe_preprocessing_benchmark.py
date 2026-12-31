@@ -98,7 +98,8 @@ def run_recipe_preprocessing_comparison(
 
     try:
         result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
-                                          admitted=admitted, execute=execute, evidence_class="unverified")
+                                          admitted=admitted, execute=execute, evidence_class="unverified",
+                                          require_baseline_pass=True)
     finally:
         if owner.close() is not True:
             raise RuntimeError("recipe_preprocessing_cleanup_unconfirmed")
