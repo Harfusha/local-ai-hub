@@ -5,15 +5,20 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 ## Interfaces
 
 - CLI planning: `python tools/recipe_discovery.py --input request.json`
-- CLI read-only listing: `python tools/recipe_discovery.py --list-candidates --state-dir <state-dir>`
+- CLI candidate listing: `python tools/recipe_discovery.py --list-candidates --state-dir <state-dir>`
+- CLI experiment attempt record/read: `--record-attempt <json-file>` or `--get-attempt <sha256>`, both with `--state-dir <absolute-state-dir>`
 - HTTP planning: authenticated `POST /api/recipe-discovery` with a JSON request body
-- HTTP read-only listing: authenticated `GET /api/recipe-candidates` (no query parameters)
+- HTTP candidate listing: authenticated `GET /api/recipe-candidates` (no query parameters)
+- HTTP experiment attempt record/read: authenticated `POST /api/recipe-experiments` with `{"action":"record",...}` or `{"action":"get","experiment_id":"<sha256>"}`
 - MCP planning: `local_ai_recipe_candidates(action="plan", request={...})`
-- MCP read-only listing: `local_ai_recipe_candidates(action="list")`
+- MCP candidate listing: `local_ai_recipe_candidates(action="list")`
+- MCP experiment attempt record/read: `local_ai_recipe_candidates(action="experiment_record", request={...})` and `action="experiment_get"`
 
 Both accept `candidates` and `role`, with optional `hardware`, `measurements`, `benchmark_suite`, and `priority`. If `hardware` is omitted, the CLI and HTTP route use the local bounded hardware adapter. Supplying `hardware` keeps deterministic simulation/replay available. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
 
 Automatic detection separates static inventory from sampled availability and includes source/freshness metadata in `hardware_evidence.snapshot`. Only backend hints explicitly returned by the existing Hub inventory provider become capability flags. Windows reports OS-visible ISA through `IsProcessorFeaturePresent`; Linux reports ISA flags common to all processor records. Only positive flags are exposed; unlisted ISA remains unknown. Other CPU ISA remains unknown. Supported device operations and precision remain unknown because no current provider establishes them. RAM and dedicated free VRAM are reported in MiB; VRAM is included only for a valid live, non-integrated, non-shared sample for one selected GPU. No physical placement is proven by this snapshot.
+
+Experiment recording stores exact model/runtime, workload, seed, method, and config identity. It does not execute work or authenticate supplied results; attempts remain `unverified_attempt`. Only trusted in-process benchmark receipts can support a qualified candidate. Discovery suppresses verified experiment identities; an unverified attempt remains eligible for retry. Requests may include `attempted_experiment_ids` as caller hints. HTTP planning also reads persisted qualified and verified evidence.
 
 Requests may include `attempted_experiment_ids` to suppress proposals already tried by the caller. HTTP also reads experiment IDs from stored candidate evidence; CLI can do so with `--state-dir`. These IDs are suppression hints only: content-hash integrity does not authenticate receipt authors, so they never count as verified measurements or qualification evidence.
 
