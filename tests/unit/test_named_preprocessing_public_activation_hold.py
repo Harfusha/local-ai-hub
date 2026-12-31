@@ -85,18 +85,45 @@ class NamedPreprocessingPublicActivationHoldTests(unittest.TestCase):
                     assets.assert_not_called()
                     runtime.assert_not_called()
 
-    def test_ordinary_cuda_selection_remains_target_only(self):
-        for model in MODELS:
+    def test_cuda_selection_registers_exact_qwen_pair_for_hardware_profile(self):
+        model = MODELS[0]
+        for hardware_profile, profile in (("high", "long-q4"), ("max", "long-q4"),
+                                          ("medium", "short-q4"), ("balanced", "short-q4")):
             data = fixture(model, plain=True)
+            data["_hardware"]["profile"] = hardware_profile
             with patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("win32", "amd64")), \
                  patch.object(background_gpu, "_local_preprocessing_artifacts",
                               return_value=(PurePosixPath("/fixture-models"), {model: MANAGED_MODEL_ASSETS[model][2:]})):
                 actual = background_gpu._native_gpu_preprocessing_config(data, model)
             entry = actual["llama_cpp"]["models"][model]
-            self.assertEqual(entry["model_sha256"], MANAGED_MODEL_ASSETS[model][4])
-            self.assertNotIn("spec_draft_model_filename", entry)
-            self.assertNotIn("preprocessing_speculative_profile", entry)
-            self.assertEqual(entry["context_length"], 65536 if model == MODELS[0] else 8192)
+            expected = short_speculation_parameters(model, profile=profile)
+            for key, value in expected.items():
+                self.assertEqual(entry[key], value, key)
+            self.assertEqual(short_speculation_options(model, entry), short_speculation_options(model, expected))
+            self.assertEqual(entry["spec_draft_model_filename"], "qwen3.5-4b-dflash2-Q4_K_M.gguf")
+            self.assertEqual(entry["spec_draft_model_sha256"], "1f9d639423cf61dc38ced018e6ba37c9549859ef4832240304c506e2a4653636")
+
+    def test_derived_qwen_pair_cannot_bypass_missing_owner_receipt(self):
+        model = MODELS[0]
+        worker = background_gpu.IdleGPUWorker.__new__(background_gpu.IdleGPUWorker)
+        worker.model = model
+        worker._preprocessing_models = frozenset({model})
+        worker._bg_config = {"llama_cpp": {"models": {model:
+            short_speculation_parameters(model, profile="long-q4")}}}
+        self.assertFalse(worker._acquire_session(model))
+
+    def test_ordinary_cuda_selection_keeps_gemma_target_only(self):
+        model = MODELS[1]
+        data = fixture(model, plain=True)
+        with patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("win32", "amd64")), \
+             patch.object(background_gpu, "_local_preprocessing_artifacts",
+                          return_value=(PurePosixPath("/fixture-models"), {model: MANAGED_MODEL_ASSETS[model][2:]})):
+            actual = background_gpu._native_gpu_preprocessing_config(data, model)
+        entry = actual["llama_cpp"]["models"][model]
+        self.assertEqual(entry["model_sha256"], MANAGED_MODEL_ASSETS[model][4])
+        self.assertNotIn("spec_draft_model_filename", entry)
+        self.assertNotIn("preprocessing_speculative_profile", entry)
+        self.assertEqual(entry["context_length"], 8192)
 
     def test_direct_internal_background_generation_refuses_before_plain_fallback(self):
         for model in MODELS:

@@ -131,6 +131,11 @@ signature. Pack/source verification is only one part of runtime qualification.
 - The short and long profiles are distinct fixed recipes. Do not shorten the
   long profile, change quantization, or fall back to another model when its
   resource gate denies admission.
+- The CUDA route builder now binds the exact Q4 DFlash pair: `long-q4` for
+  `high`/`max` profiles and `short-q4` for `medium`/`balanced`. It rejects
+  target-only Qwen routes and cascades that would add a second model. The
+  derived private route still refuses to acquire a worker session until the
+  owner-bound paired receipt verifier exists.
 - Preserve the shared target/draft model directory, exact pinned runtime
   modules, and one exclusive owner/lease. A two-slot native smoke test is not
   permission to change the registered profile, which pins one slot.
@@ -189,6 +194,8 @@ For rollback after a future authorized activation:
   [`compose_stock_release_candidate`](../src/local_ai_hub/selected_stock_packs.py#L425).
 - [`preprocessing_speculative_presets.py`](../src/local_ai_hub/preprocessing_speculative_presets.py#L54)
   pins Qwen and Gemma short/long recipes.
+- [`background_gpu.py`](../src/local_ai_hub/background_gpu.py#L153) registers
+  the Qwen paired CUDA profile and preserves the missing-owner-receipt hold.
 - [`test_selected_stock_packs.py`](../tests/test_selected_stock_packs.py)
   covers the seven source profiles, exact runtime closures, host-bound manifest
   behavior, and the fact that source candidates do not qualify or activate.

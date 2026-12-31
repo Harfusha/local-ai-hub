@@ -175,23 +175,36 @@ def _isolated_cuda_config(config: dict[str, Any], model: str,
     if artifacts is None:
         return None
     root, entries = artifacts
+    qwen4_selected = model == "qwen3.5:4b-q4_K_M"
+    # Qwen4 is a paired DFlash route. Do not silently run it as an ordinary
+    # target-only model or compose it with a second cascade stage.
+    if qwen4_selected and (set(entries) != {model}
+                           or entries.get(model) != MANAGED_MODEL_ASSETS[model][2:]):
+        return None
     endpoint = f"http://127.0.0.1:{port}"
-    # The measured target remains qualified for its own preset when separately
-    # registered optional stages are present; never transfer its settings to
-    # another asset or to the optional models themselves.
-    qualified_qwen4 = (model == "qwen3.5:4b-q4_K_M"
-                       and entries.get(model) == MANAGED_MODEL_ASSETS[model][2:])
+    qualified_qwen4 = qwen4_selected
     context = _native_preprocessing_context(config)
+    qwen_profile = None
+    if qualified_qwen4:
+        from .preprocessing_speculative_presets import short_speculation_parameters
+        hardware = config.get("_hardware", {})
+        hardware_profile = hardware.get("profile") if isinstance(hardware, dict) else None
+        qwen_profile = "long-q4" if hardware_profile in {"high", "max"} else "short-q4"
     return {"_preprocessing_cuda": {"name": nvidia[0]["name"], "model_dir": str(root)}, "llama_cpp": {
         "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1,
         "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
-        "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name), "model_filename": entry[0],
-                         "model_sha256": entry[2],
-                         "context_length": 65536 if qualified_qwen4 and name == model else context,
-                         **({"gpu_layers": 99, "cache_type_k": "q4_0", "cache_type_v": "q4_0"}
-                            if qualified_qwen4 and name == model else {})}
-                   for name, entry in entries.items()},
+        "models": {
+            name: ({
+                **short_speculation_parameters(name, profile=qwen_profile),
+                "url": endpoint,
+                "served_model": _native_preprocessing_alias(name),
+            } if qualified_qwen4 and name == model else {
+                "url": endpoint, "served_model": _native_preprocessing_alias(name),
+                "model_filename": entry[0], "model_sha256": entry[2], "context_length": context,
+            })
+            for name, entry in entries.items()
+        },
     }}
 
 
@@ -1054,6 +1067,13 @@ class IdleGPUWorker:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
             return False
+        if model == "qwen3.5:4b-q4_K_M":
+            entry = getattr(self, "_bg_config", {}).get("llama_cpp", {}).get("models", {}).get(model, {})
+            # The CUDA config builder registers the exact paired DFlash route,
+            # but a derived private route must not bypass public predispatch
+            # holds. No owner-bound paired receipt verifier is available yet.
+            if isinstance(entry, dict) and entry.get("spec_type") == "draft-dflash2":
+                return False
         if self._closed or not self.enabled or not model or self._stop_unconfirmed:
             return False
         # A foreign Ollama listener must never be adopted or stopped. If that
