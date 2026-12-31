@@ -6,7 +6,7 @@ Use the active installation and its Python environment for operator commands. Th
 
 ## Changes during preprocessing
 
-If a source disappears while the Hub hashes files or updates a deterministic index batch, the current snapshot can no longer be published. The Hub queues a new inventory for the same project registration and records `source_path_missing`. A temporary read permission error during hashing still follows the retry policy.
+If a source disappears or becomes a directory while the Hub hashes files or updates the deterministic index, the current snapshot can no longer be published. The Hub queues a new inventory for the same project registration and records `source_path_missing`. A temporary read permission error during hashing still follows the retry policy.
 
 While background work is suspended, a late watcher event confined to ignored directories such as `.serena` and `.local-ai-hub` does not request another scan. Moves into tracked paths and lost notifications still require reconciliation. Reattaching a watcher after an unobserved interval also triggers a check.
 

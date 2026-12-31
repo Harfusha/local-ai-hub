@@ -145,6 +145,8 @@ class PreprocessPhaseMixin(PreprocessState):
                 path.relative_to(base)
                 for attempt in range(2):
                     before = path.stat()
+                    if not stat.S_ISREG(before.st_mode):
+                        raise FileNotFoundError("inventory entry no longer names a regular file")
                     invalidate = getattr(self.repo_tools, "invalidate_snapshot", None)
                     if callable(invalidate):
                         invalidate(path)
@@ -211,7 +213,7 @@ class PreprocessPhaseMixin(PreprocessState):
                 raise next(result for result in results if isinstance(result, Exception))
             pending, hashed_results = map(list, zip(*pairs, strict=True))
         except services_module._RetryablePreprocessingError as exc:
-            if isinstance(exc.__cause__, FileNotFoundError):
+            if isinstance(exc.__cause__, (FileNotFoundError, NotADirectoryError, IsADirectoryError)):
                 self._requeue_missing_source(project_identity)
                 return False
             raise
@@ -568,6 +570,25 @@ class PreprocessPhaseMixin(PreprocessState):
                               last_error=None, retry_after=0)
             return True
 
+        def membership_changed() -> bool:
+            for path, _ in pending:
+                try:
+                    if not stat.S_ISREG((services_module.Path(root) / path).stat().st_mode):
+                        return True
+                except (FileNotFoundError, NotADirectoryError):
+                    return True
+                except OSError:
+                    # Inaccessible files still require ordinary retry backoff.
+                    continue
+            return False
+
+        def restart_inventory() -> bool:
+            # Publication cannot finish with a missing snapshot member.
+            return self._requeue_missing_source((
+                root, row["registered_at"], row["workspace"], row["generation"],
+                "deterministic", row["inventory_completed_generation"],
+            ))
+
         if callable(update_batch):
             progressed = 0
             failed_count = 0
@@ -604,6 +625,8 @@ class PreprocessPhaseMixin(PreprocessState):
                     self._record_progress(root, progressed)
                 if requeue_stale():
                     return True
+                if isinstance(batch_exc, OSError) and membership_changed():
+                    return restart_inventory()
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
                     root, phase="deterministic", status="queued",
@@ -617,7 +640,8 @@ class PreprocessPhaseMixin(PreprocessState):
             for p, digest in pending:
                 try:
                     result = self.deterministic.update_file(root, p, digest)
-                    updated = bool(result.get("success"))
+                    # update_file reports a successful removal for vanished files.
+                    updated = bool(result.get("success")) and not result.get("deleted")
                     progressed += int(updated)
                     if not updated and result.get("error_code") == "source_digest_mismatch":
                         stale_paths.add(p)
@@ -633,6 +657,8 @@ class PreprocessPhaseMixin(PreprocessState):
                 self._record_progress(root, progressed)
                 if requeue_stale():
                     return True
+                if membership_changed():
+                    return restart_inventory()
                 retry_at = services_module.time.time() + 60.0
                 self._set_project(
                     root, phase="deterministic", status="queued",
@@ -649,21 +675,8 @@ class PreprocessPhaseMixin(PreprocessState):
         if callable(update_batch) and failed_count:
             # A directory can move after inventory but before this batch reads
             # it. Retrying the same missing paths cannot make progress.
-            missing = False
-            for path, _ in pending:
-                try:
-                    (services_module.Path(root) / path).stat()
-                except (FileNotFoundError, NotADirectoryError):
-                    missing = True
-                except OSError:
-                    pass
-            if missing:
-                # A normal inventory request waits for publication, which cannot
-                # finish with a missing batch member. Fence the phase switch.
-                return self._requeue_missing_source((
-                    root, row["registered_at"], row["workspace"], row["generation"],
-                    "deterministic", row["inventory_completed_generation"],
-                ))
+            if membership_changed():
+                return restart_inventory()
             retry_at = services_module.time.time() + 60.0
             self._set_project(root, phase="deterministic", status="queued",
                               last_error="deterministic_batch_incomplete",

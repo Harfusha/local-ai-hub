@@ -72,6 +72,26 @@ def test_known_lost_event_hashes_same_stat_changed_and_preserves_unchanged_cards
     finally:prep.close()
 
 
+def test_hash_reconciles_file_replaced_by_directory_before_read(tmp_path):
+    root, prep = _prep(tmp_path)
+    try:
+        source = root / "entry.py"
+        source.write_text("before = 1\n", encoding="utf-8")
+        assert prep._step_inventory(_row(prep, root))
+        source.unlink()
+        source.mkdir()
+        (source / "inner.py").write_text("after = 2\n", encoding="utf-8")
+        assert prep._step_hash(_row(prep, root)) is False
+        queued = _row(prep, root)
+        assert queued["phase"] == "inventory" and not queued["retry_after"]
+        assert queued["inventory_request_generation"] > queued["inventory_completed_generation"]
+        assert prep._step_inventory(queued)
+        _hash_all(prep, root)
+        assert set(_refs(prep, root)) == {"entry.py/inner.py"}
+    finally:
+        prep.close()
+
+
 @pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
 def test_hash_read_failure_keeps_pending_refs(tmp_path, monkeypatch, error):
     root, prep = _prep(tmp_path)

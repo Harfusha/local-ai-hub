@@ -602,25 +602,49 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
             assert not any(row["path"] == "orders.py" for row in found["results"])
 
         # Simulate a file disappearing after inventory and before its batch read.
-        transient = root / "transient.py"
-        transient.write_text("def transient_rule():\n    return True\n", encoding="utf-8")
         original_batch = prep.deterministic.update_files_batch
-        removed = []
-        def remove_before_batch(batch_root, batch):
-            if not removed and any(path == "transient.py" for path, _ in batch):
+        original_file = prep.deterministic.update_file
+
+        def check_disappearance(name, *, single=False, replace_with_dir=False):
+            transient = root / name
+            transient.write_text("def transient_rule():\n    return True\n", encoding="utf-8")
+            removed = False
+
+            def remove_source():
+                nonlocal removed
+                assert not removed, "obsolete source was retried before inventory"
                 transient.unlink()
-                removed.append(True)
-            return original_batch(batch_root, batch)
-        monkeypatch.setattr(prep.deterministic, "update_files_batch", remove_before_batch)
-        assert prep.request_project_inventory(str(root))
-        _, phases = finish()
-        assert removed and phases.count("inventory") >= 2
-        assert phases[phases.index("inventory", 1) - 1] == "deterministic"
-        with closing(prep._connect()) as con:
-            assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='transient.py'",
-                               (str(root),)).fetchone() is None
-        with closing(prep._connect()) as con:
-            assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='transient.py'", (str(root),)).fetchone() is None
+                if replace_with_dir:
+                    transient.mkdir()
+                    (transient / "child.py").write_text("child = True\n", encoding="utf-8")
+                removed = True
+
+            def batch_update(batch_root, batch):
+                if any(path == name for path, _ in batch):
+                    remove_source()
+                return original_batch(batch_root, batch)
+
+            def file_update(batch_root, path, digest):
+                if path == name:
+                    remove_source()
+                return original_file(batch_root, path, digest)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(prep.deterministic, "update_files_batch", None if single else batch_update)
+                patch.setattr(prep.deterministic, "update_file", file_update)
+                assert prep.request_project_inventory(str(root))
+                _, phases = finish()
+            assert removed and phases.count("inventory") >= 2
+            assert phases[phases.index("inventory", 1) - 1] == "deterministic"
+            with closing(prep._connect()) as con:
+                refs = {r[0] for r in con.execute("SELECT path FROM file_refs WHERE root=?", (str(root),))}
+            assert name not in refs
+            if replace_with_dir:
+                assert f"{name}/child.py" in refs
+
+        check_disappearance("transient.py")
+        check_disappearance("replaced.py", replace_with_dir=True)
+        check_disappearance("single.py", single=True)
     finally:
         prep.close()
         prep.deterministic.close()
