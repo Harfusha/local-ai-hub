@@ -27,4 +27,7 @@ The local queue interface is available through
 redacted status. `run-nomic-cpu JOB --allow-cpu-training` explicitly permits a
 CPU Nomic run on the local machine. This command never grants GPU admission.
 GPU jobs must be run through a host-owned service with resource admission.
+Use `cancel JOB --expected-revision REV` for queued, paused or failed jobs.
+Running jobs cannot be cancelled by this CLI. Their worker must stop safely
+before the host records a paused or failed state.
 

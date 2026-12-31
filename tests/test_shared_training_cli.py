@@ -43,3 +43,21 @@ def test_cpu_command_rejects_other_trainers_and_missing_database(tmp_path, capsy
     monkeypatch.setattr(cli.SharedTrainingService, "run", lambda *_: (_ for _ in ()).throw(AssertionError()))
     assert cli.main(base + ["run-nomic-cpu", "gpu", "--allow-cpu-training"]) == 2
     capsys.readouterr()
+
+
+def test_cancel_requires_current_revision_and_never_stops_running_job(tmp_path, capsys):
+    store = ModelPipelineStore(tmp_path / "model_training" / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    recipe = {"trainer": "embedding_nomic_contrastive"}
+    queued = orchestrator.enqueue("queued", recipe, "a" * 64)
+    running = orchestrator.enqueue("running", recipe, "b" * 64)
+    revision = store.save_job("running", recipe, "b" * 64, "running",
+                              expected_revision=running["revision"])
+    base = ["--state-dir", str(tmp_path), "cancel"]
+    assert cli.main(base + ["queued", "--expected-revision", "0"]) == 2
+    assert store.get_job("queued")["state"] == "queued"
+    assert cli.main(base + ["queued", "--expected-revision", str(queued["revision"])]) == 0
+    assert store.get_job("queued")["state"] == "cancelled"
+    assert cli.main(base + ["running", "--expected-revision", str(revision)]) == 2
+    assert store.get_job("running")["state"] == "running"
+    capsys.readouterr()

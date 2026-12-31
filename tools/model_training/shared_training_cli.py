@@ -50,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
     prep.add_argument("--resume-from")
     status = commands.add_parser("status")
     status.add_argument("job_id")
+    cancel = commands.add_parser("cancel")
+    cancel.add_argument("job_id")
+    cancel.add_argument("--expected-revision", required=True, type=int)
     run = commands.add_parser("run-nomic-cpu")
     run.add_argument("job_id")
     run.add_argument("--allow-cpu-training", action="store_true")
@@ -57,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         state = _absolute(args.state_dir)
         database = _database(state)
-        if args.command in ("status", "run-nomic-cpu") and not database.is_file():
+        if args.command in ("status", "cancel", "run-nomic-cpu") and not database.is_file():
             raise ValueError("pipeline database does not exist")
         # This CLI never grants GPU admission. A host-owned service must do so.
         service = SharedTrainingService(database, admit=lambda request:
@@ -75,7 +78,13 @@ def main(argv: list[str] | None = None) -> int:
             job = service.orchestrator.store.get_job(args.job_id)
             if job is None:
                 raise ValueError("unknown job")
-            if args.command == "run-nomic-cpu":
+            if args.command == "cancel":
+                if job["state"] not in ("queued", "paused", "failed"):
+                    raise ValueError("only queued, paused or failed jobs can be cancelled here")
+                revision = service.orchestrator.store.save_job(args.job_id, job["recipe"],
+                    job["manifest_sha256"], "cancelled", job["checkpoint"], expected_revision=args.expected_revision)
+                result = {"job_id": args.job_id, "state": "cancelled", "revision": revision}
+            elif args.command == "run-nomic-cpu":
                 if not args.allow_cpu_training or job["recipe"].get("trainer") != "embedding_nomic_contrastive":
                     raise ValueError("explicit CPU permission and a Nomic job are required")
                 outcome = service.run(args.job_id)
