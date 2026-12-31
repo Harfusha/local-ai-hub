@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import inspect
 import math
+import hashlib
 import json
 import os
+import re
 import statistics
 import sqlite3
 import struct
@@ -1382,6 +1384,180 @@ def test_document_ingest_rejects_content_over_configured_file_limit(tmp_path):
             ("specs",),
         ).fetchone()[0]
     assert count == 0
+
+
+def test_document_ingest_receipt_binds_exact_original_and_remove_cleans_source(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+    original = "  Original submitted text\nwith exact whitespace.  "
+    result = store.ingest_document(
+        root=str(root), workspace="specs", content=original,
+        title="source receipt", metadata={"kind": "test"},
+    )
+
+    assert result["success"] is True
+    receipt = result["source_receipt"]
+    assert receipt["schema"] == "hub-rag-original-document-source/1"
+    assert receipt["generation"] == 1
+    assert re.fullmatch(r"[a-f0-9]{64}", receipt["root_path_sha256"])
+    assert receipt["raw_content_sha256"] == hashlib.sha256(original.encode("utf-8")).hexdigest()
+    assert original not in json.dumps(receipt)
+    snapshot = store._read_original_document_source(receipt)
+    assert snapshot is not None
+    assert snapshot["raw_content"] == original
+    assert snapshot["receipt"] == receipt
+    assert snapshot["indexed_input"].endswith("Content:\nOriginal submitted text\nwith exact whitespace.")
+
+    # Workspace replacement removes document rows; the source delete trigger
+    # must retire the original submission in the same transaction.
+    with closing(store._connect()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", ("specs", "doc:source receipt"))
+        con.commit()
+    assert store._read_original_document_source(receipt) is None
+
+
+def test_document_source_receipt_generation_invalidates_same_id_update(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+    first_text = "First original submission."
+    first = store.ingest_document(
+        root=str(root), workspace="specs", content=first_text, title="same id",
+    )
+    old_receipt = first["source_receipt"]
+
+    second_text = "Updated original submission."
+    second = store.ingest_document(
+        root=str(root), workspace="specs", content=second_text, title="same id",
+    )
+    new_receipt = second["source_receipt"]
+
+    assert first["success"] is True and second["success"] is True
+    assert new_receipt["source_id"] == old_receipt["source_id"]
+    assert new_receipt["generation"] == old_receipt["generation"] + 1
+    assert new_receipt["updated_at_ns"] > old_receipt["updated_at_ns"]
+    assert new_receipt["raw_content_sha256"] == hashlib.sha256(second_text.encode("utf-8")).hexdigest()
+    assert store._read_original_document_source(old_receipt) is None
+    assert store._read_original_document_source(new_receipt)["raw_content"] == second_text
+
+
+def test_legacy_chunk_fragments_alone_cannot_mint_original_source_receipt(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+    result = store.ingest_document(
+        root=str(root), workspace="specs", content="Original content.", title="legacy",
+    )
+    receipt = result["source_receipt"]
+    with closing(store._connect()) as con:
+        con.execute(
+            "DELETE FROM rag_original_sources WHERE workspace=? AND path=?",
+            ("specs", "doc:legacy"),
+        )
+        chunks = con.execute(
+            "SELECT COUNT(*) FROM chunks WHERE workspace=? AND path=?",
+            ("specs", "doc:legacy"),
+        ).fetchone()[0]
+        con.commit()
+
+    assert chunks > 0
+    assert store._read_original_document_source(receipt) is None
+
+
+def test_document_ingest_rejects_non_text_without_source_receipt(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+
+    result = store.ingest_document(root=str(root), workspace="specs", content=123, title="typed")
+
+    assert result["success"] is False
+    assert result["error_code"] == "invalid_document_content"
+    assert "source_receipt" not in result
+
+
+def test_lexical_preservation_publishes_receipt_without_changing_vectors(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+
+    class _Services:
+        def embed(self, texts, **_kwargs):
+            return {
+                "success": True,
+                "embedding_space_id": "preserved-receipt-test-space",
+                "embeddings": [[1.0, 0.0] for _ in texts],
+            }
+
+    _install_test_embedding_route(store, _Services())
+    original = "Exact source retained while vector route is unavailable."
+    first = store.ingest_document(
+        root=str(root), workspace="specs", content=original, title="preserved source",
+        metadata={"language": "en"},
+    )
+    assert first["success"] is True
+    with closing(store._connect()) as con:
+        before = con.execute(
+            "SELECT chunk_no,content_hash,text,embedding,embedding_space FROM chunks "
+            "WHERE workspace=? AND path=? ORDER BY chunk_no",
+            ("specs", "doc:preserved source"),
+        ).fetchall()
+        con.execute(
+            "DELETE FROM rag_original_sources WHERE workspace=? AND path=?",
+            ("specs", "doc:preserved source"),
+        )
+        con.commit()
+
+    store._embedding_retrieval_route = lambda _operation, *, language=None: None
+    preserved = store.ingest_document(
+        root=str(root), workspace="specs", content=original, title="preserved source",
+        metadata={"language": "en"},
+    )
+
+    assert preserved["success"] is False
+    assert preserved["index_preserved"] is True
+    assert preserved["source_receipt"]["generation"] == 1
+    assert preserved["source_receipt"]["raw_content_sha256"] == hashlib.sha256(original.encode("utf-8")).hexdigest()
+    assert store._read_original_document_source(preserved["source_receipt"])["raw_content"] == original
+    with closing(store._connect()) as con:
+        after = con.execute(
+            "SELECT chunk_no,content_hash,text,embedding,embedding_space FROM chunks "
+            "WHERE workspace=? AND path=? ORDER BY chunk_no",
+            ("specs", "doc:preserved source"),
+        ).fetchall()
+    assert after == before
+
+
+def test_document_source_receipt_rolls_back_when_chunk_insert_fails(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "source-root"
+    root.mkdir()
+    injected = _inject_sqlite_write_failure(store, monkeypatch, "INSERT INTO chunks")
+
+    result = store.ingest_document(
+        root=str(root), workspace="atomic-source", content="Atomic source text.", title="atomic",
+    )
+
+    assert result["success"] is False
+    assert injected["attempts"] == 1
+    with closing(store._connect()) as con:
+        assert con.execute(
+            "SELECT 1 FROM rag_documents WHERE workspace=? AND path=?",
+            ("atomic-source", "doc:atomic"),
+        ).fetchone() is None
+        source_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rag_original_sources'"
+        ).fetchone()
+        assert source_table is None or con.execute(
+            "SELECT 1 FROM rag_original_sources WHERE workspace=? AND path=?",
+            ("atomic-source", "doc:atomic"),
+        ).fetchone() is None
+        assert con.execute(
+            "SELECT 1 FROM chunks WHERE workspace=? AND path=?",
+            ("atomic-source", "doc:atomic"),
+        ).fetchone() is None
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,342 @@
+"""Private candidate-only Nomic RAG producer.
+
+This module writes only a fingerprinted shadow database. It cannot qualify or
+activate a production retrieval route.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import asdict
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+from typing import Any
+
+from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+from .nomic_managed_preset import NOMIC_Q5_SHA256
+from .nomic_retrieval_config import (
+    nomic_shadow_candidate_identity, nomic_shadow_candidate_space_id,
+)
+from .rag import RAGStore
+from .rag_storage import _require_nomic_index_leaves_ordinary
+
+_IDENTITY_META_KEY = "nomic_candidate_shadow_identity"
+
+
+def _route(identity: dict[str, Any], language: str) -> dict[str, Any]:
+    return {
+        "operation": "document", "language": language,
+        "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
+        "device": identity["device"], "model_digest": NOMIC_Q5_SHA256,
+        "embedding_space_id": identity["embedding_space_id"],
+        "runtime_fingerprint": identity["runtime_fingerprint"],
+        "candidate_identity_sha256": identity["identity_sha256"],
+        "candidate_only": True, "production_authorized": False,
+    }
+
+
+class _CandidateServices:
+    def __init__(self, owner: Any, identity: dict[str, Any], source_store: Any):
+        self.owner = owner
+        self.identity = identity
+        self.source_store = source_store
+
+    def prepare_nomic_document_chunks(self, texts: list[str], *, language: str,
+                                      splitter: Any, **_kwargs: Any) -> dict[str, Any]:
+        route = _route(self.identity, language)
+        groups = []
+        for text in texts:
+            if type(text) is not str or not text.strip() or "\0" in text:
+                return {"success": False, "error_code": "nomic_candidate_input_invalid",
+                        "terminal": True, "retryable": False}
+            def fits(part: str) -> bool:
+                count = self.owner.document_token_count(part, route=route)
+                return type(count) is int and 0 < count <= 512
+            parts = splitter([text], fits, require_fit=True)
+            if type(parts) is not list or not parts or any(type(part) is not str or not part.strip() for part in parts):
+                return {"success": False, "error_code": "nomic_candidate_chunk_fit_failed",
+                        "terminal": True, "retryable": False}
+            groups.append(parts)
+        return {"success": True, "chunks": groups,
+                "runtime_fingerprint": self.identity["runtime_fingerprint"],
+                "embedding_space_id": self.identity["embedding_space_id"],
+                "candidate_identity_sha256": self.identity["identity_sha256"],
+                "candidate_only": True, "production_authorized": False}
+
+    def embed(self, texts: list[str], *, query: bool = False, language: str = "en", **_kwargs: Any) -> dict[str, Any]:
+        if query is not False or type(texts) is not list or not texts:
+            return {"success": False, "error_code": "nomic_candidate_operation_invalid",
+                    "terminal": True, "retryable": False}
+        result = self.owner.embed(texts, query=False, deadline=self.owner._session_deadline,
+                                  should_stop=self.owner._session_should_stop)
+        if type(result) is not dict or result.get("success") is not True:
+            return result if type(result) is dict else {"success": False,
+                "error_code": "nomic_candidate_embedding_unavailable", "terminal": True, "retryable": False}
+        return {**result, "model": NOMIC_V2_MOE_MODEL, "backend": "llama_cpp",
+                "device": self.identity["device"], "model_digest": NOMIC_Q5_SHA256,
+                "embedding_space_id": self.identity["embedding_space_id"],
+                "runtime_fingerprint": self.identity["runtime_fingerprint"],
+                "candidate_identity_sha256": self.identity["identity_sha256"],
+                "candidate_only": True, "production_authorized": False}
+
+
+class _CandidateRAGStore(RAGStore):
+    def _embedding_retrieval_route(self, operation: str, *, language: str | None = None):
+        if operation != "document" or not isinstance(language, str) or not language:
+            return None
+        return _route(self._nomic_candidate_shadow_identity, language)
+
+
+def _assert_db_identity(path: Path, identity: dict[str, Any]) -> None:
+    _require_nomic_index_leaves_ordinary(path)
+    with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=rw", uri=True)) as con:
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("PRAGMA journal_mode=DELETE")
+        integrity = con.execute("PRAGMA integrity_check").fetchone()
+        if integrity != ("ok",):
+            raise RuntimeError("Nomic shadow database integrity check failed")
+        rows = con.execute("SELECT value FROM rag_meta WHERE key=?", (_IDENTITY_META_KEY,)).fetchall()
+        if len(rows) != 1 or json.loads(rows[0][0]) != identity:
+            raise RuntimeError("Nomic shadow database identity mismatch")
+    for suffix in ("-wal", "-shm", "-journal"):
+        if path.with_name(path.name + suffix).exists():
+            raise RuntimeError("Nomic shadow SQLite sidecar remains after close")
+
+
+def _write_source_map(path: Path, workspace: str, rows: list[dict[str, Any]]) -> None:
+    expected_paths = [f"source-{index:05d}.txt" for index in range(len(rows))]
+    with closing(sqlite3.connect(path)) as con:
+        files = con.execute(
+            "SELECT path,source_hash FROM files WHERE workspace=?", (workspace,),
+        ).fetchall()
+        by_path = {str(candidate_path): candidate_hash for candidate_path, candidate_hash in files}
+        if len(files) != len(rows) or set(by_path) != set(expected_paths):
+            raise RuntimeError("Nomic shadow indexed source rows do not match receipts")
+        con.execute("""
+            CREATE TABLE nomic_shadow_source_map (
+                candidate_workspace TEXT NOT NULL,
+                candidate_path TEXT NOT NULL,
+                original_workspace TEXT NOT NULL,
+                root_path_sha256 TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                raw_content_sha256 TEXT NOT NULL,
+                indexed_input_sha256 TEXT NOT NULL,
+                content_bytes INTEGER NOT NULL,
+                updated_at_ns INTEGER NOT NULL,
+                candidate_content_hash TEXT NOT NULL,
+                PRIMARY KEY(candidate_workspace,candidate_path),
+                UNIQUE(original_workspace,source_id)
+            )
+        """)
+        for candidate_path, source in zip(expected_paths, rows, strict=True):
+            receipt = source["receipt"]
+            indexed_bytes = source["indexed_input"].encode("utf-8")
+            candidate_hash = hashlib.sha256(indexed_bytes).hexdigest()
+            rag_source_hash = hashlib.sha1(indexed_bytes, usedforsecurity=False).hexdigest()
+            if (candidate_hash != receipt["indexed_input_sha256"]
+                    or by_path[candidate_path] != rag_source_hash):
+                raise RuntimeError("Nomic shadow candidate source hash mismatch")
+            con.execute("""
+                INSERT INTO nomic_shadow_source_map(
+                    candidate_workspace,candidate_path,original_workspace,root_path_sha256,
+                    source_id,generation,raw_content_sha256,indexed_input_sha256,
+                    content_bytes,updated_at_ns,candidate_content_hash
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """, (workspace, candidate_path, receipt["workspace"],
+                  receipt["root_path_sha256"], receipt["source_id"], receipt["generation"],
+                  receipt["raw_content_sha256"], receipt["indexed_input_sha256"],
+                  receipt["content_bytes"], receipt["updated_at_ns"], candidate_hash))
+        con.commit()
+
+
+def _read_original_sources(source_store: Any, receipts: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    reader = getattr(source_store, "_read_original_document_source", None)
+    if not callable(reader) or type(receipts) is not list or not receipts or len(receipts) > 10000:
+        return None
+    rows = []
+    seen = set()
+    total_bytes = 0
+    for receipt in receipts:
+        snapshot = reader(receipt)
+        if (type(snapshot) is not dict or snapshot.get("receipt") != receipt
+                or type(snapshot.get("raw_content")) is not str
+                or type(snapshot.get("indexed_input")) is not str
+                or type(snapshot.get("title")) is not str
+                or type(snapshot.get("metadata_json")) is not str):
+            return None
+        raw = snapshot["raw_content"].encode("utf-8")
+        indexed = snapshot["indexed_input"].encode("utf-8")
+        if (hashlib.sha256(raw).hexdigest() != receipt.get("raw_content_sha256")
+                or len(raw) != receipt.get("content_bytes")
+                or hashlib.sha256(indexed).hexdigest() != receipt.get("indexed_input_sha256")
+                or receipt.get("schema") != "hub-rag-original-document-source/1"
+                or type(receipt.get("source_id")) is not str
+                or re.fullmatch(r"ragdoc:[a-f0-9]{64}", receipt["source_id"]) is None
+                or type(receipt.get("generation")) is not int or receipt["generation"] < 1
+                or type(receipt.get("workspace")) is not str
+                or type(receipt.get("root_path_sha256")) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", receipt["root_path_sha256"]) is None
+                or type(receipt.get("updated_at_ns")) is not int or receipt["updated_at_ns"] < 1):
+            return None
+        source_id = receipt["source_id"]
+        if source_id in seen:
+            return None
+        seen.add(source_id)
+        total_bytes += len(indexed)
+        if len(indexed) > 2_000_000 or total_bytes > 100_000_000:
+            return None
+        rows.append({"receipt": dict(receipt), "raw_content": snapshot["raw_content"],
+                     "indexed_input": snapshot["indexed_input"]})
+    rows.sort(key=lambda row: row["receipt"]["source_id"])
+    if len({row["receipt"]["workspace"] for row in rows}) != 1:
+        return None
+    return rows
+
+
+def _source_set_identity(rows: list[dict[str, Any]]) -> str:
+    projection = [{key: row["receipt"][key] for key in (
+        "workspace", "root_path_sha256", "source_id", "generation",
+        "raw_content_sha256", "indexed_input_sha256", "content_bytes", "updated_at_ns")}
+        for row in rows]
+    from .cache import stable_hash
+    return stable_hash(projection)
+
+
+def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
+                               source_receipts: list[dict[str, Any]], *, owner: Any,
+                               deadline: float, should_stop: Any = None,
+                               store_factory: Any = _CandidateRAGStore) -> dict[str, Any]:
+    """Build shadow vectors only from current, authoritative original source receipts."""
+    if type(config) is not dict or owner is None:
+        return {"success": False, "error_code": "nomic_shadow_request_invalid",
+                "candidate_only": True, "production_authorized": False}
+    state_dir = Path(config["server"]["state_dir"]).absolute()
+    source_rows = _read_original_sources(source_store, source_receipts)
+    if source_rows is None:
+        return {"success": False, "error_code": "nomic_shadow_original_source_unavailable",
+                "candidate_only": True, "production_authorized": False}
+    session = getattr(owner, "candidate_shadow_session", None)
+    if not callable(session):
+        return {"success": False, "error_code": "nomic_shadow_owner_session_unavailable",
+                "candidate_only": True, "production_authorized": False}
+    session_result = None
+    stage: Path | None = None
+    materialized_root: Path | None = None
+    try:
+        with session(deadline, should_stop):
+            startup = getattr(owner, "_receipt", None)
+            if type(startup) is not dict:
+                raise RuntimeError("Nomic shadow startup receipt unavailable")
+            terminal_before = getattr(owner, "candidate_shadow_terminal_receipt", None)
+            if callable(terminal_before) and terminal_before() is not None:
+                raise RuntimeError("Nomic shadow owner session was reused")
+            # Device/runtime identity is available from the active owner receipt;
+            # terminal session receipt is consumed after the context closes.
+            device = "cpu" if getattr(owner, "cpu_selected", False) else "cuda:0"
+            runtime = startup.get("runtime_fingerprint")
+            if type(runtime) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime) is None:
+                raise RuntimeError("Nomic shadow runtime fingerprint unavailable")
+            space_id = nomic_shadow_candidate_space_id(device, runtime)
+            source_set_sha256 = _source_set_identity(source_rows)
+            from .cache import stable_hash
+            candidate_identity_sha256 = stable_hash({"space": space_id,
+                                                      "source_set_sha256": source_set_sha256})
+            identity_stub = {"schema": "hub-nomic-candidate-shadow-identity/1",
+                             "device": device, "runtime_fingerprint": runtime,
+                             "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+                             "backend": "llama_cpp", "dimension": 256, "normalized": True,
+                             "input_protocol": nomic_input_protocol_id(256),
+                             "embedding_space_id": space_id,
+                             "source_set_sha256": source_set_sha256,
+                             "identity_sha256": candidate_identity_sha256,
+                             "candidate_only": True, "production_authorized": False}
+            shadow_config = json.loads(json.dumps(config))
+            models = shadow_config.setdefault("models", {})
+            models.update({"embedding": NOMIC_V2_MOE_MODEL, "embedding_backend": "llama_cpp",
+                           "embedding_device": device, "embedding_digest": NOMIC_Q5_SHA256,
+                           "embedding_dimension": 256, "embedding_normalized": True})
+            shadow_config.setdefault("rag", {})
+            shadow_config["server"]["state_dir"] = str(state_dir)
+            fingerprint = space_id
+            device_dir = state_dir / "rag-nomic-shadow" / ("cpu" if device == "cpu" else "cuda0")
+            staging_dir = device_dir / ".staging"
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            stage = staging_dir / f"{secrets.token_hex(16)}.sqlite3"
+            materialized_root = staging_dir / f"source-{secrets.token_hex(16)}"
+            materialized_root.mkdir()
+            for index, row in enumerate(source_rows):
+                source_path = materialized_root / f"source-{index:05d}.txt"
+                source_path.write_text(row["indexed_input"], encoding="utf-8", newline="")
+            shadow_config["nomic_candidate_shadow"] = {
+                "identity": identity_stub,
+                "staging_db_path": str(stage), "candidate_only": True,
+                "production_authorized": False}
+            shadow_identity = shadow_config["nomic_candidate_shadow"]["identity"]
+            service = _CandidateServices(owner, shadow_identity, source_store)
+            store = store_factory(shadow_config, services=service)
+            candidate_workspace = store.workspace_id(str(materialized_root))
+            session_result = store.index(str(materialized_root), workspace=candidate_workspace)
+            if type(session_result) is not dict or session_result.get("success") is not True:
+                raise RuntimeError("Nomic candidate shadow index failed")
+            _write_source_map(stage, candidate_workspace, source_rows)
+        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
+        terminal = terminal_method() if callable(terminal_method) else None
+        if terminal is None or stage is None or not stage.is_file():
+            raise RuntimeError("Nomic candidate shadow cleanup receipt unavailable")
+        terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
+        owner_receipt = getattr(owner, "_receipt", None)
+        identity = nomic_shadow_candidate_identity(owner_receipt, terminal_data)
+        identity["source_set_sha256"] = source_set_sha256
+        identity["identity_sha256"] = candidate_identity_sha256
+        if identity["device"] != shadow_identity["device"] or identity["runtime_fingerprint"] != shadow_identity["runtime_fingerprint"]:
+            raise RuntimeError("Nomic shadow owner identity drifted during indexing")
+        source_workspace = source_rows[0]["receipt"]["workspace"]
+        lock_getter = getattr(source_store, "_get_workspace_lock", None)
+        if not callable(lock_getter):
+            raise RuntimeError("Original RAG workspace serialization unavailable")
+        with lock_getter(source_workspace):
+            current_rows = _read_original_sources(source_store, source_receipts)
+            if current_rows is None or current_rows != source_rows:
+                raise RuntimeError("Nomic original source changed during candidate staging")
+            with closing(sqlite3.connect(stage)) as con:
+                con.execute("CREATE TABLE IF NOT EXISTS rag_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
+                            (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
+                con.commit()
+            _assert_db_identity(stage, identity)
+            device_dir = "cpu" if identity["device"] == "cpu" else "cuda0"
+            final = state_dir / "rag-nomic-shadow" / device_dir / f"{identity['identity_sha256']}.sqlite3"
+            final.parent.mkdir(parents=True, exist_ok=True)
+            if final.exists():
+                raise FileExistsError("Nomic candidate shadow index already exists")
+            if os.name == "nt":
+                os.rename(stage, final)
+            else:
+                os.link(stage, final)
+                stage.unlink()
+            _require_nomic_index_leaves_ordinary(final)
+        return {"success": True, "candidate_only": True, "production_authorized": False,
+                "device": identity["device"], "embedding_space_id": identity["embedding_space_id"],
+                "source_set_sha256": identity["source_set_sha256"],
+                "index_path": str(final), "owner_terminal_receipt": terminal_data,
+                "index_result": session_result}
+    except Exception as exc:
+        if stage is not None:
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                try:
+                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return {"success": False, "candidate_only": True, "production_authorized": False,
+                "error_code": "nomic_shadow_production_failed", "error": str(exc),
+                "staging_retained": bool(stage is not None and stage.exists()),
+                "terminal": True, "retryable": False}
+    finally:
+        if materialized_root is not None and materialized_root.exists():
+            shutil.rmtree(materialized_root)

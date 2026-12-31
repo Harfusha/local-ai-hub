@@ -14,6 +14,7 @@ from itertools import zip_longest
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 import struct
 from typing import Any, Callable
@@ -194,6 +195,297 @@ def _verify_source_chunks(con: sqlite3.Connection, config: dict[str, Any],
         raise ValueError("Nomic source inventory differs from indexed files")
 
 
+def _standalone_source_inventory(
+    con: sqlite3.Connection,
+    source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
+) -> dict[str, Any]:
+    """Report original standalone-source receipts without exposing source text.
+
+    The receipt table is authoritative only when its schema is complete, every
+    row binds one current standalone document, and every standalone document
+    has a receipt. Legacy chunk rows alone never establish an original source.
+    """
+    required = {
+        "workspace", "path", "root_path_sha256", "source_id", "generation", "raw_content_sha256",
+        "indexed_input_sha256", "raw_content", "title", "metadata_json",
+        "content_bytes", "updated_at_ns",
+    }
+    try:
+        table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rag_original_sources'"
+        ).fetchone()
+        missing_rows = con.execute("""
+            SELECT COUNT(*)
+            FROM rag_documents d
+            LEFT JOIN project_file_owners o
+              ON o.workspace=d.workspace AND o.path=d.path
+            LEFT JOIN rag_original_sources s
+              ON s.workspace=d.workspace AND s.path=d.path
+            WHERE o.path IS NULL AND s.path IS NULL
+        """).fetchone()[0] if table else con.execute("""
+            SELECT COUNT(*)
+            FROM rag_documents d
+            LEFT JOIN project_file_owners o
+              ON o.workspace=d.workspace AND o.path=d.path
+            WHERE o.path IS NULL
+        """).fetchone()[0]
+        if not table:
+            return {
+                "status": "unknown_source_table_missing", "count": None,
+                "missing_origin_documents": missing_rows, "inventory_sha256": None,
+                "payload_status": "not_checked",
+            }
+        columns = {row[1] for row in con.execute("PRAGMA table_info(rag_original_sources)")}
+        if not required.issubset(columns):
+            return {
+                "status": "unknown_source_table_schema", "count": None,
+                "missing_origin_documents": missing_rows, "inventory_sha256": None,
+                "payload_status": "not_checked",
+            }
+        orphan_rows = con.execute("""
+            SELECT COUNT(*)
+            FROM rag_original_sources s
+            LEFT JOIN rag_documents d ON d.workspace=s.workspace AND d.path=s.path
+            WHERE d.path IS NULL
+        """).fetchone()[0]
+        records = con.execute("""
+            SELECT s.workspace,s.path,s.root_path_sha256,s.source_id,s.generation,s.raw_content_sha256,
+                   s.indexed_input_sha256,s.content_bytes,s.updated_at_ns
+            FROM rag_original_sources s
+            JOIN rag_documents d ON d.workspace=s.workspace AND d.path=s.path
+            LEFT JOIN project_file_owners o ON o.workspace=s.workspace AND o.path=s.path
+            WHERE o.path IS NULL
+            ORDER BY s.workspace,s.path
+            LIMIT 10001
+        """).fetchall()
+        if len(records) > 10000:
+            return {
+                "status": "unknown_source_inventory_too_large", "count": None,
+                "missing_origin_documents": missing_rows, "inventory_sha256": None,
+                "payload_status": "not_checked",
+            }
+        seen = set()
+        for row in records:
+            workspace, path, root_digest, source_id, generation, raw_digest, input_digest, content_bytes, updated_ns = row
+            if (type(workspace) is not str or not workspace or "\x00" in workspace
+                    or type(path) is not str or not path or "\x00" in path
+                    or type(root_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", root_digest) is None
+                    or type(source_id) is not str
+                    or re.fullmatch(r"ragdoc:[a-f0-9]{64}", source_id) is None
+                    or type(generation) is not int or generation < 1
+                    or type(raw_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", raw_digest) is None
+                    or type(input_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", input_digest) is None
+                    or type(content_bytes) is not int or content_bytes < 0
+                    or type(updated_ns) is not int or updated_ns < 1
+                    or (workspace, path) in seen):
+                return {
+                    "status": "unknown_source_receipt_malformed", "count": None,
+                    "missing_origin_documents": missing_rows, "inventory_sha256": None,
+                    "payload_status": "not_checked",
+                }
+            seen.add((workspace, path))
+        payload_status = "not_supplied"
+        if source_snapshot is not None:
+            payload_status = "matched"
+            for workspace, path, _root_digest, _source_id, _generation, raw_digest, _input_digest, content_bytes, _updated_ns in records:
+                raw = source_snapshot.get((workspace, path))
+                if type(raw) is str:
+                    payload = raw.encode("utf-8")
+                elif type(raw) is bytes:
+                    payload = raw
+                else:
+                    payload = None
+                if (payload is None or len(payload) != content_bytes
+                        or hashlib.sha256(payload).hexdigest() != raw_digest):
+                    payload_status = "mismatch"
+                    break
+        inventory = [list(row) for row in records]
+        digest = hashlib.sha256(json.dumps(
+            inventory, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")).hexdigest()
+        status = "verified" if missing_rows == 0 and orphan_rows == 0 else "partial_unknown"
+        return {
+            "status": status, "count": len(records) if status == "verified" else None,
+            "receipt_rows": len(records), "missing_origin_documents": missing_rows,
+            "orphan_receipts": orphan_rows, "inventory_sha256": digest,
+            "payload_status": payload_status,
+        }
+    except (sqlite3.Error, TypeError, ValueError, OverflowError):
+        return {
+            "status": "unknown_source_inventory_unreadable", "count": None,
+            "missing_origin_documents": None, "inventory_sha256": None,
+            "payload_status": "not_checked",
+        }
+
+
+def _standalone_candidate_coverage(
+    legacy: sqlite3.Connection,
+    candidate: sqlite3.Connection,
+    source_snapshot: Mapping[tuple[str, str], bytes | str] | None,
+) -> dict[str, Any]:
+    """Verify mapped standalone candidates against exact original submissions."""
+    original = _standalone_source_inventory(legacy, source_snapshot)
+    if original["status"] != "verified":
+        return {"status": "unknown_original_inventory", "source_count": None, "candidate_count": None}
+    if source_snapshot is None or original["payload_status"] != "matched":
+        return {"status": "unknown_source_payload_not_reverified",
+                "source_count": original["count"], "candidate_count": None}
+    map_fields = (
+        "candidate_workspace", "candidate_path", "original_workspace", "root_path_sha256",
+        "source_id", "generation", "raw_content_sha256", "indexed_input_sha256",
+        "content_bytes", "updated_at_ns", "candidate_content_hash",
+    )
+    try:
+        table = candidate.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nomic_shadow_source_map'"
+        ).fetchone()
+        if table is None:
+            return {"status": "unknown_candidate_map_missing", "source_count": original["count"],
+                    "candidate_count": None}
+        columns = {row[1] for row in candidate.execute("PRAGMA table_info(nomic_shadow_source_map)")}
+        if not set(map_fields).issubset(columns):
+            return {"status": "unknown_candidate_map_schema", "source_count": original["count"],
+                    "candidate_count": None}
+        map_rows = candidate.execute(
+            "SELECT " + ",".join("m." + field for field in map_fields)
+            + ",f.source_hash FROM nomic_shadow_source_map m "
+              "LEFT JOIN files f ON f.workspace=m.candidate_workspace AND f.path=m.candidate_path "
+              "LEFT JOIN rag_documents d ON d.workspace=m.candidate_workspace AND d.path=m.candidate_path "
+              "LEFT JOIN project_file_owners o ON o.workspace=m.candidate_workspace AND o.path=m.candidate_path "
+              "ORDER BY m.candidate_workspace,m.candidate_path"
+        ).fetchall()
+    except sqlite3.Error:
+        return {"status": "unknown_candidate_map_unreadable", "source_count": original["count"],
+                "candidate_count": None}
+
+    if original["count"] == 0 and not map_rows:
+        try:
+            unpaired_candidate_rows = any(
+                candidate.execute(f"SELECT 1 FROM {table_name} LIMIT 1").fetchone() is not None
+                for table_name in ("files", "rag_documents", "project_file_owners")
+            )
+        except sqlite3.Error:
+            return {"status": "unknown_candidate_rows_unreadable", "source_count": 0,
+                    "candidate_count": None}
+        if unpaired_candidate_rows:
+            return {"status": "mismatch", "source_count": 0, "candidate_count": 0}
+        return {"status": "verified_zero", "source_count": 0, "candidate_count": 0}
+
+    source_rows = legacy.execute("""
+        SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+               indexed_input_sha256,title,metadata_json,content_bytes,updated_at_ns
+        FROM rag_original_sources ORDER BY workspace,path
+    """).fetchall()
+    originals: dict[tuple[str, str], tuple[tuple[Any, ...], bytes]] = {}
+    for row in source_rows:
+        workspace, path, root_digest, source_id, generation, raw_digest, input_digest, title, metadata_json, content_bytes, updated_ns = row
+        raw = source_snapshot.get((workspace, path))
+        if type(raw) is str:
+            raw_text = raw
+        elif type(raw) is bytes:
+            try:
+                raw_text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return {"status": "unknown_source_payload_not_reverified",
+                        "source_count": original["count"], "candidate_count": None}
+        else:
+            return {"status": "unknown_source_payload_not_reverified",
+                    "source_count": original["count"], "candidate_count": None}
+        if (type(title) is not str or type(metadata_json) is not str
+                or type(content_bytes) is not int or len(raw_text.encode("utf-8")) != content_bytes):
+            return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
+        try:
+            metadata = json.loads(metadata_json)
+        except (TypeError, ValueError):
+            return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
+        if type(metadata) is not dict:
+            return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
+        parts = [f"Title: {title}"]
+        if metadata:
+            parts.append(f"Metadata: {metadata_json}")
+        parts.append(f"Content:\n{raw_text.strip()}")
+        indexed_bytes = "\n".join(parts).encode("utf-8")
+        indexed_digest = hashlib.sha256(indexed_bytes).hexdigest()
+        if indexed_digest != input_digest:
+            return {"status": "mismatch", "source_count": original["count"], "candidate_count": None}
+        original_key = (workspace, source_id)
+        originals[original_key] = (
+            (workspace, root_digest, source_id, generation, raw_digest, input_digest,
+             content_bytes, updated_ns), indexed_bytes,
+        )
+
+    candidate_keys: set[tuple[str, str]] = set()
+    matched_originals: set[tuple[str, str]] = set()
+    valid_count = 0
+    mismatch = False
+    for row in map_rows:
+        (candidate_workspace, candidate_path, original_workspace, root_digest, source_id,
+         generation, raw_digest, input_digest, content_bytes, updated_ns, candidate_hash,
+         file_source_hash) = row
+        candidate_key = (candidate_workspace, candidate_path)
+        original_key = (original_workspace, source_id)
+        if candidate_key in candidate_keys or original_key in matched_originals:
+            mismatch = True
+            continue
+        candidate_keys.add(candidate_key)
+        matched_originals.add(original_key)
+        if (type(candidate_workspace) is not str or not candidate_workspace
+                or type(candidate_path) is not str
+                or re.fullmatch(r"source-[0-9]{5}\.txt", candidate_path) is None
+                or type(original_workspace) is not str or not original_workspace
+                or type(root_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", root_digest) is None
+                or type(source_id) is not str or re.fullmatch(r"ragdoc:[a-f0-9]{64}", source_id) is None
+                or type(generation) is not int or generation < 1
+                or type(raw_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", raw_digest) is None
+                or type(input_digest) is not str or re.fullmatch(r"[a-f0-9]{64}", input_digest) is None
+                or type(content_bytes) is not int or content_bytes < 0
+                or type(updated_ns) is not int or updated_ns < 1
+                or type(candidate_hash) is not str or re.fullmatch(r"[a-f0-9]{64}", candidate_hash) is None):
+            mismatch = True
+            continue
+        expected = originals.get(original_key)
+        if expected is None:
+            mismatch = True
+            continue
+        receipt, indexed_bytes = expected
+        if ((original_workspace, root_digest, source_id, generation, raw_digest, input_digest,
+             content_bytes, updated_ns) != receipt
+                or type(candidate_hash) is not str
+                or candidate_hash != input_digest
+                or candidate_hash != hashlib.sha256(indexed_bytes).hexdigest()
+                or type(file_source_hash) is not str
+                or file_source_hash != hashlib.sha1(indexed_bytes, usedforsecurity=False).hexdigest()):
+            mismatch = True
+            continue
+        joins = candidate.execute("""
+            SELECT
+              (SELECT COUNT(*) FROM files WHERE workspace=? AND path=?),
+              (SELECT COUNT(*) FROM rag_documents WHERE workspace=? AND path=?),
+              (SELECT COUNT(*) FROM project_file_owners WHERE workspace=? AND path=?)
+        """, (candidate_workspace, candidate_path) * 3).fetchone()
+        if joins != (1, 1, 1):
+            mismatch = True
+            continue
+        valid_count += 1
+
+    if matched_originals != set(originals) or len(map_rows) != len(originals):
+        mismatch = True
+    if candidate_keys:
+        workspaces = {workspace for workspace, _path in candidate_keys}
+        if len(workspaces) != 1:
+            mismatch = True
+        for workspace in workspaces:
+            for table_name in ("files", "rag_documents", "project_file_owners"):
+                paths = candidate.execute(
+                    f"SELECT path FROM {table_name} WHERE workspace=? ORDER BY path", (workspace,)
+                ).fetchall()
+                if [row[0] for row in paths] != sorted(path for _ws, path in candidate_keys):
+                    mismatch = True
+    if mismatch:
+        return {"status": "mismatch", "source_count": original["count"], "candidate_count": valid_count}
+    return {"status": "verified", "source_count": original["count"], "candidate_count": valid_count}
+
+
 def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         legacy_fingerprint: str, candidate_fingerprint: str,
                         space: str, document_route: Callable[[str], dict[str, Any] | None],
@@ -354,10 +646,14 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if workspace_roots is None or candidate_config is None:
             raise ValueError("Nomic full scan requires trusted workspace roots and config")
         scanned = _verify_full_project_scan(new, candidate_config, verified_roots)
+    standalone_inventory = _standalone_source_inventory(old, source_snapshot)
+    standalone_coverage = _standalone_candidate_coverage(old, new, source_snapshot)
     return {"coverage_verified": True, "lexical_rows_verified": lexical,
             "full_scan_project_files": scanned,
             "source_chunks_verified": source_snapshot is not None,
             "workspace_roots_verified": workspace_roots is not None,
+            "standalone_source_inventory": standalone_inventory,
+            "standalone_candidate_coverage": standalone_coverage,
             "workspaces": len(workspaces), "files": files,
             "legacy_chunks": old_chunks, "candidate_chunks": candidate_chunks,
             "qualified_languages": len(routes), "legacy_fingerprint": legacy_fingerprint,

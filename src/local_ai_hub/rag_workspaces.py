@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -28,6 +31,117 @@ class _RAGDocumentOwnershipConflict(RuntimeError):
 
 class _RAGDocumentProvenanceChanged(RuntimeError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class OriginalDocumentSourceReceipt:
+    """Safe metadata receipt for one exact original document submission."""
+
+    schema: str
+    workspace: str
+    root_path_sha256: str
+    source_id: str
+    generation: int
+    raw_content_sha256: str
+    indexed_input_sha256: str
+    content_bytes: int
+    updated_at_ns: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "workspace": self.workspace,
+            "root_path_sha256": self.root_path_sha256,
+            "source_id": self.source_id,
+            "generation": self.generation,
+            "raw_content_sha256": self.raw_content_sha256,
+            "indexed_input_sha256": self.indexed_input_sha256,
+            "content_bytes": self.content_bytes,
+            "updated_at_ns": self.updated_at_ns,
+        }
+
+
+def _original_document_source_id(root_path_sha256: str, workspace: str, path: str) -> str:
+    if (type(root_path_sha256) is not str or re.fullmatch(r"[a-f0-9]{64}", root_path_sha256) is None
+            or type(workspace) is not str or not workspace
+            or type(path) is not str or not path):
+        raise ValueError("Original document source identity is invalid")
+    identity = "\0".join((root_path_sha256, workspace, path)).encode("utf-8")
+    return "ragdoc:" + hashlib.sha256(identity).hexdigest()
+
+
+def _write_original_document_source(
+    con: sqlite3.Connection, *, root_path_sha256: str, workspace: str, path: str,
+    raw_content: str, indexed_input: str, title: str, metadata_json: str,
+) -> OriginalDocumentSourceReceipt:
+    """Store one bounded original source per document in the publish transaction."""
+    source_id = _original_document_source_id(root_path_sha256, workspace, path)
+    raw_bytes = raw_content.encode("utf-8")
+    raw_digest = hashlib.sha256(raw_bytes).hexdigest()
+    indexed_digest = hashlib.sha256(indexed_input.encode("utf-8")).hexdigest()
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS rag_original_sources (
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            root_path_sha256 TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>0),
+            raw_content_sha256 TEXT NOT NULL,
+            indexed_input_sha256 TEXT NOT NULL,
+            raw_content TEXT NOT NULL,
+            title TEXT NOT NULL,
+            metadata_json TEXT NOT NULL,
+            content_bytes INTEGER NOT NULL CHECK(typeof(content_bytes)='integer' AND content_bytes>=0),
+            updated_at_ns INTEGER NOT NULL CHECK(typeof(updated_at_ns)='integer' AND updated_at_ns>0),
+            PRIMARY KEY(workspace,path),
+            UNIQUE(workspace,source_id)
+        )
+    """)
+    con.execute("""
+        CREATE TRIGGER IF NOT EXISTS rag_original_sources_delete_document
+        AFTER DELETE ON rag_documents
+        BEGIN
+            DELETE FROM rag_original_sources
+             WHERE workspace=OLD.workspace AND path=OLD.path;
+        END
+    """)
+    previous = con.execute("""
+        SELECT root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,
+               raw_content,title,metadata_json,content_bytes,updated_at_ns
+          FROM rag_original_sources WHERE workspace=? AND path=?
+    """, (workspace, path)).fetchone()
+    if previous is not None and (previous[0] != root_path_sha256 or previous[1] != source_id):
+        raise RuntimeError("Original document source root binding changed")
+    unchanged = previous is not None and (
+        previous[3] == raw_digest and previous[4] == indexed_digest
+        and previous[5] == raw_content and previous[6] == title and previous[7] == metadata_json
+        and previous[8] == len(raw_bytes)
+    )
+    if unchanged:
+        generation = int(previous[2])
+        updated_at_ns = int(previous[9])
+    else:
+        generation = int(previous[2]) + 1 if previous is not None else 1
+        updated_at_ns = max(time.time_ns(), int(previous[9]) + 1 if previous is not None else 1)
+    con.execute("""
+        INSERT INTO rag_original_sources(
+            workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+            indexed_input_sha256,raw_content,title,metadata_json,content_bytes,updated_at_ns
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(workspace,path) DO UPDATE SET
+            root_path_sha256=excluded.root_path_sha256, source_id=excluded.source_id,
+            generation=excluded.generation, raw_content_sha256=excluded.raw_content_sha256,
+            indexed_input_sha256=excluded.indexed_input_sha256, raw_content=excluded.raw_content,
+            title=excluded.title, metadata_json=excluded.metadata_json,
+            content_bytes=excluded.content_bytes, updated_at_ns=excluded.updated_at_ns
+    """, (workspace, path, root_path_sha256, source_id, generation, raw_digest, indexed_digest,
+          raw_content, title, metadata_json, len(raw_bytes), updated_at_ns))
+    return OriginalDocumentSourceReceipt(
+        schema="hub-rag-original-document-source/1", workspace=workspace,
+        root_path_sha256=root_path_sha256, source_id=source_id, generation=generation,
+        raw_content_sha256=raw_digest, indexed_input_sha256=indexed_digest,
+        content_bytes=len(raw_bytes), updated_at_ns=updated_at_ns,
+    )
 
 
 class RAGWorkspaceMixin(RAGIndexMixin):
@@ -329,6 +443,155 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                 pass
             raise
 
+    def _read_original_document_source(self, receipt: dict[str, Any]) -> dict[str, Any] | None:
+        """Return original text only for the current, fully verified receipt generation."""
+        required = {
+            "schema", "workspace", "root_path_sha256", "source_id", "generation",
+            "raw_content_sha256", "indexed_input_sha256", "content_bytes", "updated_at_ns",
+        }
+        if (type(receipt) is not dict or set(receipt) != required
+                or receipt.get("schema") != "hub-rag-original-document-source/1"
+                or type(receipt.get("workspace")) is not str
+                or type(receipt.get("root_path_sha256")) is not str
+                or type(receipt.get("source_id")) is not str
+                or type(receipt.get("generation")) is not int or receipt["generation"] <= 0):
+            return None
+        with closing(self._connect()) as con:
+            con.execute("BEGIN")
+            table = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rag_original_sources'"
+            ).fetchone()
+            if table is None:
+                return None
+            row = con.execute("""
+                SELECT path,root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,
+                       raw_content,title,metadata_json,content_bytes,updated_at_ns
+                  FROM rag_original_sources WHERE workspace=? AND source_id=?
+            """, (receipt["workspace"], receipt["source_id"])).fetchone()
+        if row is None:
+            return None
+        path, root_path_sha256, source_id, generation, raw_digest, indexed_digest, raw_content, title, metadata_json, content_bytes, updated_at_ns = row
+        if (root_path_sha256 != receipt["root_path_sha256"]
+                or source_id != _original_document_source_id(root_path_sha256, receipt["workspace"], path)
+                or generation != receipt["generation"]
+                or raw_digest != receipt["raw_content_sha256"]
+                or indexed_digest != receipt["indexed_input_sha256"]
+                or content_bytes != receipt["content_bytes"]
+                or updated_at_ns != receipt["updated_at_ns"]
+                or type(raw_content) is not str or type(title) is not str or type(metadata_json) is not str):
+            return None
+        raw_bytes = raw_content.encode("utf-8")
+        if hashlib.sha256(raw_bytes).hexdigest() != raw_digest or len(raw_bytes) != content_bytes:
+            return None
+        try:
+            metadata = json.loads(metadata_json)
+        except (TypeError, ValueError):
+            return None
+        if type(metadata) is not dict:
+            return None
+        indexed_parts = [f"Title: {title}"]
+        if metadata:
+            indexed_parts.append(f"Metadata: {metadata_json}")
+        indexed_parts.append(f"Content:\n{raw_content.strip()}")
+        indexed_input = "\n".join(indexed_parts)
+        if hashlib.sha256(indexed_input.encode("utf-8")).hexdigest() != indexed_digest:
+            return None
+        return {
+            "receipt": dict(receipt), "raw_content": raw_content,
+            "title": title, "metadata_json": metadata_json, "indexed_input": indexed_input,
+        }
+
+    def list_original_document_source_receipts(
+        self, workspace: str, *, standalone_only: bool = True,
+    ) -> dict[str, Any]:
+        """List verified original-source receipt metadata without returning content."""
+        unknown = {"status": "unknown", "count": None, "receipts": None,
+                  "reason": "original_source_inventory_unavailable"}
+        if (type(workspace) is not str or not workspace or workspace != workspace.strip()
+                or "\x00" in workspace or type(standalone_only) is not bool):
+            return {**unknown, "reason": "original_source_inventory_request_invalid"}
+
+        required_columns = {
+            "rag_documents": {"workspace", "path"},
+            "project_file_owners": {"workspace", "path"},
+            "rag_original_sources": {
+                "workspace", "path", "root_path_sha256", "source_id", "generation",
+                "raw_content_sha256", "indexed_input_sha256", "content_bytes", "updated_at_ns",
+            },
+        }
+        try:
+            with closing(self._connect()) as con:
+                con.execute("BEGIN")
+                for table, columns in required_columns.items():
+                    table_row = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone()
+                    if table_row is None:
+                        return {**unknown, "reason": "original_source_inventory_schema_unavailable"}
+                    present = {row[1] for row in con.execute(f'PRAGMA table_info("{table}")')}
+                    if not columns.issubset(present):
+                        return {**unknown, "reason": "original_source_inventory_schema_invalid"}
+
+                ownership_filter = "" if not standalone_only else """
+                    AND NOT EXISTS (
+                        SELECT 1 FROM project_file_owners AS o
+                         WHERE o.workspace=d.workspace AND o.path=d.path
+                    )
+                """
+                rows = con.execute(f"""
+                    SELECT d.path, s.root_path_sha256, s.source_id, s.generation,
+                           s.raw_content_sha256, s.indexed_input_sha256,
+                           s.content_bytes, s.updated_at_ns
+                      FROM rag_documents AS d
+                      LEFT JOIN rag_original_sources AS s
+                        ON s.workspace=d.workspace AND s.path=d.path
+                     WHERE d.workspace=? {ownership_filter}
+                     ORDER BY d.path
+                """, (workspace,)).fetchall()
+
+            receipts: list[dict[str, Any]] = []
+            seen_paths: set[str] = set()
+            seen_ids: set[str] = set()
+            for row in rows:
+                (path, root_digest, source_id, generation, raw_digest, indexed_digest,
+                 content_bytes, updated_at_ns) = row
+                if (type(path) is not str or not path or path in seen_paths
+                        or type(root_digest) is not str
+                        or re.fullmatch(r"[a-f0-9]{64}", root_digest) is None
+                        or type(source_id) is not str
+                        or type(generation) is not int or generation < 1
+                        or type(raw_digest) is not str
+                        or re.fullmatch(r"[a-f0-9]{64}", raw_digest) is None
+                        or type(indexed_digest) is not str
+                        or re.fullmatch(r"[a-f0-9]{64}", indexed_digest) is None
+                        or type(content_bytes) is not int or content_bytes < 0
+                        or type(updated_at_ns) is not int or updated_at_ns < 1
+                        or source_id in seen_ids):
+                    return {**unknown, "reason": "original_source_inventory_receipt_invalid"}
+                try:
+                    expected_id = _original_document_source_id(root_digest, workspace, path)
+                except ValueError:
+                    return {**unknown, "reason": "original_source_inventory_receipt_invalid"}
+                if source_id != expected_id:
+                    return {**unknown, "reason": "original_source_inventory_receipt_invalid"}
+                seen_paths.add(path)
+                seen_ids.add(source_id)
+                receipts.append({
+                    "schema": "hub-rag-original-document-source/1",
+                    "workspace": workspace,
+                    "root_path_sha256": root_digest,
+                    "source_id": source_id,
+                    "generation": generation,
+                    "raw_content_sha256": raw_digest,
+                    "indexed_input_sha256": indexed_digest,
+                    "content_bytes": content_bytes,
+                    "updated_at_ns": updated_at_ns,
+                })
+            return {"status": "verified", "count": len(receipts),
+                    "receipts": receipts, "reason": "complete"}
+        except sqlite3.Error:
+            return unknown
+
     def ingest_document(
         self,
         *,
@@ -390,7 +653,13 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                 "failure_kind": type(exc).__name__[:64],
                 "status_code": 500, "terminal": True, "retryable": False,
             }
-        raw_text = str(content or "")
+        if type(content) is not str:
+            return {
+                "success": False, "error_code": "invalid_document_content",
+                "error": "document content must be text", "terminal": True,
+                "retryable": False,
+            }
+        raw_text = content
         rag_cfg = self.config.get("rag", {})
         max_bytes = max(0, int(rag_cfg.get("max_file_bytes", 2_000_000)))
         content_bytes = len(raw_text.encode("utf-8"))
@@ -412,6 +681,8 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
         doc_title = str(title or "").strip() or str(doc_metadata.get("title") or "").strip() or f"doc_{_fragment_hash(clean_text)[:8]}"
         doc_path = f"doc:{doc_title}"
+        source_root_sha256 = hashlib.sha256(os.path.normcase(str(_root_path)).encode("utf-8")).hexdigest()
+        source_metadata_json = json_dumps(doc_metadata, sort_keys=True, default=str)
 
         index_parts = [f"Title: {doc_title}"]
         if doc_metadata:
@@ -667,21 +938,14 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                        (clean_ws, doc_path, *expected_provenance),
             ).fetchone() is not None
 
+        source_receipt: OriginalDocumentSourceReceipt | None = None
+
         def publish_document() -> None:
-            nonlocal preserved_existing_vectors, preserved_index_complete
+            nonlocal preserved_existing_vectors, preserved_index_complete, source_receipt
             with self._get_workspace_lock(clean_ws):
                 if not current_nomic_route():
                     raise _RAGDocumentProvenanceChanged("embedding route changed before publish")
                 self._publish_ingest_workspace_binding(_root_path, clean_ws)
-                if lexical_only and preserve_matching_vectors:
-                    with closing(self._connect()) as check_con:
-                        check_con.execute("BEGIN")
-                        preserves_current = matching_existing_vectors(check_con)
-                        if preserves_current:
-                            preserved_index_complete = complete_existing_vectors(check_con)
-                    if preserves_current:
-                        preserved_existing_vectors = True
-                        return
                 with closing(self._connect()) as con, write_transaction(
                     con, max_duration_seconds=5.0, rollback_label="RAG document publish"
                 ):
@@ -706,6 +970,11 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                     if lexical_only and matching_existing_vectors(con):
                         preserved_index_complete = complete_existing_vectors(con)
                         preserved_existing_vectors = True
+                        source_receipt = _write_original_document_source(
+                            con, root_path_sha256=source_root_sha256, workspace=clean_ws, path=doc_path,
+                            raw_content=raw_text, indexed_input=indexed_text, title=doc_title,
+                            metadata_json=source_metadata_json,
+                        )
                         return
                     if (self._stored_workspace_chunker_version(con, clean_ws) is None
                             and self._workspace_chunker_index_is_current(con, clean_ws)):
@@ -726,8 +995,15 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                          document_content_hash, document_language, route_id, len(records)),
                     )
                     con.execute(
-                        "INSERT OR REPLACE INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)",
+                        "INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(workspace,path) DO UPDATE SET language=excluded.language, "
+                        "route_id=excluded.route_id, content_hash=excluded.content_hash",
                         (clean_ws, doc_path, document_language, route_id, document_content_hash),
+                    )
+                    source_receipt = _write_original_document_source(
+                    con, root_path_sha256=source_root_sha256, workspace=clean_ws, path=doc_path,
+                        raw_content=raw_text, indexed_input=indexed_text, title=doc_title,
+                        metadata_json=source_metadata_json,
                     )
                     con.executemany(
                         "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
@@ -790,6 +1066,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
                 **({} if preserved_index_complete else {"recovery_action": "retry_document_ingestion"}),
                 "request_not_sent": True, "retryable": False, "degraded": True,
                 "fallback": "embedding_route_unavailable",
+                "source_receipt": source_receipt.to_dict() if source_receipt is not None else None,
             }
 
         embedded_chunks = sum(bool(r["embedding_space"]) for r in records)
@@ -808,6 +1085,7 @@ class RAGWorkspaceMixin(RAGIndexMixin):
             "embedding_failure_kind": embedding_failure_kind,
             "embedding_retryable": embedding_retryable,
             "language_reindex_required": bool(old_provenance) and provenance_changed and lexical_only,
+            "source_receipt": source_receipt.to_dict() if source_receipt is not None else None,
         }
 
     def ingest_diagram(

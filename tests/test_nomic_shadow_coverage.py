@@ -1,8 +1,16 @@
 """Focused namespace checks for read-only Nomic shadow coverage."""
 
+import hashlib
+import json
+import sqlite3
+
 import pytest
 
-from tools.nomic_shadow_coverage import _matches_declared_namespace
+from tools.nomic_shadow_coverage import (
+    _matches_declared_namespace,
+    _standalone_candidate_coverage,
+    _standalone_source_inventory,
+)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
@@ -41,3 +49,187 @@ def test_shadow_route_rejects_mismatched_namespace(field, value, expected_device
 
     assert not _matches_declared_namespace(
         route, language="en", space=expected_space, device=expected_device)
+
+def _source_db(*, with_receipts=True):
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE rag_documents(workspace TEXT NOT NULL, path TEXT NOT NULL);
+        CREATE TABLE project_file_owners(workspace TEXT NOT NULL, path TEXT NOT NULL, root TEXT);
+        CREATE TABLE files(workspace TEXT NOT NULL, path TEXT NOT NULL, source_hash TEXT NOT NULL);
+    """)
+    if with_receipts:
+        con.execute("""
+            CREATE TABLE rag_original_sources(
+                workspace TEXT NOT NULL, path TEXT NOT NULL, root_path_sha256 TEXT NOT NULL,
+                source_id TEXT NOT NULL, generation INTEGER NOT NULL,
+                raw_content_sha256 TEXT NOT NULL, indexed_input_sha256 TEXT NOT NULL,
+                raw_content TEXT NOT NULL, title TEXT NOT NULL, metadata_json TEXT NOT NULL,
+                content_bytes INTEGER NOT NULL, updated_at_ns INTEGER NOT NULL,
+                PRIMARY KEY(workspace,path), UNIQUE(workspace,source_id)
+            )
+        """)
+    return con
+
+
+def _candidate_db():
+    con = _source_db(with_receipts=False)
+    con.execute("""
+        CREATE TABLE nomic_shadow_source_map(
+            candidate_workspace TEXT NOT NULL, candidate_path TEXT NOT NULL,
+            original_workspace TEXT NOT NULL, root_path_sha256 TEXT NOT NULL,
+            source_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            raw_content_sha256 TEXT NOT NULL, indexed_input_sha256 TEXT NOT NULL,
+            content_bytes INTEGER NOT NULL, updated_at_ns INTEGER NOT NULL,
+            candidate_content_hash TEXT NOT NULL,
+            PRIMARY KEY(candidate_workspace,candidate_path), UNIQUE(original_workspace,source_id)
+        )
+    """)
+    return con
+
+
+@pytest.fixture
+def source_db_factory():
+    connections = []
+
+    def create(*, candidate=False, **kwargs):
+        con = _candidate_db() if candidate else _source_db(**kwargs)
+        connections.append(con)
+        return con
+
+    yield create
+    for con in connections:
+        con.close()
+
+
+def _insert_original(con, content="original source", *, generation=1, raw_digest=None):
+    raw_digest = raw_digest or hashlib.sha256(content.encode("utf-8")).hexdigest()
+    indexed_input = f"Title: title\nContent:\n{content.strip()}"
+    con.execute("INSERT INTO rag_documents VALUES (?,?)", ("standalone", "note.md"))
+    con.execute("""
+        INSERT INTO rag_original_sources VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        "standalone", "note.md", hashlib.sha256(b"root").hexdigest(),
+        "ragdoc:" + hashlib.sha256(b"source-id").hexdigest(), generation, raw_digest,
+        hashlib.sha256(indexed_input.encode("utf-8")).hexdigest(), content, "title", "{}",
+        len(content.encode("utf-8")), 100 + generation,
+    ))
+    return content
+
+
+def _insert_candidate(con, original, *, generation=None, candidate_hash=None):
+    row = original.execute("""
+        SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+               indexed_input_sha256,title,metadata_json,content_bytes,updated_at_ns,raw_content
+        FROM rag_original_sources
+    """).fetchone()
+    workspace, _path, root_digest, source_id, original_generation, raw_digest, input_digest, title, metadata_json, content_bytes, updated_ns, raw_content = row
+    metadata = json.loads(metadata_json)
+    parts = [f"Title: {title}"]
+    if metadata:
+        parts.append(f"Metadata: {metadata_json}")
+    parts.append(f"Content:\n{raw_content.strip()}")
+    indexed = "\n".join(parts).encode("utf-8")
+    input_hash = hashlib.sha256(indexed).hexdigest()
+    candidate_hash = candidate_hash or input_hash
+    candidate_workspace = "candidate-workspace"
+    candidate_path = "source-00000.txt"
+    con.execute("INSERT INTO files VALUES (?,?,?)", (
+        candidate_workspace, candidate_path, hashlib.sha1(indexed, usedforsecurity=False).hexdigest()))
+    con.execute("INSERT INTO rag_documents VALUES (?,?)", (candidate_workspace, candidate_path))
+    con.execute("INSERT INTO project_file_owners VALUES (?,?,?)", (candidate_workspace, candidate_path, "C:/stage"))
+    con.execute("INSERT INTO nomic_shadow_source_map VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+        candidate_workspace, candidate_path, workspace, root_digest, source_id,
+        original_generation if generation is None else generation, raw_digest, input_digest,
+        content_bytes, updated_ns, candidate_hash,
+    ))
+
+
+def test_standalone_source_inventory_and_candidate_coverage_reverify_payload(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    _insert_candidate(candidate, original)
+
+    inventory = _standalone_source_inventory(original, {("standalone", "note.md"): source})
+    coverage = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): source.encode("utf-8")})
+
+    assert inventory["status"] == "verified"
+    assert inventory["count"] == 1
+    assert inventory["payload_status"] == "matched"
+    assert coverage == {"status": "verified", "source_count": 1, "candidate_count": 1}
+    assert source not in repr(inventory)
+    assert source not in repr(coverage)
+
+
+def test_legacy_fragments_without_source_receipt_are_unknown_not_zero(source_db_factory):
+    legacy = source_db_factory(with_receipts=False)
+    legacy.execute("INSERT INTO rag_documents VALUES (?,?)", ("standalone", "fragment-only.md"))
+
+    inventory = _standalone_source_inventory(legacy)
+
+    assert inventory["status"] == "unknown_source_table_missing"
+    assert inventory["count"] is None
+    assert inventory["missing_origin_documents"] == 1
+
+
+def test_malformed_receipt_and_source_hash_mismatch_cannot_claim_coverage(source_db_factory):
+    malformed = source_db_factory()
+    _insert_original(malformed, raw_digest="not-a-sha256")
+    assert _standalone_source_inventory(malformed)["status"] == "unknown_source_receipt_malformed"
+
+    inconsistent = source_db_factory()
+    source = _insert_original(inconsistent)
+    inconsistent.execute("UPDATE rag_original_sources SET content_bytes=content_bytes+1")
+    receipt = _standalone_source_inventory(inconsistent, {("standalone", "note.md"): source})
+    assert receipt["payload_status"] == "mismatch"
+
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    _insert_candidate(candidate, original)
+    result = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): "different payload"})
+    assert result["status"] == "unknown_source_payload_not_reverified"
+
+
+def test_stale_standalone_generation_is_not_candidate_coverage(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    _insert_candidate(candidate, original, generation=2)
+
+    result = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): source})
+
+    assert result == {"status": "mismatch", "source_count": 1, "candidate_count": 0}
+
+
+def test_missing_candidate_map_is_unknown_not_coverage(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(with_receipts=False)
+    source = _insert_original(original)
+
+    result = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): source})
+
+    assert result == {
+        "status": "unknown_candidate_map_missing", "source_count": 1, "candidate_count": None}
+
+
+def test_authoritative_empty_source_table_is_distinct_from_missing_schema(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+
+    assert _standalone_candidate_coverage(original, candidate, {}) == {
+        "status": "verified_zero", "source_count": 0, "candidate_count": 0}
+
+
+def test_unmapped_candidate_document_prevents_verified_zero(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    candidate.execute("INSERT INTO files VALUES (?,?,?)", (
+        "candidate-workspace", "source-00000.txt", "a" * 40))
+
+    assert _standalone_candidate_coverage(original, candidate, {}) == {
+        "status": "mismatch", "source_count": 0, "candidate_count": 0}
