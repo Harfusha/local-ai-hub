@@ -170,10 +170,10 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
                 raise ValueError("identical decision features have conflicting approved labels")
             raise ValueError("duplicate decision feature example in dataset")
         feature_examples[feature_digest] = (split, label)
+        # A changed legal mask or contract version must not hide a related
+        # input from the split leakage check.
         near_digest = _sha256(_canonical({
             "role": role,
-            "contract_version": sample["contract_version"],
-            "allowed_options": sorted(options),
             "features": {name: _near_feature_value(value) for name, value in features.items()},
         }))
         previous_near_split = near_feature_splits.get(near_digest)
