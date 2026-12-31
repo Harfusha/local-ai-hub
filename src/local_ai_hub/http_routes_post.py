@@ -122,6 +122,34 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
     return result
 
 
+def build_recipe_experiment_response(payload: Any) -> dict[str, Any]:
+    """Persist or read experiment records without executing or authenticating them."""
+    if not isinstance(payload, dict):
+        raise ValueError("recipe experiment payload must be an object")
+    action = payload.get("action")
+    if action not in {"record", "get"}:
+        raise ValueError("recipe experiment action must be record or get")
+    from .recipe_candidate_store import RecipeCandidateStore
+    from .state_paths import configured_state_dir
+
+    state_dir = configured_state_dir(services_module.CFG, create=False)
+    store = RecipeCandidateStore(state_dir)
+    if action == "record":
+        candidate, spec = payload.get("candidate"), payload.get("spec")
+        if not isinstance(candidate, dict) or not isinstance(spec, dict):
+            raise ValueError("recipe experiment candidate and spec are required")
+        record = store.record_experiment(candidate, spec, outcome=payload.get("outcome"))
+        return {
+            "success": True,
+            "experiment": record,
+            "execution": {"performed": False, "activation_performed": False},
+        }
+    experiment_id = payload.get("experiment_id")
+    if not isinstance(experiment_id, str):
+        raise ValueError("recipe experiment id is required")
+    return {"success": True, "experiment": store.find_experiment(experiment_id)}
+
+
 def _post_needs_recovery_claim(path: str, payload: Any) -> bool:
     if path in _READ_ONLY_POST_WITHOUT_JOURNAL:
         return False
@@ -1375,6 +1403,14 @@ class HTTPPostRoutesMixin:
                             "terminal": True,
                             "retryable": False,
                         })
+                return
+            if 'post_recipe_experiments_1' in post_route_ids:
+                try:
+                    result = build_recipe_experiment_response(payload)
+                except (TypeError, ValueError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+                    return
+                self._send(200, result)
                 return
             if 'post_recipe_discovery_1' in post_route_ids:
                 try:

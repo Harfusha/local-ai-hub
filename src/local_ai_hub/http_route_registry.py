@@ -57,6 +57,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_coord_plan_bind_task_1', frozenset(('/api/coord/plan_bind_task',))),
     RouteRule('post_coord_plan_reconcile_steering_1', frozenset(('/api/coord/plan_reconcile_steering',))),
     RouteRule('post_recipe_discovery_1', frozenset(('/api/recipe-discovery',))),
+    RouteRule('post_recipe_experiments_1', frozenset(('/api/recipe-experiments',))),
     RouteRule('post_benchmark_run_1', frozenset(('/api/benchmark/run',))),
     RouteRule('post_gpu_reservation_1', frozenset(('/api/gpu-reservation',))),
     RouteRule('post_delegate_repo_1', frozenset(('/api/delegate/repo',))),
