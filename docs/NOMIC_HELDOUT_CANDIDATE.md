@@ -1,5 +1,29 @@
 # Nomic held-out candidate evaluation
 
+## Paired runtime measurements
+
+`tools.model_training.nomic_runtime_benchmark.benchmark_owned_nomic_runtime`
+measures separate cold loads and first batches, then repeated warm document and
+query batches for both artifacts on the same hardware and output dimension.
+Supply exact artifact, runtime and hardware hashes, device and dimension for
+each arm. The host owner implements `admitted`, `begin`, `load`, `encode`,
+`resources` and `close`. It must admit the resource session, report peak RSS and
+VRAM for that session, and confirm cleanup. No default runtime is started.
+
+Pass the same held-out dataset bytes to `bind_nomic_runtime_benchmark` with
+the paired retrieval quality report and runtime report. It checks artifact and
+runtime identities, batch coverage and latency summaries. Retain the reports
+and binding together. The local binding command is
+
+```text
+python -m tools.model_training.nomic_runtime_benchmark --dataset heldout.json --quality-report quality.json --runtime-report runtime.json
+```
+
+Owner-reported counters require independent native verification before
+qualification. Synthetic reports cannot authorize activation.
+
+## Hub candidate evaluation
+
 `POST /api/models/manage` accepts `evaluate_nomic_holdout_candidate` as a
 local, operator-only measurement action. It uses the registered embedding
 owner through the internal candidate hook. For CUDA measurement, the
