@@ -298,6 +298,26 @@ def _list_candidates(state_dir: str) -> dict[str, Any]:
     }
 
 
+def _preview_nomic_config(input_path: str, config_path: str, state_dir: str, trusted_keys: list[str]) -> dict:
+    from local_ai_hub.recipe_stock_activation_evidence import preview_owned_nomic_cpu_config
+
+    if input_path == "-":
+        raw = sys.stdin.read(65537)
+    else:
+        with Path(input_path).open("r", encoding="utf-8") as stream:
+            raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("qualified preview request exceeds size limit")
+    request = json.loads(raw)
+    fields = {"verify_local_files", "qualified_version", "install_receipt_sha256", "expected_plan_sha256", "url"}
+    if type(request) is not dict or set(request) != fields or request["verify_local_files"] is not True:
+        raise ValueError("qualified preview requires explicit local file verification")
+    return preview_owned_nomic_cpu_config(
+        Path(config_path), Path(state_dir), trusted_public_keys=tuple(trusted_keys),
+        **{key: value for key, value in request.items() if key != "verify_local_files"},
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Create recipe discovery plans or list persisted portable recipe candidates."
@@ -316,6 +336,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="export a verified signed recipe bundle")
     mode.add_argument("--import-qualified", metavar="JSON",
                       help="import a signed recipe bundle without activation")
+    mode.add_argument("--preview-nomic-config", metavar="JSON",
+                      help="verify local files and preview pending Nomic CPU settings")
     mode.add_argument("--review-nomic", metavar="JSON",
                       help="review three recorded Nomic observations without publishing or activating")
     mode.add_argument("--plan-qualified-install", metavar="ROLE",
@@ -325,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-public-key", action="append", default=[],
                         help="explicitly trusted base64 Ed25519 public key for signed bundles")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
+    parser.add_argument("--config-path", help="absolute Hub configuration path for a Nomic settings preview")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
     try:
@@ -354,6 +377,11 @@ def main(argv: list[str] | None = None) -> int:
             action = "export" if args.export_qualified_version is not None else "import"
             value = args.export_qualified_version if action == "export" else args.import_qualified
             result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
+        elif args.preview_nomic_config is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --preview-nomic-config")
+            result = _preview_nomic_config(args.preview_nomic_config, args.config_path,
+                                           args.state_dir, args.trusted_public_key)
         elif args.review_nomic is not None:
             if not args.state_dir:
                 parser.error("--state-dir is required with --review-nomic")

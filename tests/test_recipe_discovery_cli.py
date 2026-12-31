@@ -306,6 +306,19 @@ def test_cli_requires_explicit_state_directory_for_listing():
     assert "--state-dir is required with --list-candidates" in result.stderr
 
 
+def test_cli_preview_requires_explicit_config_and_file_verification(tmp_path):
+    missing = _run("--preview-nomic-config", "-")
+    assert missing.returncode == 2
+    assert "--state-dir and --config-path are required" in missing.stderr
+
+    request = tmp_path / "request.json"
+    request.write_text('{"verify_local_files":false}', encoding="utf-8")
+    denied = _run("--preview-nomic-config", str(request), "--state-dir", str(tmp_path),
+                  "--config-path", str(tmp_path / "config.toml"))
+    assert denied.returncode == 2
+    assert "explicit local file verification" in denied.stderr
+
+
 def test_cli_rejects_relative_state_directory():
     result = _run("--list-candidates", "--state-dir", "relative-state")
 
