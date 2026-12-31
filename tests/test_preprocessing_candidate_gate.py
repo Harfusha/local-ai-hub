@@ -76,19 +76,26 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
     return args
 
 
-def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only():
+def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only(monkeypatch):
     synthetic = qualify_preprocessing_candidate(**fixture())
     assert synthetic["recommendation"] == "retain_baseline"
     mixed = fixture(evidence_class="operator-reviewed-local")
     mixed["export_manifest"]["data_class"] = "synthetic-fixture"
     mixed["export_manifest_sha256"] = _digest(mixed["export_manifest"])
     assert qualify_preprocessing_candidate(**mixed)["recommendation"] == "retain_baseline"
-    # Simulate reviewed evidence to exercise the qualification policy.
-    reviewed = qualify_preprocessing_candidate(**fixture(evidence_class="operator-reviewed-local"))
+    # Reports alone cannot prove membership in the approved holdout.
+    unbound = qualify_preprocessing_candidate(**fixture(evidence_class="operator-reviewed-local"))
+    assert unbound["recommendation"] == "retain_baseline"
+    assert unbound["holdout_content_verified"] is False
+    # Exercise policy separately from the adapter's content validation.
+    monkeypatch.setattr("tools.model_training.preprocessing_holdout_adapter.verify_preprocessing_holdout_reports",
+                        lambda **kwargs: None)
+    holdout = {"manifest": {}, "annotations": {}, "output_schema": {}}
+    reviewed = qualify_preprocessing_candidate(**fixture(evidence_class="operator-reviewed-local"), holdout=holdout)
     assert reviewed["recommendation"] == "shadow_candidate"
     assert reviewed["activation_eligible"] is False
     assert reviewed["draft"]["acceptance"] == .6
-    gemma = qualify_preprocessing_candidate(**fixture("gemma4_e2b_qat_q4", "operator-reviewed-local"))
+    gemma = qualify_preprocessing_candidate(**fixture("gemma4_e2b_qat_q4", "operator-reviewed-local"), holdout=holdout)
     assert gemma["draft"] is None and gemma["recommendation"] == "shadow_candidate"
 
 

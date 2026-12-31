@@ -71,7 +71,11 @@ Run `python -m tools.model_training.qualify_preprocessing_candidate request.json
 on a local JSON object containing the keyword arguments of
 `qualify_preprocessing_candidate`. Supply the export manifest, paired cold/warm
 reports, exact runtime identities, pipeline and schema identities, explicit
-limits, and their SHA-256 pins. For Qwen also supply the measured DFlash2
+limits, and their SHA-256 pins. Include `holdout` with the approved
+`manifest`, `annotations`, and `output_schema` used for measurement. The
+gate rebuilds the holdout and checks each reported prompt and case identity.
+Without this content check it retains the baseline. Keep the request and its
+private holdout local. For Qwen also supply the measured DFlash2
 receipt, its pin and the original `draft_report`. Use
 `run_owned_reviewed_qwen_speculation` to measure the same approved holdout
 through a resource owner. The owner must admit and verify both modes, provide

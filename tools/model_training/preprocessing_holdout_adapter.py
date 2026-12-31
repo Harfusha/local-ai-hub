@@ -65,6 +65,36 @@ def prepare_reviewed_preprocessing_holdout(*, manifest, annotations, output_sche
     return cases, metadata
 
 
+def verify_preprocessing_holdout_reports(*, manifest, annotations, output_schema, reports, evidence_class):
+    """Rebuild the approved holdout and bind every reported case to its prompt."""
+    cases, metadata = prepare_reviewed_preprocessing_holdout(
+        manifest=manifest, annotations=annotations, output_schema=output_schema, evidence_class=evidence_class)
+    expected = {case["id"]: case for case in cases}
+    for report in reports:
+        for key in ("holdout_identity_sha256", "speculation_dataset_sha256", "output_schema_sha256",
+                    "pipeline_manifest_sha256", "contract_version", "split_counts"):
+            if report.get(key) != metadata[key]:
+                raise ValueError(f"reviewed holdout {key} mismatch")
+        arms = report.get("cases")
+        if not isinstance(arms, Mapping) or set(arms) != {"baseline", "candidate"}:
+            raise ValueError("reviewed holdout paired cases required")
+        for rows in arms.values():
+            if not isinstance(rows, list) or len(rows) != len(expected):
+                raise ValueError("reviewed holdout case coverage mismatch")
+            seen = set()
+            for row in rows:
+                if not isinstance(row, Mapping) or row.get("id") not in expected or row["id"] in seen:
+                    raise ValueError("reviewed holdout case identity mismatch")
+                seen.add(row["id"])
+                case = expected[row["id"]]
+                if row.get("phase") not in ("cold", "warm") or row.get("language") != case["language"]:
+                    raise ValueError("reviewed holdout case language or phase mismatch")
+                prompt = {key: case[key] for key in ("id", "language", "messages")}
+                prompt["phase"] = row["phase"]
+                if row.get("input_sha256") != _digest(prompt) or row.get("required_fact_count") != len(case["evidence"]):
+                    raise ValueError("reviewed holdout case input mismatch")
+
+
 def speculation_judgments(cases):
     return [{key: case[key] for key in ("id", "messages", "language", "expected")} | {
         "required_facts": [{"field": item["field"], "value": _field(case["expected"], item["field"])}

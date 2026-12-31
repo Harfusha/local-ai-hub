@@ -24,7 +24,7 @@ def _number(value, name, *, positive=False):
 def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
                                     contract_version, schema_sha256, target, limits,
                                     export_manifest, export_manifest_sha256,
-                                    draft_receipt=None, draft_receipt_sha256=None, draft_report=None):
+                                    draft_receipt=None, draft_receipt_sha256=None, draft_report=None, holdout=None):
     """Recompute paired metrics from pinned local evidence. Never activates.
 
     Pins and identities must come from the operator's reviewed runtime records.
@@ -248,7 +248,20 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
         if draft_receipt is not None or draft_receipt_sha256 is not None or draft_report is not None:
             raise ValueError("Gemma does not use a DFlash2 draft")
         draft = None
-    reviewed = (export_manifest["data_class"] == "operator-reviewed-local"
+    holdout_verified = False
+    if holdout is not None:
+        from .preprocessing_holdout_adapter import verify_preprocessing_holdout_reports
+
+        if not isinstance(holdout, dict) or set(holdout) != {"manifest", "annotations", "output_schema"}:
+            raise ValueError("reviewed holdout inputs required")
+        verify_preprocessing_holdout_reports(
+            **holdout, reports=reports,
+            evidence_class="operator-reviewed-local" if any(
+                report["evidence_class"] == "operator-reviewed-local" for report in reports
+            ) else "synthetic-fixture",
+        )
+        holdout_verified = True
+    reviewed = (holdout_verified and export_manifest["data_class"] == "operator-reviewed-local"
                 and all(report["evidence_class"] == "operator-reviewed-local" for report in reports))
     if draft_receipt is not None:
         reviewed = reviewed and draft_receipt.get("evidence_class") == "operator-reviewed-local"
@@ -259,6 +272,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             "identities": identities, "report_sha256": report_sha256,
             "metrics": metrics, "by_language_phase": subgroup, "checks": checks, "draft": draft,
             "recommendation": "shadow_candidate" if reviewed and all(checks.values()) else "retain_baseline",
+            "holdout_content_verified": holdout_verified,
             "activation_eligible": False, "activation": "not_performed",
             "trust_class": "local-content-bound-not-authenticated"}
 
