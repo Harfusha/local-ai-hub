@@ -36,6 +36,7 @@ class SmokeInvocation:
     base_url: str
     model_path: str
     model_alias: str
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +205,8 @@ _SUPPORTED_LLAMA_SERVER_PROFILES = frozenset({
     "nomic-cuda-batch64-t2",
     "nomic-notebook-cpu-batch8-t4",
     "gemma-cpu-short-4k",
+    "gemma-notebook-arc-ov-4096",
+    "gemma-notebook-arc-ov-16384",
     "qwen-cuda-short-q4-dflash2-n7",
 })
 
@@ -318,6 +321,24 @@ class SelectedStockLlamaServerCommandFactory:
                 raise ManagedStockSmokeError("managed_stock_smoke_cpu_profile_invalid")
             _append_flag(argv, supported, "--reasoning", "off")
 
+        environment: tuple[tuple[str, str], ...] = ()
+        if profile_id in {"gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"}:
+            expected_env = {
+                "GGML_OPENVINO_DEVICE": "GPU",
+                "GGML_OPENVINO_REDUCE_COMPILE_MEM": "1",
+                "GGML_OPENVINO_COMPILE_MEM_SPILL": "0",
+                "GGML_OPENVINO_GPU_CONFIG": "COMPILATION_NUM_THREADS=2",
+            }
+            if profile_id == "gemma-notebook-arc-ov-16384":
+                expected_env["GGML_OPENVINO_ENABLE_FALLBACK"] = "0"
+            if (runtime.get("accelerator") != "openvino" or execution.get("native_device") != "OPENVINO1"
+                    or route.get("reasoning") != "off" or route.get("context_shift") is not False
+                    or execution.get("process_local_env") != expected_env):
+                raise ManagedStockSmokeError("managed_stock_smoke_openvino_profile_invalid")
+            _append_flag(argv, supported, "--device", "OPENVINO1")
+            _append_flag(argv, supported, "--reasoning", "off")
+            environment = tuple(sorted(expected_env.items()))
+
         if profile_id == "qwen-cuda-short-q4-dflash2-n7":
             from .preprocessing_speculative_presets import (
                 RUNNER_CAPABILITY, RUNNER_SHA256,
@@ -360,7 +381,7 @@ class SelectedStockLlamaServerCommandFactory:
         _append_flag(argv, supported, "--host", "127.0.0.1")
         _append_flag(argv, supported, "--port", port)
         _append_flag(argv, supported, "--alias", model_id)
-        return SmokeInvocation(tuple(argv), f"http://127.0.0.1:{port}", model_path, model_id)
+        return SmokeInvocation(tuple(argv), f"http://127.0.0.1:{port}", model_path, model_id, environment)
 
 
 def create_selected_stock_pack_smoke(
@@ -438,6 +459,18 @@ class NativeStockPackSmoke:
                 or invocation.base_url.rstrip("/") != f"http://127.0.0.1:{port}"):
             raise ManagedStockSmokeError("managed_stock_smoke_invocation_invalid")
 
+        process_env = {}
+        if invocation.environment:
+            expected = profile.get("execution", {}).get("process_local_env")
+            if (profile.get("profile_id") not in {"gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"}
+                    or not isinstance(expected, dict) or dict(invocation.environment) != expected):
+                raise ManagedStockSmokeError("managed_stock_smoke_environment_invalid")
+            child_env = os.environ.copy()
+            child_env.pop("GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY", None)
+            child_env.pop("GGML_OPENVINO_ENABLE_FALLBACK", None)
+            child_env.update(expected)
+            process_env["env"] = child_env
+
         process: Any | None = None
         process_started = False
         health_checked = False
@@ -453,6 +486,7 @@ class NativeStockPackSmoke:
                 stderr=subprocess.DEVNULL,
                 shell=False,
                 close_fds=True,
+                **process_env,
             )
             process_started = True
             health_url = invocation.base_url.rstrip("/") + "/health"
