@@ -73,6 +73,29 @@ mod training_pipeline_status_ui_tests {
     }
 
     #[test]
+    fn role_review_distinguishes_bound_groups_from_unbound_examples() {
+        let snapshot = json!({"model_training_pipeline": {
+            "storage_status": "available",
+            "role_review": {"status": "available", "roles": {
+                "decision": {"approved_groups": 2, "unbound_approved_examples": 1},
+                "embedding": {"approved_groups": 0, "unbound_approved_examples": 3},
+                "preprocessing": {"approved_groups": 4}
+            }}
+        }});
+        let rendered = labels(&snapshot, Locale::English);
+        for expected in [
+            "Decision · Approved groups: 2 · Unbound examples: 1",
+            "Embeddings · Approved groups: 0 · Unbound examples: 3",
+            "Preprocessing · Approved groups: 4 · Unbound examples: Not verified",
+            "Metadata counts do not establish model qualification.",
+        ] {
+            assert!(rendered.iter().any(|label| label == expected), "missing {expected:?} in {rendered:?}");
+        }
+        let missing = labels(&json!({"model_training_pipeline": {"storage_status": "available"}}), Locale::English);
+        assert!(missing.iter().any(|label| label == "Role review not verified."));
+    }
+
+    #[test]
     fn unavailable_pipeline_status_does_not_render_zero_counts() {
         let rendered = labels(&json!({}), Locale::English);
         assert!(rendered.iter().any(|label| label == "Pipeline status unavailable; counts are not verified."));
@@ -3526,6 +3549,28 @@ fn render_training_pipeline(ui: &mut egui::Ui, snapshot: &Value, locale: crate::
                 ui.label(format!("{label}: {value}"));
             }
         });
+        let review = &pipeline["role_review"];
+        ui.small(if czech { "Kontrola dat podle role" } else { "Data review by role" });
+        if review["status"] == "available" {
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [
+                    ("decision", if czech { "Rozhodování" } else { "Decision" }),
+                    ("embedding", if czech { "Embeddingy" } else { "Embeddings" }),
+                    ("preprocessing", if czech { "Předzpracování" } else { "Preprocessing" }),
+                ] {
+                    let role = &review["roles"][key];
+                    ui.label(format!("{label} · {}: {} · {}: {}",
+                        if czech { "Schválené skupiny" } else { "Approved groups" },
+                        count(role, "approved_groups"),
+                        if czech { "Nesvázané příklady" } else { "Unbound examples" },
+                        count(role, "unbound_approved_examples"),
+                    ));
+                }
+            });
+            ui.small(if czech { "Počty metadat neprokazují kvalifikaci modelu." } else { "Metadata counts do not establish model qualification." });
+        } else {
+            ui.label(if czech { "Kontrola rolí není ověřená." } else { "Role review not verified." });
+        }
         let statuses = [
             ("queued", if czech { "Ve frontě" } else { "Queued" }),
             ("running", if czech { "Běží" } else { "Running" }),
