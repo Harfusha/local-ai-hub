@@ -518,3 +518,178 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "activation_authorized": False,
         })
     return result
+
+
+MANAGED_INSTALL_SCHEMA = "hub-managed-stock-install-receipt/1"
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedInstallReceipt:
+    """Local orchestration receipt; callback records are not independently trusted proofs."""
+
+    schema: str
+    install_id: str
+    stage_receipt_sha256: str
+    manifest_sha256: str
+    profile_id: str
+    registry_refs: Mapping[str, str]
+    prior_active_revision: str | None
+    active_revision: str
+    smoke_record: Mapping[str, Any]
+
+
+class ManagedInstallError(PortablePackError):
+    """Transactional install failure with stage and compensation state retained."""
+
+    def __init__(self, code: str, *, stage_receipt: PortableStageReceipt,
+                 compensation_complete: bool, rollback_error: str | None = None):
+        super().__init__(code)
+        self.stage_receipt = stage_receipt
+        self.compensation_complete = compensation_complete
+        self.rollback_error = rollback_error
+
+
+def _managed_receipt_body(receipt: ManagedInstallReceipt) -> dict[str, Any]:
+    return {
+        "schema": receipt.schema,
+        "stage_receipt_sha256": receipt.stage_receipt_sha256,
+        "manifest_sha256": receipt.manifest_sha256,
+        "profile_id": receipt.profile_id,
+        "registry_refs": dict(receipt.registry_refs),
+        "prior_active_revision": receipt.prior_active_revision,
+        "active_revision": receipt.active_revision,
+        "smoke_record": dict(receipt.smoke_record),
+    }
+
+
+def serialize_managed_install_receipt(receipt: ManagedInstallReceipt) -> tuple[bytes, str]:
+    """Serialize local callback results; this does not authenticate registry/runtime evidence."""
+    if not isinstance(receipt, ManagedInstallReceipt) or receipt.schema != MANAGED_INSTALL_SCHEMA:
+        raise PortablePackError("managed_install_receipt_invalid")
+    body = _managed_receipt_body(receipt)
+    if hashlib.sha256(_canonical(body)).hexdigest() != receipt.install_id:
+        raise PortablePackError("managed_install_receipt_invalid")
+    raw = _canonical({**body, "install_id": receipt.install_id})
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def install_managed_stock_pack(
+    raw: bytes, *, expected_sha256: str, profile_id: str,
+    actual_capability: Mapping[str, Any], source_locations: Mapping[str, str],
+    model_root: str, runtime_root: str, prior_active_revision: str | None,
+    owner_idle: Callable[[], bool],
+    smoke: Callable[[PortableStageReceipt, int], Mapping[str, Any]],
+    register: Callable[[PortableStageReceipt], Mapping[str, str]],
+    unregister: Callable[[Mapping[str, str]], bool],
+    activate: Callable[[Mapping[str, str], str | None], str],
+    restore_active: Callable[[str | None], bool],
+    smoke_timeout_seconds: int = 30,
+) -> ManagedInstallReceipt:
+    """Stage, smoke, register, then activate with compensating rollback.
+
+    Registry callbacks are explicit adapters because current registry APIs do
+    not expose one shared transaction contract. `register` must be atomic on
+    exceptions. `smoke` receives a bounded timeout budget and must enforce it
+    in its native runner. Callback returns are recorded as supplied; this
+    function does not authenticate them.
+    """
+    callbacks = (owner_idle, smoke, register, unregister, activate, restore_active)
+    if not all(callable(callback) for callback in callbacks):
+        raise PortablePackError("managed_install_callback_invalid")
+    if type(smoke_timeout_seconds) is not int or not 1 <= smoke_timeout_seconds <= 60:
+        raise PortablePackError("managed_install_smoke_budget_invalid")
+
+    stage = stage_portable_stock_pack(
+        raw, expected_sha256=expected_sha256, profile_id=profile_id,
+        actual_capability=actual_capability, source_locations=source_locations,
+        model_root=model_root, runtime_root=runtime_root,
+        prior_active_revision=prior_active_revision,
+    )
+    registry_refs: Mapping[str, str] | None = None
+    activation_started = False
+    registration_result_received = False
+    try:
+        smoke_record = smoke(stage, smoke_timeout_seconds)
+        if (not isinstance(smoke_record, Mapping)
+                or smoke_record.get("status") != "passed"):
+            raise ManagedInstallError("managed_install_smoke_failed", stage_receipt=stage,
+                                      compensation_complete=False)
+        smoke_record = dict(smoke_record)
+        _canonical(smoke_record)
+        registered = register(stage)
+        registration_result_received = True
+        if isinstance(registered, Mapping):
+            registry_refs = dict(registered)
+        required_refs = {"model_id", "runtime_id", "recipe_id"}
+        if (not isinstance(registered, Mapping) or set(registered) != required_refs
+                or any(type(value) is not str or not value for value in registered.values())):
+            raise ManagedInstallError("managed_install_registry_result_invalid", stage_receipt=stage,
+                                      compensation_complete=False)
+        registry_refs = dict(registered)
+        activation_started = True
+        active_revision = activate(registry_refs, prior_active_revision)
+        if type(active_revision) is not str or not active_revision:
+            raise ManagedInstallError("managed_install_activation_result_invalid", stage_receipt=stage,
+                                      compensation_complete=False)
+    except Exception as exc:
+        compensation_errors: list[str] = []
+        prior_activation_restored = not activation_started
+        if activation_started:
+            try:
+                prior_activation_restored = restore_active(prior_active_revision) is True
+                if not prior_activation_restored:
+                    compensation_errors.append("restore_active_rejected")
+            except Exception as rollback_exc:
+                prior_activation_restored = False
+                compensation_errors.append(f"restore_active_failed:{type(rollback_exc).__name__}")
+        if registry_refs is not None and prior_activation_restored:
+            try:
+                if unregister(registry_refs) is not True:
+                    compensation_errors.append("registry_unregister_rejected")
+            except Exception as rollback_exc:
+                compensation_errors.append(f"registry_unregister_failed:{type(rollback_exc).__name__}")
+        elif registry_refs is not None:
+            compensation_errors.append("registry_retained_activation_unresolved")
+        elif registration_result_received:
+            compensation_errors.append("registry_reference_unavailable")
+        if not compensation_errors:
+            try:
+                removed = rollback_portable_stage(
+                    stage, model_root=model_root, runtime_root=runtime_root, owner_idle=owner_idle,
+                )
+                if len(removed) != sum(1 for member in stage.members if member.created):
+                    compensation_errors.append("stage_rollback_incomplete")
+            except Exception as rollback_exc:
+                compensation_errors.append(f"stage_rollback_failed:{type(rollback_exc).__name__}")
+        if isinstance(exc, ManagedInstallError):
+            code = str(exc)
+        else:
+            code = f"managed_install_callback_failed:{type(exc).__name__}"
+        raise ManagedInstallError(
+            code, stage_receipt=stage, compensation_complete=not compensation_errors,
+            rollback_error=";".join(compensation_errors) if compensation_errors else None,
+        ) from exc
+
+    staged_raw, staged_sha = serialize_stage_receipt(stage)
+    del staged_raw
+    receipt_base = {
+        "schema": MANAGED_INSTALL_SCHEMA,
+        "stage_receipt_sha256": staged_sha,
+        "manifest_sha256": stage.manifest_sha256,
+        "profile_id": stage.profile_id,
+        "registry_refs": dict(registry_refs or {}),
+        "prior_active_revision": prior_active_revision,
+        "active_revision": active_revision,
+        "smoke_record": dict(smoke_record),
+    }
+    return ManagedInstallReceipt(
+        schema=MANAGED_INSTALL_SCHEMA,
+        install_id=hashlib.sha256(_canonical(receipt_base)).hexdigest(),
+        stage_receipt_sha256=staged_sha,
+        manifest_sha256=stage.manifest_sha256,
+        profile_id=stage.profile_id,
+        registry_refs=dict(registry_refs or {}),
+        prior_active_revision=prior_active_revision,
+        active_revision=active_revision,
+        smoke_record=dict(smoke_record),
+    )
