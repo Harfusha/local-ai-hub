@@ -465,7 +465,8 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
             "request_id", "role", "language", "input_sha256", "started_ns",
             "completed_ns", "latency_ms", "owner_identity_sha256", "result_verified"
         } and _hex(row.get("request_id")) and row["request_id"] not in seen
-          and (row.get("role"), row.get("language")) in counts
+          and type(row.get("role")) is str and type(row.get("language")) is str
+          and (row["role"], row["language"]) in counts
           and _hex(row.get("input_sha256")) and _ns(row.get("started_ns"))
           and _ns(row.get("completed_ns")) and row["completed_ns"] >= row["started_ns"]
           and row["started_ns"] >= ready_ns

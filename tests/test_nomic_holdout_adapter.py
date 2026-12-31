@@ -141,6 +141,82 @@ def test_cpu_holdout_rejects_bad_attestation_before_owner_route():
     assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
 
 
+def _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation):
+    valid_until = attestation["valid_until"]
+    dataset_sha = attestation["dataset_sha256"]
+    raw_manifest_sha = hashlib.sha256(cpu_manifest).hexdigest()
+    import base64
+    import os
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from local_ai_hub import http_admin, http_server
+    from local_ai_hub.auxiliary_execution import auxiliary_call
+    from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
+
+    run_id = "a" * 32
+    location = tmp_path / "holdout.json"
+    location.write_bytes(raw)
+    handler = SimpleNamespace(
+        _authorization_actor="local", _loopback_client=lambda: True, connection=object(),
+        _journal_request_id=run_id, _journal_finished=False,
+        headers={"X-LocalAI-Client": "desktop", "X-LocalAI-Cancel-On-Disconnect": "1",
+                 "X-LocalAI-Request-ID": run_id})
+    payload = {
+        "action": "evaluate_nomic_holdout_candidate", "model": NOMIC_V2_MOE_MODEL,
+        "confirm": True, "device": "cpu", "dataset_path": str(location),
+        "dataset_sha256": dataset_sha, "approved_manifest_sha256": raw_manifest_sha,
+        "runtime_manifest_b64": base64.b64encode(cpu_manifest).decode("ascii"),
+        "heldout_attestation": attestation, "run_id": run_id, "valid_until": valid_until,
+    }
+    jobs = Mock()
+    jobs.try_begin_exclusive_resource_release.return_value = "b" * 32
+    jobs.register_resource_release_worker.return_value = True
+    jobs.inference_actions_active.return_value = False
+    jobs.stats.return_value = {"counts": {}, "counts_truncated": False}
+    app = Mock(async_jobs=jobs)
+    app.scheduler.status.return_value = {
+        "inflight": 0, "queued": 0, "pending_jobs_total": 0, "switching": False,
+        "background_gpu_lease": False, "gpu_admission_state": "available",
+        "background_cpu": {"active_leases": 0}}
+
+    def measure(dataset_bytes, **kwargs):
+        assert dataset_bytes == raw
+        assert kwargs["expected_device"] == "cpu"
+        assert kwargs["runtime_manifest_raw"] == cpu_manifest
+        assert kwargs["valid_until"] == attestation["valid_until"]
+        for _ in result["requests"]:
+            with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
+                pass
+        return result
+
+    app.services.evaluate_nomic_embedding_candidate_holdout.side_effect = measure
+
+    def dispatch(body):
+        return http_admin.HTTPAdminMixin._handle_nomic_measurement_action(handler, body)
+
+    def invoke(registry, callback, body, *, connection):
+        return callback(body, cancel_event=threading.Event())
+
+    with (patch.object(http_server, "APP", app),
+          patch.object(http_server, "_ACTIVE_DELEGATES", SimpleNamespace(active_count=lambda: 0)),
+          patch.object(http_server, "_invoke_cancellable_request", invoke),
+          patch.dict(os.environ, {"COMPUTERNAME": "fixture-notebook"}),
+          patch.object(os, "name", "nt"),
+          patch("pathlib.Path", side_effect=lambda name: location if name == str(location) else tmp_path)):
+        for override in ({"device": "cuda:0"}, {"device": "auto"},
+                         {"approved_manifest_sha256": "0" * 64}, {"runtime_manifest_b64": "!"}):
+            assert dispatch({**payload, **override})["operation_not_started"] is True
+        for change in ({"schema": True}, {"device": "cuda:0"}, {"backend": "auto"}):
+            invalid = json.dumps({**json.loads(cpu_manifest), **change}).encode()
+            rejected = dispatch({**payload, "approved_manifest_sha256": hashlib.sha256(invalid).hexdigest(),
+                                 "runtime_manifest_b64": base64.b64encode(invalid).decode("ascii")})
+            assert rejected["operation_not_started"] is True
+        jobs.try_begin_exclusive_resource_release.assert_not_called()
+        response = dispatch(payload)
+        jobs.end_resource_release.assert_called_once_with("b" * 32)
+        return response
+
+
 def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp_path):
     from local_ai_hub.nomic_candidate_measurements import canonical_digest
     from local_ai_hub.nomic_contract import apply_nomic_prefix
@@ -173,7 +249,10 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     service._run_embedding_route = run_route
     raw = _holdout_bytes()
     dataset_sha = hashlib.sha256(raw).hexdigest()
-    cpu_manifest = b"cpu manifest bytes differ from roster"
+    cpu_manifest = json.dumps({"schema": 1, "backend": "llama_cpp", "device": "cpu",
+                               "engine": "llama-server.exe", "build": "b1384000",
+                               "engine_sha256": "1" * 64, "modules": [
+                                   {"filename": "llama-server.exe", "sha256": "1" * 64}]}).encode()
     raw_manifest_sha = hashlib.sha256(cpu_manifest).hexdigest()
     assert raw_manifest_sha != NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
     now = datetime.now(timezone.utc)
@@ -208,7 +287,7 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
         "runtime_fingerprint": runtime_fingerprint, "host_fingerprint": host,
         "cpu_capabilities_sha256": capabilities_sha, "owner_pid": 42,
         "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
-        "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
+        "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "e" * 64,
         "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
         "dimension": 256, "normalized": True, "input_protocol": nomic_input_protocol_id(256),
         "owner_started": True, "cleanup_confirmed": True,
@@ -281,9 +360,16 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert route_calls == [(owner, 600.0, True)]
     assert all(not request["text"] for request in run_capture["requests"])
 
+    short_cleanup = [{**result["requests"][0], "cleanup_receipt_id": "a" * 32}, *result["requests"][1:]]
+    rejected = _cpu_admin_response(tmp_path, {**result, "requests": short_cleanup}, raw, cpu_manifest, attestation)
+    assert rejected["success"] is False
+    response = _cpu_admin_response(tmp_path, result, raw, cpu_manifest, attestation)
+    assert response["success"] is True, response
+    assert response["measurement_budget_usage"]["physical_calls"] == 80
+
     dataset_path, candidate, policy_path = (tmp_path / name for name in ("dataset", "candidate", "policy"))
     dataset_path.write_bytes(raw)
-    candidate.write_text(json.dumps(result), encoding="utf-8")
+    candidate.write_text(json.dumps(response), encoding="utf-8")
     limits = {"max_query_embedding_p95_ms": 1, "max_retained_job_peak_bytes": 950_000_000}
     policy = {
         "schema": "embedding_retrieval_reviewer_policy.v1", "decision": "approve_candidate",

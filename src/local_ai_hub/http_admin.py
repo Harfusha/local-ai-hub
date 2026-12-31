@@ -986,6 +986,7 @@ class HTTPAdminMixin:
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return hold("nomic_measurement_local_operator_required", 403)
         holdout_action = type(payload) is dict and payload.get("action") == "evaluate_nomic_holdout_candidate"
+        cpu_holdout = holdout_action and payload.get("device") == "cpu"
         synthetic_required = {"action", "model", "confirm", "approved_manifest_sha256",
                               "runtime_manifest_b64", "run_id", "valid_until"}
         holdout_required = {"action", "model", "confirm", "device", "dataset_path",
@@ -1001,8 +1002,8 @@ class HTTPAdminMixin:
                                               else "measure_nomic_cuda_candidate")
                 or payload.get("model") != NOMIC_V2_MOE_MODEL or payload.get("confirm") is not True
                 or (not holdout_action and payload.get("approved_manifest_sha256") != SYNTHETIC_MANIFEST_SHA)
-                or (holdout_action and (payload.get("device") != "cuda:0"
-                    or payload.get("approved_manifest_sha256") != RUNTIME_ROSTER_SHA
+                or (holdout_action and (payload.get("device") not in ("cpu", "cuda:0")
+                    or (not cpu_holdout and payload.get("approved_manifest_sha256") != RUNTIME_ROSTER_SHA)
                     or type(payload.get("heldout_attestation")) is not dict))):
             return hold("nomic_measurement_explicit_approval_required", 400)
         run_id = payload["run_id"]
@@ -1020,14 +1021,24 @@ class HTTPAdminMixin:
             if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
             encoded = payload["runtime_manifest_b64"]
-            expected_runtime_sha = RUNTIME_ROSTER_SHA
-            if (type(encoded) is not str or len(encoded) != 6868):
+            # CPU owner rechecks this digest against its installed manifest and every module before launch.
+            expected_runtime_sha = payload["approved_manifest_sha256"] if cpu_holdout else RUNTIME_ROSTER_SHA
+            if (type(encoded) is not str or not 0 < len(encoded) <= 349528
+                    or (not cpu_holdout and len(encoded) != 6868)):
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
             runtime_manifest_raw = base64.b64decode(encoded, validate=True)
-            if (len(runtime_manifest_raw) != 5149
+            if (len(runtime_manifest_raw) > 256 * 1024
+                    or (not cpu_holdout and len(runtime_manifest_raw) != 5149)
                     or hashlib.sha256(runtime_manifest_raw).hexdigest() != expected_runtime_sha
                     or base64.b64encode(runtime_manifest_raw).decode("ascii") != encoded):
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
+            if cpu_holdout:
+                import json
+                manifest = json.loads(runtime_manifest_raw)
+                if (type(manifest) is not dict or type(manifest.get("schema")) is not int
+                        or manifest.get("schema") != 1
+                        or manifest.get("device") != "cpu" or manifest.get("backend") != "llama_cpp"):
+                    return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
             if holdout_action:
                 attestation = payload["heldout_attestation"]
                 if (set(attestation) != {"schema", "operator_id", "dataset_sha256", "held_out_confirmed",
@@ -1067,10 +1078,10 @@ class HTTPAdminMixin:
                     return hold("nomic_holdout_dataset_digest_mismatch", 409)
             else:
                 raw = runtime_manifest_raw
-        except (AttributeError, TypeError, ValueError, UnicodeError, OSError, binascii.Error, OverflowError):
+        except (AttributeError, TypeError, ValueError, UnicodeError, OSError, binascii.Error, OverflowError, RecursionError):
             return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
         app = services_module.APP
-        if (os.name != "nt" or os.environ.get("COMPUTERNAME", "").casefold() != "adampc"
+        if (os.name != "nt" or (not cpu_holdout and os.environ.get("COMPUTERNAME", "").casefold() != "adampc")
                 or app is None or getattr(app, "recovery", None) is None):
             return hold("nomic_measurement_exact_host_or_journal_unavailable")
         jobs = getattr(app, "async_jobs", None)
@@ -1126,7 +1137,7 @@ class HTTPAdminMixin:
                             approved_runtime_manifest_sha256=payload["approved_manifest_sha256"],
                             runtime_manifest_raw=runtime_manifest_raw,
                             heldout_attestation=payload["heldout_attestation"],
-                            valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
+                            valid_until=valid_until, priority=3, wait_timeout=600.0,
                             cancel_event=cancel_event)
                     else:
                         result = services.probe_nomic_embedding_measurement_workload(
@@ -1158,7 +1169,7 @@ class HTTPAdminMixin:
                             and row.get("runtime_fingerprint") == result.get("runtime_fingerprint")
                             and row.get("cleanup_confirmed") is True
                             and (type(row.get("cleanup_receipt_id")) is str
-                                 and re.fullmatch(r"[a-f0-9]{32}", row["cleanup_receipt_id"]) is not None
+                                 and re.fullmatch(r"[a-f0-9]{64}", row["cleanup_receipt_id"]) is not None
                                  if payload["device"] == "cpu" else row.get("cleanup_receipt_id") is None)
                             for row in requests)
                         and len({row.get("request_id") for row in requests if type(row) is dict}) == count)

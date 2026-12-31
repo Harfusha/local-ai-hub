@@ -1302,6 +1302,20 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
                         now="2026-12-31T12:01:00+00:00", request_rows=rows,
                         preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
                         cold_started_ns=0, ready_ns=1, terminal_ns=malformed_terminal)
+        for field in ("role", "language"):
+            for malformed in ([], {}):
+                with self.subTest(field=field, malformed=type(malformed).__name__):
+                    malformed_rows = [dict(row) for row in rows]
+                    malformed_rows[0][field] = malformed
+                    with self.assertRaisesRegex(ValueError, "cpu_heldout_request_receipt_invalid"):
+                        cpu_heldout_terminal_receipt(
+                            run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+                            process_identity=(42, 123.0), cpu_capabilities=caps,
+                            cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+                            measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+                            now="2026-12-31T12:01:00+00:00", request_rows=malformed_rows,
+                            preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+                            cold_started_ns=0, ready_ns=1, terminal_ns=200_000_000)
         with self.assertRaisesRegex(ValueError, "cpu_heldout_freshness_invalid"):
             cpu_heldout_terminal_receipt(
                 run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,

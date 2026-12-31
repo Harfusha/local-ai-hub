@@ -45,10 +45,15 @@ Each query must classify every document as relevant or judged negative. Every
 language represented by either role needs at least 20 distinct inputs in both
 roles. Exact duplicate inputs within a language are rejected.
 
-The current candidate adapter accepts only `cuda:0`; CPU is rejected before
-owner admission. The NTB CPU manifest is not an accepted CUDA roster and does
-not establish a Hub route. The runtime manifest must be the exact pinned CUDA
-roster, supplied canonically and checked against its SHA-256. Admission requires the local desktop operator, a matching durable request ID,
+For held-out evaluation on Windows, select `cuda:0` with the exact pinned
+AdamPC CUDA roster or explicitly select `cpu` with the installed managed
+`runtime/llama.cpp-nomic-cpu/runtime-manifest.json` (at most 256 KiB).
+Supply canonical Base64 and the SHA-256 of the original bytes. The CPU owner
+checks the configured route, installed manifest and runtime files before
+execution. A standalone observer package cannot substitute for that manifest.
+Synthetic measurement remains CUDA-only.
+
+Admission requires the local desktop operator, a matching durable request ID,
 an exclusive resource-release token, idle scheduler and inference status, no
 active background CPU lease, and no active delegate. The operation has a 600
 second budget and at most 160 owner calls. Cancellation and unresolved owner
@@ -124,9 +129,8 @@ owner receipts, process creation identity, timing, 80-160 ordered request rows,
 pre-close retained process and Job peaks, and positive cleanup receipt. It
 contains no request text or vectors.
 
-The CPU runner is wired through the registered owner in the service layer.
-HTTP admission still requires the AdamPC CUDA roster. Focused fake-owner
-tests cover receipt construction and rejection.
+The HTTP handler dispatches CPU evaluation through the registered owner.
+Focused fake-owner tests cover admission, receipt construction and rejection.
 This is source evidence only: no NTB managed-owner receipt, independent
 held-out dataset evaluation, complete shadow-index coverage, or production
 switch is claimed. The standalone NTB observer receipt has grouped HTTP timing
