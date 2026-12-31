@@ -427,10 +427,23 @@ def inspect_configured_release_candidate(
         hardware_fingerprint=current_hardware_fingerprint(proposed_config),
     )
     hardware = proposed_config["_hardware"]
+    # This declaration path pins the existing Windows AMD64 CUDA executable.
+    # A matching fingerprint authenticates the proposed inventory bytes, not
+    # their compatibility. Preserve historical/generic manifest readback.
     nvidia = [row for row in hardware["gpus"] if isinstance(row, dict)
-              and "nvidia" in str(row.get("vendor", "")).casefold()]
-    _check(len(nvidia) == 1 and nvidia[0].get("integrated") is not True
-           and nvidia[0].get("shared_memory") is not True,
+              and type(row.get("vendor")) is str and row["vendor"].casefold() == "nvidia"]
+    _check(hardware.get("platform") == "win32" and type(hardware.get("arch")) is str
+           and hardware["arch"].casefold() == "amd64" and len(nvidia) == 1,
+           "candidate_config_cuda_device_mismatch")
+    gpu = nvidia[0]
+    # The canonical nvidia-smi producer omits integrated/shared_memory;
+    # Windows VideoController supplies both explicitly. Unknown/malformed
+    # flags are not equivalent to false, nor is zero/unknown dedicated RAM.
+    _check(type(gpu.get("name")) is str and bool(gpu["name"].strip())
+           and type(gpu.get("vram_mb")) is int and gpu["vram_mb"] > 0
+           and ("backend" not in gpu or gpu.get("backend") in ("cuda", "windows"))
+           and all(gpu.get(key) is False or (key not in gpu and gpu.get("backend") == "cuda")
+                   for key in ("integrated", "shared_memory")),
            "candidate_config_cuda_device_mismatch")
     p = selection.preset
     runtime = p.runtime

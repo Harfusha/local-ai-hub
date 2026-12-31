@@ -409,7 +409,8 @@ class ReleaseCandidateDeclarationTests(unittest.TestCase):
         from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
         from local_ai_hub.nomic_managed_preset import NOMIC_Q5_FILENAME
 
-        hardware = {"ram": {"total_gb": 32}, "cpu": {"name": "fictional CPU"},
+        hardware = {"platform": "win32", "arch": "amd64",
+                    "ram": {"total_gb": 32}, "cpu": {"name": "fictional CPU"},
                     "gpus": [{"vendor": "nvidia", "name": "fictional GPU", "vram_mb": 16384,
                               "integrated": False, "shared_memory": False}]}
         url = "http://127.0.0.1:12438"
@@ -455,6 +456,57 @@ class ReleaseCandidateDeclarationTests(unittest.TestCase):
         from local_ai_hub.model_release_bundle import managed_route_settings_digest
         value["presets"][0].update(hardware_fingerprint=current_hardware_fingerprint(config),
                                     route_settings_sha256=managed_route_settings_digest(route))
+
+    def test_configured_cuda_declaration_requires_compatible_hardware(self):
+        for model in ("qwen3.5:4b-q4_K_M", NOMIC_V2_MOE_MODEL):
+            for mutate in ("linux", "arm64", "missing_platform", "missing_arch",
+                           "vendor_substring", "zero_vram", "negative_vram", "string_vram",
+                           "bool_vram", "empty_name", "integrated_string", "shared_integer",
+                           "shared_null", "unknown_flags", "contradictory_backend"):
+                value, config, route = self.fixture(model)
+                hardware = config["_hardware"]
+                gpu = hardware["gpus"][0]
+                if mutate == "linux": hardware["platform"] = "linux"
+                elif mutate == "arm64": hardware["arch"] = "arm64"
+                elif mutate == "missing_platform": hardware.pop("platform")
+                elif mutate == "missing_arch": hardware.pop("arch")
+                elif mutate == "vendor_substring": gpu["vendor"] = "not nvidia"
+                elif mutate == "zero_vram": gpu["vram_mb"] = 0
+                elif mutate == "negative_vram": gpu["vram_mb"] = -1
+                elif mutate == "string_vram": gpu["vram_mb"] = "16384"
+                elif mutate == "bool_vram": gpu["vram_mb"] = True
+                elif mutate == "empty_name": gpu["name"] = ""
+                elif mutate == "integrated_string": gpu["integrated"] = "true"
+                elif mutate == "shared_integer": gpu["shared_memory"] = 1
+                elif mutate == "shared_null": gpu["shared_memory"] = None
+                elif mutate == "unknown_flags":
+                    gpu.pop("integrated")
+                    gpu.pop("shared_memory")
+                elif mutate == "contradictory_backend": gpu["backend"] = "cpu"
+                self.repin(value, config, route)
+                # The immutable historical/generic metadata is still readable
+                # and selectable only as non-runnable provisioning metadata.
+                self.assert_held_metadata(value)
+                with self.subTest(model=model, mutate=mutate):
+                    with self.assertRaisesRegex(BundleError, "^candidate_config_cuda_device_mismatch$"):
+                        self.inspect(value, config)
+
+    def test_configured_cuda_declaration_accepts_canonical_producer_shapes(self):
+        for model in ("qwen3.5:4b-q4_K_M", NOMIC_V2_MOE_MODEL):
+            for producer in ("nvidia-smi", "windows", "explicit"):
+                value, config, route = self.fixture(model)
+                gpu = config["_hardware"]["gpus"][0]
+                if producer == "nvidia-smi":
+                    gpu.update(backend="cuda", driver="fictional", compute_cap=12.0, has_fp4=True)
+                    gpu.pop("integrated")
+                    gpu.pop("shared_memory")
+                elif producer == "windows":
+                    gpu.update(backend="windows", driver_version="1.2.3.4")
+                self.repin(value, config, route)
+                with self.subTest(model=model, producer=producer):
+                    result = self.inspect(value, config)
+                    self.assertIs(result.runnable, False)
+                    self.assertIs(result.promotion_allowed, False)
 
     def test_exact_named_and_dedicated_nomic_proposals_remain_held(self):
         for model in ("qwen3.5:4b-q4_K_M", "gemma4:e2b-it-qat-q4_0", NOMIC_V2_MOE_MODEL):
