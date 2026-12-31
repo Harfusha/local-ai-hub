@@ -1223,6 +1223,26 @@ impl Desktop {
                     translations::text(self.locale, "Approved groups"), count("/approved_group_count"),
                     translations::text(self.locale, "Teacher queue"), count("/teacher_queue/total"),
                     translations::text(self.locale, "Training jobs"), count("/training_jobs/open")));
+                let confirmation_id = egui::Id::new(("training_teacher_confirm", &self.scope_id));
+                let mut confirmed = ui.ctx().data(|data| data.get_temp::<bool>(confirmation_id)).unwrap_or(false);
+                let task_id = confirmation_id.with("task");
+                let mut task = ui.ctx().data(|data| data.get_temp::<String>(task_id))
+                    .unwrap_or_else(|| "decision".into());
+                let previous = task.clone();
+                egui::ComboBox::from_id_salt(task_id).selected_text(&task).show_ui(ui, |ui| {
+                    for choice in ["decision", "embedding", "preprocessing"] {
+                        ui.selectable_value(&mut task, choice.into(), choice);
+                    }
+                });
+                if task != previous { confirmed = false; }
+                ui.checkbox(&mut confirmed, translations::text(self.locale, "I authorize one local teacher example"));
+                if ui.add_enabled(confirmed, egui::Button::new(translations::text(self.locale, "Schedule local teacher"))).clicked() {
+                    confirmed = false;
+                    self.submit(ui.ctx(), "Teacher queue".into(), request("training_teacher_schedule",
+                        json!({"confirmed": true, "task": task})));
+                }
+                ui.ctx().data_mut(|data| data.insert_temp(task_id, task));
+                ui.ctx().data_mut(|data| data.insert_temp(confirmation_id, confirmed));
                 if let Some(roles) = training["model_lifecycle"].as_object() {
                     for (role, lifecycle) in roles {
                         let status = |key: &str| lifecycle[key].as_str().unwrap_or("not_assessed");

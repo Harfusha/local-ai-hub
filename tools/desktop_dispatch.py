@@ -86,6 +86,14 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
 
+    if op == "training_teacher_schedule":
+        if (set(args) != {"confirmed", "task"} or args["confirmed"] is not True
+                or args["task"] not in ("decision", "embedding", "preprocessing")):
+            raise ValueError("Confirm one supported teacher task.")
+        return bridge.checked_post(control, "/api/model-training/teacher/run", {
+            "action": "schedule_next", "limit": 1, "offset": 0, "task": args["task"],
+        })
+
     if op == "preprocess_business_progress":
         from tools.desktop_dispatch_observability import checked_get
         from urllib.parse import urlencode
