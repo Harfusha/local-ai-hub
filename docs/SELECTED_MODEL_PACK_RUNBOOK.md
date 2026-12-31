@@ -60,8 +60,12 @@ identity and the consumer review path passes.
 The native receipt also shows why RAM and VRAM are separate admission signals:
 server private bytes reached 10,114,121,728 B, while free physical RAM changed
 from 14,596 MiB to 8,017 MiB and free VRAM from 14,713 MiB to 6,930 MiB. Those
-are measurements for that run, not a universal model RAM requirement. Keep the
-measured free-RAM, commit, and VRAM preflight gates separate.
+are measurements for that run, not a universal model RAM requirement. For the
+selected direct 8,192-context runner, the physical free-RAM floor is now
+9,328 MiB (the measured 7,280 MiB drop plus a 2,048 MiB reserve). The available
+commit floor remains 14,336 MiB; VRAM must be at least 12,000 MiB and idle
+utilization at most 5%. These are isolated-run admission floors and do not
+replace owner/lease admission or managed acceptance.
 
 The prepared CUDA closure is the exact b13584 runtime revision
 `30b3543c9438d7a05f3e085a2e232e2b071ad974`, under
