@@ -244,7 +244,10 @@ managed state and requires the dedicated confirmation described in
 Managed setup checks that the source tree's `defaults.toml` and
 `src/local_ai_hub/defaults.toml` match byte for byte before replacing a
 runtime. A mismatch can change the running package fingerprint during
-agent generation. Use a consistent release or clean source revision.
+agent generation. After the swap, managed setup checks the installed
+copies against the original bytes again before generating agent files.
+If they changed, generation stops without overwriting them. Use a
+consistent release or clean source revision.
 Keep local settings in `config.toml`.
 
 For a headless source installation, use the platform bootstrap:

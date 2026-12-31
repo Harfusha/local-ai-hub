@@ -114,6 +114,40 @@ def test_matching_defaults_replaced_after_preflight_are_rejected(tmp_path):
         setup._verified_install_defaults(tmp_path, expected=reviewed)
 
 
+def test_managed_agent_generation_preserves_reviewed_defaults_after_start(tmp_path, monkeypatch):
+    import pytest
+    from tools import setup
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "defaults.toml").write_bytes(b"[models]\n# changed in checkout\n")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    install = tmp_path / "install"
+    packaged = install / "src" / "local_ai_hub" / "defaults.toml"
+    packaged.parent.mkdir(parents=True)
+    reviewed = b"[models]\n"
+    canonical = install / "defaults.toml"
+    for path in (canonical, packaged):
+        path.write_bytes(reviewed)
+
+    calls = []
+    monkeypatch.setattr(setup, "_write_current_generated", lambda *args, **kwargs: calls.append(True))
+    args = (install, tmp_path / "python", None, {"agents": {"codex": False}})
+    setup.write_generated_agent_manifests(*args, reviewed_defaults=reviewed, verified_portable_root=source)
+    assert calls == [True]
+    assert canonical.read_bytes() == packaged.read_bytes() == reviewed
+
+    for path in (canonical, packaged):
+        path.write_bytes(b"[models]\n# replaced after startup\n")
+    monkeypatch.setattr(setup, "build_codex_mcp_entries", lambda *args: {})
+    monkeypatch.setattr(setup, "write_install_manifest", lambda *args: None)
+    for generate in (setup.write_generated_agent_manifests, setup.configure_agents):
+        with pytest.raises(ValueError, match="changed after setup preflight"):
+            generate(*args, reviewed_defaults=reviewed)
+    assert calls == [True]
+    assert packaged.read_bytes() == canonical.read_bytes() == b"[models]\n# replaced after startup\n"
+
+
 def test_setup_generation_syncs_repository_defaults_into_packaged_copy(tmp_path, monkeypatch):
     from tools import setup
 

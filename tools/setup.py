@@ -5151,11 +5151,16 @@ def write_generated_agent_manifests(
     *, installed_codex_transport: bytes | None = None,
     verified_portable_root: Path | None = None,
     recover_owned_generated_conflicts: bool = False,
+    reviewed_defaults: bytes | None = None,
 ) -> str | None:
     from local_ai_hub.setup_generation_receipt import actual_setup_generation_id
 
     source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
-    if source_install:
+    if reviewed_defaults is not None:
+        # Managed setup already activated this payload. Never copy mutable
+        # checkout defaults into a running service during agent generation.
+        _verified_install_defaults(install_dir, expected=reviewed_defaults)
+    elif source_install:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir() or (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
@@ -5857,6 +5862,7 @@ def _configure_agents_impl(
     previous_codex_transport: bytes | None = None,
     recover_owned_generated_conflicts: bool = False,
     generation_setup_ids: list[str] | None = None,
+    reviewed_defaults: bytes | None = None,
 ) -> list[str]:
     manual_actions: list[str] = []
     codex_entries = build_codex_mcp_entries(install_dir, hub_python, serena, cfg)
@@ -5897,6 +5903,7 @@ def _configure_agents_impl(
         install_dir, hub_python, serena, cfg,
         installed_codex_transport=selected_transport,
         recover_owned_generated_conflicts=recover_owned_generated_conflicts,
+        **({"reviewed_defaults": reviewed_defaults} if reviewed_defaults is not None else {}),
     )
     if generation_setup_ids is not None and generation_id is not None:
         generation_setup_ids.append(generation_id)
@@ -6311,6 +6318,7 @@ def configure_agents(
     previous_codex_transport: bytes | None = None,
     recover_owned_generated_conflicts: bool = False,
     generation_setup_ids: list[str] | None = None,
+    reviewed_defaults: bytes | None = None,
 ) -> list[str]:
     global _ACTIVE_INSTALL_ROOT
     previous_root = _ACTIVE_INSTALL_ROOT
@@ -6326,6 +6334,7 @@ def configure_agents(
             interactive=interactive,
             previous_codex_transport=previous_codex_transport,
             recover_owned_generated_conflicts=recover_owned_generated_conflicts,
+            **({"reviewed_defaults": reviewed_defaults} if reviewed_defaults is not None else {}),
             **({"generation_setup_ids": generation_setup_ids} if generation_setup_ids is not None else {}),
         )
     finally:
@@ -7817,12 +7826,14 @@ def install_managed_runtime(
                 agent_components=setup_choices,
                 interactive=not args.non_interactive and sys.stdin.isatty(),
                 previous_codex_transport=prior_codex_transport,
+                reviewed_defaults=reviewed_defaults,
                 **({"generation_setup_ids": generation_setup_ids} if generation_source_verification is not None else {}),
             )
         else:
             generation_id = write_generated_agent_manifests(
                 install_dir, hub_python, serena, cfg,
                 installed_codex_transport=_canonical_previous_codex_transport(prior_codex_transport),
+                reviewed_defaults=reviewed_defaults,
             )
             if generation_id is not None:
                 generation_setup_ids.append(generation_id)
