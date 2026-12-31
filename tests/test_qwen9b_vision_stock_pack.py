@@ -60,6 +60,13 @@ class Qwen9BVisionStockPackTests(unittest.TestCase):
         self.assertEqual(profile["selection_state"], "candidate_partial_quality_gap")
         self.assertEqual(profile["execution"]["historical_quality"]["http_200"], "7/7")
         self.assertEqual(profile["execution"]["historical_quality"]["visual_fields"], "18/19")
+        native = profile["execution"]["native_specialist_quality"]
+        self.assertEqual(native["exact_cases"], "6/6")
+        self.assertEqual(native["exact_fields"], "24/24")
+        self.assertTrue(native["warm_repeats_identical"])
+        self.assertEqual(native["receipt_sha256"],
+                         "49ae88eb686838bfb8b7c8412dcb847677068811bf542868a147cba2bc8b618a")
+        self.assertEqual(native["managed_acceptance"], "not_performed")
         self.assertEqual(
             profile["execution"]["relative_visual_estimates_are_calibrated_geometry"],
             False,

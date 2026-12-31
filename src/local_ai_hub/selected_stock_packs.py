@@ -353,6 +353,16 @@ def _build_vision_recipe(model: StockModelManifest, options: Mapping[str, Any]) 
         },
         "historical_quality": {"http_200": "7/7", "visual_fields": "18/19",
                                "known_case": "plate-top height expected 68 mm, actual 88 mm"},
+        "native_specialist_quality": {
+            "receipt": "qwen9b-vision-structured-20261231/result.json",
+            "receipt_sha256": "49ae88eb686838bfb8b7c8412dcb847677068811bf542868a147cba2bc8b618a",
+            "runner_sha256": "3124a5d565691db1b3d4046c5c26490d181016ae026b24a20c7b956526e8be7e",
+            "fixture_manifest_sha256": "e110bd36942f97a7942931a4c8cacc4a256b95677c6e1db762199726b4912c93",
+            "exact_cases": "6/6", "exact_fields": "24/24", "warm_repeats_identical": True,
+            "cold_seconds": [1.4873, 1.0334, 0.8814, 1.0761, 0.9989, 1.8631],
+            "warm_seconds": [0.7419, 0.6431, 0.3782, 0.5792, 0.5165, 0.7640],
+            "managed_acceptance": "not_performed",
+        },
     }
     return _RecipeSettings(route, execution)
 
