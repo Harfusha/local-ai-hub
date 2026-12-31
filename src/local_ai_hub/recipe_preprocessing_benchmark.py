@@ -7,6 +7,7 @@ verifier authenticates the native observations.
 from __future__ import annotations
 
 from copy import deepcopy
+from statistics import median
 import hashlib
 import json
 import re
@@ -58,6 +59,18 @@ def preprocessing_comparison_identity(
         raise ValueError("recipe_preprocessing_duplicate_experiment")
     return _digest({"schema": "hub-recipe-preprocessing-comparison/1", "experiments": identities,
                     "hardware_sha256": hardware_sha256, "dataset_sha256": dataset})
+
+
+def preprocessing_observed_metrics(rows: list[dict]) -> dict[str, float | None]:
+    """Convert validated case observations to recipe metric units."""
+    elapsed = sum(row["elapsed_ms"] for row in rows)
+    ttft = [row.get("ttft_ms") for row in rows]
+    return {
+        "peak_memory_mib": max(row["ram_bytes"] for row in rows) / (1024 ** 2),
+        "peak_vram_mib": max(row["vram_bytes"] for row in rows) / (1024 ** 2),
+        "ttft_ms": median(ttft) if all(value is not None for value in ttft) else None,
+        "throughput_per_second": sum(row["output_tokens"] for row in rows) * 1000 / elapsed if elapsed > 0 else None,
+    }
 
 
 def run_recipe_preprocessing_comparison(
@@ -120,6 +133,7 @@ def run_recipe_preprocessing_comparison(
                              "duration_ms": sum(row["elapsed_ms"] for row in rows),
                              "peak_ram_bytes": metrics["peak_ram_bytes"],
                              "peak_vram_bytes": metrics["peak_vram_bytes"],
+                             **preprocessing_observed_metrics(rows),
                              "completed": metrics["completion_rate"] == 1,
                              "schema_rate": metrics["schema_rate"]}
     return {"schema": "hub-recipe-preprocessing-comparison/1", "comparison_id": comparison,

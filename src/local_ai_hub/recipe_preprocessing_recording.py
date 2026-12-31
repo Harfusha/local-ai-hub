@@ -8,7 +8,8 @@ from typing import Any
 from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
 from .recipe_preprocessing_baselines import load_preprocessing_baseline, save_preprocessing_baseline
 from .recipe_preprocessing_benchmark import (
-    PreprocessingBenchmarkOwner, preprocessing_comparison_identity, run_recipe_preprocessing_comparison,
+    PreprocessingBenchmarkOwner, preprocessing_comparison_identity, preprocessing_observed_metrics,
+    run_recipe_preprocessing_comparison,
 )
 
 
@@ -69,6 +70,7 @@ def run_recorded_preprocessing_comparison(
             "quality_score": 1.0, "duration_ms": sum(row["elapsed_ms"] for row in rows),
             "peak_ram_bytes": max(row["ram_bytes"] for row in rows),
             "peak_vram_bytes": max(row["vram_bytes"] for row in rows),
+            **preprocessing_observed_metrics(rows),
             "completed": True, "cleanup_confirmed": True,
         })
         if not store.claim_experiment(candidate, spec):
@@ -89,6 +91,7 @@ def run_recorded_preprocessing_comparison(
         "status": "observed_unreviewed", "comparison_id": comparison_id,
         "quality_score": measurement["quality_score"], "duration_ms": measurement["duration_ms"],
         "peak_ram_bytes": measurement["peak_ram_bytes"], "peak_vram_bytes": measurement["peak_vram_bytes"],
+        **{key: measurement.get(key) for key in ("peak_memory_mib", "peak_vram_mib", "ttft_ms", "throughput_per_second")},
         "completed": measurement["completed"], "cleanup_confirmed": True,
     })
     return {**result, "status": "observed_unreviewed", "baseline_cache_saved": baseline_cache_saved}

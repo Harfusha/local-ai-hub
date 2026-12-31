@@ -14,11 +14,9 @@ from statistics import median, pstdev
 from typing import Any
 
 
-_SUPPORTED_METRICS = frozenset({"quality_score", "duration_ms"})
-_UNSUPPORTED_METRICS = frozenset({
-    "ttft_ms", "throughput_tokens_per_second", "ram_bytes", "vram_bytes",
-    "energy_joules", "cold_start_ms", "warm_start_ms",
-})
+from .recipe_metrics import METRIC_DIRECTIONS, OPTIONAL_METRICS, aggregate_optional, metric_number
+
+_SUPPORTED_METRICS = frozenset(METRIC_DIRECTIONS)
 _REQUIRED_RECEIPT_FLAGS = {
     "completed": True,
     "truncated": False,
@@ -59,7 +57,8 @@ def _measurements(value: Any, label: str) -> list[Mapping[str, Any]]:
         experiment_ids.add(experiment_id)
         if any(row.get(name) is not expected for name, expected in _REQUIRED_RECEIPT_FLAGS.items()):
             raise ValueError(f"recipe_qualification_{label}_receipt_incomplete")
-        if not _number(row.get("quality_score")) or not _number(row.get("duration_ms")) or row["duration_ms"] <= 0:
+        if (not _number(row.get("quality_score")) or not 0 <= row["quality_score"] <= 1
+                or not _number(row.get("duration_ms")) or row["duration_ms"] <= 0):
             raise ValueError(f"recipe_qualification_{label}_required_metric_missing")
         result.append(row)
     if len(experiment_ids) != 1:
@@ -96,9 +95,9 @@ def evaluate_recipe_qualification(
     """Evaluate exact, repeated baseline and candidate receipts against floors.
 
     ``trusted_inputs`` is an explicit integration assertion, not authentication.
-    Callers must establish receipt provenance before passing records here. Only
-    quality and completion duration exist in the current candidate-store schema.
-    Requirements for unimplemented metrics fail closed and remain visible.
+    Callers must establish receipt provenance before passing records here.
+    Optional metrics must be measured in every repeat when required or limited.
+    Unknown metric names fail closed and remain visible.
     """
     if trusted_inputs is not True:
         raise ValueError("recipe_qualification_trusted_inputs_required")
@@ -124,7 +123,8 @@ def evaluate_recipe_qualification(
     maximum_duration_cv = thresholds.get("maximum_duration_cv")
     minimum_speedup = thresholds.get("minimum_speedup_ratio", 0.0)
     required_metrics = thresholds.get("required_metrics", ["quality_score", "duration_ms"])
-    if (not _number(minimum_quality) or not _number(maximum_regression) or maximum_regression < 0
+    if (not _number(minimum_quality) or not 0 <= minimum_quality <= 1
+            or not _number(maximum_regression) or not 0 <= maximum_regression <= 1
             or type(minimum_repeats) is not int or minimum_repeats < 2
             or not _number(maximum_duration) or maximum_duration <= 0
             or not _number(maximum_duration_cv) or maximum_duration_cv < 0
@@ -133,6 +133,14 @@ def evaluate_recipe_qualification(
             or any(not isinstance(metric, str) for metric in required_metrics)):
         raise ValueError("recipe_qualification_thresholds_invalid")
 
+    maximum_metrics = thresholds.get("maximum_metrics", {})
+    minimum_metrics = thresholds.get("minimum_metrics", {})
+    for limits, direction in ((maximum_metrics, -1), (minimum_metrics, 1)):
+        if (not isinstance(limits, Mapping) or any(
+            key not in OPTIONAL_METRICS or METRIC_DIRECTIONS[key] != direction or not metric_number(value)
+            for key, value in limits.items()
+        )):
+            raise ValueError("recipe_qualification_thresholds_invalid")
     unsupported = sorted(set(required_metrics) - _SUPPORTED_METRICS)
     baseline = _measurements(baseline_measurements, "baseline")
     candidate = _measurements(candidate_measurements, "candidate")
@@ -143,6 +151,18 @@ def evaluate_recipe_qualification(
         reasons.append("candidate_repeat_count_below_minimum")
     if unsupported:
         reasons.append("required_metrics_unsupported_by_receipt_schema")
+
+    required_optional = (set(required_metrics) | set(maximum_metrics) | set(minimum_metrics)) & set(OPTIONAL_METRICS)
+    for label, rows in (("baseline", baseline), ("candidate", candidate)):
+        for key in sorted(required_optional):
+            if not all(metric_number(row.get(key)) for row in rows):
+                reasons.append(f"{label}_required_metric_missing:{key}")
+    for key, limit in maximum_metrics.items():
+        if all(metric_number(row.get(key)) for row in candidate) and max(row[key] for row in candidate) > limit:
+            reasons.append(f"candidate_metric_exceeds_limit:{key}")
+    for key, limit in minimum_metrics.items():
+        if all(metric_number(row.get(key)) for row in candidate) and min(row[key] for row in candidate) < limit:
+            reasons.append(f"candidate_metric_below_limit:{key}")
 
     baseline_quality = [float(row["quality_score"]) for row in baseline]
     candidate_quality = [float(row["quality_score"]) for row in candidate]
@@ -182,6 +202,8 @@ def evaluate_recipe_qualification(
             "candidate_max_completion_time_ms": max(candidate_duration),
             "candidate_duration_cv": duration_cv,
             "median_completion_speedup": speedup,
+            "baseline_optional_metrics": aggregate_optional(baseline),
+            "candidate_optional_metrics": aggregate_optional(candidate),
         },
         "trust_boundary": "trusted_in_process_inputs_required",
     }

@@ -7,6 +7,7 @@ from statistics import median
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
+from .recipe_metrics import aggregate_optional, dominates
 
 _KNOBS = frozenset({"context_length", "threads", "threads_batch", "batch_size", "ubatch_size", "parallel"})
 
@@ -51,11 +52,8 @@ def plan_recipe_tuning(
         if (min(qualities) < quality_floor or max(qualities) - min(qualities) > maximum_quality_spread
                 or max(durations) / min(durations) > maximum_duration_ratio):
             return {"id": identity, "status": "quality_or_stability_failed"}
-        energy = [r.get("energy_j") for r in rows]
-        energy_j = (median(energy) if all(type(v) in (int, float) and math.isfinite(v) and v >= 0
-                                         for v in energy) else None)
         return {"id": identity, "status": "verified_stable", "quality": min(qualities),
-                "duration_ms": median(durations), "energy_j": energy_j}
+                "duration_ms": median(durations), **aggregate_optional(rows)}
 
     def spec_for(overrides: dict) -> dict:
         return {**baseline, "config": dict(overrides)}
@@ -82,21 +80,14 @@ def plan_recipe_tuning(
         return priority_values(row) < priority_values(base)
 
     def result() -> dict:
-        def dominates(a: dict, b: dict) -> bool:
-            if (a["energy_j"] is None) != (b["energy_j"] is None):
-                return False
-            av = (-a["quality"], a["duration_ms"])
-            bv = (-b["quality"], b["duration_ms"])
-            if a["energy_j"] is not None:
-                av += (a["energy_j"],)
-                bv += (b["energy_j"],)
-            return all(x <= y for x, y in zip(av, bv)) and any(x < y for x, y in zip(av, bv))
+        def measured_dominates(a: dict, b: dict) -> bool:
+            return dominates({**a, "quality_score": a["quality"]}, {**b, "quality_score": b["quality"]})
 
         def rank(row: dict) -> tuple:
             return (*priority_values(row), row["id"])
 
         frontier = [row for row in measured if not any(
-            dominates(other, row) for other in measured if other is not row
+            measured_dominates(other, row) for other in measured if other is not row
         )]
         frontier.sort(key=rank)
         return {"baseline": base, "proposals": proposals, "pareto_frontier": frontier,

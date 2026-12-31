@@ -9,11 +9,12 @@ import math
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
+from .recipe_metrics import METRIC_DIRECTIONS, OPTIONAL_METRICS, dominates
 from .recipe_task_execution_adapter import RECIPE_EXECUTION_BLOCKERS
 
 
 _QUALIFIED = {"qualified", "active"}
-_METRICS = ("quality_score", "duration_ms", "energy_j", "peak_memory_mib")
+_METRICS = tuple(METRIC_DIRECTIONS)
 
 
 def _text(value: Any) -> bool:
@@ -353,16 +354,7 @@ def _valid_measurement(item: Mapping[str, Any]) -> bool:
 
 
 def _dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    left_keys = {key for key in _METRICS if type(left.get(key)) in (int, float)}
-    right_keys = {key for key in _METRICS if type(right.get(key)) in (int, float)}
-    if left_keys != right_keys:
-        return False
-    keys = [key for key in _METRICS if key in left_keys]
-    if "quality_score" not in keys or "duration_ms" not in keys:
-        return False
-    at_least = all(left[key] >= right[key] if key == "quality_score" else left[key] <= right[key] for key in keys)
-    better = any(left[key] > right[key] if key == "quality_score" else left[key] < right[key] for key in keys)
-    return at_least and better
+    return dominates(left, right)
 
 
 def _pareto_frontiers(measurements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -511,7 +503,9 @@ def build_recipe_discovery_plan(
     floor = benchmark_suite.get("quality_floor") if isinstance(benchmark_suite, Mapping) else None
     floor_valid = type(floor) in (int, float) and math.isfinite(floor) and 0 <= floor <= 1
     limits = {"max_task_duration_ms": "duration_ms", "max_peak_memory_mib": "peak_memory_mib",
-              "max_energy_j": "energy_j"}
+              "max_peak_vram_mib": "peak_vram_mib", "max_energy_j": "energy_j",
+              "max_ttft_ms": "ttft_ms", "max_cold_start_ms": "cold_start_ms",
+              "max_warm_start_ms": "warm_start_ms"}
     allowed_ids = {entry[0]["id"] for entry in compatible}
     eligible = []
     for item in measured:
@@ -523,6 +517,12 @@ def build_recipe_discovery_plan(
             or benchmark_suite[key] <= 0 or item.get(metric) is None or item[metric] > benchmark_suite[key]
         ) for key, metric in limits.items()):
             continue
+        if "min_throughput_per_second" in benchmark_suite:
+            minimum = benchmark_suite["min_throughput_per_second"]
+            throughput = item.get("throughput_per_second")
+            if (type(minimum) not in (int, float) or not math.isfinite(minimum) or minimum <= 0
+                    or type(throughput) not in (int, float) or throughput < minimum):
+                continue
         eligible.append(item)
     frontier = [item for item in eligible if not any(
         other is not item and _dominates(other, item) for other in eligible
@@ -536,7 +536,7 @@ def build_recipe_discovery_plan(
         "state": "qualified_advisory" if recommended_metric else
                  "quality_floor_required" if not floor_valid else "no_eligible_measurement",
         "measurement": {key: recommended_metric.get(key) for key in (
-            "candidate_id", "experiment_id", "measurement_id", "quality_score", "duration_ms", "energy_j"
+            "candidate_id", "experiment_id", "measurement_id", *_METRICS
         )} if recommended_metric else None,
         "activation_authorized": False,
     }
@@ -727,7 +727,8 @@ def build_recipe_discovery_plan(
             "candidate_schedules": candidate_schedules,
             "max_experiments": max_experiments,
             "comparison_rule": "Compare only equal comparison_key groups with completed, non-truncated, non-fallback measurements.",
-            "required_metrics": list(_METRICS),
+            "required_metrics": ["quality_score", "duration_ms"],
+            "optional_metrics": list(OPTIONAL_METRICS),
             "measurement_method": {
                 "compare_equal_suite_inputs_seed_and_context": True,
                 "include_full_task_completion_time": True,
