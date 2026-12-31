@@ -77,3 +77,61 @@ def test_http_forwards_attempt_ids_only_as_unverified_suppression_hints(monkeypa
         "store_read_succeeded": True, "stored_id_count": 0,
     }
     assert result["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"
+
+
+def test_catalog_discovery_exposes_complete_pinned_sources_without_new_authority(monkeypatch):
+    import hashlib
+    import json
+
+    from local_ai_hub import selected_pack_installer as install
+    from local_ai_hub import selected_stock_packs as stock
+    import local_ai_hub.http_routes_post as routes
+
+    monkeypatch.setattr(routes, "_persisted_recipe_experiment_ids", lambda: ([], True))
+    hardware = {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 16, "vram_gib": 16}}
+    suite = {"max_experiments": 2, "suite_id": "source-fixture-v1", "data_sha256": "c" * 64,
+             "seed": 7, "methodology": {"id": "source-fixture"}}
+
+    for role in ("embedding", "preprocessing", "vision"):
+        candidates = install.selected_stock_recipe_candidates(role)
+        request = {"role": role, "hardware": hardware, "benchmark_suite": suite}
+        plan = build_recipe_discovery_response({**request, "candidate_catalog": "selected_stock_models"})
+        supplied = build_recipe_discovery_response({**request, "candidates": candidates})
+        assert "catalog_sources" not in supplied
+        catalog = plan.pop("catalog_sources")
+        # Informational fields must not change the proposed schedule, its
+        # canonical experiment IDs, hardware decisions or qualification.
+        assert plan == supplied
+        assert plan["baseline"] is None
+        assert plan["execution"]["performed"] is False
+        assert catalog == {
+            "catalog": "selected_stock_models",
+            "state": "source_declarations_only",
+            "availability_verified": False,
+            "activation_authorized": False,
+            "external_distribution_allowed": False,
+            "profiles": catalog["profiles"],
+        }
+        assert [row["candidate_id"] for row in catalog["profiles"]] == [row["id"] for row in candidates]
+        for candidate, source in zip(candidates, catalog["profiles"], strict=True):
+            profile_id = candidate["id"]
+            profile = stock._profile(profile_id)
+            portable = install.compose_portable_stock_pack(profile_id)
+            manifest = json.loads(portable.manifest_bytes)
+            assert source == {
+                "candidate_id": profile_id,
+                "artifact_set_sha256": hashlib.sha256(
+                    install._canonical(manifest["artifact_provenance"])
+                ).hexdigest(),
+                "artifact_provenance": manifest["artifact_provenance"],
+                "runtime_identity": candidate["runtime_identity"],
+                "runtime_distribution_manifest": stock.RUNTIME_MANIFESTS[
+                    profile["runtime"]["accelerator"]
+                ].distribution_manifest(),
+            }
+            assert source["artifact_set_sha256"] == candidate["artifact_set_sha256"]
+            assert source["runtime_identity"]["closure_sha256"] == manifest["runtime_closure_sha256"]
+            assert all(row["repository"] and len(row["revision"]) == 40
+                       for row in source["artifact_provenance"])
+            assert all(member["sha256"] and member["size_bytes"] > 0
+                       for member in source["artifact_provenance"])

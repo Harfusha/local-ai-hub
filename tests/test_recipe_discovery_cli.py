@@ -213,3 +213,18 @@ def test_cli_rejects_relative_state_directory():
 
     assert result.returncode == 2
     assert "--state-dir must be an absolute path" in result.stderr
+
+
+def test_cli_inspects_task_qualification_as_untrusted_json():
+    result = _run(
+        "--inspect-task-qualification", "-",
+        input_text=json.dumps({"candidate": {}, "spec": {}, "run": {"complete": True},
+                              "qualification": {"passed": True, "cleanup_confirmed": True}}),
+    )
+
+    assert result.returncode == 0, result.stderr
+    inspection = json.loads(result.stdout)["inspection"]
+    assert inspection["status"] == "unverified_attempt"
+    assert inspection["trusted_measurements"] == []
+    assert inspection["evidence_origin_authenticated"] is False
+    assert "cleanup_receipt_unattested" in inspection["reasons"]

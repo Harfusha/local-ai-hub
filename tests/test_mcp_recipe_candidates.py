@@ -60,7 +60,7 @@ def test_recipe_candidates_mcp_records_and_reads_unverified_attempt_without_exec
 
 
 def test_recipe_candidates_mcp_contract_is_registered():
-    actions = ["list", "plan", "experiment_record", "experiment_get"]
+    actions = ["list", "plan", "experiment_record", "experiment_get", "experiment_inspect"]
     assert list(operation_actions("local_ai_recipe_candidates")) == actions
     schema = operation_tool_input_schema("local_ai_recipe_candidates")
     assert schema["properties"]["action"]["enum"] == actions
@@ -106,4 +106,40 @@ def test_recipe_candidates_mcp_plan_requires_request_object(monkeypatch):
 
     assert result["error"] == "recipe_discovery_request_required"
     assert result["status_code"] == 400
+
+
+def test_recipe_candidates_mcp_inspection_is_read_only_and_never_trusts_task_receipt(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
+    monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
+    monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
+    monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
+    candidate = {"id": "candidate", "model_identity": {"id": "model", "revision": "r1", "sha256": "a" * 64}}
+    spec = {"workload": {"suite_id": "suite-v1", "data_sha256": "b" * 64}, "seed": 1,
+            "methodology": {"id": "method-v1"}}
+    request = {"candidate": candidate, "spec": spec, "run": {"complete": True},
+               "qualification": {"passed": True, "cleanup_confirmed": True}}
+
+    result = mcp_tools_recipe_candidates.local_ai_recipe_candidates(
+        action="experiment_inspect", request=request,
+    )
+
+    assert result["success"] is True
+    assert result["inspection"]["status"] == "unverified_attempt"
+    assert result["inspection"]["trusted_measurements"] == []
+    assert result["inspection"]["evidence_origin_authenticated"] is False
+    assert "cleanup_receipt_unattested" in result["inspection"]["reasons"]
+
+
+def test_recipe_experiment_http_inspection_never_publishes_task_evidence():
+    from local_ai_hub.http_routes_post import build_recipe_experiment_response
+
+    result = build_recipe_experiment_response({
+        "action": "experiment_inspect", "candidate": {}, "spec": {},
+        "run": {"complete": True}, "qualification": {"passed": True},
+    })
+
+    assert result["success"] is True
+    assert result["inspection"]["status"] == "unverified_attempt"
+    assert result["inspection"]["trusted_measurements"] == []
+    assert result["inspection"]["experiment_id"] is None
 

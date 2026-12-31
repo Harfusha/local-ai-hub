@@ -77,6 +77,20 @@ def local_ai_recipe_candidates(
                     "experiment": record,
                     "execution": {"performed": False, "activation_performed": False},
                 }
+            elif action == "experiment_inspect":
+                if (not isinstance(request, dict) or not isinstance(request.get("candidate"), dict)
+                        or not isinstance(request.get("spec"), dict)):
+                    return {"success": False, "status_code": 400,
+                            "error": "recipe_experiment_candidate_and_spec_required",
+                            "terminal": True, "retryable": False}
+                from .recipe_task_qualification_adapter import inspect_task_qualification_for_recipe
+                result = {
+                    "success": True,
+                    "inspection": inspect_task_qualification_for_recipe(
+                        request["candidate"], request["spec"], request.get("run"),
+                        request.get("qualification"), run_artifact_id=request.get("run_artifact_id"),
+                    ),
+                }
             elif action == "experiment_get":
                 experiment_id = request.get("experiment_id") if isinstance(request, dict) else None
                 if not isinstance(experiment_id, str):

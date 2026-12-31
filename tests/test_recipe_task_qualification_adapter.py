@@ -103,3 +103,53 @@ def test_invalid_candidate_identity_does_not_issue_recipe_evidence():
     assert result["status"] == "unverified_attempt"
     assert result["trusted_measurements"] == []
     assert "recipe_experiment_identity_invalid" in result["reasons"]
+
+
+def test_suite_binding_requires_matching_actual_run_and_qualification():
+    candidate, spec = _candidate(), _spec()
+    suite_id = spec["workload"]["suite_id"]
+    run = {"schema": "task_qualification_run.v1", "run_id": "run-1",
+           "suite_version": suite_id, "scope": {"task_kind": "embedding"}}
+    qualification = {"run_id": "run-1", "suite_version": suite_id,
+                     "dataset_hash": spec["workload"]["data_sha256"]}
+    reason = "qualification_suite_identity_mismatch_or_unattested"
+
+    matching = inspect_task_qualification_for_recipe(candidate, spec, run, qualification)
+    assert reason not in matching["reasons"]
+    assert matching["status"] == "unverified_attempt"
+    assert matching["trusted_measurements"] == []
+
+    for run_suite, receipt_suite in (
+        ("previous-suite", suite_id),
+        (None, suite_id),
+        (suite_id, "previous-suite"),
+        (suite_id, None),
+    ):
+        result = inspect_task_qualification_for_recipe(
+            candidate, spec, {**run, "suite_version": run_suite},
+            {**qualification, "suite_version": receipt_suite},
+        )
+        assert reason in result["reasons"]
+        assert result["status"] == "unverified_attempt"
+        assert result["trusted_measurements"] == []
+        assert result["evidence_origin_authenticated"] is False
+
+
+def test_run_binding_requires_an_explicit_matching_run_id():
+    candidate, spec = _candidate(), _spec()
+    reason = "qualification_run_binding_mismatch_or_unattested"
+    for run_id, qualification_id in (
+        ("run-1", "run-1"),
+        ("run-1", "run-2"),
+        ("run-1", None),
+        (None, None),
+        ("", ""),
+        (" ", " "),
+        (1, 1),
+    ):
+        result = inspect_task_qualification_for_recipe(
+            candidate, spec, {"run_id": run_id}, {"run_id": qualification_id},
+        )
+        assert (reason in result["reasons"]) == (run_id != "run-1" or qualification_id != "run-1")
+        assert result["status"] == "unverified_attempt"
+        assert result["trusted_measurements"] == []

@@ -1042,7 +1042,7 @@ def _desc_artifact() -> str:
 
 
 def _desc_recipe_candidates() -> str:
-    return "List persisted portable recipe candidate versions. This read-only action does not execute experiments or activate a recipe."
+    return "Plan recipe discovery, list candidate versions, record or read attempts, and inspect task qualification evidence for missing recipe proof. Inspection treats supplied records as untrusted; no action executes experiments or activates recipes."
 
 
 if TYPE_CHECKING:

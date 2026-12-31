@@ -105,6 +105,26 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
         priority=payload.get("priority", ("quality", "speed", "energy")),
         attempted_experiment_ids=attempted_experiment_ids,
     )
+    if payload.get("candidate_catalog") == "selected_stock_models":
+        # These declarations come only from the built-in content-pinned catalog,
+        # not from a caller's candidate or qualification claim.
+        result["catalog_sources"] = {
+            "catalog": "selected_stock_models",
+            "state": "source_declarations_only",
+            "availability_verified": False,
+            "activation_authorized": False,
+            "external_distribution_allowed": False,
+            "profiles": [
+                {
+                    "candidate_id": candidate["id"],
+                    "artifact_set_sha256": candidate["artifact_set_sha256"],
+                    "artifact_provenance": candidate["artifact_provenance"],
+                    "runtime_identity": candidate.get("runtime_identity"),
+                    "runtime_distribution_manifest": candidate["runtime_distribution_manifest"],
+                }
+                for candidate in candidates
+            ],
+        }
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
@@ -127,8 +147,20 @@ def build_recipe_experiment_response(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("recipe experiment payload must be an object")
     action = payload.get("action")
+    if action == "experiment_inspect":
+        candidate, spec = payload.get("candidate"), payload.get("spec")
+        if not isinstance(candidate, dict) or not isinstance(spec, dict):
+            raise ValueError("recipe experiment candidate and spec are required")
+        from .recipe_task_qualification_adapter import inspect_task_qualification_for_recipe
+        return {
+            "success": True,
+            "inspection": inspect_task_qualification_for_recipe(
+                candidate, spec, payload.get("run"), payload.get("qualification"),
+                run_artifact_id=payload.get("run_artifact_id"),
+            ),
+        }
     if action not in {"record", "get"}:
-        raise ValueError("recipe experiment action must be record or get")
+        raise ValueError("recipe experiment action must be record, get or experiment_inspect")
     from .recipe_candidate_store import RecipeCandidateStore
     from .state_paths import configured_state_dir
 

@@ -93,12 +93,17 @@ def inspect_task_qualification_for_recipe(
             # of the complete executable/dependency closure.
             reasons.add("runtime_closure_sha256_unattested")
 
-    if qualification.get("run_id") != run.get("run_id"):
+    run_id = run.get("run_id")
+    if (not isinstance(run_id, str) or not run_id.strip()
+            or qualification.get("run_id") != run_id):
         reasons.add("qualification_run_binding_mismatch_or_unattested")
     scope = run.get("scope")
     workload = spec.get("workload") if isinstance(spec, Mapping) else None
     if isinstance(scope, Mapping) and isinstance(workload, Mapping):
-        if qualification.get("suite_version") != workload.get("suite_id"):
+        suite_id = workload.get("suite_id")
+        if (not isinstance(suite_id, str) or not suite_id.strip()
+                or run.get("suite_version") != suite_id
+                or qualification.get("suite_version") != suite_id):
             reasons.add("qualification_suite_identity_mismatch_or_unattested")
         if qualification.get("dataset_hash") != workload.get("data_sha256"):
             reasons.add("qualification_dataset_identity_mismatch_or_unattested")

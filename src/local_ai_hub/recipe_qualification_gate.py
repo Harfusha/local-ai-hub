@@ -1,0 +1,239 @@
+"""Deterministic quality gate for already trusted recipe benchmark receipts.
+
+This module does not authenticate receipts or run experiments. Its caller
+must provide measurements authenticated by a trusted in-process integration.
+The publication helper accepts only that trusted evidence after quality gates pass.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import json
+import math
+from statistics import median, pstdev
+from typing import Any
+
+
+_SUPPORTED_METRICS = frozenset({"quality_score", "duration_ms"})
+_UNSUPPORTED_METRICS = frozenset({
+    "ttft_ms", "throughput_tokens_per_second", "ram_bytes", "vram_bytes",
+    "energy_joules", "cold_start_ms", "warm_start_ms",
+})
+_REQUIRED_RECEIPT_FLAGS = {
+    "completed": True,
+    "truncated": False,
+    "fallback_used": False,
+    "synthetic": False,
+    "native_execution": True,
+    "physical_device_placement": True,
+    "cleanup_confirmed": True,
+}
+
+
+def _canonical(value: Any) -> str:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("recipe_qualification_value_not_json") from exc
+
+
+def _number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _measurements(value: Any, label: str) -> list[Mapping[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
+        raise ValueError(f"recipe_qualification_{label}_measurements_required")
+    result: list[Mapping[str, Any]] = []
+    seen: set[str] = set()
+    experiment_ids: set[str] = set()
+    for row in value:
+        if not isinstance(row, Mapping):
+            raise ValueError(f"recipe_qualification_{label}_measurement_invalid")
+        measurement_id, experiment_id = row.get("measurement_id"), row.get("experiment_id")
+        if not isinstance(measurement_id, str) or not measurement_id or not isinstance(experiment_id, str) or not experiment_id:
+            raise ValueError(f"recipe_qualification_{label}_measurement_identity_missing")
+        if measurement_id in seen:
+            raise ValueError(f"recipe_qualification_{label}_measurement_duplicate")
+        seen.add(measurement_id)
+        experiment_ids.add(experiment_id)
+        if any(row.get(name) is not expected for name, expected in _REQUIRED_RECEIPT_FLAGS.items()):
+            raise ValueError(f"recipe_qualification_{label}_receipt_incomplete")
+        if not _number(row.get("quality_score")) or not _number(row.get("duration_ms")) or row["duration_ms"] <= 0:
+            raise ValueError(f"recipe_qualification_{label}_required_metric_missing")
+        result.append(row)
+    if len(experiment_ids) != 1:
+        raise ValueError(f"recipe_qualification_{label}_experiment_identity_mismatch")
+    return result
+
+
+def _identity(spec: Mapping[str, Any]) -> str:
+    workload = spec.get("workload")
+    method = spec.get("methodology")
+    seed = spec.get("seed")
+    if not isinstance(workload, Mapping) or not workload or not isinstance(method, Mapping) or not method:
+        raise ValueError("recipe_qualification_workload_and_methodology_required")
+    if type(seed) is not int:
+        raise ValueError("recipe_qualification_seed_required")
+    if not isinstance(workload.get("suite_id"), str) or not workload.get("suite_id"):
+        raise ValueError("recipe_qualification_suite_id_required")
+    data_digest = workload.get("data_sha256")
+    if (not isinstance(data_digest, str) or len(data_digest) != 64
+            or any(character not in "0123456789abcdef" for character in data_digest)):
+        raise ValueError("recipe_qualification_data_digest_required")
+    return _canonical({"workload": workload, "seed": seed, "methodology": method})
+
+
+def evaluate_recipe_qualification(
+    *,
+    baseline_spec: Mapping[str, Any],
+    candidate_spec: Mapping[str, Any],
+    baseline_measurements: Sequence[Mapping[str, Any]],
+    candidate_measurements: Sequence[Mapping[str, Any]],
+    thresholds: Mapping[str, Any],
+    trusted_inputs: bool,
+) -> dict[str, Any]:
+    """Evaluate exact, repeated baseline and candidate receipts against floors.
+
+    ``trusted_inputs`` is an explicit integration assertion, not authentication.
+    Callers must establish receipt provenance before passing records here. Only
+    quality and completion duration exist in the current candidate-store schema.
+    Requirements for unimplemented metrics fail closed and remain visible.
+    """
+    if trusted_inputs is not True:
+        raise ValueError("recipe_qualification_trusted_inputs_required")
+    if not isinstance(baseline_spec, Mapping) or not isinstance(candidate_spec, Mapping):
+        raise ValueError("recipe_qualification_specs_required")
+    if not isinstance(thresholds, Mapping):
+        raise ValueError("recipe_qualification_thresholds_required")
+    if _identity(baseline_spec) != _identity(candidate_spec):
+        return {
+            "schema": "hub-recipe-qualification-decision/1",
+            "promotion_ready": False,
+            "status": "rejected",
+            "reasons": ["baseline_candidate_workload_identity_mismatch"],
+            "unsupported_metrics": [],
+            "metrics": {},
+            "trust_boundary": "trusted_in_process_inputs_required",
+        }
+
+    minimum_quality = thresholds.get("minimum_quality_score")
+    maximum_regression = thresholds.get("maximum_quality_regression")
+    minimum_repeats = thresholds.get("minimum_repeats")
+    maximum_duration = thresholds.get("maximum_completion_time_ms")
+    maximum_duration_cv = thresholds.get("maximum_duration_cv")
+    minimum_speedup = thresholds.get("minimum_speedup_ratio", 0.0)
+    required_metrics = thresholds.get("required_metrics", ["quality_score", "duration_ms"])
+    if (not _number(minimum_quality) or not _number(maximum_regression) or maximum_regression < 0
+            or type(minimum_repeats) is not int or minimum_repeats < 2
+            or not _number(maximum_duration) or maximum_duration <= 0
+            or not _number(maximum_duration_cv) or maximum_duration_cv < 0
+            or not _number(minimum_speedup) or minimum_speedup < 0
+            or not isinstance(required_metrics, Sequence) or isinstance(required_metrics, (str, bytes))
+            or any(not isinstance(metric, str) for metric in required_metrics)):
+        raise ValueError("recipe_qualification_thresholds_invalid")
+
+    unsupported = sorted(set(required_metrics) - _SUPPORTED_METRICS)
+    baseline = _measurements(baseline_measurements, "baseline")
+    candidate = _measurements(candidate_measurements, "candidate")
+    reasons: list[str] = []
+    if len(baseline) < minimum_repeats:
+        reasons.append("baseline_repeat_count_below_minimum")
+    if len(candidate) < minimum_repeats:
+        reasons.append("candidate_repeat_count_below_minimum")
+    if unsupported:
+        reasons.append("required_metrics_unsupported_by_receipt_schema")
+
+    baseline_quality = [float(row["quality_score"]) for row in baseline]
+    candidate_quality = [float(row["quality_score"]) for row in candidate]
+    baseline_duration = [float(row["duration_ms"]) for row in baseline]
+    candidate_duration = [float(row["duration_ms"]) for row in candidate]
+    baseline_median_duration = median(baseline_duration)
+    candidate_median_duration = median(candidate_duration)
+    duration_cv = pstdev(candidate_duration) / (sum(candidate_duration) / len(candidate_duration))
+    speedup = baseline_median_duration / candidate_median_duration
+    candidate_min_quality = min(candidate_quality)
+    baseline_min_quality = min(baseline_quality)
+    quality_drop = max(0.0, baseline_min_quality - candidate_min_quality)
+
+    if candidate_min_quality < minimum_quality:
+        reasons.append("candidate_quality_below_floor")
+    if quality_drop > maximum_regression:
+        reasons.append("candidate_quality_regression_exceeds_limit")
+    if max(candidate_duration) > maximum_duration:
+        reasons.append("candidate_completion_time_exceeds_limit")
+    if duration_cv > maximum_duration_cv:
+        reasons.append("candidate_duration_unstable")
+    if speedup < minimum_speedup:
+        reasons.append("candidate_speedup_below_minimum")
+
+    return {
+        "schema": "hub-recipe-qualification-decision/1",
+        "promotion_ready": not reasons,
+        "status": "promotion_ready" if not reasons else "rejected",
+        "reasons": reasons,
+        "unsupported_metrics": unsupported,
+        "metrics": {
+            "baseline_min_quality_score": baseline_min_quality,
+            "candidate_min_quality_score": candidate_min_quality,
+            "quality_drop": quality_drop,
+            "baseline_median_completion_time_ms": baseline_median_duration,
+            "candidate_median_completion_time_ms": candidate_median_duration,
+            "candidate_max_completion_time_ms": max(candidate_duration),
+            "candidate_duration_cv": duration_cv,
+            "median_completion_speedup": speedup,
+        },
+        "trust_boundary": "trusted_in_process_inputs_required",
+    }
+
+
+def qualify_and_publish_recipe_candidate(
+    store: Any,
+    candidate: Mapping[str, Any],
+    *,
+    baseline_spec: Mapping[str, Any],
+    candidate_spec: Mapping[str, Any],
+    baseline_evidence: Any,
+    candidate_evidence: Any,
+    thresholds: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Publish versioned candidate only from trusted evidence that passes quality gates.
+
+    This is an in-process integration boundary. The caller must pass evidence
+    envelopes created after independent receipt authentication. External records
+    alone cannot be promoted by this helper.
+    """
+    from copy import deepcopy
+
+    from .recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence
+
+    if not isinstance(store, RecipeCandidateStore):
+        raise ValueError("recipe_qualification_candidate_store_required")
+    if not isinstance(candidate, Mapping) or not isinstance(candidate.get("id"), str):
+        raise ValueError("recipe_qualification_candidate_required")
+    if not isinstance(baseline_evidence, TrustedRecipeEvidence) or not isinstance(
+        candidate_evidence, TrustedRecipeEvidence
+    ):
+        raise ValueError("recipe_qualification_trusted_evidence_required")
+
+    decision = evaluate_recipe_qualification(
+        baseline_spec=baseline_spec,
+        candidate_spec=candidate_spec,
+        baseline_measurements=baseline_evidence.measurements,
+        candidate_measurements=candidate_evidence.measurements,
+        thresholds=thresholds,
+        trusted_inputs=True,
+    )
+    if decision["promotion_ready"] is not True:
+        return {
+            "decision": decision,
+            "publication": {"performed": False, "reason": "qualification_gate_rejected"},
+        }
+
+    qualified = deepcopy(dict(candidate))
+    qualified["qualification_status"] = "qualified"
+    published = store.publish(qualified, candidate_evidence)
+    return {
+        "decision": decision,
+        "publication": {"performed": True, "candidate": published},
+    }

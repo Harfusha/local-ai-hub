@@ -7,12 +7,15 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 - CLI planning: `python tools/recipe_discovery.py --input request.json`
 - CLI candidate listing: `python tools/recipe_discovery.py --list-candidates --state-dir <state-dir>`
 - CLI experiment attempt record/read: `--record-attempt <json-file>` or `--get-attempt <sha256>`, both with `--state-dir <absolute-state-dir>`
+- CLI task receipt inspection: `--inspect-task-qualification <json-file>`; treats supplied run and receipt as untrusted and reports missing recipe proof
 - HTTP planning: authenticated `POST /api/recipe-discovery` with a JSON request body
 - HTTP candidate listing: authenticated `GET /api/recipe-candidates` (no query parameters)
 - HTTP experiment attempt record/read: authenticated `POST /api/recipe-experiments` with `{"action":"record",...}` or `{"action":"get","experiment_id":"<sha256>"}`
+- HTTP task receipt inspection: authenticated `POST /api/recipe-experiments` with `{"action":"experiment_inspect","candidate":{...},"spec":{...},"run":{...},"qualification":{...}}`
 - MCP planning: `local_ai_recipe_candidates(action="plan", request={...})`
 - MCP candidate listing: `local_ai_recipe_candidates(action="list")`
 - MCP experiment attempt record/read: `local_ai_recipe_candidates(action="experiment_record", request={...})` and `action="experiment_get"`
+- MCP task receipt inspection: `local_ai_recipe_candidates(action="experiment_inspect", request={candidate, spec, run, qualification, run_artifact_id})`
 
 Both accept `candidates` and `role`, with optional `hardware`, `measurements`, `benchmark_suite`, and `priority`. If `hardware` is omitted, the CLI and HTTP route use the local bounded hardware adapter. Supplying `hardware` keeps deterministic simulation/replay available. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
 
@@ -38,6 +41,6 @@ HTTP and CLI planning inputs are untrusted. Submitted measurements and their cla
 
 ## Evidence boundary
 
-The planner uses caller-supplied hardware or the local host snapshot and caller-supplied candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only; there is no integrated qualification runner, receipt verifier, or candidate publisher. The store records a trusted-caller evidence assertion but does not authenticate its author. The new in-process scheduler is not wired into the Hub service. Physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.
+The planner uses caller-supplied hardware or the local host snapshot and caller-supplied candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only. An in-process quality gate can publish only when an integration supplies already authenticated `TrustedRecipeEvidence`; no production receipt verifier or benchmark runner supplies that evidence today. The store records a trusted-caller evidence assertion but does not authenticate its author. The new in-process scheduler is not wired into the Hub service. Physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.
 
-Existing `task_qualification` quality receipts are not sufficient recipe receipts: they do not bind the full runtime closure digest or a recipe-run cleanup receipt. The diagnostic adapter keeps them `unverified_attempt` and never wraps them as `TrustedRecipeEvidence`.
+Existing `task_qualification` quality receipts are not sufficient recipe receipts: they do not bind the full runtime closure digest or a recipe-run cleanup receipt. The CLI, HTTP and MCP inspection action reports these gaps, keeps the result `unverified_attempt`, and never wraps supplied records as `TrustedRecipeEvidence`.

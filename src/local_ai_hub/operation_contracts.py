@@ -1735,13 +1735,13 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
     "local_ai_recipe_candidates": {
         **_tool_contract(
             "local_ai_recipe_candidates", "artifacts", "action",
-            ("list", "plan", "experiment_record", "experiment_get"),
+            ("list", "plan", "experiment_record", "experiment_get", "experiment_inspect"),
             timeout="Hub state read, local hardware probe, or bounded recipe evidence persistence; capped by configured max_request_timeout_seconds",
-            projection="artifact", read_only=("list", "plan", "experiment_get"), selector_required=False,
-            required={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",)},
-            non_empty={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",)},
+            projection="artifact", read_only=("list", "plan", "experiment_get", "experiment_inspect"), selector_required=False,
+            required={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
+            non_empty={"plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
             action_effects={"experiment_record": "candidate_store"},
-            allowed={"list": (), "plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",)},
+            allowed={"list": (), "plan": ("request",), "experiment_record": ("request",), "experiment_get": ("request",), "experiment_inspect": ("request",)},
             properties={
                 "action": {"type": "string", "default": "list"},
                 "request": {
@@ -1757,6 +1757,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                         "attempted_experiment_ids": {"type": "array", "items": {"type": "string"}},
                         "candidate": {"type": "object"},
                         "spec": {"type": "object"},
+                        "run": {"type": "object"},
+                        "qualification": {"type": "object"},
+                        "run_artifact_id": {"type": "string", "minLength": 1},
                         "outcome": {"type": "object"},
                         "experiment_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                     },

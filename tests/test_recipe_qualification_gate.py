@@ -1,0 +1,269 @@
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence
+from local_ai_hub.recipe_qualification_gate import (
+    evaluate_recipe_qualification,
+    qualify_and_publish_recipe_candidate,
+)
+
+
+def _spec():
+    return {
+        "workload": {"suite_id": "code-heldout-v1", "data_sha256": "a" * 64, "context_tokens": 4096},
+        "seed": 31,
+        "methodology": {"id": "quality-and-completion-v1", "version": 2},
+    }
+
+
+def _measurements(prefix, experiment_id, qualities, durations):
+    rows = []
+    for index, (quality, duration) in enumerate(zip(qualities, durations, strict=True)):
+        rows.append({
+            "measurement_id": f"{prefix}-{index}",
+            "experiment_id": experiment_id,
+            "quality_score": quality,
+            "duration_ms": duration,
+            "completed": True,
+            "truncated": False,
+            "fallback_used": False,
+            "synthetic": False,
+            "native_execution": True,
+            "physical_device_placement": True,
+            "cleanup_confirmed": True,
+        })
+    return rows
+
+
+def _inputs():
+    spec = _spec()
+    baseline = _measurements("base", "baseline-id", [0.94, 0.95, 0.94], [118, 120, 122])
+    candidate = _measurements("candidate", "candidate-id", [0.93, 0.94, 0.94], [96, 100, 103])
+    thresholds = {
+        "minimum_quality_score": 0.92,
+        "maximum_quality_regression": 0.03,
+        "minimum_repeats": 3,
+        "maximum_completion_time_ms": 110,
+        "maximum_duration_cv": 0.05,
+        "minimum_speedup_ratio": 1.1,
+        "required_metrics": ["quality_score", "duration_ms"],
+    }
+    return spec, baseline, candidate, thresholds
+
+
+def test_passing_repeated_same_suite_receipts_are_promotion_ready():
+    spec, baseline, candidate, thresholds = _inputs()
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec,
+        candidate_spec=spec,
+        baseline_measurements=baseline,
+        candidate_measurements=candidate,
+        thresholds=thresholds,
+        trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is True
+    assert result["status"] == "promotion_ready"
+    assert result["unsupported_metrics"] == []
+    assert result["metrics"]["median_completion_speedup"] >= 1.1
+
+
+def test_quality_floor_failure_blocks_promotion():
+    spec, baseline, candidate, thresholds = _inputs()
+    candidate[0]["quality_score"] = 0.80
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+        candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is False
+    assert "candidate_quality_below_floor" in result["reasons"]
+
+
+def test_excessive_quality_regression_blocks_promotion():
+    spec, baseline, candidate, thresholds = _inputs()
+    candidate[0]["quality_score"] = 0.90
+    thresholds["minimum_quality_score"] = 0.85
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+        candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is False
+    assert "candidate_quality_regression_exceeds_limit" in result["reasons"]
+
+
+def test_insufficient_repeats_block_promotion():
+    spec, baseline, candidate, thresholds = _inputs()
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline[:2],
+        candidate_measurements=candidate[:2], thresholds=thresholds, trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is False
+    assert "baseline_repeat_count_below_minimum" in result["reasons"]
+    assert "candidate_repeat_count_below_minimum" in result["reasons"]
+
+
+def test_mismatched_suite_identity_blocks_promotion():
+    spec, baseline, candidate, thresholds = _inputs()
+    other = {**spec, "workload": {**spec["workload"], "data_sha256": "b" * 64}}
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=other, baseline_measurements=baseline,
+        candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is False
+    assert result["reasons"] == ["baseline_candidate_workload_identity_mismatch"]
+
+
+def test_missing_metric_and_unsupported_requirement_are_visible_and_fail_closed():
+    spec, baseline, candidate, thresholds = _inputs()
+    del candidate[0]["duration_ms"]
+    thresholds["required_metrics"] = ["quality_score", "duration_ms", "energy_joules"]
+
+    with pytest.raises(ValueError, match="recipe_qualification_candidate_required_metric_missing"):
+        evaluate_recipe_qualification(
+            baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+            candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+        )
+
+
+def test_unsupported_required_metric_is_reported_without_treating_it_as_zero():
+    spec, baseline, candidate, thresholds = _inputs()
+    thresholds["required_metrics"].append("energy_joules")
+
+    result = evaluate_recipe_qualification(
+        baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+        candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+    )
+
+    assert result["promotion_ready"] is False
+    assert result["unsupported_metrics"] == ["energy_joules"]
+    assert "required_metrics_unsupported_by_receipt_schema" in result["reasons"]
+
+
+@pytest.mark.parametrize("trusted_inputs", [False, 1, None])
+def test_untrusted_or_non_boolean_trust_assertion_is_rejected(trusted_inputs):
+    spec, baseline, candidate, thresholds = _inputs()
+
+    with pytest.raises(ValueError, match="recipe_qualification_trusted_inputs_required"):
+        evaluate_recipe_qualification(
+            baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+            candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=trusted_inputs,
+        )
+
+
+def test_duplicate_or_incomplete_measurement_fails_closed():
+    spec, baseline, candidate, thresholds = _inputs()
+    candidate[1]["measurement_id"] = candidate[0]["measurement_id"]
+
+    with pytest.raises(ValueError, match="recipe_qualification_candidate_measurement_duplicate"):
+        evaluate_recipe_qualification(
+            baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+            candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+        )
+
+
+def test_mixed_experiment_id_repeats_are_rejected():
+    spec, baseline, candidate, thresholds = _inputs()
+    candidate[1]["experiment_id"] = "different-candidate-experiment"
+
+    with pytest.raises(ValueError, match="recipe_qualification_candidate_experiment_identity_mismatch"):
+        evaluate_recipe_qualification(
+            baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+            candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+        )
+
+
+def test_malformed_dataset_digest_is_rejected():
+    spec, baseline, candidate, thresholds = _inputs()
+    spec["workload"]["data_sha256"] = "z" * 64
+
+    with pytest.raises(ValueError, match="recipe_qualification_data_digest_required"):
+        evaluate_recipe_qualification(
+            baseline_spec=spec, candidate_spec=spec, baseline_measurements=baseline,
+            candidate_measurements=candidate, thresholds=thresholds, trusted_inputs=True,
+        )
+
+
+def _publishable_candidate():
+    return {
+        "id": "recipe-gate-test",
+        "qualification_status": "candidate",
+        "role": "embedding",
+        "model_identity": {"id": "approved/embed", "revision": "rev-1", "sha256": "a" * 64},
+        "runtime_identity": {"id": "cpu-runtime", "version": "1.0", "closure_sha256": "b" * 64},
+        "capability_predicates": {"requires": ["avx2"]},
+        "recipe": {"threads": 4},
+    }
+
+
+def _publishable_evidence(candidate, prefix, experiment_id, qualities, durations):
+    model = candidate["model_identity"]
+    runtime = candidate["runtime_identity"]
+    rows = []
+    for index, (quality, duration) in enumerate(zip(qualities, durations, strict=True)):
+        rows.append({
+            "measurement_id": f"{prefix}-{index}",
+            "experiment_id": experiment_id,
+            "candidate_id": candidate["id"],
+            "model_id": model["id"],
+            "model_revision": model["revision"],
+            "model_sha256": model["sha256"],
+            "runtime_id": runtime["id"],
+            "runtime_version": runtime["version"],
+            "runtime_sha256": runtime["closure_sha256"],
+            "completed": True,
+            "truncated": False,
+            "fallback_used": False,
+            "synthetic": False,
+            "native_execution": True,
+            "physical_device_placement": True,
+            "cleanup_confirmed": True,
+            "receipt_sha256": f"{index + 1:064x}",
+            "quality_score": quality,
+            "duration_ms": duration,
+        })
+    return TrustedRecipeEvidence._from_trusted_caller(rows)
+
+
+def test_passing_gate_publishes_qualified_candidate(tmp_path: Path):
+    spec, _, _, thresholds = _inputs()
+    candidate = _publishable_candidate()
+    baseline = _publishable_evidence(candidate, "base", "baseline-id", [0.94, 0.95, 0.94], [118, 120, 122])
+    proposed = _publishable_evidence(candidate, "candidate", "candidate-id", [0.93, 0.94, 0.94], [96, 100, 103])
+    store = RecipeCandidateStore(tmp_path)
+
+    result = qualify_and_publish_recipe_candidate(
+        store, candidate, baseline_spec=spec, candidate_spec=spec,
+        baseline_evidence=baseline, candidate_evidence=proposed, thresholds=thresholds,
+    )
+
+    assert result["decision"]["promotion_ready"] is True
+    assert result["publication"]["performed"] is True
+    assert result["publication"]["candidate"]["qualification_status"] == "qualified"
+    assert len(store.list_versions(candidate["id"])) == 1
+
+
+def test_rejected_gate_does_not_publish_candidate(tmp_path: Path):
+    spec, _, _, thresholds = _inputs()
+    candidate = _publishable_candidate()
+    baseline = _publishable_evidence(candidate, "base", "baseline-id", [0.94, 0.95, 0.94], [118, 120, 122])
+    proposed = _publishable_evidence(candidate, "candidate", "candidate-id", [0.70, 0.71, 0.72], [96, 100, 103])
+    store = RecipeCandidateStore(tmp_path)
+
+    result = qualify_and_publish_recipe_candidate(
+        store, candidate, baseline_spec=spec, candidate_spec=spec,
+        baseline_evidence=baseline, candidate_evidence=proposed, thresholds=thresholds,
+    )
+
+    assert result["decision"]["promotion_ready"] is False
+    assert result["publication"]["performed"] is False
+    assert store.list_versions(candidate["id"]) == []

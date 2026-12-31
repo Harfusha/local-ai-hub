@@ -600,6 +600,7 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "model_id": f"{profile['model']}@sha256:{model_digest}",
             "backend_id": f"{runtime['backend']}:{runtime['revision']}:{runtime['accelerator']}",
             "artifact_set_sha256": artifact_set_sha256,
+            "artifact_provenance": model_artifacts,
             "qualification_status": "candidate",
             "roles": [role],
             "requires": ([] if runtime["accelerator"] == "cpu" else [runtime["accelerator"]]),
