@@ -98,11 +98,52 @@ def test_orchestrator_registers_local_trainer_without_injected_fake(tmp_path):
 def test_triplet_eval_reports_accuracy_and_margin_per_dimension():
     class Encoder:
         def encode(self, texts, **_kwargs):
-            vectors = {"query": [1.0, 0.0], "positive": [1.0, 0.0], "negative": [0.0, 1.0]}
+            vectors = {
+                "query": [1.0] + [0.0] * 255,
+                "positive": [1.0] + [0.0] * 255,
+                "negative": [0.0, 1.0] + [0.0] * 254,
+            }
             return [vectors[text] for text in texts]
 
     row = {"query": "query", "positive": "positive", "negative": "negative"}
-    metrics = _evaluate_triplets(Encoder(), [row], [1, 2], 1)
-    assert metrics["1"]["triplet_accuracy"] == 1.0
-    assert metrics["2"]["mean_positive_negative_margin"] == pytest.approx(1.0)
-    assert metrics["2"]["triplet_count"] == 1
+    metrics = _evaluate_triplets(Encoder(), [row], [256], 1)
+    assert metrics["256"]["triplet_accuracy"] == 1.0
+    assert metrics["256"]["mean_positive_negative_margin"] == pytest.approx(1.0)
+    assert metrics["256"]["triplet_count"] == 1
+    json.dumps(metrics, allow_nan=False)
+
+
+def test_triplet_eval_rejects_bad_vector_count_and_width():
+    row = {"query": "q", "positive": "p", "negative": "n"}
+
+    class TooFew:
+        def encode(self, *_args, **_kwargs):
+            return [[1.0] * 256, [1.0] * 256]
+
+    with pytest.raises(ValueError, match="returned 2 vectors for 3 texts"):
+        _evaluate_triplets(TooFew(), [row], [256], 1)
+
+    class TooShort:
+        def encode(self, *_args, **_kwargs):
+            return [[1.0] * 255 for _ in range(3)]
+
+    with pytest.raises(ValueError, match="255 dimensions; 256 required"):
+        _evaluate_triplets(TooShort(), [row], [256], 1)
+
+
+def test_triplet_eval_rejects_nonfinite_and_zero_norm_embeddings():
+    row = {"query": "q", "positive": "p", "negative": "n"}
+
+    class Nonfinite:
+        def encode(self, *_args, **_kwargs):
+            return [[float("nan")] + [0.0] * 255, [1.0] * 256, [1.0] * 256]
+
+    with pytest.raises(ValueError, match="non-finite"):
+        _evaluate_triplets(Nonfinite(), [row], [256], 1)
+
+    class ZeroNorm:
+        def encode(self, *_args, **_kwargs):
+            return [[0.0] * 256, [1.0] * 256, [1.0] * 256]
+
+    with pytest.raises(ValueError, match="zero or invalid norm"):
+        _evaluate_triplets(ZeroNorm(), [row], [256], 1)

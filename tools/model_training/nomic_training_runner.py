@@ -82,27 +82,66 @@ def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str,
 
 def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[int], batch_size: int) -> dict[str, Any]:
     """Score explicit positive vs hard-negative triplets at each Matryoshka dimension."""
-    if not rows or not dimensions:
+    if not rows or not dimensions or type(batch_size) is not int or batch_size < 1:
         raise ValueError("triplet evaluation needs rows and target dimensions")
+    if any(type(dimension) is not int or dimension < 1 for dimension in dimensions):
+        raise ValueError("triplet evaluation dimensions must be positive integers")
+    max_dimension = max(dimensions)
     results: dict[str, Any] = {}
     totals = {dimension: {"wins": 0, "ties": 0, "margin": 0.0} for dimension in dimensions}
     for start in range(0, len(rows), batch_size):
         batch = rows[start:start + batch_size]
         texts = [text for row in batch for text in (row["query"], row["positive"], row["negative"])]
         vectors = model.encode(texts, batch_size=batch_size * 3, normalize_embeddings=False,
-                               show_progress_bar=False, convert_to_numpy=True, truncate_dim=max(dimensions))
+                               show_progress_bar=False, convert_to_numpy=True, truncate_dim=max_dimension)
+        try:
+            vector_count = len(vectors)
+        except TypeError as exc:
+            raise ValueError("encoder returned embeddings without a batch dimension") from exc
+        if vector_count != len(texts):
+            raise ValueError(f"encoder returned {vector_count} vectors for {len(texts)} texts")
+        norms: list[dict[int, float]] = []
+        for vector_index, vector in enumerate(vectors):
+            try:
+                vector_width = len(vector)
+            except TypeError as exc:
+                raise ValueError(f"embedding {vector_index} has no vector dimension") from exc
+            if vector_width < max_dimension:
+                raise ValueError(
+                    f"embedding {vector_index} has {vector_width} dimensions; {max_dimension} required"
+                )
+            numeric: list[float] = []
+            for component_index in range(max_dimension):
+                try:
+                    component = float(vector[component_index])
+                except (TypeError, ValueError, IndexError) as exc:
+                    raise ValueError(f"embedding {vector_index} contains an invalid component") from exc
+                if not math.isfinite(component):
+                    raise ValueError(f"embedding {vector_index} contains a non-finite component")
+                numeric.append(component)
+            vector_norms: dict[int, float] = {}
+            for dimension in dimensions:
+                norm_squared = math.fsum(numeric[index] * numeric[index] for index in range(dimension))
+                if not math.isfinite(norm_squared) or norm_squared <= 0.0:
+                    raise ValueError(f"embedding {vector_index} has zero or invalid norm at dimension {dimension}")
+                vector_norms[dimension] = math.sqrt(norm_squared)
+            norms.append(vector_norms)
         for offset in range(len(batch)):
             query, positive, negative = vectors[offset * 3:offset * 3 + 3]
             for dimension in dimensions:
-                def cosine(left: Any, right: Any) -> float:
-                    left_part, right_part = left[:dimension], right[:dimension]
-                    dot = sum(float(a) * float(b) for a, b in zip(left_part, right_part))
-                    left_norm = math.sqrt(sum(float(value) ** 2 for value in left_part))
-                    right_norm = math.sqrt(sum(float(value) ** 2 for value in right_part))
-                    return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
+                query_index = offset * 3
+                positive_index = query_index + 1
+                negative_index = query_index + 2
 
-                positive_score = cosine(query, positive)
-                negative_score = cosine(query, negative)
+                def cosine(left: Any, right: Any, left_index: int, right_index: int) -> float:
+                    dot = math.fsum(float(left[index]) * float(right[index]) for index in range(dimension))
+                    value = dot / (norms[left_index][dimension] * norms[right_index][dimension])
+                    if not math.isfinite(value):
+                        raise ValueError("triplet evaluator produced a non-finite cosine score")
+                    return value
+
+                positive_score = cosine(query, positive, query_index, positive_index)
+                negative_score = cosine(query, negative, query_index, negative_index)
                 totals[dimension]["wins"] += positive_score > negative_score
                 totals[dimension]["ties"] += positive_score == negative_score
                 totals[dimension]["margin"] += positive_score - negative_score
@@ -304,7 +343,9 @@ def make_local_nomic_trainer(
             "deploy_dimension": manifest.get("deploy_dimension"),
             "activated": False,
         }
-        (partial_dir / "training_receipt.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        (partial_dir / "training_receipt.json").write_text(
+            json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
         if run_dir.exists():
             raise FileExistsError("Nomic output was created concurrently; preserved incomplete run")
         os.replace(partial_dir, run_dir)
