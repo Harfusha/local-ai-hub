@@ -140,6 +140,23 @@ def _load_nomic_manifest(path: str | Path) -> tuple[Path, dict[str, Any], str]:
     return manifest_path, value, _sha256(manifest_path)
 
 
+def _validate_nomic_dataset(path: str | Path, manifest: Mapping[str, Any]) -> Path:
+    dataset_path = Path(path).expanduser().resolve()
+    if not dataset_path.is_file():
+        raise FileNotFoundError(dataset_path)
+    expected = manifest["dataset_input"]["sha256"]
+    if _sha256(dataset_path) != expected:
+        raise ValueError("Nomic dataset bytes do not match sealed manifest SHA-256")
+    rows = 0
+    with dataset_path.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                rows += 1
+    if rows != manifest["dataset_input"]["row_count"]:
+        raise ValueError("Nomic dataset row count does not match sealed manifest")
+    return dataset_path
+
+
 def register_nomic_contrastive_trainer(
     orchestrator: TrainingOrchestrator,
     *,
@@ -164,7 +181,11 @@ def register_nomic_contrastive_trainer(
             raise ValueError("Nomic dataset identity does not match queued job recipe")
         if recipe.get("base_model_revision") != manifest["base_model_revision"]:
             raise ValueError("Nomic base revision does not match queued job")
-        receipt = train(manifest_path, allow_model_download=False)
+        dataset_value = recipe.get("dataset_path")
+        if not isinstance(dataset_value, str) or not dataset_value.strip():
+            raise ValueError("Nomic job recipe needs a private local dataset_path")
+        dataset_path = _validate_nomic_dataset(dataset_value, manifest)
+        receipt = train(manifest_path, dataset_path=dataset_path, allow_model_download=False)
         if not isinstance(receipt, Mapping) or receipt.get("task_type") != NOMIC_TRAINING_TASK:
             raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")
         return {
@@ -182,10 +203,12 @@ def enqueue_nomic_contrastive(
     job_id: str,
     run_manifest_path: str | Path,
     *,
+    dataset_path: str | Path,
     recipe: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Queue only a sealed, split-validated manifest with exact source identity."""
+    """Queue sealed manifest and exact local dataset locator without copying data."""
     manifest_path, manifest, digest = _load_nomic_manifest(run_manifest_path)
+    dataset_file = _validate_nomic_dataset(dataset_path, manifest)
     job_recipe = dict(recipe or {})
     if job_recipe.get("trainer", NOMIC_TRAINING_TASK) != NOMIC_TRAINING_TASK:
         raise ValueError("Nomic embedding jobs require embedding_nomic_contrastive trainer")
@@ -193,6 +216,7 @@ def enqueue_nomic_contrastive(
         "trainer": NOMIC_TRAINING_TASK,
         "task_type": NOMIC_TRAINING_TASK,
         "run_manifest_path": str(manifest_path),
+        "dataset_path": str(dataset_file),
         "dataset_sha256": manifest["dataset_input"]["sha256"],
         "base_model_revision": manifest["base_model_revision"],
     })

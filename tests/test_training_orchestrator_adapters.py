@@ -80,9 +80,13 @@ def test_preprocessing_job_rejects_other_backend_before_training(tmp_path) -> No
     assert calls == []
 
 
-def _nomic_manifest(path, *, revision="a" * 40) -> str:
+def _nomic_manifest(path, dataset_path, *, revision="a" * 40) -> str:
+    dataset_path.write_bytes(b'{"id":"train"}\n{"id":"validation"}\n{"id":"holdout"}\n')
     manifest = build_training_manifest(base_model_revision=revision)
-    manifest["dataset_input"] = {"sha256": "b" * 64, "row_count": 3}
+    manifest["dataset_input"] = {
+        "sha256": hashlib.sha256(dataset_path.read_bytes()).hexdigest(),
+        "row_count": 3,
+    }
     manifest["dataset_validation"] = {
         "valid": True,
         "disjoint_checks_passed": True,
@@ -96,11 +100,12 @@ def test_nomic_job_pins_sealed_manifest_requires_admission_and_no_download(tmp_p
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     orchestrator = TrainingOrchestrator(store)
     manifest_path = tmp_path / "nomic.json"
-    manifest_hash = _nomic_manifest(manifest_path)
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    manifest_hash = _nomic_manifest(manifest_path, dataset_path)
     calls = []
 
-    def fake_train(path, *, allow_model_download):
-        calls.append((path, allow_model_download))
+    def fake_train(path, *, dataset_path, allow_model_download):
+        calls.append((path, dataset_path, allow_model_download))
         return {
             "task_type": "embedding_nomic_contrastive",
             "candidate_path": str(tmp_path / "candidate"),
@@ -108,28 +113,33 @@ def test_nomic_job_pins_sealed_manifest_requires_admission_and_no_download(tmp_p
         }
 
     register_nomic_contrastive_trainer(orchestrator, train=fake_train)
-    queued = enqueue_nomic_contrastive(orchestrator, "job-nomic-1", manifest_path)
+    queued = enqueue_nomic_contrastive(
+        orchestrator, "job-nomic-1", manifest_path, dataset_path=dataset_path,
+    )
     assert queued["state"] == "queued"
     with pytest.raises(ValueError, match="admission callback"):
         run_nomic_contrastive(orchestrator, "job-nomic-1", admit=None)
     result = run_nomic_contrastive(orchestrator, "job-nomic-1", admit=lambda _recipe: True)
     assert result["state"] == "complete"
     assert result["run_manifest_sha256"] == manifest_hash
-    assert result["dataset_sha256"] == "b" * 64
-    assert calls == [(manifest_path.resolve(), False)]
+    assert result["dataset_sha256"] == hashlib.sha256(dataset_path.read_bytes()).hexdigest()
+    assert calls == [(manifest_path.resolve(), dataset_path.resolve(), False)]
 
 
 def test_nomic_job_rejects_changed_manifest_without_training(tmp_path) -> None:
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     orchestrator = TrainingOrchestrator(store)
     manifest_path = tmp_path / "nomic.json"
-    _nomic_manifest(manifest_path)
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    _nomic_manifest(manifest_path, dataset_path)
     calls = []
     register_nomic_contrastive_trainer(
         orchestrator,
         train=lambda *_args, **_kwargs: calls.append(True),
     )
-    enqueue_nomic_contrastive(orchestrator, "job-nomic-2", manifest_path)
+    enqueue_nomic_contrastive(
+        orchestrator, "job-nomic-2", manifest_path, dataset_path=dataset_path,
+    )
     manifest_path.write_text('{"schema":"nomic_v2_moe_training_manifest.v1"}', encoding="utf-8")
     with pytest.raises(ValueError, match="identity does not match"):
         run_nomic_contrastive(orchestrator, "job-nomic-2", admit=lambda _recipe: True)
@@ -140,6 +150,29 @@ def test_nomic_job_rejects_unpinned_base_revision_before_queue(tmp_path) -> None
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     orchestrator = TrainingOrchestrator(store)
     manifest_path = tmp_path / "nomic.json"
-    _nomic_manifest(manifest_path, revision=None)
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    _nomic_manifest(manifest_path, dataset_path, revision=None)
     with pytest.raises(ValueError, match="exact 40-character base_model_revision"):
-        enqueue_nomic_contrastive(orchestrator, "job-nomic-3", manifest_path)
+        enqueue_nomic_contrastive(
+            orchestrator, "job-nomic-3", manifest_path, dataset_path=dataset_path,
+        )
+
+
+def test_nomic_job_rejects_changed_dataset_before_training(tmp_path) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    orchestrator = TrainingOrchestrator(store)
+    manifest_path = tmp_path / "nomic.json"
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    _nomic_manifest(manifest_path, dataset_path)
+    calls = []
+    register_nomic_contrastive_trainer(
+        orchestrator,
+        train=lambda *_args, **_kwargs: calls.append(True),
+    )
+    enqueue_nomic_contrastive(
+        orchestrator, "job-nomic-4", manifest_path, dataset_path=dataset_path,
+    )
+    dataset_path.write_text('{"id":"changed"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="dataset bytes do not match"):
+        run_nomic_contrastive(orchestrator, "job-nomic-4", admit=lambda _recipe: True)
+    assert calls == []
