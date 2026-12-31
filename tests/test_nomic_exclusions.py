@@ -53,6 +53,46 @@ def test_v2_projection_screen_reports_missing_groups_as_inconclusive():
                expected_training_manifest_sha256="9" * 64, training_triplets=b"[]")
 
 
+def test_v2_projection_screen_includes_text_history_hits():
+    dataset = {"documents": [{"document_id": "doc", "text": "Ｆoo   Straße"}],
+               "cases": [{"case_id": "query", "text": "Ｂar   Straße"}]}
+    dataset_raw = json.dumps(dataset, separators=(",", ":")).encode()
+    projection = {"schema": "nomic_disjoint_identity_projection.v1",
+                  "input_sha256": hashlib.sha256(dataset_raw).hexdigest(),
+                  "counts": {"document": 1, "query": 1},
+                  "identity_sets": {key: [] for key in (
+                      "source_sha256", "query_group_id_sha256", "group_id_sha256",
+                      "repo_id_sha256", "normalized_text_sha256")},
+                  "missing_metadata_counts": {"authored_group": 2}}
+    roster = {"query_group_encoding": "SHA256(UTF8(exact query_group_id))",
+              "splits": {name: {"original": "6" * 64, "derived": "7" * 64,
+                  "projects": {"sample": {"sources": [digit * 64], "query_groups": [group * 64]}}}
+                  for name, digit, group in (("train", "1", "b"),
+                                             ("validation", "2", "c"),
+                                             ("holdout", "3", "d"))}}
+    history = json.dumps(roster).encode()
+    role = lambda source, wire: {"rows": 1, "source": [_normalized_digest(source)],
+                                 "wire": [_normalized_digest(wire)]}
+    text_history = {"schema": "nomic-exclusion-text-identities.v1",
+                    "normalization": "SHA256(UTF8(' '.join(NFKC(value).split()).casefold()))",
+                    "unicode": unicodedata.unidata_version,
+                    "prior_sha256": hashlib.sha256(history).hexdigest(),
+                    "qualification": False,
+                    "sets": {name: {"original_sha256": "6" * 64, "derived_sha256": "7" * 64,
+                        "documents": role("foo strasse" if name == "train" else "other", "other wire"),
+                        "cases": role("other query", "other wire")} for name in roster["splits"]}}
+    text_history["sets"]["challenge512"] = {
+        "manifest_sha256": "4" * 64, "holdout_sha256": "5" * 64,
+        "documents": role("other", "other wire"), "cases": role("other", "other wire")}
+    result = screen(dataset_raw, json.dumps(projection).encode(), history,
+                    hashlib.sha256(history).hexdigest(),
+                    text_history=json.dumps(text_history).encode(),
+                    expected_text_history_sha256=hashlib.sha256(json.dumps(text_history).encode()).hexdigest())
+    assert result["status"] == "overlap"
+    assert result["document_text_hits"] == 1 and result["query_text_hits"] == 0
+    assert result["independence_verified"] is result["activation_allowed"] is False
+
+
 def _text_history_fixture(tmp_path, kind):
     def digest(raw):
         return hashlib.sha256(raw).hexdigest()
