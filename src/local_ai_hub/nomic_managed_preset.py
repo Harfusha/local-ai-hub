@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 from .managed_routes import managed_model_names, valid_managed_alias
@@ -193,6 +194,24 @@ def nomic_wire_content(text: str, *, query: bool) -> str:
     if text.startswith(opposite):
         raise ValueError("Nomic input contains the opposite task prefix")
     return apply_nomic_prefix(text, query=query)
+
+
+class NomicHoldoutInputs:
+    """Enforce distinct source and model inputs within each role/language."""
+
+    def __init__(self) -> None:
+        self._seen: set[tuple[bool, str, str, str]] = set()
+
+    def add(self, text: str, *, query: bool, language: str) -> str:
+        wire = nomic_wire_content(text, query=query)
+        keys = {
+            (query, language, kind, " ".join(unicodedata.normalize("NFKC", value).split()).casefold())
+            for kind, value in (("source", text), ("wire", wire))
+        }
+        if self._seen.intersection(keys):
+            raise ValueError("candidate_heldout_duplicate_input")
+        self._seen.update(keys)
+        return wire
 
 
 def nomic_tokenize_payload(preset: NomicManagedPreset, text: str, *, query: bool) -> dict[str, Any]:

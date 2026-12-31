@@ -15,13 +15,12 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import time
-import unicodedata
 from typing import Any
 
 from .nomic_candidate_measurements import MeasurementHold, RUNTIME_ROSTER_SHA, canonical_digest, owner_identity
 from .nomic_candidate_observer import candidate_input_digest
 from .nomic_managed_owner import NOMIC_CUDA_ENGINE_SHA256, NOMIC_OWNED_EXECUTION_PROTOCOL
-from .nomic_managed_preset import nomic_tokenize_payload
+from .nomic_managed_preset import NomicHoldoutInputs, nomic_tokenize_payload
 from .nomic_contract import NOMIC_V2_MOE_MODEL
 from .nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
@@ -603,7 +602,7 @@ class NomicHeldOutMeasurementWorkload(NomicMeasuredWorkload):
         _need(type(requests) is list and 80 <= len(requests) <= 160,
               "candidate_heldout_request_count_invalid")
         ids: set[str] = set()
-        normalized: dict[tuple[str, str], set[str]] = {}
+        inputs = NomicHoldoutInputs()
         counts = {(role, language): 0 for role in ("query", "document") for language in ("cs", "en")}
         output = []
         role_counts = {"query": 0, "document": 0}
@@ -619,11 +618,11 @@ class NomicHeldOutMeasurementWorkload(NomicMeasuredWorkload):
                   and len(request["text"].encode("utf-8")) <= 65536,
                   "candidate_heldout_request_invalid")
             role, language = request["role"], request["language"]
-            normalized_text = " ".join(unicodedata.normalize("NFKC", request["text"]).split()).casefold()
-            seen = normalized.setdefault((role, language), set())
-            _need(normalized_text not in seen, "candidate_heldout_duplicate_input")
+            try:
+                inputs.add(request["text"], query=role == "query", language=language)
+            except ValueError as exc:
+                raise MeasurementHold(str(exc)) from exc
             ids.add(request["request_id"])
-            seen.add(normalized_text)
             counts[(role, language)] += 1
             role_counts[role] += 1
             output.append(dict(request))

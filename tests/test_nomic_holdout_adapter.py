@@ -153,6 +153,29 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     assert all(not row["embedding"] for row in returned_vectors)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_holdout_rejects_wire_alias_before_owner_lookup(device):
+    service = object.__new__(service_repository.ServiceRepositoryMixin)
+    service.config = {}
+    dataset = json.loads(_holdout_bytes())
+    dataset["cases"][1]["text"] = "search_query: " + dataset["cases"][0]["text"]
+    raw = json.dumps(dataset).encode()
+    attestation = {
+        "schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(), "held_out_confirmed": True,
+        "valid_until": "2030-01-01T00:00:00+00:00",
+    }
+    with (patch.object(service_repository, "current_execution_budget", return_value=object()),
+          patch("local_ai_hub.model_capability_matrix.host_fingerprint") as fingerprint):
+        result = service.evaluate_nomic_embedding_candidate_holdout(
+            raw, expected_device=device, run_id="a" * 32,
+            approved_runtime_manifest_sha256="1" * 64, runtime_manifest_raw=b"manifest",
+            heldout_attestation=attestation, valid_until=attestation["valid_until"])
+    fingerprint.assert_not_called()
+    assert result["operation_not_started"] is True
+    assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
+
+
 def test_cpu_holdout_rejects_bad_attestation_before_owner_route():
     service = object.__new__(service_repository.ServiceRepositoryMixin)
     service.config = {}

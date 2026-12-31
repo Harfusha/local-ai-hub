@@ -894,7 +894,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
             canonical_digest, cpu_heldout_owner_identity, nomic_cpu_capability_fingerprint,
         )
         from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
-        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256, nomic_wire_content
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256, NomicHoldoutInputs
         from local_ai_hub.nomic_retrieval_config import (
             NOMIC_CPU_PROFILE, NOMIC_CPU_RUNTIME_ROSTER_SHA,
             nomic_input_protocol_id, parse_nomic_cpu_runtime_receipt,
@@ -1050,6 +1050,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
         run_id = terminal.get("run_id")
         if type(report.get("run_id")) is str and report.get("run_id") != run_id:
             reasons.append("candidate_nomic_cpu_run_id_mismatch")
+        inputs = NomicHoldoutInputs()
         expected: dict[str, tuple[str, str, str]] = {}
         if type(run_id) is not str or not run_id:
             reasons.append("candidate_nomic_cpu_run_id_invalid")
@@ -1062,7 +1063,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                     source_sha = hashlib.sha256(source).hexdigest()
                     request_id = hashlib.sha256(
                         f"{run_id}\0{role}\0{record[id_key]}\0{source_sha}".encode("utf-8")).hexdigest()
-                    prefix = nomic_wire_content(record["text"], query=role == "query")
+                    prefix = inputs.add(record["text"], query=role == "query", language=record["language"])
                     input_sha = canonical_digest([prefix])
                     expected[request_id] = (role, record["language"], input_sha)
         if (type(requests) is not list or type(public_requests) is not list

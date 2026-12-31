@@ -521,7 +521,7 @@ class ServiceRepositoryMixin:
         from .model_capability_matrix import host_fingerprint
         from .nomic_candidate_execution import NOMIC_Q5_SHA256, run_nomic_heldout_candidate
         from .nomic_candidate_measurements import canonical_digest, collect_candidate_session
-        from .nomic_managed_preset import nomic_wire_content
+        from .nomic_managed_preset import NomicHoldoutInputs
 
         budget = current_execution_budget()
         if (budget is None or expected_device not in {"cuda:0", "cpu"}
@@ -538,8 +538,11 @@ class ServiceRepositoryMixin:
                     "operation_not_started": True, "terminal": True, "retryable": False}
         try:
             dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
+            inputs = NomicHoldoutInputs()
             expected_inputs = {
-                (role, row[id_key]): canonical_digest([nomic_wire_content(row["text"], query=role == "query")])
+                (role, row[id_key]): canonical_digest([
+                    inputs.add(row["text"], query=role == "query", language=row["language"])
+                ])
                 for role, records, id_key in (("document", dataset["documents"], "document_id"),
                                               ("query", dataset["cases"], "case_id"))
                 for row in records

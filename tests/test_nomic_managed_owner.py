@@ -1173,6 +1173,13 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
         duplicate[1]["text"] = "  QUERY   CS HELDOUT 0  "
         with self.assertRaises(MeasurementHold):
             workload._validate_requests(duplicate)
+        for role, prefix in (("query", "search_query: "), ("document", "search_document: ")):
+            with self.subTest(role=role):
+                alias = [dict(request) for request in requests]
+                matching = [index for index, row in enumerate(alias) if row["role"] == role]
+                alias[matching[1]]["text"] = prefix + alias[matching[0]]["text"]
+                with self.assertRaisesRegex(MeasurementHold, "candidate_heldout_duplicate_input"):
+                    workload._validate_requests(alias)
         over_limit = [dict(request) for request in requests] + [
             {"request_id": f"{index + extra:064x}", "role": "query", "language": "cs",
              "text": f"extra query {extra}"} for extra in range(41)]
