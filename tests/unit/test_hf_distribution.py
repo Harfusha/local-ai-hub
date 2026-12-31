@@ -26,7 +26,9 @@ from tools.model_training.qualification import (
 )
 
 
-def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool = True) -> None:
+def _write_publish_approval(
+    run_dir: Path, artifact_dir: Path, *, repo_id: str = "myuser/my-model", private: bool = True,
+) -> None:
     revision = "a" * 40
     (artifact_dir / "training_run.json").write_text(json.dumps({
         "schema": "local-ai-hub-finetune-run-v1",
@@ -68,6 +70,7 @@ def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool 
         "approved": True,
         "qualification_id": qualification["qualification_id"],
         "qualification_sha256": hashlib.sha256(qualification_path.read_bytes()).hexdigest(),
+        "repo_id": repo_id,
         "visibility": "private" if private else "public",
         "base_model": "Qwen/Qwen3.5-4B",
         "public_base_model": "Qwen/Qwen3.5-4B",
@@ -182,7 +185,7 @@ def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> N
     (adapter_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "C:/private/base"}), encoding="utf-8")
     (adapter_dir / "private-notes.txt").write_text("must not upload", encoding="utf-8")
     (run_dir / "benchmark-after.json").write_text(json.dumps({"summary": {"accuracy": 1.0}, "private_path": "C:/private/eval.jsonl"}), encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir)
+    _write_publish_approval(run_dir, adapter_dir, repo_id="myuser/private-model")
 
     uploaded: dict[str, str] = {}
     uploaded_bytes: dict[str, bytes] = {}
@@ -237,7 +240,7 @@ def test_publish_dry_run_validates_export_without_hub_or_token(tmp_path: Path) -
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
     (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir)
+    _write_publish_approval(run_dir, adapter_dir, repo_id="myuser/dry-run")
 
     with patch("huggingface_hub.HfApi", side_effect=AssertionError("Hub call in dry-run")), patch(
         "tools.model_training.publish_hf.resolve_hf_token", side_effect=AssertionError("token lookup in dry-run")
@@ -309,6 +312,7 @@ def test_synthetic_qualification_to_private_export_dry_run(tmp_path: Path, capsy
         "qualification_id": qualification["qualification_id"],
         "qualification_sha256": hashlib.sha256(qualification_path.read_bytes()).hexdigest(),
         "training_run_sha256": hashlib.sha256(training_run.read_bytes()).hexdigest(),
+        "repo_id": "fixture/synthetic-model",
         "visibility": "private",
         "base_model": "Qwen/Qwen3.5-4B",
         "public_base_model": "Qwen/Qwen3.5-4B",
@@ -334,7 +338,7 @@ def test_publish_rejects_approval_for_different_base_revision(tmp_path: Path) ->
     adapter_dir = run_dir / "adapter"
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir)
+    _write_publish_approval(run_dir, adapter_dir, repo_id="myuser/wrong-base")
     approval_path = run_dir / "publish_approval.json"
     approval = json.loads(approval_path.read_text(encoding="utf-8"))
     approval["base_revision"] = "d" * 40
@@ -344,12 +348,25 @@ def test_publish_rejects_approval_for_different_base_revision(tmp_path: Path) ->
         publish_run_to_hf(run_dir, "myuser/wrong-base", dry_run=True)
 
 
+def test_publish_rejects_approval_for_different_destination_repo(tmp_path: Path) -> None:
+    run_dir = tmp_path / "wrong-destination"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    _write_publish_approval(run_dir, artifact_dir, repo_id="myuser/approved-target")
+
+    mock_api = MagicMock()
+    with patch("huggingface_hub.HfApi", return_value=mock_api), pytest.raises(ValueError, match="exact destination repository"):
+        publish_run_to_hf(run_dir, "myuser/other-target", token="hf_mock_token")
+    mock_api.create_repo.assert_not_called()
+
+
 def test_publish_rejects_approval_for_changed_training_receipt(tmp_path: Path) -> None:
     run_dir = tmp_path / "changed-training"
     adapter_dir = run_dir / "adapter"
     adapter_dir.mkdir(parents=True)
     (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir)
+    _write_publish_approval(run_dir, adapter_dir, repo_id="myuser/changed-training")
     receipt = adapter_dir / "training_run.json"
     value = json.loads(receipt.read_text(encoding="utf-8"))
     value["task_type"] = "changed-after-approval"
@@ -364,7 +381,7 @@ def test_publish_rejects_changed_qualification_manifest(tmp_path: Path) -> None:
     artifact_dir = run_dir / "adapter"
     artifact_dir.mkdir(parents=True)
     (artifact_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
-    _write_publish_approval(run_dir, artifact_dir)
+    _write_publish_approval(run_dir, artifact_dir, repo_id="myuser/changed-qualification")
     qualification_path = run_dir / "qualification.json"
     qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
     qualification["recommendation"] = "retain_baseline"
@@ -454,13 +471,13 @@ def test_publish_matrix_to_hf(tmp_path: Path) -> None:
     m1.mkdir()
     (m1 / "adapter").mkdir()
     (m1 / "adapter" / "adapter_model.safetensors").write_text("fake 0.5b", encoding="utf-8")
-    _write_publish_approval(m1, m1 / "adapter")
+    _write_publish_approval(m1, m1 / "adapter", repo_id="myuser/qwen-0.5b")
 
     m2 = matrix_dir / "qwen-1.5b"
     m2.mkdir()
     (m2 / "adapter").mkdir()
     (m2 / "adapter" / "adapter_model.safetensors").write_text("fake 1.5b", encoding="utf-8")
-    _write_publish_approval(m2, m2 / "adapter")
+    _write_publish_approval(m2, m2 / "adapter", repo_id="myuser/qwen-1.5b")
 
     mock_api = MagicMock()
     with patch("huggingface_hub.HfApi", return_value=mock_api):

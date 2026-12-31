@@ -44,7 +44,7 @@ def _sha256(path: Path) -> str:
 
 
 def _load_publish_approval(
-    run_path: Path, artifact_dir: Path, *, private: bool,
+    run_path: Path, artifact_dir: Path, *, repo_id: str, private: bool,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     training_path = artifact_dir / "training_run.json"
     if not training_path.is_file() and (run_path / "training_run.json").is_file():
@@ -102,6 +102,8 @@ def _load_publish_approval(
     expected_visibility = "private" if private else "public"
     if approval.get("visibility") != expected_visibility:
         raise ValueError(f"publication approval visibility must be {expected_visibility}")
+    if approval.get("repo_id") != repo_id:
+        raise ValueError("publication approval repo_id must match the exact destination repository")
     base_model = training.get("base_model")
     base_revision = training.get("resolved_model_revision") or training.get("base_revision")
     if not isinstance(base_model, str) or not base_model.strip() or not isinstance(base_revision, str) or not base_revision.strip():
@@ -364,7 +366,7 @@ def publish_run_to_hf(
         if isinstance(receipt, dict) and receipt.get("task_type") == "preprocess_card":
             raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
-    training, approval, qualification = _load_publish_approval(run_path, artifact_dir, private=private)
+    training, approval, qualification = _load_publish_approval(run_path, artifact_dir, repo_id=repo_id, private=private)
     dataset = qualification["dataset"]
     baseline_metrics = _public_numeric_map(qualification["baseline"]["metrics"], "baseline metrics")
     candidate_metrics = _public_numeric_map(qualification["candidate"]["metrics"], "candidate metrics")
