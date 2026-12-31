@@ -4,7 +4,7 @@ Builds an isolated staging database only. It never grants production authority.
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import hashlib
 import json
 import os
@@ -127,56 +127,71 @@ def _source_identity(owner_identity: dict[str, Any], rows: list[dict[str, Any]])
     return result
 
 
-def _assert_roster(old_store: Any, new_store: Any, workspace: str,
-                   snapshots: list[dict[str, Any]]) -> None:
+def _assert_roster(old_store: Any, new_store: Any, workspace: str | list[str],
+                   snapshots: list[dict[str, Any]],
+                   all_snapshots: list[dict[str, Any]] | None = None,
+                   source_workspace: str | None = None) -> None:
     if not callable(getattr(old_store, "_connect", None)) or not callable(getattr(new_store, "_connect", None)):
         raise ValueError("Nomic final index authoritative roster unavailable")
     needed = {"rag_documents", "project_file_owners", "files", "chunks", "rag_original_sources"}
+    workspaces = [workspace] if type(workspace) is str else workspace
+    if (type(workspaces) is not list or not workspaces
+            or any(type(value) is not str or not value for value in workspaces)
+            or len(workspaces) != len(set(workspaces))):
+        raise ValueError("Nomic final index workspace roster invalid")
+    placeholders = ",".join("?" for _ in workspaces)
     with closing(old_store._connect()) as old, closing(new_store._connect()) as new:
         for con in (old, new):
             tables = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not needed.issubset(tables):
                 raise ValueError("Nomic final index roster schema incomplete")
         for table in sorted(needed):
-            if new.execute(f'SELECT 1 FROM "{table}" WHERE workspace IS NOT ? LIMIT 1', (workspace,)).fetchone():
+            if new.execute(
+                    f'SELECT 1 FROM "{table}" WHERE workspace IS NULL OR workspace NOT IN ({placeholders}) LIMIT 1',
+                    workspaces).fetchone():
                 raise ValueError("Nomic final index contains rows outside bound workspace")
-        for query in (
+        for bound_workspace in ([source_workspace] if source_workspace is not None else workspaces):
+          for query in (
             "SELECT workspace,path,content_hash,COALESCE(language,'und') FROM rag_documents WHERE workspace=? ORDER BY workspace,path",
             "SELECT workspace,root,path FROM project_file_owners WHERE workspace=? ORDER BY workspace,root,path",
             "SELECT workspace,path,source_hash,COALESCE(language,'und') FROM files WHERE workspace=? ORDER BY workspace,path",
-        ):
-            if [tuple(r) for r in old.execute(query, (workspace,))] != [tuple(r) for r in new.execute(query, (workspace,))]:
+          ):
+            if [tuple(r) for r in old.execute(query, (bound_workspace,))] != [tuple(r) for r in new.execute(query, (bound_workspace,))]:
                 raise ValueError("Nomic final index conventional source roster differs")
-        for ws, path, declared in new.execute(
-                "SELECT workspace,path,chunk_count FROM files WHERE workspace=? ORDER BY path", (workspace,)):
-            actual = new.execute("SELECT COUNT(*) FROM chunks WHERE workspace=? AND path=?", (ws, path)).fetchone()[0]
-            if type(declared) is not int or declared < 0 or actual != declared:
-                raise ValueError("Nomic final index chunk roster incomplete")
-        if new.execute("""SELECT 1 FROM chunks c LEFT JOIN files f
+          for ws, path, declared in new.execute(
+                  "SELECT workspace,path,chunk_count FROM files WHERE workspace=? ORDER BY path", (bound_workspace,)):
+              actual = new.execute("SELECT COUNT(*) FROM chunks WHERE workspace=? AND path=?", (ws, path)).fetchone()[0]
+              if type(declared) is not int or declared < 0 or actual != declared:
+                  raise ValueError("Nomic final index chunk roster incomplete")
+          if new.execute("""SELECT 1 FROM chunks c LEFT JOIN files f
                          ON f.workspace=c.workspace AND f.path=c.path
-                         WHERE c.workspace=? AND f.path IS NULL LIMIT 1""", (workspace,)).fetchone():
-            raise ValueError("Nomic final index has unmapped chunks")
-        mapping_rows = [tuple(r) for r in new.execute("""
+                         WHERE c.workspace=? AND f.path IS NULL LIMIT 1""", (bound_workspace,)).fetchone():
+              raise ValueError("Nomic final index has unmapped chunks")
+        mapping_rows = [tuple(r) for r in new.execute(f"""
             SELECT candidate_path,original_workspace,root_path_sha256,source_id,generation,
                    raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns,
                    candidate_content_hash
-              FROM nomic_shadow_final_source_map WHERE candidate_workspace=? ORDER BY candidate_path
-        """, (workspace,))]
-        expected = sorted((r["path"], workspace, r["receipt"]["root_path_sha256"],
+              FROM nomic_shadow_final_source_map WHERE candidate_workspace IN ({placeholders})
+              ORDER BY candidate_workspace,candidate_path
+        """, workspaces)]
+        expected = sorted(((r["path"], r["receipt"]["workspace"], r["receipt"]["root_path_sha256"],
                            r["receipt"]["source_id"], r["receipt"]["generation"],
                            r["receipt"]["raw_content_sha256"], r["receipt"]["indexed_input_sha256"],
                            r["receipt"]["content_bytes"], r["receipt"]["updated_at_ns"],
-                           r["receipt"]["indexed_input_sha256"]) for r in snapshots)
+                           r["receipt"]["indexed_input_sha256"])
+                           for r in (snapshots if all_snapshots is None else all_snapshots)),
+                          key=lambda row: (row[1], row[0]))
         if mapping_rows != expected or new.execute(
                 "SELECT COUNT(*) FROM nomic_shadow_final_source_map"
         ).fetchone()[0] != len(expected):
             raise ValueError("Nomic final index source map incomplete or extra")
         for row in snapshots:
+            bound_workspace = row["receipt"]["workspace"]
             counts = new.execute("""
                 SELECT (SELECT COUNT(*) FROM files WHERE workspace=? AND path=?),
                        (SELECT COUNT(*) FROM rag_documents WHERE workspace=? AND path=?),
                        (SELECT COUNT(*) FROM project_file_owners WHERE workspace=? AND path=?)
-            """, (workspace, row["path"]) * 3).fetchone()
+            """, (bound_workspace, row["path"]) * 3).fetchone()
             if counts != (1, 1, 0):
                 raise ValueError("Nomic final standalone source rows are incomplete or misowned")
 
@@ -276,39 +291,46 @@ def bind_verified_nomic_terminal_receipt(index_path: str | Path, terminal_receip
             "activation_allowed": False}
 
 
-def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
-                                      workspace: str, source_store: Any,
-                                      source_snapshots: list[dict[str, Any]],
-                                      owner_identity: dict[str, Any], services: Any,
-                                      store_factory: Any) -> dict[str, Any]:
-    """Build candidate project and standalone rows in fresh conventional staging DB.
-
-    Caller must hold registered-owner session. Independent full coverage verifier
-    remains required; result always keeps `activation_allowed` false.
-    """
+def build_final_nomic_candidate_index_set(*, config: dict[str, Any],
+                                          workspace_entries: list[dict[str, Any]],
+                                          owner_identity: dict[str, Any], services: Any,
+                                          store_factory: Any) -> dict[str, Any]:
+    """Build one candidate DB for a complete registered workspace set."""
     stage: Path | None = None
     try:
-        if (type(config) is not dict or type(workspace) is not str or not workspace
-                or type(root) is not str or not callable(store_factory) or services is None):
+        if (type(config) is not dict or type(workspace_entries) is not list or not workspace_entries
+                or not callable(store_factory) or services is None):
             raise ValueError("Nomic final index request invalid")
-        canonical = Path(root).resolve(strict=True)
-        if not canonical.is_dir():
-            raise ValueError("Nomic final index root is not a directory")
-        rows = validate_final_source_snapshots(canonical, workspace, source_snapshots)
-        inventory_reader = getattr(source_store, "list_original_document_source_receipts", None)
-        if not callable(inventory_reader):
-            raise ValueError("Nomic final index authoritative standalone inventory unavailable")
-        inventory = inventory_reader(workspace, standalone_only=True)
-        if (type(inventory) is not dict or inventory.get("status") != "verified"
-                or type(inventory.get("count")) is not int or inventory["count"] < 0
-                or type(inventory.get("receipts")) is not list
-                or inventory["count"] != len(inventory["receipts"])):
-            raise ValueError("Nomic final index authoritative standalone inventory unknown")
-        supplied_receipts = [row["receipt"] for row in rows]
-        if supplied_receipts != inventory["receipts"]:
-            raise ValueError("Nomic final index standalone receipt inventory changed")
-        identity = _source_identity(owner_identity, rows)
-        source_store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
+        entries = []
+        seen_workspaces: set[str] = set()
+        seen_roots: set[str] = set()
+        all_rows = []
+        for entry in workspace_entries:
+            if type(entry) is not dict or set(entry) != {"workspace", "root", "source_store", "source_snapshots"}:
+                raise ValueError("Nomic final index workspace entry invalid")
+            workspace, source_store, root = entry["workspace"], entry["source_store"], entry["root"]
+            if type(workspace) is not str or not workspace or type(root) is not str:
+                raise ValueError("Nomic final index workspace identity invalid")
+            canonical = Path(root).resolve(strict=True)
+            if not canonical.is_dir() or workspace in seen_workspaces or str(canonical).casefold() in seen_roots:
+                raise ValueError("Nomic final index workspace roots duplicate or invalid")
+            seen_workspaces.add(workspace); seen_roots.add(str(canonical).casefold())
+            rows = validate_final_source_snapshots(canonical, workspace, entry["source_snapshots"])
+            inventory_reader = getattr(source_store, "list_original_document_source_receipts", None)
+            if not callable(inventory_reader):
+                raise ValueError("Nomic final index authoritative standalone inventory unavailable")
+            inventory = inventory_reader(workspace, standalone_only=True)
+            if (type(inventory) is not dict or inventory.get("status") != "verified"
+                    or type(inventory.get("count")) is not int or inventory["count"] < 0
+                    or type(inventory.get("receipts")) is not list
+                    or inventory["count"] != len(inventory["receipts"])):
+                raise ValueError("Nomic final index authoritative standalone inventory unknown")
+            if [row["receipt"] for row in rows] != inventory["receipts"]:
+                raise ValueError("Nomic final index standalone receipt inventory changed")
+            source_store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
+            entries.append({"workspace": workspace, "root": canonical, "source_store": source_store, "rows": rows})
+            all_rows.extend(rows)
+        identity = _source_identity(owner_identity, all_rows)
         state_dir = Path(config["server"]["state_dir"]).absolute()
         parent = state_dir / "rag-nomic-shadow" / ("cpu" if identity["device"] == "cpu" else "cuda0") / ".staging"
         parent.mkdir(parents=True, exist_ok=True)
@@ -343,26 +365,35 @@ def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
                 or route.get("candidate_only") is not True
                 or route.get("production_authorized") is not False):
             raise ValueError("Nomic final index document route is not identity-bound")
-        result = store.index(str(canonical), workspace=workspace)
-        if type(result) is not dict or result.get("success") is not True:
-            raise ValueError("Nomic final project scan incomplete")
-        store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
-        for row in rows:
-            ingested = store.ingest_document(root=str(canonical), workspace=workspace,
-                                              content=row["raw_content"], title=row["title"], metadata=row["metadata"])
-            if type(ingested) is not dict or ingested.get("success") is not True:
-                raise ValueError("Nomic standalone source replay incomplete")
-        reader = getattr(source_store, "_read_original_document_source", None)
-        lock_getter = getattr(source_store, "_get_workspace_lock", None)
-        if not callable(reader) or not callable(lock_getter):
-            raise ValueError("Nomic original source revalidation unavailable")
-        with lock_getter(workspace):
+        results = []
+        for entry in entries:
+            workspace, canonical, rows = entry["workspace"], entry["root"], entry["rows"]
+            result = store.index(str(canonical), workspace=workspace)
+            if type(result) is not dict or result.get("success") is not True:
+                raise ValueError("Nomic final project scan incomplete")
+            results.append(result)
+            store.require_workspace_root_metadata(workspace=workspace, root=str(canonical))
             for row in rows:
-                current = reader(row["receipt"])
-                if (type(current) is not dict or current.get("path") != row["path"]
-                        or current.get("raw_content") != row["raw_content"]
-                        or current.get("indexed_input") != row["indexed_input"]):
-                    raise ValueError("Nomic original source changed during final index staging")
+                ingested = store.ingest_document(root=str(canonical), workspace=workspace,
+                                                  content=row["raw_content"], title=row["title"], metadata=row["metadata"])
+                if type(ingested) is not dict or ingested.get("success") is not True:
+                    raise ValueError("Nomic standalone source replay incomplete")
+        with ExitStack() as locks:
+            for entry in entries:
+                source_store = entry["source_store"]
+                if not callable(getattr(source_store, "_read_original_document_source", None)) or not callable(
+                        getattr(source_store, "_get_workspace_lock", None)):
+                    raise ValueError("Nomic original source revalidation unavailable")
+                locks.enter_context(source_store._get_workspace_lock(entry["workspace"]))
+            for entry in entries:
+                source_store, workspace, rows = entry["source_store"], entry["workspace"], entry["rows"]
+                reader = source_store._read_original_document_source
+                for row in rows:
+                    current = reader(row["receipt"])
+                    if (type(current) is not dict or current.get("path") != row["path"]
+                            or current.get("raw_content") != row["raw_content"]
+                            or current.get("indexed_input") != row["indexed_input"]):
+                        raise ValueError("Nomic original source changed during final index staging")
             with closing(sqlite3.connect(stage)) as con:
                 con.execute("""CREATE TABLE nomic_shadow_final_source_map(
                     candidate_workspace TEXT NOT NULL,candidate_path TEXT NOT NULL,
@@ -371,7 +402,10 @@ def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
                     indexed_input_sha256 TEXT NOT NULL,content_bytes INTEGER NOT NULL,
                     updated_at_ns INTEGER NOT NULL,candidate_content_hash TEXT NOT NULL,
                     PRIMARY KEY(candidate_workspace,candidate_path),UNIQUE(original_workspace,source_id))""")
-                for row in rows:
+                for entry in entries:
+                  workspace, rows = entry["workspace"], entry["rows"]
+                  source_store = entry["source_store"]
+                  for row in rows:
                     r = row["receipt"]
                     current = con.execute("SELECT root_path_sha256,source_id,generation,raw_content_sha256,indexed_input_sha256,content_bytes,updated_at_ns FROM rag_original_sources WHERE workspace=? AND path=?",
                                           (workspace, row["path"])).fetchall()
@@ -389,18 +423,26 @@ def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
                             (_IDENTITY_META_KEY, json.dumps(identity, sort_keys=True, separators=(",", ":"))))
                 con.commit()
             _assert_db_identity(stage, identity)
-            _assert_roster(source_store, store, workspace, rows)
-            source_roster_sha256 = _final_source_roster_digest(store, workspace)
+            workspaces = [entry["workspace"] for entry in entries]
+            for entry in entries:
+                _assert_roster(entry["source_store"], store, workspaces, entry["rows"], all_rows,
+                               source_workspace=entry["workspace"])
+            per_workspace = [(entry["workspace"], _final_source_roster_digest(store, entry["workspace"]))
+                             for entry in entries]
+            source_roster_sha256 = stable_hash({"schema": "hub-nomic-final-source-roster-set/1",
+                                                "workspaces": per_workspace})
             with closing(sqlite3.connect(stage)) as con:
                 con.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
                             ("nomic_shadow_final_source_roster_sha256", source_roster_sha256))
                 con.commit()
         return {"success": True, "candidate_only": True, "production_authorized": False,
                 "activation_allowed": False, "full_coverage_verified": False,
-                "identity": identity, "index_path": str(stage), "index_result": result,
-                "standalone_receipt_count": len(rows),
+                "identity": identity, "index_path": str(stage),
+                "index_result": results[0] if len(results) == 1 else results,
+                "standalone_receipt_count": len(all_rows),
                 "standalone_inventory_verified": True,
-                "source_roster_sha256": source_roster_sha256}
+                "source_roster_sha256": source_roster_sha256,
+                "workspace_count": len(entries)}
     except Exception as exc:
         if stage is not None:
             for suffix in ("", "-wal", "-shm", "-journal"):
@@ -412,3 +454,16 @@ def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
                 "activation_allowed": False, "error_code": "nomic_final_candidate_rejected",
                 "error": str(exc), "terminal": True, "retryable": False,
                 "staging_retained": bool(stage is not None and stage.exists())}
+
+
+def build_final_nomic_candidate_index(*, config: dict[str, Any], root: str,
+                                      workspace: str, source_store: Any,
+                                      source_snapshots: list[dict[str, Any]],
+                                      owner_identity: dict[str, Any], services: Any,
+                                      store_factory: Any) -> dict[str, Any]:
+    return build_final_nomic_candidate_index_set(
+        config=config,
+        workspace_entries=[{"workspace": workspace, "root": root, "source_store": source_store,
+                            "source_snapshots": source_snapshots}],
+        owner_identity=owner_identity, services=services, store_factory=store_factory,
+    )

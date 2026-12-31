@@ -523,6 +523,12 @@ class ServiceRepositoryMixin:
                 result.update(operation_not_started=True, request_not_sent=True)
             return result
 
+        def stale_candidate(code: str) -> dict[str, Any]:
+            return {"success": False, "error_code": code, "candidate_only": True,
+                    "production_authorized": False, "qualified": False,
+                    "activation_allowed": False, "full_coverage_verified": False,
+                    "terminal": True, "retryable": False, "stale_candidate_retained": True}
+
         if (type(workspace) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,255}", workspace)
                 or type(device) is not str or device not in {"cpu", "cuda:0"}
                 or type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
@@ -553,37 +559,48 @@ class ServiceRepositoryMixin:
                 return held("nomic_shadow_owner_unavailable")
             if getattr(owner, "device", None) != device:
                 return held("nomic_shadow_owner_device_mismatch")
-            selected_rag = rag.store_for_workspace(workspace) if isinstance(rag, RAGWorkspaceRouter) else rag
             con = preprocessor._connect()
             try:
-                rows = con.execute(
-                    "SELECT root FROM projects WHERE workspace=? LIMIT 2", (workspace,),
-                ).fetchall()
+                rows = con.execute("SELECT root,workspace FROM projects ORDER BY workspace,root", ()).fetchall()
             finally:
                 con.close()
-            if len(rows) != 1 or type(rows[0]["root"]) is not str or not rows[0]["root"]:
+            if not rows or any(type(row["root"]) is not str or not row["root"]
+                               or type(row["workspace"]) is not str or not row["workspace"] for row in rows):
                 return held("nomic_shadow_workspace_root_unavailable")
-            root = rows[0]["root"]
-            if selected_rag.workspace_id(root) != workspace:
-                return held("nomic_shadow_workspace_root_mismatch")
-            selected_rag.require_workspace_root(workspace=workspace, root=root)
-            inventory = selected_rag.list_original_document_source_receipts(
-                workspace, standalone_only=True,
-            )
-            if type(inventory) is not dict or inventory.get("status") != "verified":
-                return held("nomic_shadow_source_inventory_unknown")
-            receipts = inventory.get("receipts")
-            count = inventory.get("count")
-            if type(receipts) is not list or type(count) is not int or count != len(receipts):
-                return held("nomic_shadow_source_inventory_unknown")
-            if any(type(receipt) is not dict for receipt in receipts):
-                return held("nomic_shadow_source_inventory_unknown")
-            route_before = rag.route_profile(workspace) if isinstance(rag, RAGWorkspaceRouter) else None
+            if len({row["workspace"] for row in rows}) != len(rows):
+                return held("nomic_shadow_workspace_roster_ambiguous")
+            if workspace not in {row["workspace"] for row in rows}:
+                return held("nomic_shadow_workspace_root_unavailable")
+            registered_roster = [(row["root"], row["workspace"]) for row in rows]
+            workspace_entries = []
+            route_before = {}
+            count = 0
+            for row in rows:
+                entry_workspace, root = row["workspace"], row["root"]
+                selected_rag = rag.store_for_workspace(entry_workspace) if isinstance(rag, RAGWorkspaceRouter) else rag
+                if selected_rag.workspace_id(root) != entry_workspace:
+                    return held("nomic_shadow_workspace_root_mismatch")
+                selected_rag.require_workspace_root(workspace=entry_workspace, root=root)
+                inventory = selected_rag.list_original_document_source_receipts(
+                    entry_workspace, standalone_only=True,
+                )
+                if (type(inventory) is not dict or inventory.get("status") != "verified"
+                        or type(inventory.get("receipts")) is not list
+                        or type(inventory.get("count")) is not int
+                        or inventory["count"] != len(inventory["receipts"])
+                        or any(type(receipt) is not dict for receipt in inventory["receipts"] )):
+                    return held("nomic_shadow_source_inventory_unknown")
+                count += len(inventory["receipts"])
+                workspace_entries.append({"workspace": entry_workspace, "root": root,
+                                          "source_store": selected_rag,
+                                          "source_receipts": inventory["receipts"]})
+                if isinstance(rag, RAGWorkspaceRouter):
+                    route_before[entry_workspace] = rag.route_profile(entry_workspace)
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, KeyError):
             return held("nomic_shadow_source_inventory_unknown")
 
         from .nomic_candidate_execution import run_nomic_shadow_index_candidate
-        from .nomic_shadow_producer import produce_nomic_shadow_final_index
+        from .nomic_shadow_producer import produce_nomic_shadow_final_index_set
         timeout = min(float(wait_timeout), max(0.001, (expiry - datetime.now(timezone.utc)).total_seconds()))
 
         def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
@@ -593,8 +610,8 @@ class ServiceRepositoryMixin:
             def produce(admitted_owner: Any, *, deadline: float, should_stop: Any) -> dict[str, Any]:
                 if linked.is_set() or should_stop():
                     return held("nomic_shadow_cancelled")
-                return produce_nomic_shadow_final_index(
-                    copy.deepcopy(self.config), selected_rag, receipts, root=root, workspace=workspace,
+                return produce_nomic_shadow_final_index_set(
+                    copy.deepcopy(self.config), workspace_entries=workspace_entries,
                     owner=admitted_owner, deadline=deadline,
                     should_stop=lambda: linked.is_set() or should_stop(),
                 )
@@ -611,21 +628,30 @@ class ServiceRepositoryMixin:
 
         try:
             result = run_route(owner, run_candidate, wait_timeout=timeout, require_current_owner=True)
-            if isinstance(rag, RAGWorkspaceRouter) and rag.route_profile(workspace) != route_before:
-                return held("nomic_shadow_workspace_route_changed", unknown=True)
             if type(result) is not dict:
                 return held("nomic_shadow_callback_result_invalid", unknown=True)
-            if result.get("success") is True:
-                if (result.get("candidate_only") is not True
-                        or result.get("production_authorized") is not False
-                        or result.get("activation_allowed") is not False
-                        or result.get("full_coverage_verified") is not False
-                        or result.get("owner_receipt_verified") is not True):
-                    return held("nomic_shadow_callback_result_invalid", unknown=True)
-                # This count is the standalone receipt inventory only; the
-                # finalizer separately rebuilds project-owned documents.
-                return {**result, "qualified": False, "source_count": count}
-            return result
+            if result.get("success") is not True:
+                return result
+            if (result.get("candidate_only") is not True
+                    or result.get("production_authorized") is not False
+                    or result.get("activation_allowed") is not False
+                    or result.get("full_coverage_verified") is not False
+                    or result.get("owner_receipt_verified") is not True):
+                return held("nomic_shadow_callback_result_invalid", unknown=True)
+            con = preprocessor._connect()
+            try:
+                current_roster = [(row["root"], row["workspace"]) for row in con.execute(
+                    "SELECT root,workspace FROM projects ORDER BY workspace,root", (),
+                ).fetchall()]
+            finally:
+                con.close()
+            if current_roster != registered_roster:
+                return stale_candidate("nomic_shadow_workspace_roster_changed")
+            if isinstance(rag, RAGWorkspaceRouter) and any(
+                    rag.route_profile(ws) != profile for ws, profile in route_before.items()):
+                return stale_candidate("nomic_shadow_workspace_route_changed")
+            # This count covers standalone receipts; finalizer rebuilds project rows.
+            return {**result, "qualified": False, "source_count": count}
         except Exception:
             return held("nomic_shadow_owner_or_cleanup_unconfirmed", unknown=True)
 

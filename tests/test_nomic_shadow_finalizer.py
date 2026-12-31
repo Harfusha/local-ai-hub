@@ -13,10 +13,12 @@ from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_retrieval_config import nomic_shadow_candidate_space_id
 from local_ai_hub.nomic_shadow_finalizer import (
     _final_source_roster_digest, build_final_nomic_candidate_index,
+    build_final_nomic_candidate_index_set,
     validate_final_source_snapshots,
 )
 from local_ai_hub.nomic_shadow_producer import (
     _owner_receipt_sha256, produce_nomic_shadow_final_index,
+    produce_nomic_shadow_final_index_set,
 )
 from local_ai_hub.rag_workspaces import _original_document_source_id
 
@@ -25,14 +27,14 @@ RUNTIME = "a" * 64
 SPACE = nomic_shadow_candidate_space_id("cpu", RUNTIME)
 
 
-def _snapshot(root: Path, *, path="doc:notes", raw="original standalone body"):
+def _snapshot(root: Path, *, workspace=WORKSPACE, path="doc:notes", raw="original standalone body"):
     title = path.removeprefix("doc:")
     indexed = f"Title: {title}\nContent:\n{raw.strip()}"
     root_sha = hashlib.sha256(__import__("os").path.normcase(str(root)).encode()).hexdigest()
     receipt = {
-        "schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,
+        "schema": "hub-rag-original-document-source/1", "workspace": workspace,
         "path": path, "root_path_sha256": root_sha,
-        "source_id": _original_document_source_id(root_sha, WORKSPACE, path),
+        "source_id": _original_document_source_id(root_sha, workspace, path),
         "generation": 3, "raw_content_sha256": hashlib.sha256(raw.encode()).hexdigest(),
         "indexed_input_sha256": hashlib.sha256(indexed.encode()).hexdigest(),
         "content_bytes": len(raw.encode()), "updated_at_ns": 123456789,
@@ -53,9 +55,10 @@ def _owner_identity():
 
 
 class _SourceStore:
-    def __init__(self, path: Path, snapshot):
+    def __init__(self, path: Path, snapshot, workspace=WORKSPACE):
         self.path = path
         self.snapshot = snapshot
+        self.workspace = workspace
         self._init_db()
 
     def _init_db(self):
@@ -74,14 +77,14 @@ class _SourceStore:
                 con.commit()
                 return
             con.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
-                        (WORKSPACE, c["path"], c["receipt"]["indexed_input_sha256"], "en", "legacy"))
+                        (self.workspace, c["path"], c["receipt"]["indexed_input_sha256"], "en", "legacy"))
             indexed_bytes = c["indexed_input"].encode()
             source_hash = hashlib.sha1(indexed_bytes, usedforsecurity=False).hexdigest()
             con.execute("INSERT INTO files VALUES(?,?,?,?,?)",
-                        (WORKSPACE, c["path"], source_hash, "en", 1))
-            con.execute("INSERT INTO chunks VALUES(?,?,?)", (WORKSPACE, c["path"], 0))
+                        (self.workspace, c["path"], source_hash, "en", 1))
+            con.execute("INSERT INTO chunks VALUES(?,?,?)", (self.workspace, c["path"], 0))
             con.execute("INSERT INTO rag_original_sources VALUES(?,?,?,?,?,?,?,?,?)",
-                        (WORKSPACE, c["path"], c["receipt"]["root_path_sha256"],
+                        (self.workspace, c["path"], c["receipt"]["root_path_sha256"],
                          c["receipt"]["source_id"], c["receipt"]["raw_content_sha256"],
                          c["receipt"]["indexed_input_sha256"], c["receipt"]["content_bytes"],
                          c["receipt"]["generation"], c["receipt"]["updated_at_ns"]))
@@ -91,7 +94,7 @@ class _SourceStore:
         return sqlite3.connect(self.path)
 
     def require_workspace_root_metadata(self, *, workspace, root):
-        assert workspace == WORKSPACE and Path(root).is_dir()
+        assert workspace == self.workspace and Path(root).is_dir()
 
     @contextmanager
     def _get_workspace_lock(self, _workspace):
@@ -105,7 +108,7 @@ class _SourceStore:
                 "receipt": dict(receipt)}
 
     def list_original_document_source_receipts(self, workspace, *, standalone_only=True):
-        if workspace != WORKSPACE or standalone_only is not True:
+        if workspace != self.workspace or standalone_only is not True:
             return {"status": "unknown", "count": None, "receipts": None}
         receipts = [] if self.snapshot is None else [dict(self.snapshot["receipt"])]
         return {"status": "verified", "count": len(receipts), "receipts": receipts}
@@ -140,10 +143,13 @@ class _CandidateStore:
                 "candidate_only": True, "production_authorized": False}
 
     def require_workspace_root_metadata(self, *, workspace, root):
-        assert workspace == WORKSPACE and Path(root).is_dir()
+        assert workspace in ({self.source_store.workspace} if hasattr(self.source_store, "workspace")
+                             else set(self.source_store)) and Path(root).is_dir()
 
     def index(self, _root, *, workspace):
-        with closing(sqlite3.connect(self.db_path)) as con, closing(self.source_store._connect()) as source:
+        source_store = (self.source_store[workspace] if isinstance(self.source_store, dict)
+                        else self.source_store)
+        with closing(sqlite3.connect(self.db_path)) as con, closing(source_store._connect()) as source:
             for table, columns in (("rag_documents", "workspace,path,content_hash,language,route_id"),
                                    ("project_file_owners", "workspace,root,path"),
                                    ("files", "workspace,path,source_hash,language,chunk_count"),
@@ -257,6 +263,44 @@ def test_registered_owner_final_builder_records_verified_zero_standalone_sources
     assert result["artifact_binding"]["source_roster_sha256"] == result["source_roster_sha256"]
 
 
+def test_registered_owner_multi_workspace_producer_uses_one_owner_session_and_stage(tmp_path):
+    roots = [tmp_path / "repo-a", tmp_path / "repo-b"]
+    for root in roots:
+        root.mkdir()
+    workspaces = ["workspace-final-a", "workspace-final-b"]
+    snapshots = [_snapshot(root, workspace=workspace, raw=f"producer body {workspace}")
+                 for root, workspace in zip(roots, workspaces)]
+    stores = {workspace: _SourceStore(tmp_path / f"{workspace}.sqlite3", snapshot, workspace)
+              for workspace, snapshot in zip(workspaces, snapshots)}
+    entries = [{"workspace": workspace, "root": str(root), "source_store": stores[workspace],
+                "source_receipts": [snapshot["receipt"]]}
+               for workspace, root, snapshot in zip(workspaces, roots, snapshots)]
+    owner = _Owner()
+    made = []
+
+    def factory(config, *, services):
+        store = _CandidateStore(config, services, stores)
+        made.append(store)
+        return store
+
+    result = produce_nomic_shadow_final_index_set(
+        {"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        workspace_entries=entries, owner=owner, deadline=123.0, store_factory=factory,
+    )
+
+    assert result["success"] is True, result
+    assert result["owner_receipt_verified"] is True
+    assert result["workspace_count"] == 2
+    assert result["candidate_only"] is True
+    assert result["activation_allowed"] is False
+    assert owner._receipt is None
+    assert len(made) == 1
+    with closing(sqlite3.connect(result["index_path"])) as con:
+        assert con.execute("SELECT DISTINCT workspace FROM rag_documents ORDER BY workspace").fetchall() == [
+            ("workspace-final-a",), ("workspace-final-b",)]
+        assert con.execute("SELECT COUNT(*) FROM nomic_shadow_final_source_map").fetchone() == (2,)
+
+
 def test_final_source_roster_digest_binds_project_owner_and_source_hash(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -326,6 +370,63 @@ def test_final_candidate_rejects_extra_unmapped_document_and_removes_stage(tmp_p
     assert result["production_authorized"] is False
     assert result["activation_allowed"] is False
     assert not Path(made[0].db_path).exists()
+
+
+def test_final_candidate_set_builds_both_workspaces_in_one_unqualified_index(tmp_path):
+    roots = [tmp_path / "repo-a", tmp_path / "repo-b"]
+    for root in roots:
+        root.mkdir()
+    workspaces = ["workspace-final-a", "workspace-final-b"]
+    snapshots = [_snapshot(root, workspace=workspace, raw=f"body {workspace}")
+                 for root, workspace in zip(roots, workspaces)]
+    stores = {workspace: _SourceStore(tmp_path / f"{workspace}.sqlite3", snapshot, workspace)
+              for workspace, snapshot in zip(workspaces, snapshots)}
+    entries = [{"workspace": workspace, "root": str(root), "source_store": stores[workspace],
+                "source_snapshots": [snapshot]}
+               for workspace, root, snapshot in zip(workspaces, roots, snapshots)]
+    made = []
+
+    def factory(config, *, services):
+        store = _CandidateStore(config, services, stores)
+        made.append(store)
+        return store
+
+    result = build_final_nomic_candidate_index_set(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        workspace_entries=entries, owner_identity=_owner_identity(),
+        services=object(), store_factory=factory,
+    )
+
+    assert result["success"] is True, result
+    assert result["workspace_count"] == 2
+    assert result["candidate_only"] is True
+    assert result["production_authorized"] is False
+    assert result["activation_allowed"] is False
+    assert result["full_coverage_verified"] is False
+    assert len(result["source_roster_sha256"]) == 64
+    with closing(sqlite3.connect(result["index_path"])) as con:
+        assert con.execute("SELECT DISTINCT workspace FROM rag_documents ORDER BY workspace").fetchall() == [
+            ("workspace-final-a",), ("workspace-final-b",)]
+        assert con.execute("SELECT original_workspace FROM nomic_shadow_final_source_map ORDER BY original_workspace").fetchall() == [
+            ("workspace-final-a",), ("workspace-final-b",)]
+
+
+def test_final_candidate_set_rejects_duplicate_workspace_before_staging(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    snapshot = _snapshot(root)
+    source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    entry = {"workspace": WORKSPACE, "root": str(root), "source_store": source,
+             "source_snapshots": [snapshot]}
+
+    result = build_final_nomic_candidate_index_set(
+        config={"server": {"state_dir": str(tmp_path / "state")}, "models": {}},
+        workspace_entries=[entry, entry], owner_identity=_owner_identity(),
+        services=object(), store_factory=lambda *_args, **_kwargs: pytest.fail("must reject before store"),
+    )
+
+    assert result["success"] is False
+    assert result["activation_allowed"] is False
 
 
 def test_final_snapshot_validation_rejects_wrong_root_and_duplicates(tmp_path):

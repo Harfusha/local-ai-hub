@@ -141,45 +141,61 @@ class ShadowApiTests(unittest.TestCase):
 
 class ShadowServiceTests(unittest.TestCase):
     class _Connection:
-        def __init__(self, rows):
+        def __init__(self, rows, after_rows=None):
             self.rows = rows
+            self.after_rows = after_rows
+            self.reads = 0
 
         def execute(self, _query, _params):
             return self
 
         def fetchall(self):
-            return self.rows
+            self.reads += 1
+            return self.rows if self.reads == 1 or self.after_rows is None else self.after_rows
 
         def close(self):
             pass
 
     class _Store:
-        def __init__(self, inventory):
+        def __init__(self, inventory, workspace_roots=None):
             self.inventory = inventory
+            self.workspace_roots = workspace_roots or {WORKSPACE: "C:/project"}
 
-        @staticmethod
-        def workspace_id(root):
-            return WORKSPACE if root == "C:/project" else "wrong"
+        def workspace_id(self, root):
+            return next((workspace for workspace, registered_root in self.workspace_roots.items()
+                         if registered_root == root), "wrong")
 
         def require_workspace_root(self, *, workspace, root):
-            if workspace != WORKSPACE or root != "C:/project":
+            if self.workspace_roots.get(workspace) != root:
                 raise ValueError("workspace mismatch")
 
         def list_original_document_source_receipts(self, workspace, *, standalone_only):
-            if workspace != WORKSPACE or standalone_only is not True:
+            if workspace not in self.workspace_roots or standalone_only is not True:
                 raise ValueError("inventory scope mismatch")
             return self.inventory
 
     class _Owner:
         device = "cpu"
 
-    def _service(self, inventory, roots=("C:/project",), route_result=None):
-        store = self._Store(inventory)
+    def _service(self, inventory, roots=("C:/project",), route_result=None, project_rows=None,
+                 roster_after=None):
+        workspace_roots = ({WORKSPACE: roots[0]} if project_rows is None and roots else
+                           {row["workspace"]: row["root"] for row in (project_rows or [])})
+        store = self._Store(inventory, workspace_roots)
         service = object.__new__(service_repository.ServiceRepositoryMixin)
         service.embeddings = self._Owner()
         service.config = {"server": {"state_dir": "C:/state"}}
         service.rag = store
-        service.preprocessor = SimpleNamespace(_connect=lambda: self._Connection([{"root": x} for x in roots]))
+        rows = (project_rows if project_rows is not None else
+                [{"root": x, "workspace": WORKSPACE} for x in roots])
+        connect_count = 0
+
+        def connect():
+            nonlocal connect_count
+            connect_count += 1
+            return self._Connection(rows if connect_count == 1 or roster_after is None else roster_after)
+
+        service.preprocessor = SimpleNamespace(_connect=connect)
 
         def run_route(owner, callback, *, wait_timeout, require_current_owner):
             self.assertIs(owner, service.embeddings)
@@ -216,8 +232,10 @@ class ShadowServiceTests(unittest.TestCase):
             observations.append("owner_admitted")
             return callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
 
-        def producer(config, source_store, source_receipts, **kwargs):
-            observations.append((source_store, source_receipts, kwargs["root"]))
+        def producer(config, *, workspace_entries, **kwargs):
+            observations.append((workspace_entries[0]["source_store"],
+                                 workspace_entries[0]["source_receipts"],
+                                 workspace_entries[0]["root"]))
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
                     "owner_receipt_verified": True}
@@ -225,7 +243,7 @@ class ShadowServiceTests(unittest.TestCase):
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
              patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner), \
-             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index", producer):
+             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", producer):
             result = service.prepare_nomic_shadow_index_candidate(WORKSPACE, "cpu", RUN_ID, expiry())
         self.assertEqual(observations[0], "owner_admitted")
         self.assertIs(observations[1][0], service.rag)
@@ -265,8 +283,8 @@ class ShadowServiceTests(unittest.TestCase):
             self.assertEqual(priority, 3)
             return callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
 
-        def producer(config, source_store, source_receipts, **kwargs):
-            observed.append((config, source_store, source_receipts, kwargs))
+        def producer(config, *, workspace_entries, **kwargs):
+            observed.append((config, workspace_entries, kwargs))
             config["mutated_by_test"] = True
             return {"success": True, "candidate_only": True, "production_authorized": False,
                     "activation_allowed": False, "full_coverage_verified": False,
@@ -275,15 +293,68 @@ class ShadowServiceTests(unittest.TestCase):
         with patch.object(service_repository, "current_execution_budget", return_value=object()), \
              patch.object(embeddings, "EmbeddingModel", self._Owner), \
              patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner), \
-             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index", producer):
+             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", producer):
             result = service.prepare_nomic_shadow_index_candidate(WORKSPACE, "cpu", RUN_ID, expiry())
         self.assertTrue(result["success"])
         self.assertFalse(result["qualified"])
-        self.assertIs(observed[0][1], service.rag)
-        self.assertEqual(observed[0][2], [receipt])
-        self.assertEqual(observed[0][3]["root"], "C:/project")
-        self.assertIs(observed[0][3]["owner"], service.embeddings)
+        self.assertIs(observed[0][1][0]["source_store"], service.rag)
+        self.assertEqual(observed[0][1][0]["source_receipts"], [receipt])
+        self.assertEqual(observed[0][1][0]["root"], "C:/project")
+        self.assertIs(observed[0][2]["owner"], service.embeddings)
         self.assertNotIn("mutated_by_test", service.config)
+
+    def test_complete_registered_workspace_roster_is_forwarded_to_one_producer(self):
+        rows = [
+            {"root": "C:/project", "workspace": WORKSPACE},
+            {"root": "C:/other", "workspace": "project-abcdef012345"},
+        ]
+        service = self._service({"status": "verified", "count": 0, "receipts": []}, project_rows=rows)
+        captured = []
+
+        def runner(owner, *, priority, wait_timeout_seconds, cancel_event, callback):
+            return callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
+
+        def producer(_config, *, workspace_entries, **_kwargs):
+            captured.extend(workspace_entries)
+            return {"success": True, "candidate_only": True, "production_authorized": False,
+                    "activation_allowed": False, "full_coverage_verified": False,
+                    "owner_receipt_verified": True}
+
+        with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+             patch.object(embeddings, "EmbeddingModel", self._Owner), \
+             patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner), \
+             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", producer):
+            result = service.prepare_nomic_shadow_index_candidate(WORKSPACE, "cpu", RUN_ID, expiry())
+        self.assertTrue(result["success"])
+        self.assertEqual([(entry["root"], entry["workspace"]) for entry in captured],
+                         [("C:/project", WORKSPACE), ("C:/other", "project-abcdef012345")])
+
+    def test_registered_roster_drift_during_owner_job_returns_hold(self):
+        rows = [{"root": "C:/project", "workspace": WORKSPACE}]
+        service = self._service({"status": "verified", "count": 0, "receipts": []},
+                                project_rows=rows,
+                                roster_after=[{"root": "C:/project", "workspace": WORKSPACE},
+                                              {"root": "C:/new", "workspace": "project-fedcba987654"}])
+
+        def runner(owner, *, priority, wait_timeout_seconds, cancel_event, callback):
+            return callback(owner, deadline=time.monotonic() + 10, should_stop=lambda: False)
+
+        def producer(_config, **_kwargs):
+            return {"success": True, "candidate_only": True, "production_authorized": False,
+                    "activation_allowed": False, "full_coverage_verified": False,
+                    "owner_receipt_verified": True}
+
+        with patch.object(service_repository, "current_execution_budget", return_value=object()), \
+             patch.object(embeddings, "EmbeddingModel", self._Owner), \
+             patch.object(nomic_candidate_execution, "run_nomic_shadow_index_candidate", runner), \
+             patch.object(nomic_shadow_producer, "produce_nomic_shadow_final_index_set", producer):
+            result = service.prepare_nomic_shadow_index_candidate(WORKSPACE, "cpu", RUN_ID, expiry())
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_code"], "nomic_shadow_workspace_roster_changed")
+        self.assertTrue(result["terminal"])
+        self.assertTrue(result["stale_candidate_retained"])
+        self.assertNotIn("cleanup_unconfirmed", result)
+        self.assertFalse(result["activation_allowed"])
 
     def test_malformed_runner_result_is_uncertain_hold(self):
         receipt = {"schema": "hub-rag-original-document-source/1", "workspace": WORKSPACE,

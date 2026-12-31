@@ -346,6 +346,106 @@ def produce_nomic_shadow_final_index(
                 "error": str(exc), "terminal": True, "retryable": False}
 
 
+def produce_nomic_shadow_final_index_set(
+    config: dict[str, Any], workspace_entries: list[dict[str, Any]], *,
+    owner: Any, deadline: float, should_stop: Any = None,
+    store_factory: Any = _CandidateRAGStore,
+) -> dict[str, Any]:
+    """Build one conventional staging candidate from complete workspace source sets."""
+    from .nomic_retrieval_config import nomic_shadow_candidate_identity
+    from .nomic_shadow_finalizer import (
+        bind_verified_nomic_terminal_receipt, build_final_nomic_candidate_index_set,
+    )
+
+    rejected = {"success": False, "candidate_only": True, "production_authorized": False,
+                "activation_allowed": False, "terminal": True, "retryable": False}
+    if type(config) is not dict or type(workspace_entries) is not list or not workspace_entries or owner is None:
+        return {**rejected, "error_code": "nomic_final_candidate_request_invalid"}
+    entries = []
+    seen_workspaces: set[str] = set()
+    seen_roots: set[str] = set()
+    total_bytes = 0
+    try:
+        for entry in workspace_entries:
+            if type(entry) is not dict or set(entry) != {"workspace", "root", "source_store", "source_receipts"}:
+                raise ValueError("Nomic final workspace entry invalid")
+            workspace, root = entry["workspace"], entry["root"]
+            if (type(workspace) is not str or not workspace or type(root) is not str
+                    or workspace in seen_workspaces):
+                raise ValueError("Nomic final workspace identity invalid")
+            normalized_root = os.path.normcase(os.path.abspath(root))
+            if normalized_root in seen_roots:
+                raise ValueError("Nomic final workspace root duplicated")
+            seen_workspaces.add(workspace); seen_roots.add(normalized_root)
+            source_store = entry["source_store"]
+            rows = _read_original_sources(source_store, entry["source_receipts"], allow_empty=True)
+            if rows is None or any(row["receipt"]["workspace"] != workspace for row in rows):
+                raise ValueError("Nomic final original source unavailable")
+            snapshots = []
+            for row in rows:
+                metadata = json.loads(row["metadata_json"])
+                if type(metadata) is not dict:
+                    raise ValueError("Nomic final original source metadata invalid")
+                total_bytes += len(row["indexed_input"].encode("utf-8"))
+                snapshots.append({"path": row["path"], "receipt": row["receipt"],
+                                  "raw_content": row["raw_content"], "title": row["title"],
+                                  "metadata": metadata, "metadata_json": row["metadata_json"],
+                                  "indexed_input": row["indexed_input"]})
+            if total_bytes > 100_000_000:
+                raise ValueError("Nomic final source set exceeds bounds")
+            entries.append({"workspace": workspace, "root": root, "source_store": source_store,
+                            "source_snapshots": snapshots})
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        return {**rejected, "error_code": "nomic_final_candidate_source_unavailable", "error": str(exc)}
+
+    session = getattr(owner, "candidate_shadow_session", None)
+    if not callable(session):
+        return {**rejected, "error_code": "nomic_final_candidate_owner_unavailable"}
+    startup_receipt: dict[str, Any] | None = None
+    built: dict[str, Any] | None = None
+    try:
+        with session(deadline, should_stop):
+            active = getattr(owner, "_receipt", None)
+            if type(active) is not dict:
+                raise RuntimeError("Nomic final candidate startup receipt unavailable")
+            startup_receipt = json.loads(json.dumps(
+                active, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False))
+            owner_identity = _shadow_identity_from_startup(startup_receipt)
+            services_factory = lambda identity: _CandidateServices(owner, identity, entries[0]["source_store"])
+            built = build_final_nomic_candidate_index_set(
+                config=config, workspace_entries=entries, owner_identity=owner_identity,
+                services=services_factory, store_factory=store_factory,
+            )
+        terminal_method = getattr(owner, "candidate_shadow_terminal_receipt", None)
+        terminal = terminal_method() if callable(terminal_method) else None
+        terminal_data = asdict(terminal) if hasattr(terminal, "__dataclass_fields__") else terminal
+        if built is None or built.get("success") is not True:
+            return built or {**rejected, "error_code": "nomic_final_candidate_failed"}
+        if type(terminal_data) is not dict or startup_receipt is None:
+            raise RuntimeError("Nomic final candidate owner cleanup receipt unavailable")
+        verified = nomic_shadow_candidate_identity(startup_receipt, terminal_data)
+        final_identity = built["identity"]
+        if any(final_identity.get(key) != verified.get(key) for key in (
+                "model", "model_sha256", "backend", "device", "runtime_fingerprint",
+                "owner_session_id", "owner_startup_receipt_sha256",
+                "native_process_identity", "embedding_space_id")):
+            raise RuntimeError("Nomic final candidate owner identity drifted")
+        artifact_binding = bind_verified_nomic_terminal_receipt(built["index_path"], terminal_data, verified)
+        return {**built, "owner_terminal_receipt": terminal_data, "artifact_binding": artifact_binding,
+                "owner_receipt_verified": True, "candidate_only": True,
+                "production_authorized": False, "activation_allowed": False,
+                "full_coverage_verified": False}
+    except Exception as exc:
+        if built and type(built.get("index_path")) is str:
+            stage = Path(built["index_path"])
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                try:
+                    stage.with_name(stage.name + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return {**rejected, "error_code": "nomic_final_candidate_owner_rejected", "error": str(exc)}
+
+
 def produce_nomic_shadow_index(config: dict[str, Any], source_store: Any,
                                source_receipts: list[dict[str, Any]], *, owner: Any,
                                deadline: float, should_stop: Any = None,
