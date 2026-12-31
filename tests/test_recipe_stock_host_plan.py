@@ -178,24 +178,40 @@ def test_evidence_is_content_addressed_and_rejects_conflicts(tmp_path):
 def test_native_smoke_uses_only_unique_pinned_runtime_member(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import managed_stock_smoke, selected_stock_packs
+    from local_ai_hub.recipe_cpu_smoke_admission import CpuStockSmokeAdmission
 
     profile_id = "nomic-notebook-cpu-batch8-t4"
+    manifest_sha256 = "b" * 64
     digest = selected_stock_packs._profile(profile_id)["runtime"]["executable_sha256"]
     executable = SimpleNamespace(kind="runtime", sha256=digest, destination="pinned-server")
     model = SimpleNamespace(kind="model", sha256=digest, destination="not-a-runtime")
-    stage = SimpleNamespace(profile_id=profile_id, members=[model, executable])
+    stage = SimpleNamespace(profile_id=profile_id, manifest_sha256=manifest_sha256,
+                            members=[model, executable])
     calls = []
+    admitted = []
 
     def factory(path):
         calls.append(path)
         return lambda received, timeout: {"stage": received, "timeout": timeout}
 
+    def admitted_run(_admission, runner, received, timeout):
+        admitted.append((runner, received, timeout))
+        return {"stage": received, "timeout": timeout}
+
+    admission = CpuStockSmokeAdmission(
+        scheduler=object(), profile_id=profile_id, manifest_sha256=manifest_sha256,
+        required_memory_bytes=1, cpu_threads=1, authority_current=lambda: True,
+    )
     monkeypatch.setattr(managed_stock_smoke, "create_selected_stock_pack_smoke", factory)
-    assert installation.smoke_staged_qualified_stock_pack(stage, 17) == {"stage": stage, "timeout": 17}
+    monkeypatch.setattr(CpuStockSmokeAdmission, "run", admitted_run)
+    assert installation.smoke_staged_qualified_stock_pack(
+        stage, 17, cpu_admission=admission,
+    ) == {"stage": stage, "timeout": 17}
     assert calls == ["pinned-server"]
+    assert admitted[0][1:] == (admitted[0][0], stage, 17)[1:]
     stage.members.append(executable)
     with pytest.raises(PortablePackError, match="executable_invalid"):
-        installation.smoke_staged_qualified_stock_pack(stage, 17)
+        installation.smoke_staged_qualified_stock_pack(stage, 17, cpu_admission=admission)
     assert calls == ["pinned-server"]
 
 

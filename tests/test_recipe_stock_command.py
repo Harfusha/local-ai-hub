@@ -133,7 +133,7 @@ def test_catalog_option_builds_real_native_command_without_launch(monkeypatch, t
     assert invocation.model_path == str(tmp_path / filename)
 
 
-def test_discovery_schedule_resolves_without_rewriting_identity():
+def test_discovery_schedule_keeps_blocked_followups_without_rewriting_baseline_identity():
     from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
     candidate, spec, _ = _experiment()
@@ -147,14 +147,17 @@ def test_discovery_schedule_resolves_without_rewriting_identity():
     )
     schedule = plan["benchmark"]["schedule"]
     assert len(schedule) > 1
-    for row in schedule:
-        source = row["scheduler_input"]
-        assert source is not None
-        profile = resolve_stock_recipe_profile(
-            source["candidate"], source["spec"], row["experiment_id"],
-            authorized_experiment_id=row["experiment_id"],
-        )
-        assert profile["profile_id"] == candidate["id"]
+    baseline = schedule[0]
+    source = baseline["scheduler_input"]
+    assert source is not None
+    profile = resolve_stock_recipe_profile(
+        source["candidate"], source["spec"], baseline["experiment_id"],
+        authorized_experiment_id=baseline["experiment_id"],
+    )
+    assert profile["profile_id"] == candidate["id"]
+    assert baseline["execution_authorized"] is False
+    assert all(row["scheduler_input"] is None and row["status"] == "baseline_required"
+               and row["execution_authorized"] is False for row in schedule[1:])
 
 
 def test_baseline_preserves_full_catalog_route():
