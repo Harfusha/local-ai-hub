@@ -91,6 +91,18 @@ python tools/hubctl.py mode active
 
 Modes persist in machine-local `operational_mode.json`. Missing persisted state defaults to `active`; invalid/unreadable mode state degrades to `maintenance`. For preprocessing, inspect `GET /api/mode` and `preprocessing_ready`; a selected mode alone does not prove that entry/drain succeeded. Resolve the reported issue before reselecting it. Agents should not silently change mode to make a request run.
 
+### Interpreting the preprocessing queue
+
+A queued project retains its next phase and any measured progress. Its
+`active_detail` describes the wait. Check `step_activity` for current execution
+and `external_indexes.serena` for the last reported Serena state. A phase name
+alone cannot confirm that an external indexer is running.
+
+During normal background admission the CPU worker honors a selected optional
+Serena or diagnostics step even when another checkout has hashing work.
+Neither phase can run on the GPU worker. Foreground CPU indexing admission
+still allows only the restricted indexing phases and pending inventory scans.
+
 ## Storage ownership and backups
 
 | Data | Owner and location | Recovery boundary |

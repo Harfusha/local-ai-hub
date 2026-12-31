@@ -20,7 +20,8 @@ def scheduler(tmp_path, monkeypatch):
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
             last_error TEXT, stats_json TEXT NOT NULL DEFAULT '{}', inventory_request_generation INTEGER DEFAULT 0,
-            inventory_completed_generation INTEGER DEFAULT 0
+            inventory_completed_generation INTEGER DEFAULT 0,
+            inventory_content_recheck_generation INTEGER NOT NULL DEFAULT 0
         )""")
         con.executescript("""
             CREATE TABLE file_refs (root TEXT, size INTEGER, card_key TEXT, content_hash TEXT);
@@ -160,6 +161,43 @@ def test_recent_resume_reclaims_queued_slot_ahead_of_unowned_stale_work(schedule
     instance.resume("reactivated")
 
     assert instance._next_cpu_project()["root"] == "reactivated"
+
+
+@pytest.mark.parametrize("phase", ["serena_optional", "diagnostics", "files", "rag", "modules", "project", "hot_queries", "file_card_enrichment"])
+@pytest.mark.parametrize("index_only", [False, True])
+def test_cpu_loop_only_defers_aged_work_that_gpu_worker_can_select(scheduler, monkeypatch, phase, index_only):
+    from types import SimpleNamespace
+
+    instance, connect = scheduler
+    instance.cfg = {"startup_delay_seconds": 0}
+    instance.cpu_priority = 0
+    instance._stop = threading.Event()
+    instance._paused = threading.Event()
+    instance._stats_lock = threading.Lock()
+    instance._stats = {"loops": 0, "steps": 0}
+    instance.cpu_runs_during_foreground = False
+    instance._background_work_allowed = lambda: True
+    instance._scheduler_background_allowed = lambda: not index_only
+    instance._cpu_index_allow_foreground = lambda: True
+    instance.scheduler = SimpleNamespace(acquire_background_cpu=lambda **kw: None,
+                                         background_cpu_admission=lambda **kw: {"state": "accepted"})
+    monkeypatch.setattr("local_ai_hub.preprocess.set_current_thread_priority", lambda _: None)
+    add(connect, "aged", "queued", 9000, 8000, phase=phase)
+    add(connect, "index", "queued", 9999, 9900, phase="hash")
+    assert instance._next_cpu_project()["root"] == "aged"
+    dispatched = []
+
+    def step(row, **options):
+        dispatched.append((row["root"], options.get("cpu_index_only", False)))
+        instance._stop.set()
+        return True
+
+    instance._run_project_step = step
+    instance._cpu_loop()
+    if not index_only and phase in {"serena_optional", "diagnostics"}:
+        assert dispatched == [("aged", False)]
+    else:
+        assert dispatched == [("index", True)]
 
 
 def test_cpu_worker_survives_locked_queue_database(scheduler, monkeypatch):

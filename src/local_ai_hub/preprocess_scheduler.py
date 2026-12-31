@@ -14,6 +14,9 @@ from .preprocess_card_store import (
 )
 
 
+_GPU_WORKER_PHASES = ("rag", "files", "file_card_enrichment", "modules", "project", "hot_queries")
+
+
 class _DeferredUpdates(TypedDict):
     status: str
     last_error: str
@@ -684,7 +687,8 @@ class PreprocessSchedulerMixin(PreprocessState):
             elif rag_only:
                 phase_filter = "phase='rag'"
             else:
-                phase_filter = "phase IN ('rag', 'files', 'file_card_enrichment', 'modules', 'project', 'hot_queries')"
+                phase_params = _GPU_WORKER_PHASES
+                phase_filter = "phase IN (" + ",".join("?" for _ in phase_params) + ")"
             def runnable_rows() -> list[sqlite3.Row]:
                 return con.execute(
                     """SELECT * FROM projects
@@ -834,9 +838,9 @@ class PreprocessSchedulerMixin(PreprocessState):
                        if cpu_index_only else self._next_cpu_project(rebalance=worker_index == 0))
                 acquire_cpu = getattr(getattr(self, "scheduler", None), "acquire_background_cpu", None)
                 if (not cpu_index_only and row is not None and callable(acquire_cpu)
-                        and row["phase"] not in self.CPU_INDEX_PHASES):
-                    # The GPU worker can advance its own phases. Prefer the
-                    # reserved CPU slot here without changing slot ownership.
+                        and row["phase"] in _GPU_WORKER_PHASES):
+                    # Only defer work the GPU worker can select. Otherwise
+                    # continuous indexing starves Serena and diagnostics.
                     index_row = self._next_cpu_project(rebalance=False, cpu_index_only=True)
                     if index_row is not None:
                         row = index_row
