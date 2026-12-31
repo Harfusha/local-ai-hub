@@ -164,6 +164,21 @@ def test_profile_digest_filters_invalid_chrome_trace_events(tmp_path: Path) -> N
     assert json.dumps(result, allow_nan=False)
 
 
+def test_profile_digest_reports_chrome_trace_without_duration_records(tmp_path: Path) -> None:
+    trace_path = tmp_path / "empty-duration-trace.json"
+    engine = _engine(tmp_path)
+    for events in (
+        [],
+        [{"name": "work", "ph": "B", "ts": 10}, {"name": "work", "ph": "E", "ts": 20}],
+        [{"name": "zero", "dur": 0}, {"name": "negative", "dur": -1}],
+        [{"name": "invalid", "dur": "2"}, {"name": "boolean", "dur": True}],
+    ):
+        trace_path.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+        result = engine.profile_digest(str(trace_path))
+        assert result["success"] is False
+        assert "no positive duration records" in result["error"]
+
+
 def test_profile_digest_rejects_non_array_chrome_trace_events(tmp_path: Path) -> None:
     trace_path = tmp_path / "wrong-events-shape.json"
     trace_path.write_text(

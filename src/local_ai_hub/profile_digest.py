@@ -79,6 +79,11 @@ def build_profile_digest(
                     continue
                 durations[name] = total_duration
                 counts[name] = counts.get(name, 0) + 1
+            if not durations:
+                return {
+                    "success": False,
+                    "error": "failed to parse profile: traceEvents contain no positive duration records",
+                }
             sorted_events = sorted(durations.items(), key=lambda kv: kv[1], reverse=True)
             for name, total_dur in sorted_events[:limit]:
                 entries.append({
