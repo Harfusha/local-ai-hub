@@ -10,7 +10,11 @@ The training receipt must bind the adapter hashes and exact run manifest. Supply
 the pinned base snapshot digest and the complete `artifact_sha256_map` JSON for
 the adapter. The run manifest identifies the required sidecar names and hashes.
 The converter and quantizer must already be installed and support this Qwen
-architecture. Offline loading is enforced for the merge. No downloads are made.
+architecture. Supply `--converter-source-sha256` in addition to the entry
+and quantizer hashes. Obtain it with
+`python -m tools.model_training.export_nomic_q5 --fingerprint-converter <absolute-convert_hf_to_gguf.py>`.
+The verifier rejects exports without this source identity. Offline loading is
+enforced for the merge. No downloads are made.
 
 Export copies the declared sidecars and records checksums. GGUF magic does not
 prove runtime compatibility. DFlash2 acceptance and output quality must be

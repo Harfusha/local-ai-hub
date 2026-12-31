@@ -13,7 +13,7 @@ import tempfile
 from .artifact_identity import sha256_file
 from .gguf_inspect import verify_gguf_quantization
 from .epoch_checkpoint import base_snapshot_digest
-from .export_nomic_q5 import MODEL_STORE, _pinned, _within
+from .export_nomic_q5 import MODEL_STORE, _pinned, _within, converter_source_digest
 from .export_qwen_preprocessing import _check_gguf
 
 
@@ -39,7 +39,7 @@ def _merge_gemma(base: Path, adapter: Path, destination: Path) -> None:
 
 
 def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256: str,
-                     converter: Path, converter_sha256: str, quantizer: Path, quantizer_sha256: str,
+                     converter: Path, converter_sha256: str, converter_source_sha256: str, quantizer: Path, quantizer_sha256: str,
                      sidecars: Path, sidecar_hashes: dict[str, str], output: Path,
                      execute: bool = False, model_store: Path = MODEL_STORE) -> dict:
     base, adapter, receipt, sidecars, output = (_within(p, model_store) for p in (base, adapter, receipt, sidecars, output))
@@ -68,11 +68,14 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
         _pinned(sidecars / name, digest)
     _pinned(converter, converter_sha256)
     _pinned(quantizer, quantizer_sha256)
+    if converter_source_digest(converter) != converter_source_sha256:
+        raise ValueError("converter source identity changed")
     manifest = {"schema": "gemma_qat_q4_export.v1", "training_receipt_sha256": receipt_sha256,
                 "base_revision": identity.get("base_revision"), "base_sha256": identity["base_sha256"],
                 "data_class": identity.get("data_class"),
                 "adapter_sha256": record["adapter_sha256"], "adapter_config_sha256": record["adapter_config_sha256"],
-                "converter_sha256": converter_sha256, "quantizer_sha256": quantizer_sha256,
+                "converter_sha256": converter_sha256, "converter_source_sha256": converter_source_sha256,
+                "quantizer_sha256": quantizer_sha256,
                 "sidecars": sidecar_hashes, "requested_quantization": "Q4_0", "quantization_verified": False,
                 "qualified": False, "activated": False}
     if not execute:
@@ -82,6 +85,8 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
     with tempfile.TemporaryDirectory(prefix="gemma-export-", dir=output.parent) as tmp:
         work = Path(tmp).resolve()
         merged, intermediate, payload = work / "merged", work / "model-bf16.gguf", work / "payload"
+        env.update(PYTHONNOUSERSITE="1", PYTHONPATH=str(converter.parent / "gguf-py"),
+                   PYTHONPYCACHEPREFIX=str(work / "pycache"))
         payload.mkdir()
         _merge_gemma(base, adapter, merged)
         subprocess.run([sys.executable, str(converter.resolve()), str(merged), "--outfile", str(intermediate),
@@ -90,6 +95,10 @@ def export_gemma_qat(*, base: Path, adapter: Path, receipt: Path, receipt_sha256
         model = payload / "model-Q4_0.gguf"
         subprocess.run([str(quantizer.resolve()), str(intermediate), str(model), "Q4_0"], check=True, env=env)
         _check_gguf(model)
+        _pinned(converter, converter_sha256)
+        _pinned(quantizer, quantizer_sha256)
+        if converter_source_digest(converter) != converter_source_sha256:
+            raise ValueError("converter source identity changed during export")
         inspection = verify_gguf_quantization(model, "Q4_0")
         (payload / "sidecars").mkdir()
         for name, digest in sidecar_hashes.items():
@@ -108,7 +117,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("base", "adapter", "receipt", "converter", "quantizer", "sidecars", "output", "sidecar-hashes"):
         parser.add_argument("--" + key, required=True, type=Path)
-    for key in ("receipt-sha256", "converter-sha256", "quantizer-sha256"):
+    for key in ("receipt-sha256", "converter-sha256", "converter-source-sha256", "quantizer-sha256"):
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--execute", action="store_true")
     args = vars(parser.parse_args())

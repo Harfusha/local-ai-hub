@@ -77,7 +77,7 @@ def verify_preprocessing_export(*, directory: Path, target: str, manifest_sha256
         raise ValueError("export manifest does not match the requested training contract")
     base_key = "base_tree_sha256" if target == "qwen35_4b_q4_dflash2" else "base_sha256"
     if any(type(manifest.get(key)) is not str or not _SHA.fullmatch(manifest[key])
-           for key in (base_key, "converter_sha256", "quantizer_sha256")):
+           for key in (base_key, "converter_sha256", "converter_source_sha256", "quantizer_sha256")):
         raise ValueError("export provenance identities required")
     if target == "qwen35_4b_q4_dflash2":
         if manifest.get("quantization") != quant or manifest.get("draft_compatibility") != "unverified":

@@ -28,7 +28,7 @@ def make_export(tmp_path, parameters):
     tokenizer.write_text("{}", encoding="utf-8")
     manifest = {"schema": schema, "status": "exported_unqualified", "data_class": "synthetic-fixture",
                 "training_receipt_sha256": "a" * 64, "qualified": False, "activated": False,
-                "converter_sha256": "b" * 64, "quantizer_sha256": "c" * 64,
+                "converter_sha256": "b" * 64, "converter_source_sha256": "f" * 64, "quantizer_sha256": "c" * 64,
                 "gguf_sha256": sha256_file(model), "gguf_bytes": model.stat().st_size,
                 "tensor_inspection": verify_gguf_quantization(model, quant),
                 "sidecars": {"tokenizer.json": sha256_file(tokenizer)}}
@@ -54,6 +54,15 @@ def test_verifies_actual_export_and_rejects_tampering(export):
     (tokenizer.parent / "unexpected.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="inventory"):
         verify_preprocessing_export(**args)
+
+
+def test_rejects_missing_converter_source_identity(export):
+    args, manifest, _, _ = export
+    del manifest["converter_source_sha256"]
+    path = args["directory"] / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="provenance identities"):
+        verify_preprocessing_export(**{**args, "manifest_sha256": sha256_file(path)})
 
 
 def test_rejects_wrong_receipt_and_model(export):

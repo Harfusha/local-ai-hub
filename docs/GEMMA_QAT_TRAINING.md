@@ -17,7 +17,10 @@ written under `result/adapter` and `result/training_receipt.json`.
 `python -m tools.model_training.export_gemma_qat --help` describes offline
 export. It defaults to a plan. `--execute` merges the adapter on CPU and invokes
 locally pinned llama.cpp tools. Supply the required sidecar hashes. Keep model
-files under `C:/AI/models`.
+files under `C:/AI/models`. Supply `--converter-source-sha256` in addition
+to the converter entry and quantizer hashes. Obtain the source fingerprint with
+`python -m tools.model_training.export_nomic_q5 --fingerprint-converter <absolute-convert_hf_to_gguf.py>`.
+The export verifier rejects manifests without this source identity.
 
 Google's [QAT guide](https://github.com/google-gemma/docs/blob/main/docs/tuning/scaling.md)
 describes a TorchAO recipe with a different packed representation. This path

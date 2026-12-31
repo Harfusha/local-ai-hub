@@ -6,6 +6,7 @@ from test_gguf_inspect import write_gguf
 import pytest
 
 from tools.model_training.artifact_identity import artifact_sha256_map, sha256_file
+from tools.model_training.export_nomic_q5 import converter_source_digest
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
 from tools.model_training.export_qwen_preprocessing import export_qwen_preprocessing
 
@@ -29,13 +30,26 @@ def inputs(tmp_path):
     receipt = adapter / "training_run.json"
     receipt.write_text(json.dumps({"task_type": "preprocessing_sft", "base_model": str(base), "adapter_path": str(adapter),
         "base_revision": "a" * 40, "run_manifest_sha256": sha256_file(run), "adapter_sha256": adapter_hashes}), encoding="utf-8")
-    converter, quantizer = tmp_path / "convert.py", tmp_path / "quantize.exe"
+    converter, quantizer = tmp_path / "llama" / "convert_hf_to_gguf.py", tmp_path / "quantize.exe"
+    converter.parent.mkdir()
+    (converter.parent / "conversion").mkdir()
+    (converter.parent / "conversion" / "bert.py").write_text("fixture", encoding="utf-8")
+    (converter.parent / "gguf-py" / "gguf").mkdir(parents=True)
+    (converter.parent / "gguf-py" / "gguf" / "__init__.py").write_text("fixture", encoding="utf-8")
     converter.write_text("fixture", encoding="utf-8")
     quantizer.write_bytes(b"fixture")
     return dict(base=base, adapter=adapter, receipt=receipt, receipt_sha256=sha256_file(receipt), run_manifest=run,
                 base_tree_sha256=base_snapshot_digest(base), adapter_sha256=adapter_hashes, sidecars=sidecars,
-                converter=converter, converter_sha256=sha256_file(converter), quantizer=quantizer,
+                converter=converter, converter_sha256=sha256_file(converter),
+                converter_source_sha256=converter_source_digest(converter), quantizer=quantizer,
                 quantizer_sha256=sha256_file(quantizer), output=store / "exports" / "qwen", model_store=store)
+
+
+def test_rejects_modified_converter_dependency(inputs):
+    (inputs["converter"].parent / "conversion" / "bert.py").write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="converter source identity changed"):
+        export_qwen_preprocessing(**inputs, execute=True)
+    assert not inputs["output"].exists()
 
 
 def test_qwen_export_plan_and_atomic_export(inputs, monkeypatch):

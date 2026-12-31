@@ -14,7 +14,7 @@ import tempfile
 from .artifact_identity import artifact_sha256_map, sha256_file
 from .gguf_inspect import verify_gguf_quantization
 from .epoch_checkpoint import base_snapshot_digest
-from .export_nomic_q5 import MODEL_STORE, _pinned, _within
+from .export_nomic_q5 import MODEL_STORE, _pinned, _within, converter_source_digest
 
 
 def _merge_qwen(base: Path, adapter: Path, destination: Path) -> None:
@@ -38,7 +38,7 @@ def _merge_qwen(base: Path, adapter: Path, destination: Path) -> None:
 
 def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, receipt_sha256: str,
                               run_manifest: Path, base_tree_sha256: str, adapter_sha256: dict[str, str],
-                              sidecars: Path, converter: Path, converter_sha256: str, quantizer: Path,
+                              sidecars: Path, converter: Path, converter_sha256: str, converter_source_sha256: str, quantizer: Path,
                               quantizer_sha256: str, output: Path, execute: bool = False,
                               model_store: Path = MODEL_STORE) -> dict:
     base, adapter, receipt, sidecars, output = (
@@ -86,11 +86,14 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
         sidecar_hashes[name] = digest
     _pinned(converter, converter_sha256)
     _pinned(quantizer, quantizer_sha256)
+    if converter_source_digest(converter) != converter_source_sha256:
+        raise ValueError("converter source identity changed")
     manifest = {"schema": "qwen_preprocessing_q4_export.v1", "data_class": run["data_class"],
                 "base_model_revision": record["base_revision"],
                 "base_tree_sha256": base_tree_sha256, "adapter_sha256": actual_adapter,
                 "training_receipt_sha256": receipt_sha256, "run_manifest_sha256": record["run_manifest_sha256"],
-                "converter_sha256": converter_sha256, "quantizer_sha256": quantizer_sha256,
+                "converter_sha256": converter_sha256, "converter_source_sha256": converter_source_sha256,
+                "quantizer_sha256": quantizer_sha256,
                 "sidecars": sidecar_hashes, "quantization": "Q4_K_M", "draft_compatibility": "unverified",
                 "qualified": False, "activated": False}
     if not execute:
@@ -100,6 +103,8 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     with tempfile.TemporaryDirectory(prefix="qwen-export-", dir=output.parent) as tmp:
         work = Path(tmp).resolve()
         merged, intermediate, payload = work / "merged", work / "model-bf16.gguf", work / "payload"
+        env.update(PYTHONNOUSERSITE="1", PYTHONPATH=str(converter.parent / "gguf-py"),
+                   PYTHONPYCACHEPREFIX=str(work / "pycache"))
         payload.mkdir()
         _merge_qwen(base, adapter, merged)
         subprocess.run([sys.executable, str(converter.resolve()), str(merged), "--outfile", str(intermediate),
@@ -108,6 +113,10 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
         target_file = payload / "model-Q4_K_M.gguf"
         subprocess.run([str(quantizer.resolve()), str(intermediate), str(target_file), "Q4_K_M"], check=True, env=env)
         _check_gguf(target_file)
+        _pinned(converter, converter_sha256)
+        _pinned(quantizer, quantizer_sha256)
+        if converter_source_digest(converter) != converter_source_sha256:
+            raise ValueError("converter source identity changed during export")
         inspection = verify_gguf_quantization(target_file, "Q4_K_M")
         (payload / "sidecars").mkdir()
         for name in sidecar_hashes:
@@ -132,7 +141,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("base", "adapter", "receipt", "run-manifest", "sidecars", "converter", "quantizer", "output"):
         parser.add_argument("--" + key, required=True, type=Path)
-    for key in ("receipt-sha256", "base-tree-sha256", "converter-sha256", "quantizer-sha256"):
+    for key in ("receipt-sha256", "base-tree-sha256", "converter-sha256", "converter-source-sha256", "quantizer-sha256"):
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--adapter-hashes", required=True, type=Path, help="Pinned artifact_sha256_map JSON")
     parser.add_argument("--execute", action="store_true")
