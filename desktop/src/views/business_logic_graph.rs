@@ -102,6 +102,29 @@ struct GraphCanvasState {
     unrepresented_relationships: usize,
 }
 
+// Draw the arrowhead in the gap before the target, not under its filled node.
+fn relationship_segments(
+    source: egui::Pos2,
+    target: egui::Pos2,
+    node_size: egui::Vec2,
+) -> [[egui::Pos2; 2]; 3] {
+    let direction = (target - source).normalized();
+    let boundary_distance = |margin: f32| {
+        ((node_size.x * 0.5 + margin) / direction.x.abs())
+            .min((node_size.y * 0.5 + margin) / direction.y.abs())
+    };
+    let start = source + direction * boundary_distance(0.0);
+    // The 5px target margin keeps both 4px arrowhead wings outside its rect.
+    let end = target - direction * boundary_distance(5.0);
+    let perpendicular = egui::vec2(-direction.y, direction.x);
+    let arrow_base = end - direction * 8.0;
+    [
+        [start, end],
+        [end, arrow_base + perpendicular * 4.0],
+        [end, arrow_base - perpendicular * 4.0],
+    ]
+}
+
 fn draw_graph_canvas(
     ui: &mut egui::Ui,
     entities: &[Value],
@@ -119,6 +142,7 @@ fn draw_graph_canvas(
     let horizontal_gap = 16.0;
     let node_width = (width - horizontal_gap * (columns.saturating_sub(1) as f32)) / columns as f32;
     let node_height = 44.0;
+    let node_size = egui::vec2(node_width.min(260.0), node_height);
     let vertical_gap = 56.0;
     let rows = node_count.div_ceil(columns);
     let height = rows as f32 * node_height + rows.saturating_sub(1) as f32 * vertical_gap;
@@ -158,15 +182,10 @@ fn draw_graph_canvas(
             continue;
         }
 
-        let start = centers[source];
-        let end = centers[target];
         let stroke = egui::Stroke::new(1.5, edge_color);
-        painter.line_segment([start, end], stroke);
-        let direction = (end - start).normalized();
-        let perpendicular = egui::vec2(-direction.y, direction.x);
-        let arrow_base = end - direction * 8.0;
-        painter.line_segment([end, arrow_base + perpendicular * 4.0], stroke);
-        painter.line_segment([end, arrow_base - perpendicular * 4.0], stroke);
+        for segment in relationship_segments(centers[source], centers[target], node_size) {
+            painter.line_segment(segment, stroke);
+        }
     }
 
     let mut expanded_entities = Vec::new();
@@ -183,8 +202,7 @@ fn draw_graph_canvas(
             state_id,
             false,
         );
-        let node_rect =
-            egui::Rect::from_center_size(center, egui::vec2(node_width.min(260.0), node_height));
+        let node_rect = egui::Rect::from_center_size(center, node_size);
         let response = ui.interact(node_rect, state_id.with("select"), egui::Sense::click());
         let title = entity_title(entity, index);
         response.widget_info(|| {
@@ -436,6 +454,41 @@ mod tests {
         assert_eq!(locators[0]["path"], "src/orders.rs");
         assert_eq!(locators[0]["start_line"], 12);
         assert_eq!(locators[0]["end_line"], 16);
+    }
+
+    #[test]
+    fn graph_arrowheads_are_outside_both_filled_nodes() {
+        for node_width in [164.0, 180.0, 260.0] {
+            let size = egui::vec2(node_width, 44.0);
+            let source = egui::pos2(300.0, 300.0);
+            for (dx, dy) in [
+                (node_width + 16.0, 0.0),
+                (-(node_width + 16.0), 0.0),
+                (0.0, 100.0),
+                (0.0, -100.0),
+                (node_width + 16.0, 100.0),
+                (-(node_width + 16.0), 100.0),
+                ((node_width + 16.0) * 3.0, -100.0),
+                (-(node_width + 16.0) * 3.0, -100.0),
+            ] {
+                let target = source + egui::vec2(dx, dy);
+                let from_rect = egui::Rect::from_center_size(source, size);
+                let to_rect = egui::Rect::from_center_size(target, size);
+                let segments = relationship_segments(source, target, size);
+                let direction = (target - source).normalized();
+                for wing in &segments[1..] {
+                    assert_eq!(wing[0], segments[0][1]);
+                    for point in wing {
+                        assert!(!from_rect.contains(*point));
+                        assert!(!to_rect.contains(*point));
+                    }
+                    let arrow = wing[0] - wing[1];
+                    assert!(arrow.x * direction.x + arrow.y * direction.y > 7.9);
+                }
+                let shaft = segments[0][1] - segments[0][0];
+                assert!(shaft.x * direction.x + shaft.y * direction.y > 0.0);
+            }
+        }
     }
 
     #[test]
