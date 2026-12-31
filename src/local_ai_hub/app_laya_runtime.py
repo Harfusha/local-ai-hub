@@ -142,7 +142,7 @@ def _capture_typed_decision_example(
         return "unavailable", None
 
     sample = {
-        "task_types": [request.category.value],
+        "task_types": ["decision", request.category.value],
         "role": request.category.value,
         "input": {
             "features": dict(features),
@@ -166,18 +166,31 @@ def _capture_typed_decision_example(
         },
         "quality": {"status": "unreviewed"},
     }
+    from .training_capture import capture_payload_is_safe
+
     if capture_cfg.get("decision_text_enabled") is True:
         from .tfidf_decisions import decision_text
-        from .training_capture import capture_payload_is_safe
 
         text = decision_text(content)
         if text and capture_payload_is_safe(text):
             sample["input"]["text"] = text
+    if not capture_payload_is_safe(sample):
+        observe_skip()
+        return "not_eligible", None
     try:
         saved = record(sample, capture_authorized=True)
         record_id = saved.get("record_id") if isinstance(saved, Mapping) else None
         if not isinstance(record_id, str) or not record_id:
             raise ValueError("pipeline store returned no record identifier")
+        if saved.get("stage") in {"raw", "normalized"}:
+            try:
+                store.enqueue_teacher(record_id, "decision", capture_authorized=True)
+            except Exception as exc:
+                # The raw capture is already durable. A later duplicate can
+                # retry the idempotent enqueue without losing its identity.
+                warning = getattr(getattr(app, "logger", None), "warning", None)
+                if callable(warning):
+                    warning("Decision teacher enqueue failed: %s", type(exc).__name__)
         return ("duplicate" if saved.get("duplicate") is True else "captured"), record_id
     except Exception as exc:
         observe_skip()

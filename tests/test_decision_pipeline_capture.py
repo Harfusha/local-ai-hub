@@ -72,9 +72,10 @@ def test_authorized_personal_capture_stores_only_typed_features_and_provenance(t
         captured.append((sample, capture_authorized))
         return {"record_id": "a" * 32, "duplicate": False, "stage": "raw"}
 
+    queued = []
     app, root, _observed = _app(
         tmp_path, monkeypatch, enabled=True,
-        store=SimpleNamespace(record=record),
+        store=SimpleNamespace(record=record, enqueue_teacher=lambda *args, **kw: queued.append((args, kw))),
     )
     result = _evaluate(app, root)
 
@@ -82,7 +83,8 @@ def test_authorized_personal_capture_stores_only_typed_features_and_provenance(t
     assert result["capture_record_id"] == "a" * 32
     assert len(captured) == 1 and captured[0][1] is True
     sample = captured[0][0]
-    assert sample["task_types"] == ["context_budget"]
+    assert sample["task_types"] == ["decision", "context_budget"]
+    assert queued == [(("a" * 32, "decision"), {"capture_authorized": True})]
     assert sample["role"] == "context_budget"
     assert sample["allowed_options"] == ["compact", "standard"]
     assert sample["contract_version"] == "laya-decision-v1"
@@ -107,6 +109,11 @@ def test_capture_persists_unreviewed_example_in_shared_store(tmp_path, monkeypat
     assert result["capture_status"] == "captured"
     assert record is not None and record["stage"] == "raw"
     assert record["sample"]["quality"] == {"status": "unreviewed"}
+    assert "decision" in record["task_types"]
+    jobs = store.list_teacher_queue()
+    assert len(jobs) == 1 and jobs[0]["task"] == "decision"
+    _evaluate(app, root)
+    assert len(store.list_teacher_queue()) == 1
     assert "private text must never persist" not in repr(record["sample"])
 
 
@@ -143,6 +150,22 @@ def test_capture_storage_failure_does_not_change_decision_and_logs_only_error_ty
     assert result["capture_status"] == "failed"
     assert observed == ["laya"]
     assert warnings == [("Decision training capture failed: %s", "OSError")]
+
+
+def test_queue_failure_keeps_durable_capture_and_does_not_change_decision(tmp_path, monkeypatch):
+    warnings = []
+    def enqueue(*_args, **_kwargs):
+        raise OSError("private queue detail")
+
+    store = SimpleNamespace(record=lambda *_args, **_kwargs: {
+        "record_id": "a" * 32, "stage": "raw", "duplicate": False,
+    }, enqueue_teacher=enqueue)
+    app, root, _ = _app(tmp_path, monkeypatch, enabled=True, store=store)
+    app.logger = SimpleNamespace(warning=lambda *args: warnings.append(args))
+    result = _evaluate(app, root)
+    assert result["capture_status"] == "captured"
+    assert result["decision"]["suggestion"] == "standard"
+    assert warnings == [("Decision teacher enqueue failed: %s", "OSError")]
 
 
 def test_missing_pipeline_store_is_reported_without_claiming_capture(tmp_path, monkeypatch):
