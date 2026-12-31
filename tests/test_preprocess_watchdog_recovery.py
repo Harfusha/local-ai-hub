@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -126,6 +127,46 @@ def test_watcher_rename_move_out_and_delete_preserve_unaffected_file(tmp_path, m
         wait_for(lambda: "deleted.py" in prep.recent_change_events(project, candidates)
                  and prep._project_row(project)["status"] != "complete")
         verify({"retained.py"})
+
+        # A growing file still exists. Keep both stores until a later
+        # notification allows the source to be reconciled safely.
+        tools.max_file_bytes = 128
+        ready = threading.Event()
+        notify = prep.notify_path_changed
+
+        def observed(path, **kwargs):
+            accepted = notify(path, **kwargs)
+            if accepted and Path(path) == retained:
+                ready.set()
+            return accepted
+
+        monkeypatch.setattr(prep, "notify_path_changed", observed)
+        original = retained.read_bytes()
+        before = retained.stat()
+        retained.write_bytes(b"x" * 129)
+        assert ready.wait(10)
+        assert not prep._step(dict(prep._project_row(project)))
+        parked = prep._project_row(project)
+        assert parked["last_error"] == "inventory_incomplete:oversized_file"
+        assert not parked["retry_after"]
+        with closing(prep._connect()) as con:
+            ref = con.execute("SELECT content_hash FROM file_refs WHERE root=? AND path=?",
+                              (project, retained.name)).fetchone()
+            assert ref[0] == hashlib.sha256(original).hexdigest()
+        assert rag.indexed_lexical_paths(workspace=parked["workspace"], paths=candidates) == {retained.name}
+
+        ready.clear()
+        corrected = original.replace(b"return 42", b"return 97")
+        assert corrected != original
+        retained.write_bytes(corrected)
+        os.utime(retained, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert ready.wait(10)
+        verify({retained.name})
+        with closing(rag._connect()) as con:
+            chunks = con.execute("SELECT text FROM chunks WHERE workspace=? AND path=?",
+                                 (parked["workspace"], retained.name)).fetchall()
+            assert len(chunks) == 1
+            assert chunks[0][0].splitlines() == corrected.decode().splitlines()
     finally:
         prep._stop.set()
         if worker.ident is not None:
