@@ -148,20 +148,32 @@ def schedule_teacher_next_batch(app: Any, *, limit: int = 8, offset: int = 0,
     store = getattr(app, "model_pipeline", None)
     if not callable(getattr(store, "list_teacher_queue", None)) or not callable(getattr(store, "get_record", None)):
         raise RuntimeError("shared model pipeline store is unavailable")
-    queue = store.list_teacher_queue(status="queued", limit=128, offset=offset)
     rows = []
+    scanned = 0
+    cursor = offset
+    # Offsets refer to the unfiltered queue. Only load matching samples.
+    scan_limit = 1024 if task is not None else 128
     with _scheduled_lock:
         pending = {qid for (store_id, qid), (_, job) in _scheduled.items()
                    if store_id == id(store) and not job.done.is_set()}
-    for job in queue:
-        if job["queue_id"] in pending or (task is not None and job["task"] != task):
-            continue
-        record = store.get_record(job["record_id"], retrieval_authorized=True)
-        if record is not None:
-            rows.append({**job, "sample": record["sample"]})
+    while scanned < scan_limit and len(rows) < 128 and cursor <= 1_000_000:
+        take = min(128, scan_limit - scanned)
+        page = store.list_teacher_queue(status="queued", limit=take, offset=cursor)
+        for job in page:
+            scanned += 1
+            cursor += 1
+            if job["queue_id"] in pending or (task is not None and job["task"] != task):
+                continue
+            record = store.get_record(job["record_id"], retrieval_authorized=True)
+            if record is not None:
+                rows.append({**job, "sample": record["sample"]})
+            if len(rows) == 128:
+                break
+        if len(page) < take:
+            break
     selected = select_teacher_candidates(rows, limit=limit, now=time.time())
     if not selected:
         return {"success": True, "status": "empty", "scheduled_count": 0, "selection": [], "results": [],
-                "window_count": len(queue), "next_offset": offset + len(queue)}
+                "window_count": scanned, "next_offset": cursor}
     result = schedule_teacher_queue_batch(app, [item["queue_id"] for item in selected])
-    return {**result, "selection": selected, "window_count": len(queue), "next_offset": offset + len(queue)}
+    return {**result, "selection": selected, "window_count": scanned, "next_offset": cursor}

@@ -57,6 +57,34 @@ def test_selection_rejects_duplicate_and_future_rows():
         select_teacher_candidates([row("a", 11)], limit=1, now=10)
 
 
+def test_mixed_batch_balances_roles_when_signals_are_equal():
+    rows = [row(key, index + 1) for index, key in enumerate("abcd")]
+    rows[-1]["task"] = "embedding"
+    chosen = select_teacher_candidates(rows, limit=2, now=10)
+    assert [item["queue_id"] for item in chosen] == ["a" * 32, "d" * 32]
+
+
+def test_role_selection_reaches_later_pages_without_loading_other_samples(monkeypatch):
+    from local_ai_hub import training_teacher_service
+
+    now = time.time() - 10
+    rows = [{"queue_id": f"{i:032x}", "record_id": str(i), "created_at": now,
+             "task": "embedding" if i == 150 else "decision"} for i in range(160)]
+    loaded = []
+    def get_record(key, **_):
+        loaded.append(key)
+        return {"sample": {}}
+    store = SimpleNamespace(list_teacher_queue=lambda *, status, limit, offset: rows[offset:offset + limit],
+                            get_record=get_record)
+    app = SimpleNamespace(model_pipeline=store, config={"training_capture": {"teacher": {"enabled": True}}})
+    monkeypatch.setattr(training_teacher_service, "schedule_teacher_queue_batch",
+                        lambda _app, ids: {"success": True, "scheduled_count": len(ids)})
+    result = schedule_teacher_next_batch(app, task="embedding")
+    assert result["scheduled_count"] == 1
+    assert result["selection"][0]["queue_id"] == f"{150:032x}"
+    assert result["next_offset"] == 160 and loaded == ["150"]
+
+
 def test_next_batch_skips_live_jobs_and_respects_disabled_teacher():
     rows = [row(key, time.time() - 10) for key in "abcd"]
     jobs = []

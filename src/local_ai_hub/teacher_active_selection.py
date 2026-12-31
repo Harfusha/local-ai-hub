@@ -77,7 +77,7 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         candidates.append({"id": qid, "created": created, "score": score, "reasons": reasons,
                            "language": language, "hint": hint, "kind": content_kind, "task": row["task"]})
     frequencies = Counter((c["task"], c["hint"]) for c in candidates)
-    selected, selected_languages, selected_hints, selected_kinds = [], Counter(), Counter(), Counter()
+    selected, selected_languages, selected_hints, selected_kinds, selected_tasks = [], Counter(), Counter(), Counter(), Counter()
     while candidates and len(selected) < limit:
         # Reserve one slot for the oldest observation when batching.
         if not selected and limit > 1:
@@ -89,13 +89,15 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
                 rarity = 1 / frequencies[hint] if c["hint"] != "unknown" else 0
                 diversity = .5 / (1 + selected_languages[c["language"]]) if c["language"] != "other" else 0
                 kind_bonus = .5 / (1 + selected_kinds[c["kind"]]) if c["kind"] != "unknown" else 0
-                return (-(c["score"] + rarity + diversity + kind_bonus - .5 * selected_hints[hint]),
+                return (-(c["score"] + rarity + diversity + kind_bonus - .5 * selected_hints[hint]
+                          - .75 * selected_tasks[c["task"]]),
                         c["created"], c["id"])
             chosen = min(candidates, key=priority)
             reason = "priority"
         candidates.remove(chosen)
         selected_languages[chosen["language"]] += 1
         selected_kinds[chosen["kind"]] += 1
+        selected_tasks[chosen["task"]] += 1
         selected_hints[(chosen["task"], chosen["hint"])] += 1
         selected.append({"queue_id": chosen["id"], "selection": reason, "signals": chosen["reasons"]})
     return selected
