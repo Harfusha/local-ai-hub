@@ -46,10 +46,13 @@ The dataset schema is `embedding_retrieval_dataset.v1`. It must set
 `held_out: true`, a non-empty `operator_id`, `dataset_role: "holdout"`, and
 `label_scope: "document"`. It accepts at most 80 documents and 80 queries.
 Each query must classify every document as relevant or judged negative. Use Czech (`cs`) and English (`en`) with at least 20 distinct documents and
-20 distinct queries each. The owner checks both original and prefixed inputs
-within each role and language after Unicode NFKC normalization, whitespace
-folding and case folding. For example, `foo` and `search_query: foo` count
-as a duplicate pair of queries.
+20 distinct queries each. The owner counts each normalized input once per
+role across both languages. Changing a language label cannot turn the same
+encoder input into a second observation. Supply plain text or one exact
+matching task prefix with a nonempty body. Repeated, opposite and
+noncanonical leading task markers are rejected. After Unicode NFKC
+normalization, whitespace folding and case folding, `foo` and
+`search_query: foo` count as a duplicate pair of queries.
 
 For held-out evaluation on Windows, select `cuda:0` with the exact pinned
 AdamPC CUDA roster or explicitly select `cpu` with the installed managed

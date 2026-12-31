@@ -32,6 +32,41 @@ def _holdout_bytes(per_language=20) -> bytes:
     }, separators=(",", ":")).encode()
 
 
+@pytest.mark.parametrize("section,prefix", [("cases", "search_query: "), ("documents", "search_document: ")])
+@pytest.mark.parametrize("invalid", ["relabeled", "nested", "empty"])
+def test_holdout_rejects_nonindependent_input_before_dispatch_and_replay(section, prefix, invalid):
+    from tools.qualify_embedding_retrieval import _holdout_request_identities
+
+    dataset = json.loads(_holdout_bytes())
+    rows = dataset[section]
+    rows[20]["text"] = {
+        "relabeled": prefix + rows[0]["text"].upper(),
+        "nested": prefix + prefix + "foreign",
+        "empty": prefix,
+    }[invalid]
+    with pytest.raises(ValueError, match="candidate_heldout_"):
+        _holdout_request_identities(dataset, "a" * 32)
+    raw = json.dumps(dataset).encode()
+    now = datetime.now(timezone.utc)
+    expiry = (now + timedelta(minutes=10)).isoformat()
+    attestation = {
+        "schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(), "held_out_confirmed": True,
+        "label_provenance": "Fixture assertion for adapter contract tests",
+        "attested_at": now.isoformat(), "valid_until": expiry,
+    }
+    service = object.__new__(service_repository.ServiceRepositoryMixin)
+    service.config = {}
+    service._run_embedding_route = lambda *_a, **_kw: pytest.fail("unexpected model dispatch")
+    with patch.object(service_repository, "current_execution_budget", return_value=object()):
+        result = service.evaluate_nomic_embedding_candidate_holdout(
+            raw, expected_device="cuda:0", run_id="a" * 32,
+            approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"manifest",
+            heldout_attestation=attestation, valid_until=expiry)
+    assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
+    assert result["operation_not_started"] is True and result["production_authorized"] is False
+
+
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
                                            "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count",
                                            "reordered", "partial", "cleanup_unknown", "failure_vectors",

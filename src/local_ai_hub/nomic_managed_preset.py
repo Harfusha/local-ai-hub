@@ -216,20 +216,25 @@ def normalized_nomic_input(value: str) -> str:
 
 
 class NomicHoldoutInputs:
-    """Enforce distinct source and model inputs within each role/language."""
+    """Count a normalized model input only once per role, across languages."""
 
     def __init__(self) -> None:
-        self._seen: set[tuple[bool, str, str, str]] = set()
+        self._seen: set[tuple[bool, str]] = set()
 
     def add(self, text: str, *, query: bool, language: str) -> str:
         wire = nomic_wire_content(text, query=query)
-        keys = {
-            (query, language, kind, normalized_nomic_input(value))
-            for kind, value in (("source", text), ("wire", wire))
-        }
-        if self._seen.intersection(keys):
+        prefix = NOMIC_QUERY_PREFIX if query else NOMIC_DOCUMENT_PREFIX
+        body = normalized_nomic_input(wire.removeprefix(prefix))
+        # A leading task marker in the body means the input was prefixed
+        # twice, or had a noncanonical marker before wire formatting.
+        markers = (NOMIC_QUERY_PREFIX.rstrip(), NOMIC_DOCUMENT_PREFIX.rstrip())
+        if not body or any(body == marker or body.startswith(marker + " ") for marker in markers):
+            raise ValueError("candidate_heldout_prefix_invalid")
+        # Language is audit metadata. The encoder receives only the wire text.
+        key = (query, body)
+        if key in self._seen:
             raise ValueError("candidate_heldout_duplicate_input")
-        self._seen.update(keys)
+        self._seen.add(key)
         return wire
 
 

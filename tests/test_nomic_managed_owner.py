@@ -1196,6 +1196,23 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
                 alias[matching[1]]["text"] = prefix + alias[matching[0]]["text"]
                 with self.assertRaisesRegex(MeasurementHold, "candidate_heldout_duplicate_input"):
                     workload._validate_requests(alias)
+        for start, prefix in ((0, "search_query: "), (40, "search_document: ")):
+            with self.subTest(prefix=prefix):
+                repeated = [dict(request) for request in requests]
+                repeated[start + 20]["text"] = prefix + repeated[start]["text"].upper()
+                with self.assertRaisesRegex(MeasurementHold, "candidate_heldout_duplicate_input"):
+                    workload._validate_requests(repeated)
+                for invalid in (prefix, prefix + " \t", prefix + prefix + "content",
+                                prefix + " SEARCH_QUERY: content", prefix + "search_document: content",
+                                " Search_Document: content", "ＳＥＡＲＣＨ＿ＱＵＥＲＹ： content"):
+                    malformed = [dict(request) for request in requests]
+                    malformed[start]["text"] = invalid
+                    with self.assertRaisesRegex(MeasurementHold, "candidate_heldout_prefix_invalid"):
+                        workload._validate_requests(malformed)
+                canonical = [dict(request) for request in requests]
+                canonical[start]["text"] = prefix + canonical[start]["text"]
+                self.assertEqual(workload._validate_requests(canonical), canonical)
+
         over_limit = [dict(request) for request in requests] + [
             {"request_id": f"{index + extra:064x}", "role": "query", "language": "cs",
              "text": f"extra query {extra}"} for extra in range(41)]
