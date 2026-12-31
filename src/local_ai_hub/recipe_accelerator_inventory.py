@@ -68,7 +68,13 @@ def normalize_accelerator_inventory(hardware: Mapping[str, Any]) -> dict[str, An
                 "inventory_index": index,
                 "vendor": vendor,
                 "backend": backend,
-                "family": _family(row.get("compute_cap")) if vendor == "nvidia" and backend == "cuda" else None,
+                "family": (
+                    _family(row.get("compute_cap"))
+                    if vendor == "nvidia" and backend == "cuda"
+                    else _label(row.get("family"))
+                    if (vendor, backend) in {( "amd", "rocm"), ("apple", "metal")}
+                    else None
+                ),
                 "driver_major": _driver_major(row.get("driver")) if vendor == "nvidia" and backend == "cuda" else None,
             })
     return {
@@ -142,6 +148,37 @@ def match_portable_capability(
                 or _intel_gpu_kind(_device_name_key(name)) != "integrated"):
             return result("unknown", "openvino_integrated_identity_unverified", index)
         return result("compatible", "openvino_integrated_hardware_matches", index)
+    if backend in {"rocm", "metal"}:
+        expected_vendor = "amd" if backend == "rocm" else "apple"
+        family = _label(target.get("family"))
+        if vendor != expected_vendor or family is None:
+            return result("unknown", "unsupported_target")
+        devices = inventory["devices"]
+        if devices is None:
+            return result("unknown", "inventory_unavailable")
+        if inventory_index is not None:
+            if type(inventory_index) is not int or not 0 <= inventory_index < len(devices):
+                return result("unknown", "invalid_device_selection")
+            device = devices[inventory_index]
+            if device["vendor"] is None or device["backend"] is None:
+                return result("unknown", "device_identity_unavailable", inventory_index)
+            if device["vendor"] != vendor or device["backend"] != backend:
+                return result("incompatible", "device_identity_mismatch", inventory_index)
+        else:
+            if any(d["vendor"] is None or d["backend"] is None for d in devices):
+                return result("unknown", "device_identity_unavailable")
+            matches = [d for d in devices if d["vendor"] == vendor and d["backend"] == backend]
+            if not matches:
+                return result("incompatible", f"{backend}_device_absent")
+            if len(matches) != 1:
+                return result("unknown", "device_selection_required")
+            device = matches[0]
+        index = device["inventory_index"]
+        if device["family"] is None:
+            return result("unknown", "device_capability_unavailable", index)
+        if device["family"] != family:
+            return result("incompatible", "device_capability_mismatch", index)
+        return result("compatible", f"{backend}_hardware_matches", index)
     if backend != "cuda" or vendor != "nvidia":
         return result("unknown", "unsupported_target")
     minimum = target.get("driver_min_major")

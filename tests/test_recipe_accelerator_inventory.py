@@ -110,3 +110,39 @@ def test_openvino_requires_matching_integrated_physical_and_runtime_inventory():
         {**hardware, "openvino_gpu_devices": [runtime, runtime]},
     ):
         assert match_portable_capability(target, changed)["status"] != "compatible"
+
+
+def test_rocm_matches_only_exact_snapshot_hardware_identity():
+    target = {
+        "platform": "windows", "architecture": "x86_64", "backend": "rocm",
+        "vendor": "amd", "family": "gfx1100",
+    }
+    device = {"vendor": "amd", "backend": "rocm", "family": "gfx1100"}
+    match = match_portable_capability(target, host(device))
+    assert match == {
+        "status": "compatible", "reason": "rocm_hardware_matches",
+        "inventory_index": 0, "runtime_binding_verified": False,
+    }
+    assert normalize_accelerator_inventory(host(device))["devices"][0]["family"] == "gfx1100"
+    assert match_portable_capability(target, host({**device, "family": "gfx900"}))["status"] == "incompatible"
+    assert match_portable_capability(target, host({k: v for k, v in device.items() if k != "family"}))["status"] == "unknown"
+    assert match_portable_capability(target, host({**device, "vendor": "unknown"}))["status"] == "incompatible"
+
+
+def test_metal_requires_exact_snapshot_identity_and_index_for_multiple_devices():
+    target = {
+        "platform": "macos", "architecture": "aarch64", "backend": "metal",
+        "vendor": "apple", "family": "apple-m3",
+    }
+    first = {"vendor": "apple", "backend": "metal", "family": "apple-m2"}
+    second = {"vendor": "apple", "backend": "metal", "family": "apple-m3"}
+    hardware = {"platform": "darwin", "arch": "arm64", "gpus": [first, second]}
+    assert match_portable_capability(target, hardware)["reason"] == "device_selection_required"
+    assert match_portable_capability(target, hardware, inventory_index=0)["status"] == "incompatible"
+    chosen = match_portable_capability(target, hardware, inventory_index=1)
+    assert chosen == {
+        "status": "compatible", "reason": "metal_hardware_matches",
+        "inventory_index": 1, "runtime_binding_verified": False,
+    }
+    assert match_portable_capability(target, {**hardware, "gpus": [None, second]})["status"] == "unknown"
+    assert match_portable_capability(target, {**hardware, "gpus": [second], "arch": None})["status"] == "unknown"
