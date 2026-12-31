@@ -112,6 +112,27 @@ def test_stale_root_lifetime_or_durable_inventory_request_cannot_publish(tmp_pat
     finally:prep.close()
 
 
+def test_new_request_during_hash_keeps_completed_snapshot_publishable(tmp_path, monkeypatch):
+    root, prep = _prep(tmp_path)
+    try:
+        assert prep.request_project_inventory(str(root))
+        assert prep._step_inventory(_row(prep, root))
+        snapshot = _row(prep, root)
+        completed = snapshot["inventory_completed_generation"]
+        assert completed > 0 and completed == snapshot["inventory_request_generation"]
+        _handoff(prep, monkeypatch, lambda: prep.request_project_inventory(str(root), content_recheck=True))
+        assert prep._step_hash(snapshot)
+        current = _row(prep, root)
+        assert current["inventory_completed_generation"] == completed
+        assert current["inventory_request_generation"] == completed + 1
+        assert current["inventory_content_recheck_generation"] == completed + 1
+        assert all(not ref["needs_hash"] and ref["content_hash"] for ref in _refs(prep, root))
+        assert prep._step_hash(current)
+        assert _row(prep, root)["phase"] == "code_index"
+    finally:
+        prep.close()
+
+
 def test_empty_batch_cannot_advance_past_new_pending_hash(tmp_path,monkeypatch):
     root,prep=_prep(tmp_path)
     try:

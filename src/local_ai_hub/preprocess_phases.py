@@ -114,7 +114,11 @@ class PreprocessPhaseMixin(PreprocessState):
                 or project["inventory_completed_generation"] <= 0
                 and project["inventory_request_generation"] > project["inventory_completed_generation"]):
             return False
-        project_guard = _SNAPSHOT_GUARD
+        # A first inventory request can arrive while the pool is hashing.
+        # Apply the same rule as selection when publishing or advancing phase.
+        project_guard = _SNAPSHOT_GUARD + (
+            " AND (inventory_completed_generation>0 OR inventory_request_generation<=inventory_completed_generation)"
+        )
         project_identity = (root, project["registered_at"], project["workspace"],
                             project["project_generation"], project["project_phase"],
                             project["inventory_completed_generation"])
