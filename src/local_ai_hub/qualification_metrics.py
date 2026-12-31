@@ -5,6 +5,10 @@ import statistics
 
 def optional_metrics(cases):
     result = {}
+    abstentions = [case for case in cases if case.get("expected") == "ABSTAIN"]
+    if abstentions:
+        result["abstention_recall"] = sum(bool(case.get("abstained")) for case in abstentions) / len(abstentions)
+        result["false_acceptance_rate"] = sum(not case.get("abstained", False) for case in abstentions) / len(abstentions)
     accepted = [case for case in cases if not case.get("abstained", False)]
     confidence = [case.get("confidence") for case in accepted]
     if confidence and all(type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1

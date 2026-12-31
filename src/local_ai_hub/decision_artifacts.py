@@ -353,10 +353,13 @@ def _receipt_metrics_match(result: Mapping[str, Any]) -> bool:
     false_accepts = sum(item.get("prediction") != item.get("expected") for item in accepted)
     classes = sorted({item["expected"] for item in cases})
     f1_values = []
+    def effective_prediction(case):
+        return "ABSTAIN" if case.get("abstained", False) else case["prediction"]
+
     for category in classes:
-        tp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] == category for c in cases)
-        fp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] != category for c in cases)
-        fn = sum(c["expected"] == category and (c.get("abstained", False) or c["prediction"] != category) for c in cases)
+        tp = sum(effective_prediction(c) == category and c["expected"] == category for c in cases)
+        fp = sum(effective_prediction(c) == category and c["expected"] != category for c in cases)
+        fn = sum(c["expected"] == category and effective_prediction(c) != category for c in cases)
         denominator = 2 * tp + fp + fn
         f1_values.append(2 * tp / denominator if denominator else 0.0)
     from statistics import mean
@@ -384,7 +387,7 @@ def _receipt_checks_match(baseline: Mapping[str, Any], candidate: Mapping[str, A
             value = candidate["metrics"].get(metric)
             if not isinstance(value, (int, float)):
                 return False
-            passed = value >= threshold if metric in {"coverage", "accuracy", "macro_f1"} else value <= threshold
+            passed = value >= threshold if metric in {"coverage", "accuracy", "macro_f1", "abstention_recall"} else value <= threshold
         if checks.get(metric) is not passed:
             return False
     return True
