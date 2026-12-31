@@ -181,6 +181,43 @@ def test_publish_run_to_hf_validates_and_uploads(tmp_path: Path) -> None:
     assert kwargs["repo_id"] == "myuser/my-model"
 
 
+def test_publish_accepts_public_only_with_matching_explicit_approval(tmp_path: Path) -> None:
+    run_dir = tmp_path / "approved-public-run"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    (artifact_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
+    _write_publish_approval(
+        run_dir, artifact_dir, repo_id="myuser/public-model", private=False,
+    )
+
+    result = publish_run_to_hf(
+        run_dir, "myuser/public-model", private=False, dry_run=True,
+    )
+
+    assert result["success"] is True
+    assert result["private"] is False
+    assert result["dry_run"] is True
+
+
+def test_publish_rejects_public_visibility_without_matching_approval(tmp_path: Path) -> None:
+    run_dir = tmp_path / "private-approval"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    _write_publish_approval(run_dir, artifact_dir, repo_id="myuser/private-model")
+
+    mock_api = MagicMock()
+    with patch("huggingface_hub.HfApi", return_value=mock_api), pytest.raises(
+        ValueError, match="publication approval visibility must be public",
+    ):
+        publish_run_to_hf(
+            run_dir, "myuser/private-model", token="hf_mock_token", private=False,
+        )
+
+    mock_api.create_repo.assert_not_called()
+
+
 def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> None:
     run_dir = tmp_path / "private-run"
     run_dir.mkdir()
