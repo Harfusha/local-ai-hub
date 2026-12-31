@@ -14,7 +14,8 @@ if __name__ == "__main__":
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
-def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = None) -> dict[str, Any]:
+def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = None,
+                probe_request: str | None = None) -> dict[str, Any]:
     try:
         raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         value = json.loads(raw)
@@ -77,6 +78,11 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
     )
+    if probe_request is not None:
+        if candidate_catalog != "selected_stock_models" or probe_request == "-":
+            raise ValueError("runtime probe requires the stock catalog and a separate request file")
+        from local_ai_hub.recipe_runtime_syntax import attach_stock_runtime_syntax
+        result = attach_stock_runtime_syntax(result, candidates, _probe_staged_runtime(probe_request))
     if candidate_catalog == "selected_stock_models":
         from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 
@@ -372,12 +378,22 @@ def main(argv: list[str] | None = None) -> int:
                       help="select a signed qualified recipe using local hardware, without installing")
     mode.add_argument("--plan-experiments", metavar="JSON",
                       help="plan exact baseline-first experiment identities without running them")
+    parser.add_argument("--probe-request", metavar="JSON",
+                        help="explicitly probe a staged runtime while planning stock candidates")
     parser.add_argument("--trusted-public-key", action="append", default=[],
                         help="explicitly trusted base64 Ed25519 public key for signed bundles")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
     parser.add_argument("--config-path", help="absolute Hub configuration path for a Nomic settings preview")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
+    if args.probe_request is not None and any((
+        args.list_candidates, args.record_attempt is not None, args.get_attempt is not None,
+        args.inspect_task_qualification is not None, args.verify_staged_pack is not None,
+        args.tune_plan is not None, args.export_qualified_version is not None, args.import_qualified is not None,
+        args.probe_staged_runtime is not None, args.preview_nomic_config is not None,
+        args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
+    )):
+        parser.error("--probe-request is only valid for discovery planning")
     try:
         if args.list_candidates:
             if not args.state_dir:
@@ -428,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--state-dir is required with --plan-experiments")
             result = _plan_experiments(args.plan_experiments, args.state_dir)
         else:
-            result = _read_input(args.input, state_dir=args.state_dir)
+            result = _read_input(args.input, state_dir=args.state_dir, probe_request=args.probe_request)
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         if args.output:
             Path(args.output).write_text(output, encoding="utf-8")
