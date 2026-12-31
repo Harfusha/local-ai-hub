@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from tools.model_training import nomic_training_runner
 from tools.model_training.nomic_training_runner import _evaluate_triplets, make_local_nomic_trainer
 from tools.model_training.orchestrator_adapters import NOMIC_TRAINING_TASK, register_nomic_contrastive_trainer
 from tools.model_training.train_nomic_v2_moe import _seal_manifest, build_training_manifest, validate_disjoint_partitions
@@ -126,6 +127,25 @@ def test_triplet_eval_reports_accuracy_and_margin_per_dimension():
     assert metrics["256"]["mean_positive_negative_margin"] == pytest.approx(1.0)
     assert metrics["256"]["triplet_count"] == 1
     json.dumps(metrics, allow_nan=False)
+
+
+def test_triplet_eval_requires_strict_json_serialization(monkeypatch):
+    row = {"query": "q", "positive": "p", "negative": "n"}
+
+    class Encoder:
+        def encode(self, texts, **_kwargs):
+            return [[1.0] + [0.0] * 255 for _ in texts]
+
+    original_dumps = json.dumps
+    strict_flag = []
+
+    def strict_dumps(value, **kwargs):
+        strict_flag.append(kwargs.get("allow_nan"))
+        return original_dumps(value, **kwargs)
+
+    monkeypatch.setattr(nomic_training_runner.json, "dumps", strict_dumps)
+    _evaluate_triplets(Encoder(), [row], [256], 1)
+    assert strict_flag == [False]
 
 
 def test_triplet_eval_rejects_bad_vector_count_and_width():

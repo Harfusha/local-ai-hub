@@ -164,6 +164,10 @@ def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[
             "mean_positive_negative_margin": values["margin"] / len(rows),
             "triplet_count": len(rows),
         }
+    try:
+        json.dumps(results, allow_nan=False)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("triplet evaluator produced invalid JSON metrics") from exc
     return results
 
 
