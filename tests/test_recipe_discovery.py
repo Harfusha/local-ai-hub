@@ -522,3 +522,89 @@ def test_plan_marks_runtime_knobs_and_resource_thresholds_without_claiming_suppo
     assert plan["benchmark"]["measurement_method"]["include_full_task_completion_time"] is True
     assert "quality_floor" in plan["benchmark"]["measurement_method"]["thresholds_missing"]
     assert experiment["execution_authorized"] is False
+
+
+def _versioned_negative_capability_candidate(status="qualified"):
+    return _candidate(
+        "portable-recipe-with-exclusion",
+        qualification_status=status,
+        model_identity={"id": "approved-model", "revision": "rev1", "sha256": "a" * 64},
+        runtime_identity={"id": "cpu-runtime", "version": "1", "closure_sha256": "b" * 64},
+        capability_predicates={"requires": ["avx2"], "forbids": ["incompatible_driver"]},
+        forbids=["incompatible_driver"],
+    )
+
+
+def test_versioned_fallback_requires_explicit_absence_of_forbidden_hardware():
+    candidate = _versioned_negative_capability_candidate()
+    generic = _candidate("generic-fallback", requires=[], preferred_capabilities=[])
+    inventory_cases = [
+        ({"avx2": True, "incompatible_driver": False}, None),
+        ({"avx2": True, "incompatible_driver": True}, "forbidden_capability:incompatible_driver"),
+        ({"avx2": True, "incompatible_driver": None}, "unreported_forbidden_capability:incompatible_driver"),
+        ({"avx2": True}, "unreported_forbidden_capability:incompatible_driver"),
+        (["avx2"], "unreported_forbidden_capability:incompatible_driver"),
+        ({"avx2": True, "incompatible_driver": 0}, "unreported_forbidden_capability:incompatible_driver"),
+    ]
+    benchmark = {"suite_id": "portable-hardware-fixture", "data_sha256": "c" * 64,
+                 "seed": 3, "methodology": {"id": "fixed-test"}}
+    for inventory, reason in inventory_cases:
+        plan = build_recipe_discovery_plan(
+            hardware={"capabilities": inventory, "available_resources": {"ram_gib": 16}},
+            candidates=[candidate], role="fast_code", benchmark_suite=benchmark,
+        )
+        expected_unknown = ["incompatible_driver"] if reason == "unreported_forbidden_capability:incompatible_driver" else []
+        assert plan["hardware"]["unreported_forbidden_capabilities"] == expected_unknown
+        if reason is None:
+            assert plan["baseline"]["candidate_id"] == candidate["id"]
+            assert plan["benchmark"]["schedule"][0]["scheduler_input"] is not None
+            assert plan["benchmark"]["schedule"][0]["execution_authorized"] is False
+        else:
+            assert plan["baseline"] is None
+            assert plan["experiments"] == []
+            assert plan["benchmark"]["schedule"] == []
+            assert plan["rejected_candidates"][0]["reasons"] == [reason]
+            fallback = build_recipe_discovery_plan(
+                hardware={"capabilities": inventory, "available_resources": {"ram_gib": 16}},
+                candidates=[candidate, generic], role="fast_code",
+            )
+            assert fallback["baseline"]["candidate_id"] == generic["id"]
+            assert fallback["baseline"]["activation_authorized"] is False
+
+
+def test_unknown_forbidden_capability_blocks_unqualified_baseline_proposal():
+    candidate = _versioned_negative_capability_candidate("candidate")
+    benchmark = {"suite_id": "portable-hardware-fixture", "data_sha256": "c" * 64,
+                 "seed": 3, "methodology": {"id": "fixed-test"}}
+    absent = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "incompatible_driver": False},
+                  "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code", benchmark_suite=benchmark,
+    )
+    assert absent["baseline"] is None
+    assert absent["benchmark"]["schedule"][0]["status"] == "qualification_baseline_needed"
+    assert absent["benchmark"]["schedule"][0]["execution_authorized"] is False
+    assert absent["rejected_candidates"][0]["reasons"] == ["candidate_not_qualified"]
+
+    unknown = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code", benchmark_suite=benchmark,
+    )
+    assert unknown["rejected_candidates"][0]["reasons"] == [
+        "candidate_not_qualified", "unreported_forbidden_capability:incompatible_driver",
+    ]
+    assert unknown["experiments"] == []
+    assert unknown["benchmark"]["schedule"] == []
+    assert unknown["hardware"]["unreported_forbidden_capabilities"] == ["incompatible_driver"]
+
+
+def test_nonboolean_required_capability_is_consistently_reported_unknown():
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": 1}, "available_resources": {"ram_gib": 16}},
+        candidates=[_candidate()], role="fast_code",
+    )
+    assert plan["hardware"]["capability_status"] == {"avx2": "unknown"}
+    assert plan["hardware"]["unreported_required_capabilities"] == ["avx2"]
+    assert plan["hardware"]["unreported_forbidden_capabilities"] == []
+    assert plan["baseline"] is None
+    assert plan["rejected_candidates"][0]["reasons"] == ["missing_capability:avx2"]

@@ -265,7 +265,13 @@ def _candidate_failures(
             if name in reported and reported[name] is False
             else f"missing_capability:{name}"
         )
-    failures.extend(f"forbidden_capability:{name}" for name in _requirements(candidate.get("forbids")) if name in features)
+    for name in _requirements(candidate.get("forbids")):
+        if name in features:
+            failures.append(f"forbidden_capability:{name}")
+        elif reported.get(name) is not False:
+            # Positive-only inventory does not establish that a hard
+            # exclusion is absent. Only an explicit false resolves it.
+            failures.append(f"unreported_forbidden_capability:{name}")
     failures.extend(_resource_failures(candidate.get("min_resources"), resources))
     return sorted(set(failures))
 
@@ -543,8 +549,14 @@ def build_recipe_discovery_plan(
                 for name in _requirements(candidate.get("requires"))
                 if name not in features
                 and (not isinstance(hardware.get("capabilities"), Mapping)
-                     or name not in hardware["capabilities"]
-                     or hardware["capabilities"][name] is None)
+                     or hardware["capabilities"].get(name) is not False)
+            }),
+            "unreported_forbidden_capabilities": sorted({
+                name for candidate in candidates
+                for name in _requirements(candidate.get("forbids"))
+                if name not in features
+                and (not isinstance(hardware.get("capabilities"), Mapping)
+                     or hardware["capabilities"].get(name) is not False)
             }),
             "available_resources": dict(resources) if isinstance(resources, Mapping) else {},
             "hardware_identity_used": False,
