@@ -16,7 +16,9 @@ import sqlite3
 import struct
 from typing import Any, Callable
 
+from local_ai_hub.cache import stable_hash
 from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
+from local_ai_hub.rag_chunking import _fragment_hash
 from local_ai_hub.nomic_retrieval_config import (
     nomic_cpu_index_filename, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
     nomic_cuda_index_filename, nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
@@ -81,7 +83,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
     # Nomic's bounded tokenizer can legitimately split the same source differently.
     files_sql = """SELECT f.workspace,f.path,f.source_hash,COALESCE(f.language,'und'),
         f.chunk_count,(SELECT COUNT(*) FROM chunks c WHERE c.workspace=f.workspace AND c.path=f.path),
-        f.route_id FROM files f ORDER BY f.workspace,f.path"""
+        f.route_id,f.language,f.content_hash FROM files f ORDER BY f.workspace,f.path"""
     missing = object()
     routes: dict[str, str] = {}
     workspaces: set[str] = set()
@@ -90,7 +92,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if (a is missing or b is missing or a[:4] != b[:4] or not isinstance(a[2], str)
                 or len(a[2]) != 40 or any(c not in "0123456789abcdef" for c in a[2])):
             raise ValueError("Nomic shadow source coverage differs from retained index")
-        workspace, _, _, language = b[:4]
+        workspace, _, source_hash, language, _, _, route_id, stored_language, content_hash = b
         if (type(a[4]) is not int or type(b[4]) is not int or a[4] < 0 or b[4] < 0
                 or a[4] != a[5] or b[4] != b[5] or (a[4] > 0 and b[4] == 0)):
             raise ValueError("Nomic shadow or retained index has incomplete file chunks")
@@ -101,8 +103,12 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         or route.get("language") != language or route.get("embedding_space_id") != space):
                     raise ValueError("Nomic shadow document/query qualification unavailable")
                 routes[language] = RAGIndexMixin._document_route_id(route)
-            if b[6] != routes[language]:
+            if route_id != routes[language]:
                 raise ValueError("Nomic shadow document route differs from qualified route")
+            if content_hash != stable_hash({
+                "content_hash": source_hash, "language": stored_language, "route_id": route_id,
+            }):
+                raise ValueError("Nomic shadow file content hash differs from source and route")
         workspaces.add(workspace)
         files += 1
         old_chunks += a[4]
@@ -153,7 +159,20 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if (_meta(new, RAGIndexMixin._workspace_embedding_space_key(workspace)) != space
                 or _meta(new, RAGIndexMixin._workspace_chunker_version_key(workspace)) != RAG_CHUNKER_VERSION):
             raise ValueError("Nomic shadow workspace embedding or chunker identity differs")
-    for actual_space, raw in new.execute("SELECT embedding_space,embedding FROM chunks"):
+    # Stream the actual candidate payload once. Standalone documents use the
+    # fragment hash directly, project chunks also bind the language and route.
+    for actual_space, raw, text, digest, language, route_id, standalone in new.execute("""
+            SELECT c.embedding_space,c.embedding,c.text,c.content_hash,f.language,f.route_id,d.path IS NOT NULL
+            FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path
+            LEFT JOIN rag_documents d ON d.workspace=c.workspace AND d.path=c.path"""):
+        if type(text) is not str or not text.strip():
+            raise ValueError("Nomic shadow chunk text is missing")
+        fragment = _fragment_hash(text)
+        expected = fragment if standalone else stable_hash({
+            "chunk_hash": fragment, "language": language, "route_id": route_id,
+        })
+        if digest != expected:
+            raise ValueError("Nomic shadow chunk content hash differs from stored text")
         if actual_space != space or not _unit256(raw):
             raise ValueError("Nomic shadow contains incomplete or invalid 256D vectors")
     return {"coverage_verified": True, "workspaces": len(workspaces), "files": files,

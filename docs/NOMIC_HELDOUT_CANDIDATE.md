@@ -79,6 +79,23 @@ per-device runtime qualification remain required. This action is not evidence
 that the currently installed Hub has registered or can run the exact Nomic
 candidate owner.
 
+## Checking the separate Nomic index
+
+With both databases quiescent, call
+`tools.nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy_config, candidate_config)`
+for the proposed CPU or CUDA namespace. This read-only check compares persisted
+sources and ownership across the two indexes. Different chunk counts are
+allowed because the tokenizers can split the same source differently. For
+nonempty candidate files it recomputes the file identity from the source
+digest, language and route. It checks each stored chunk against the canonical
+fragment digest and, for project chunks, its language and route. It also checks
+the embedding space, vector dimension and normalization.
+
+Matching database records cannot establish that the source files are current
+or that a particular vector came from the stored text. Verify the live source
+inventory and independently reviewed retrieval results before cutover. Keep
+the retained index separate for rollback.
+
 ## Evidence readiness
 
 No eligible independently reviewed Nomic holdout dataset is present. The

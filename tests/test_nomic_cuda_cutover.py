@@ -6,6 +6,8 @@ import threading
 
 import pytest
 
+from local_ai_hub.cache import stable_hash
+from local_ai_hub.rag_chunking import _fragment_hash
 from local_ai_hub.rag_index import RAGIndexMixin
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_search import RAGSearchMixin
@@ -34,10 +36,10 @@ def _db(candidate, device="cuda:0"):
     con = sqlite3.connect(":memory:")
     con.executescript("""
         CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-        CREATE TABLE files(workspace TEXT,path TEXT,source_hash TEXT,language TEXT,
+        CREATE TABLE files(workspace TEXT,path TEXT,content_hash TEXT,source_hash TEXT,language TEXT,
             route_id TEXT,chunk_count INTEGER,PRIMARY KEY(workspace,path));
-        CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER,embedding_space TEXT,
-            embedding BLOB,PRIMARY KEY(workspace,path,chunk_no));
+        CREATE TABLE chunks(workspace TEXT,path TEXT,chunk_no INTEGER,content_hash TEXT,text TEXT,
+            embedding_space TEXT,embedding BLOB,PRIMARY KEY(workspace,path,chunk_no));
         CREATE TABLE rag_documents(workspace TEXT,path TEXT,content_hash TEXT,language TEXT,
             route_id TEXT,PRIMARY KEY(workspace,path));
         CREATE TABLE project_file_owners(workspace TEXT,root TEXT,path TEXT,
@@ -57,16 +59,22 @@ def _db(candidate, device="cuda:0"):
     con.executemany("INSERT INTO rag_meta VALUES(?,?)", meta.items())
     route_id = i._document_route_id(_route("en", device)) if candidate else "legacy-route"
     count = 2 if candidate else 1
-    con.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [
-        (WORKSPACE, "a.py", "1" * 40, "en", route_id, count),
-        (WORKSPACE, "manual:note", "2" * 40, "en", route_id, 1),
+    con.executemany("INSERT INTO files VALUES(?,?,?,?,?,?,?)", [
+        (WORKSPACE, path, stable_hash({"content_hash": source, "language": "en", "route_id": route_id}),
+         source, "en", route_id, n)
+        for path, source, n in (("a.py", "1" * 40, count), ("manual:note", "2" * 40, 1))
     ])
     con.execute("INSERT INTO project_file_owners VALUES(?,?,?)", (WORKSPACE, "synthetic-root", "a.py"))
     con.execute("INSERT INTO rag_documents VALUES(?,?,?,?,?)",
                 (WORKSPACE, "manual:note", "2" * 40, "en", route_id))
     for path, n in (("a.py", count), ("manual:note", 1)):
-        con.executemany("INSERT INTO chunks VALUES(?,?,?,?,?)",
-            [(WORKSPACE, path, k, SPACE if candidate else "0" * 64, UNIT) for k in range(n)])
+        for k in range(n):
+            text = f"{path} chunk {k}"
+            chunk_hash = _fragment_hash(text)
+            if path == "a.py":
+                chunk_hash = stable_hash({"chunk_hash": chunk_hash, "language": "en", "route_id": route_id})
+            con.execute("INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
+                        (WORKSPACE, path, k, chunk_hash, text, SPACE if candidate else "0" * 64, UNIT))
     con.commit()
     return con
 
@@ -102,7 +110,7 @@ def test_shadow_coverage_denies_each_actual_incomplete_contract():
         ("UPDATE chunks SET embedding_space='legacy'", ()),
         ("UPDATE chunks SET embedding=?", (bytes(1024),)),
         ("UPDATE chunks SET embedding=?", (bytes(1020),)),
-        ("INSERT INTO chunks SELECT workspace,'orphan',0,embedding_space,embedding FROM chunks LIMIT 1", ()),
+        ("INSERT INTO chunks SELECT workspace,'orphan',0,content_hash,text,embedding_space,embedding FROM chunks LIMIT 1", ()),
         ("DELETE FROM rag_meta WHERE key=?", (i._workspace_publication_key(WORKSPACE),)),
         ("UPDATE rag_meta SET value='4:wrong' WHERE key=?", (i._workspace_publication_key(WORKSPACE),)),
         ("INSERT INTO rag_meta VALUES(?,?)", (i._workspace_read_uncertainty_key(WORKSPACE), '["a.py"]')),
@@ -132,6 +140,26 @@ def test_shadow_coverage_denies_each_actual_incomplete_contract():
             else:
                 raise AssertionError("unqualified route accepted")
 
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("sql", [
+    "UPDATE chunks SET text='tampered' WHERE path='a.py' AND chunk_no=0",
+    "UPDATE chunks SET content_hash='tampered' WHERE path='a.py' AND chunk_no=0",
+    "UPDATE chunks SET text='tampered' WHERE path='manual:note' AND chunk_no=0",
+    "UPDATE chunks SET content_hash='tampered' WHERE path='manual:note' AND chunk_no=0",
+    "UPDATE files SET content_hash='tampered' WHERE path='a.py'",
+    "UPDATE files SET content_hash='tampered' WHERE path='manual:note'",
+])
+def test_shadow_coverage_rejects_tampered_content_without_mutation(device, sql):
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        route = _cpu_route if device == "cpu" else _route
+        _check(old, new, route)
+        new.execute(sql)
+        snapshots = (list(old.iterdump()), list(new.iterdump()))
+        with pytest.raises(ValueError):
+            _check(old, new, route)
+        assert snapshots == (list(old.iterdump()), list(new.iterdump()))
 
 
 def test_shadow_coverage_requires_dense_integer_ordinals_and_canonical_publication():
@@ -175,8 +203,9 @@ def test_shadow_coverage_requires_dense_integer_ordinals_and_canonical_publicati
     # contain the exact same source metadata; existing coverage totals persist.
     with closing(_db(False)) as old, closing(_db(True)) as new:
         for con in (old, new):
-            con.execute("INSERT INTO files VALUES(?,?,?,?,?,?)",
-                        (WORKSPACE, "empty.py", "3" * 40, "en", None, 0))
+            con.execute("INSERT INTO files VALUES(?,?,?,?,?,?,?)",
+                        (WORKSPACE, "empty.py", stable_hash({"content_hash": "3" * 40, "language": "en", "route_id": None}),
+                         "3" * 40, "en", None, 0))
         out = _check(old, new)
         assert out["files"] == 3 and out["legacy_chunks"] == 2 and out["candidate_chunks"] == 3
         assert out["activation_allowed"] is False
