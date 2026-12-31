@@ -35,6 +35,7 @@ def test_capture_review_manifest_train_and_fail_closed_activation(tmp_path):
             "allowed_options": options,
             "contract_version": "laya-decision-v1",
             "model_version": "deterministic-baseline",
+            "result": "synthetic baseline response",
             "group_id": f"synthetic-group-{index}",
             "provenance": {"source": "synthetic-fixture", "source_id": f"fixture-{index}"},
             "quality": {"status": "unreviewed"},
