@@ -34,6 +34,15 @@ def _identity(path: Path) -> tuple[int, ...]:
     return model_file_stat_identity(path)
 
 
+def _unique_manifest_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    installation: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in installation:
+            raise ValueError("Duplicate key in Magnitude installation manifest")
+        installation[key] = value
+    return installation
+
+
 def inspect_magnitude_candidate(
     model: Path, executable: Path, manifest: Path, *, revision: str, expected_sha256: str,
     deadline: float | None = None, should_stop: Callable[[], bool] | None = None,
@@ -61,8 +70,11 @@ def inspect_magnitude_candidate(
             raise ValueError("Candidate model is not a GGUF file")
     if before[2][2] > 65536:
         raise ValueError("Installation manifest exceeds size limit")
-    installation = json.loads(manifest.read_text(encoding="utf-8-sig"))
-    if (not isinstance(installation, dict) or installation.get("schemaVersion") != 1
+    installation = json.loads(manifest.read_text(encoding="utf-8-sig"),
+                              object_pairs_hook=_unique_manifest_keys)
+    if (not isinstance(installation, dict)
+            or type(installation.get("schemaVersion")) is not int
+            or installation["schemaVersion"] != 1
             or not isinstance(installation.get("nativeBuild"), str)
             or not installation["nativeBuild"].strip()):
         raise ValueError("Unsupported Magnitude installation manifest")

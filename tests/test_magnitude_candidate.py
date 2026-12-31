@@ -88,3 +88,42 @@ def test_rejects_candidate_changed_during_inspection(candidate, monkeypatch):
     monkeypatch.setattr(magnitude_candidate, "_digest", changing_digest)
     with pytest.raises(ValueError, match="changed during inspection"):
         inspect_magnitude_candidate(model, executable, manifest, **options)
+
+
+@pytest.mark.parametrize("manifest_text", [
+    '{"schemaVersion": true, "nativeBuild": "test-build"}',
+    '{"schemaVersion": 1.0, "nativeBuild": "test-build"}',
+    '{"schemaVersion": 1e0, "nativeBuild": "test-build"}',
+    '{"schemaVersion": 2, "schemaVersion": 1, "nativeBuild": "test-build"}',
+    '{"schemaVersion": 1, "schemaVersion": 1, "nativeBuild": "test-build"}',
+    '{"schemaVersion": 1, "nativeBuild": "other", "nativeBuild": "test-build"}',
+    '{"schemaVersion": 1, "nativeBuild": "test-build", "native\\u0042uild": "test-build"}',
+])
+def test_rejects_ambiguous_installation_before_hashing(candidate, monkeypatch, manifest_text):
+    from local_ai_hub import magnitude_candidate
+
+    model, executable, manifest, options = candidate
+    manifest.write_text(manifest_text, encoding="utf-8")
+
+    def unexpected_hash(*args, **kwargs):
+        pytest.fail("Malformed installation must fail before artifact hashing")
+
+    monkeypatch.setattr(magnitude_candidate, "_digest", unexpected_hash)
+    with pytest.raises(ValueError, match="manifest"):
+        inspect_magnitude_candidate(model, executable, manifest, **options)
+
+
+@pytest.mark.parametrize("native_build", [
+    "0.1.0+src.40d214fdc00320312e69c4de",
+    "0.1.0+src.9705fb4becc1a791c7e6665e",
+])
+def test_exact_integer_manifest_retains_local_identity(candidate, native_build):
+    model, executable, manifest, options = candidate
+    manifest.write_text(json.dumps({
+        "schemaVersion": 1, "nativeBuild": native_build,
+        "futureMetadata": {"label": "unchanged"},
+    }), encoding="utf-8-sig")
+    result = inspect_magnitude_candidate(model, executable, manifest, **options)
+    assert result["native_build"] == native_build
+    assert result["manifest_sha256"] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert result["runtime_verified"] is False
