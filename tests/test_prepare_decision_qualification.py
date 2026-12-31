@@ -32,7 +32,8 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path, monkeypatch):
     training["artifact_sha256"] = write_artifact(model, artifact)
     training_path = tmp_path / "training.json"
     training_path.write_text(json.dumps(training), encoding="utf-8")
-    config = prepare(manifest, "context_budget", model, model, tmp_path / "evidence", {"coverage": 0.0})
+    config = prepare(manifest, "context_budget", model, model, tmp_path / "evidence",
+                     {"coverage": 0.1, "macro_f1_delta_min": 0, "false_accepts": 4})
     assert qualify(["--input", str(config), "--output", str(tmp_path / "qualification.json")]) == 0
     result = json.loads((tmp_path / "qualification.json").read_text(encoding="utf-8"))
     assert len(result["candidate"]["cases"]) == 4

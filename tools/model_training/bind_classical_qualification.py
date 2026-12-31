@@ -5,6 +5,7 @@ from pathlib import Path
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.tfidf_decisions import qualification_features
+from local_ai_hub.qualification_metrics import decision_promotion_ready
 from .artifact_identity import artifact_bundle_sha256
 from .qualification import qualify_candidate
 from .train_decision_classical import _validated_rows
@@ -77,7 +78,9 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
         "trainer": "decision_classical", "dataset_manifest_sha256": manifest["sha256"],
         "evidence_class": evidence_class,
     })
-    result["activation_eligible"] = evidence_class == "operator-reviewed-local" and result["recommendation"] == "shadow_candidate"
+    result["activation_eligible"] = (evidence_class == "operator-reviewed-local"
+                                     and result["recommendation"] == "shadow_candidate"
+                                     and decision_promotion_ready(result))
     encoded = json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     result["qualification_id"] = hashlib.sha256(encoded).hexdigest()
     return result

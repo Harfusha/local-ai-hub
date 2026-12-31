@@ -15,6 +15,7 @@ from typing import Any, Iterator, Mapping
 
 from .classical_decisions import LinearDecisionModel
 from .laya_decisions import DecisionCategory, allowed_decision_options
+from .qualification_metrics import decision_promotion_ready
 
 _FORMAT = "local-ai-hub-decision-activation-v1"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -308,6 +309,7 @@ def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str, contract
             or not isinstance(checks, Mapping) or set(checks) != set(thresholds)
             or any(value is not True for value in checks.values())
             or not _valid_qualification_provenance(provenance)
+            or not decision_promotion_ready(report)
             or not _paired_case_receipt(baseline, candidate, dataset)
             or not _receipt_metrics_match(baseline)
             or not _receipt_metrics_match(candidate)

@@ -3,6 +3,25 @@ import math
 import statistics
 
 
+def decision_promotion_ready(report):
+    """Require paired quality, coverage and safety evidence for activation."""
+    try:
+        baseline = report["baseline"]["metrics"]
+        candidate = report["candidate"]["metrics"]
+        thresholds = report["thresholds"]
+        values = (baseline["macro_f1"], candidate["macro_f1"], candidate["coverage"],
+                  baseline["false_accepts"], candidate["false_accepts"],
+                  thresholds["coverage"], thresholds["macro_f1_delta_min"], thresholds["false_accepts"])
+        if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+            return False
+        return (0 < thresholds["coverage"] <= candidate["coverage"] <= 1
+                and 0 <= thresholds["macro_f1_delta_min"] <= candidate["macro_f1"] - baseline["macro_f1"]
+                and 0 <= candidate["false_accepts"] <= thresholds["false_accepts"]
+                and candidate["false_accepts"] <= baseline["false_accepts"])
+    except (KeyError, TypeError):
+        return False
+
+
 def optional_metrics(cases):
     result = {}
     abstentions = [case for case in cases if case.get("expected") == "ABSTAIN"]
