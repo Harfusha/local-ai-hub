@@ -34,6 +34,7 @@ class OwnedEncoder:
     dimension: int
     encode: Callable[..., dict[str, Any]]
     admitted: Callable[[], bool]
+    finish: Callable[[], None] | None = None
 
     def identity(self) -> dict[str, Any]:
         if (not _SHA.fullmatch(self.artifact_sha256) or not _SHA.fullmatch(self.runtime_sha256)
@@ -92,6 +93,14 @@ def _measure(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:
             "batch_timings": timings, "latency_by_role": latency}
 
 
+def _measure_and_release(owner: OwnedEncoder, model: Path, dataset: dict) -> dict:
+    try:
+        return _measure(owner, model, dataset)
+    finally:
+        if owner.finish is not None:
+            owner.finish()
+
+
 def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha256: str,
                          checkpoint_tree_sha256: str, baseline_path: Path, baseline_sha256: str,
                          training_manifest: Path, training_dataset: Path, training_receipt: Path,
@@ -123,8 +132,8 @@ def measure_nomic_export(*, dataset_raw: bytes, export_dir: Path, manifest_sha25
         raise ValueError("baseline is not a 768D Nomic MoE GGUF")
     baseline.identity()
     candidate.identity()
-    before = _measure(baseline, baseline_path, dataset)
-    after = _measure(candidate, candidate_path, dataset)
+    before = _measure_and_release(baseline, baseline_path, dataset)
+    after = _measure_and_release(candidate, candidate_path, dataset)
     if sha256_file(baseline_path) != baseline_sha256:
         raise ValueError("baseline changed during measurement")
     verify_nomic_q5_export(directory=export_dir, manifest_sha256=manifest_sha256,
