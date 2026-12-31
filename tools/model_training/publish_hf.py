@@ -376,6 +376,12 @@ def publish_run_to_hf(
                 raise ValueError("Publishing retired neural Decision models is no longer supported")
 
     training, approval, qualification = _load_publish_approval(run_path, artifact_dir, repo_id=repo_id, private=private)
+    qualification_provenance = qualification.get("provenance")
+    evidence_class = (
+        qualification_provenance.get("evidence_class")
+        if isinstance(qualification_provenance, dict)
+        else None
+    )
     dataset = qualification["dataset"]
     baseline_metrics = _public_numeric_map(qualification["baseline"]["metrics"], "baseline metrics")
     candidate_metrics = _public_numeric_map(qualification["candidate"]["metrics"], "candidate metrics")
@@ -460,10 +466,14 @@ def publish_run_to_hf(
                 "repo_id": repo_id,
                 "private": private,
                 "qualification_id": approval["qualification_id"],
+                "publish_eligible": evidence_class == "operator-reviewed-local",
                 "files": sorted(path.name for path in stage.iterdir() if path.is_file()),
                 "dry_run": True,
                 "success": True,
             }
+
+        if evidence_class != "operator-reviewed-local":
+            raise ValueError("publication requires operator-reviewed local qualification evidence")
 
         auth_token = resolve_hf_token(token)
         from huggingface_hub import HfApi

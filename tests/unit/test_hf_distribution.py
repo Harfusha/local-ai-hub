@@ -29,6 +29,7 @@ from tools.model_training.qualification import (
 def _write_publish_approval(
     run_dir: Path, artifact_dir: Path, *, repo_id: str = "myuser/my-model", private: bool = True,
     task_type: str = "preprocessing_sft",
+    evidence_class: str = "unverified",
 ) -> None:
     revision = "a" * 40
     (artifact_dir / "training_run.json").write_text(json.dumps({
@@ -68,7 +69,7 @@ def _write_publish_approval(
             "revision": "candidate-rev-1",
             "artifact_sha256": artifact_sha256["adapter_model.safetensors"],
         }, "metrics": {"accuracy": 0.9}},
-    }, artifact_dir, artifact_dir / "training_run.json")
+    }, artifact_dir, artifact_dir / "training_run.json", evidence_class=evidence_class)
     qualification_path = run_dir / "qualification.json"
     qualification_path.write_text(json.dumps(qualification, sort_keys=True), encoding="utf-8")
     (run_dir / "publish_approval.json").write_text(json.dumps({
@@ -167,7 +168,7 @@ def test_publish_run_to_hf_validates_and_uploads(tmp_path: Path) -> None:
     adapter_dir.mkdir()
     (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
     (adapter_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "C:/private/base"}), encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir)
+    _write_publish_approval(run_dir, adapter_dir, evidence_class="operator-reviewed-local")
 
     mock_api = MagicMock()
     with patch("huggingface_hub.HfApi", return_value=mock_api):
@@ -199,6 +200,7 @@ def test_publish_accepts_public_only_with_matching_explicit_approval(tmp_path: P
     assert result["success"] is True
     assert result["private"] is False
     assert result["dry_run"] is True
+    assert result["publish_eligible"] is False
 
 
 def test_publish_rejects_public_visibility_without_matching_approval(tmp_path: Path) -> None:
@@ -228,7 +230,9 @@ def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> N
     (adapter_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "C:/private/base"}), encoding="utf-8")
     (adapter_dir / "private-notes.txt").write_text("must not upload", encoding="utf-8")
     (run_dir / "benchmark-after.json").write_text(json.dumps({"summary": {"accuracy": 1.0}, "private_path": "C:/private/eval.jsonl"}), encoding="utf-8")
-    _write_publish_approval(run_dir, adapter_dir, repo_id="myuser/private-model")
+    _write_publish_approval(
+        run_dir, adapter_dir, repo_id="myuser/private-model", evidence_class="operator-reviewed-local",
+    )
 
     uploaded: dict[str, str] = {}
     uploaded_bytes: dict[str, bytes] = {}
@@ -372,6 +376,7 @@ def test_synthetic_qualification_to_private_export_dry_run(tmp_path: Path, capsy
 
     assert result["success"] is True
     assert result["private"] is True
+    assert result["publish_eligible"] is False
     assert result["qualification_id"] == qualification["qualification_id"]
     assert "qualification.json" not in result["files"]
     assert result["files"] == ["README.md", "adapter_config.json", "adapter_model.safetensors", "training_run.public.json"]
@@ -515,13 +520,17 @@ def test_publish_matrix_to_hf(tmp_path: Path) -> None:
     m1.mkdir()
     (m1 / "adapter").mkdir()
     (m1 / "adapter" / "adapter_model.safetensors").write_text("fake 0.5b", encoding="utf-8")
-    _write_publish_approval(m1, m1 / "adapter", repo_id="myuser/qwen-0.5b")
+    _write_publish_approval(
+        m1, m1 / "adapter", repo_id="myuser/qwen-0.5b", evidence_class="operator-reviewed-local",
+    )
 
     m2 = matrix_dir / "qwen-1.5b"
     m2.mkdir()
     (m2 / "adapter").mkdir()
     (m2 / "adapter" / "adapter_model.safetensors").write_text("fake 1.5b", encoding="utf-8")
-    _write_publish_approval(m2, m2 / "adapter", repo_id="myuser/qwen-1.5b")
+    _write_publish_approval(
+        m2, m2 / "adapter", repo_id="myuser/qwen-1.5b", evidence_class="operator-reviewed-local",
+    )
 
     mock_api = MagicMock()
     with patch("huggingface_hub.HfApi", return_value=mock_api):
@@ -641,3 +650,18 @@ def test_publish_rejects_symlinked_operator_approval(tmp_path: Path) -> None:
     with patch.object(Path, "is_symlink", approval_is_symlink):
         with pytest.raises(ValueError, match="regular local files"):
             publish_run_to_hf(run_dir, "fixture/symlinked-approval", dry_run=True)
+
+
+def test_publish_blocks_unreviewed_evidence_before_token_lookup(tmp_path: Path) -> None:
+    run_dir = tmp_path / "unreviewed-evidence"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_bytes(b"synthetic-only fixture")
+    _write_publish_approval(run_dir, artifact_dir, repo_id="fixture/unreviewed-evidence")
+
+    with patch(
+        "tools.model_training.publish_hf.resolve_hf_token",
+        side_effect=AssertionError("unreviewed evidence must be rejected before token lookup"),
+    ), patch("huggingface_hub.HfApi", side_effect=AssertionError("unreviewed evidence must not reach Hub")):
+        with pytest.raises(ValueError, match="operator-reviewed local qualification evidence"):
+            publish_run_to_hf(run_dir, "fixture/unreviewed-evidence")
