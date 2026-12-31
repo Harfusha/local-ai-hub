@@ -380,7 +380,7 @@ def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
             "abstention_policy": "abstention_is_incorrect_for_top_label"}
 
 
-def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed: int) -> tuple[float, dict[str, Any]]:
+def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed: int, *, fold_transform=None) -> tuple[float, dict[str, Any]]:
     """Select regularization on training groups only. Never inspect dev or test."""
     if any(row["split"] != "train" for row in rows):
         raise ValueError("grouped selection accepts training rows only")
@@ -397,6 +397,8 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
         held = [row for row in labelled if folds[row["group_id"]] == fold]
         if not held or len({row["label"] for row in fit}) < 2:
             return default, {"status": "unavailable", "reason": "fold_missing_training_classes"}
+        if fold_transform is not None:
+            fit, held = fold_transform(fit, held)
         partitions.append((fit, held))
     candidates = []
     for l2 in (default, 1e-2):

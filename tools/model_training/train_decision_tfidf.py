@@ -42,31 +42,43 @@ def _test_metrics(rows, bias, weights, options, temperature, minimum, margin):
             "macro_f1": sum(f1) / len(f1), "confusion": confusion}
 
 
+def _fit_idf(texts):
+    frequency = Counter()
+    count = 0
+    for text in texts:
+        frequency.update(set(terms(text)))
+        count += 1
+    vocabulary = sorted(frequency, key=lambda term: (-frequency[term], term))[:1024]
+    return {term: 1 + math.log((1 + count) / (1 + frequency[term])) for term in vocabulary}
+
+
+def _text_fold(fit, held):
+    idf = _fit_idf(row["text"] for row in fit)
+    def transform(rows):
+        return [{**row, "features": vectorize(row["text"], idf)} for row in rows]
+    return transform(fit), transform(held)
+
+
 def train(manifest, role, seed=17):
     if type(seed) is not int or seed < 0:
         raise ValueError("seed must be non-negative")
     rows, options, digest = _validated_rows(manifest, role)
     documents = [row["sample"]["input"].get("text") for row in manifest["examples"]]
     seen = {}
-    frequency = Counter()
-    train_count = 0
     for row, text in zip(rows, documents, strict=True):
         tokens = terms(text)
         identity = tuple(tokens)
         previous = seen.setdefault(identity, row["split"])
         if previous != row["split"]:
             raise ValueError("identical normalized text crosses dataset splits")
-        if row["split"] == "train":
-            frequency.update(set(tokens))
-            train_count += 1
-    vocabulary = sorted(frequency, key=lambda term: (-frequency[term], term))[:1024]
-    if not vocabulary:
+    idf = _fit_idf(text for row, text in zip(rows, documents, strict=True) if row["split"] == "train")
+    if not idf:
         raise ValueError("training text has no vocabulary")
-    idf = {term: 1 + math.log((1 + train_count) / (1 + frequency[term])) for term in vocabulary}
     for row, text in zip(rows, documents, strict=True):
+        row["text"] = text
         row["features"] = vectorize(text, idf)
     splits = {name: [row for row in rows if row["split"] == name] for name in ("train", "dev", "test")}
-    l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
+    l2, grouped_validation = _grouped_regularization(splits["train"], options, seed, fold_transform=_text_fold)
     bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
     known_dev = [row for row in splits["dev"] if row["features"]]
     if not known_dev:
