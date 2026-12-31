@@ -50,6 +50,21 @@ def _encode_example(tokenizer: Any, row: dict[str, Any], max_length: int) -> tup
     return input_ids, labels
 
 
+def _model_class_for_architectures(transformers_module: Any, architectures: Any) -> Any:
+    """Select an explicitly supported Transformers class without loading weights."""
+    if not isinstance(architectures, list) or not architectures or any(not isinstance(item, str) for item in architectures):
+        raise ValueError("base model config must declare a non-empty architectures list")
+    if "Qwen3_5ForConditionalGeneration" in architectures:
+        model_class = getattr(transformers_module, "Qwen3_5ForConditionalGeneration", None)
+        if model_class is None:
+            raise RuntimeError("Qwen3.5 training needs a Transformers build exposing Qwen3_5ForConditionalGeneration")
+        return model_class
+    model_class = getattr(transformers_module, "AutoModelForCausalLM", None)
+    if model_class is None:
+        raise RuntimeError("training needs transformers.AutoModelForCausalLM")
+    return model_class
+
+
 def _git_revision() -> str | None:
     try:
         return subprocess.run(
@@ -81,7 +96,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     try:
         import torch
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        import transformers
+        from transformers import AutoConfig, AutoTokenizer
     except ImportError as exc:
         raise RuntimeError("training needs torch, transformers, peft, and accelerate") from exc
 
@@ -96,6 +112,13 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     attention = str(training.get("attention", runtime["attention"]))
     if attention not in {"sdpa", "eager"}:
         raise ValueError("training.attention must be sdpa or eager")
+    model_config = AutoConfig.from_pretrained(
+        base_model,
+        local_files_only=local_files_only,
+        revision=config.get("revision"),
+        trust_remote_code=False,
+    )
+    model_class = _model_class_for_architectures(transformers, getattr(model_config, "architectures", None))
     tokenizer = AutoTokenizer.from_pretrained(
         base_model, local_files_only=local_files_only, revision=config.get("revision"), trust_remote_code=False
     )
@@ -114,7 +137,7 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
             bnb_4bit_use_double_quant=True,
             bnb_4bit_compute_dtype=runtime["dtype"],
         )
-    model = AutoModelForCausalLM.from_pretrained(
+    model = model_class.from_pretrained(
         base_model,
         local_files_only=local_files_only,
         revision=config.get("revision"),

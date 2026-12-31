@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import hashlib
 
 import pytest
 
@@ -15,7 +16,39 @@ from tools.model_training.publish_hf import (
     publish_matrix_to_hf,
     publish_run_to_hf,
     resolve_hf_token,
+    PUBLISH_ARTIFACT_ALLOWLIST,
 )
+
+
+def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool = True) -> None:
+    revision = "a" * 40
+    (artifact_dir / "training_run.json").write_text(json.dumps({
+        "schema": "local-ai-hub-finetune-run-v1",
+        "name": "fixture-run",
+        "task_type": "decision_model",
+        "base_model": "Qwen/Qwen3.5-4B",
+        "resolved_model_revision": revision,
+        "adapter_path": str(artifact_dir.resolve()),
+        "train_file": "C:/private/train.jsonl",
+        "train_sha256": "b" * 64,
+        "evaluation_sha256": "c" * 64,
+    }), encoding="utf-8")
+    artifact_sha256 = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in artifact_dir.iterdir()
+        if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
+    }
+    (run_dir / "publish_approval.json").write_text(json.dumps({
+        "schema_version": 1,
+        "approved": True,
+        "qualification_id": "qualification-fixture-001",
+        "visibility": "private" if private else "public",
+        "base_model": "Qwen/Qwen3.5-4B",
+        "public_base_model": "Qwen/Qwen3.5-4B",
+        "base_revision": revision,
+        "license": "Apache-2.0",
+        "artifact_sha256": artifact_sha256,
+    }), encoding="utf-8")
 
 
 def test_resolve_hf_token_explicit() -> None:
@@ -56,9 +89,9 @@ def test_generate_model_card_for_lora(tmp_path: Path) -> None:
     (run_dir / "benchmark-before.json").write_text(json.dumps(before), encoding="utf-8")
     (run_dir / "benchmark-after.json").write_text(json.dumps(after), encoding="utf-8")
 
-    card = generate_model_card(run_dir, "testuser/test-qwen-lora", is_laya=False)
+    card = generate_model_card(run_dir, "testuser/test-qwen-lora", is_laya=False, license_id="Apache-2.0")
 
-    assert "license: apache-2.0" in card
+    assert "license: Apache-2.0" in card
     assert "base_model: Qwen/Qwen2.5-Coder-1.5B-Instruct" in card
     assert "pipeline_tag: text-generation" in card
     assert "schema_pass_rate" in card
@@ -80,9 +113,9 @@ def test_generate_model_card_for_laya(tmp_path: Path) -> None:
     }
     (run_dir / "training-run.json").write_text(json.dumps(training_run), encoding="utf-8")
 
-    card = generate_model_card(run_dir, "testuser/laya-decision", is_laya=True)
+    card = generate_model_card(run_dir, "testuser/laya-decision", is_laya=True, license_id="Apache-2.0")
 
-    assert "license: apache-2.0" in card
+    assert "license: Apache-2.0" in card
     assert "base_model: convaiinnovations/laya-multilingual" in card
     assert "pipeline_tag: text-classification" in card
     assert "checkpoint_path = \"testuser/laya-decision\"" in card
@@ -94,7 +127,8 @@ def test_publish_run_to_hf_validates_and_uploads(tmp_path: Path) -> None:
     adapter_dir = run_dir / "adapter"
     adapter_dir.mkdir()
     (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
-    (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (adapter_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "C:/private/base"}), encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir)
 
     mock_api = MagicMock()
     with patch("huggingface_hub.HfApi", return_value=mock_api):
@@ -102,11 +136,89 @@ def test_publish_run_to_hf_validates_and_uploads(tmp_path: Path) -> None:
 
     assert res["success"] is True
     assert res["repo_id"] == "myuser/my-model"
-    mock_api.create_repo.assert_called_once_with(repo_id="myuser/my-model", private=False, exist_ok=True, repo_type="model")
+    mock_api.create_repo.assert_called_once_with(repo_id="myuser/my-model", private=True, exist_ok=True, repo_type="model")
     mock_api.upload_folder.assert_called_once()
     _, kwargs = mock_api.upload_folder.call_args
     assert kwargs["ignore_patterns"] == FORBIDDEN_UPLOAD_PATTERNS
     assert kwargs["repo_id"] == "myuser/my-model"
+
+
+def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> None:
+    run_dir = tmp_path / "private-run"
+    run_dir.mkdir()
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir()
+    (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    (adapter_dir / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "C:/private/base"}), encoding="utf-8")
+    (adapter_dir / "private-notes.txt").write_text("must not upload", encoding="utf-8")
+    (run_dir / "benchmark-after.json").write_text(json.dumps({"summary": {"accuracy": 1.0}, "private_path": "C:/private/eval.jsonl"}), encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir)
+
+    uploaded: dict[str, str] = {}
+    mock_api = MagicMock()
+    def capture_upload(*, folder_path: str, **kwargs: object) -> str:
+        for path in Path(folder_path).iterdir():
+            if path.is_file():
+                uploaded[path.name] = path.read_text(encoding="utf-8", errors="replace") if path.suffix != ".safetensors" else "weights"
+        return "stub-commit"
+    mock_api.upload_folder.side_effect = capture_upload
+    with patch("huggingface_hub.HfApi", return_value=mock_api):
+        publish_run_to_hf(run_dir, "myuser/private-model", token="hf_mock_token")
+
+    assert "adapter_model.safetensors" in uploaded
+    assert "adapter_config.json" in uploaded
+    assert "C:/private/base" not in uploaded["adapter_config.json"]
+    assert "private-notes.txt" not in uploaded
+    assert "benchmark-after.json" not in uploaded
+    public_receipt = uploaded["training_run.public.json"]
+    assert "C:/private/train.jsonl" not in public_receipt
+    assert "adapter_path" not in public_receipt
+    assert "train_sha256" in public_receipt
+
+
+def test_publish_rejects_missing_approval_before_hf_call(tmp_path: Path) -> None:
+    run_dir = tmp_path / "unapproved-run"
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    mock_api = MagicMock()
+    with patch("huggingface_hub.HfApi", return_value=mock_api), pytest.raises(ValueError, match="operator-authored publish_approval"):
+        publish_run_to_hf(run_dir, "myuser/unapproved", token="hf_mock_token")
+    mock_api.create_repo.assert_not_called()
+
+
+def test_publish_dry_run_validates_export_without_hub_or_token(tmp_path: Path) -> None:
+    run_dir = tmp_path / "dry-run"
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir)
+
+    with patch("huggingface_hub.HfApi", side_effect=AssertionError("Hub call in dry-run")), patch(
+        "tools.model_training.publish_hf.resolve_hf_token", side_effect=AssertionError("token lookup in dry-run")
+    ):
+        result = publish_run_to_hf(run_dir, "myuser/dry-run", dry_run=True)
+
+    assert result["success"] is True
+    assert result["dry_run"] is True
+    assert result["private"] is True
+    assert "training_run.public.json" in result["files"]
+
+
+def test_publish_rejects_approval_for_different_base_revision(tmp_path: Path) -> None:
+    run_dir = tmp_path / "wrong-base"
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir)
+    approval_path = run_dir / "publish_approval.json"
+    approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    approval["base_revision"] = "d" * 40
+    approval_path.write_text(json.dumps(approval), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="base identity"):
+        publish_run_to_hf(run_dir, "myuser/wrong-base", dry_run=True)
 
 
 def test_publish_matrix_to_hf(tmp_path: Path) -> None:
@@ -116,11 +228,13 @@ def test_publish_matrix_to_hf(tmp_path: Path) -> None:
     m1.mkdir()
     (m1 / "adapter").mkdir()
     (m1 / "adapter" / "adapter_model.safetensors").write_text("fake 0.5b", encoding="utf-8")
+    _write_publish_approval(m1, m1 / "adapter")
 
     m2 = matrix_dir / "qwen-1.5b"
     m2.mkdir()
     (m2 / "adapter").mkdir()
     (m2 / "adapter" / "adapter_model.safetensors").write_text("fake 1.5b", encoding="utf-8")
+    _write_publish_approval(m2, m2 / "adapter")
 
     mock_api = MagicMock()
     with patch("huggingface_hub.HfApi", return_value=mock_api):

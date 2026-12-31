@@ -10,10 +10,13 @@ Handles:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +35,89 @@ FORBIDDEN_UPLOAD_PATTERNS = [
     "*eval*.jsonl",
     "*benchmark-cases*.json",
 ]
+
+PUBLISH_ARTIFACT_ALLOWLIST = {
+    "adapter_model.safetensors",
+    "adapter_config.json",
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "config.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+    "spiece.model",
+}
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_publish_approval(run_path: Path, artifact_dir: Path, *, private: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    training_path = artifact_dir / "training_run.json"
+    if not training_path.is_file() and (run_path / "training_run.json").is_file():
+        training_path = run_path / "training_run.json"
+    approval_path = run_path / "publish_approval.json"
+    if not training_path.is_file() or not approval_path.is_file():
+        raise ValueError("publishing needs training_run.json and an operator-authored publish_approval.json")
+    try:
+        training = json.loads(training_path.read_text(encoding="utf-8"))
+        approval = json.loads(approval_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read publication identity or approval: {exc}") from exc
+    if not isinstance(training, dict) or not isinstance(approval, dict):
+        raise ValueError("training receipt and publication approval must be JSON objects")
+    if approval.get("schema_version") != 1 or approval.get("approved") is not True:
+        raise ValueError("publication approval must use schema_version 1 and approved=true")
+    if not isinstance(approval.get("qualification_id"), str) or not approval["qualification_id"].strip():
+        raise ValueError("publication approval needs a qualification_id")
+    expected_visibility = "private" if private else "public"
+    if approval.get("visibility") != expected_visibility:
+        raise ValueError(f"publication approval visibility must be {expected_visibility}")
+    base_model = training.get("base_model")
+    base_revision = training.get("resolved_model_revision") or training.get("base_revision")
+    if not isinstance(base_model, str) or not base_model.strip() or not isinstance(base_revision, str) or not base_revision.strip():
+        raise ValueError("training receipt needs exact base_model and resolved base revision")
+    if approval.get("base_model") != base_model or approval.get("base_revision") != base_revision:
+        raise ValueError("publication approval base identity does not match training receipt")
+    public_base_model = approval.get("public_base_model")
+    if not isinstance(public_base_model, str) or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", public_base_model):
+        raise ValueError("publication approval needs a public owner/repository base model ID")
+    license_id = approval.get("license")
+    if not isinstance(license_id, str) or not re.fullmatch(r"[A-Za-z0-9.+-]{2,64}", license_id):
+        raise ValueError("publication approval needs an explicit SPDX license identifier")
+    files = {
+        path.name: _sha256(path)
+        for path in artifact_dir.iterdir()
+        if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
+    }
+    if not any(name.endswith(".safetensors") for name in files):
+        raise ValueError("no allowlisted safetensors model artifact found")
+    approved_files = approval.get("artifact_sha256")
+    if not isinstance(approved_files, dict) or approved_files != files:
+        raise ValueError("publication approval artifact_sha256 must exactly match current allowlisted files")
+    approval["license"] = license_id
+    return training, approval
+
+
+def _redact_model_metadata(value: Any, public_base_model: str) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: public_base_model if key in {"name_or_path", "_name_or_path", "base_model_name_or_path"} else _redact_model_metadata(item, public_base_model)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_model_metadata(item, public_base_model) for item in value]
+    return value
 
 
 def resolve_hf_token(explicit_token: str | None = None) -> str:
@@ -61,7 +147,14 @@ def resolve_hf_token(explicit_token: str | None = None) -> str:
     )
 
 
-def generate_model_card(run_dir: Path | str, repo_id: str, is_laya: bool = False) -> str:
+def generate_model_card(
+    run_dir: Path | str,
+    repo_id: str,
+    is_laya: bool = False,
+    *,
+    license_id: str | None = None,
+    base_model_id: str | None = None,
+) -> str:
     """Generate a clean, informative Hugging Face Model Card (README.md)."""
     p = Path(run_dir)
     after_report_path = p / "benchmark-after.json"
@@ -74,14 +167,18 @@ def generate_model_card(run_dir: Path | str, repo_id: str, is_laya: bool = False
     before_data = json.loads(before_report_path.read_text(encoding="utf-8")) if before_report_path.exists() else {}
     train_data = json.loads(training_run_path.read_text(encoding="utf-8")) if training_run_path.exists() else {}
 
-    base_model = train_data.get("base_model") or after_data.get("base_model") or "Qwen/Qwen2.5-Coder-3B-Instruct"
+    base_model = base_model_id or train_data.get("base_model")
+    if not isinstance(base_model, str) or not base_model.strip():
+        raise ValueError("model card needs exact base_model from training_run.json")
+    if not isinstance(license_id, str) or not license_id.strip():
+        raise ValueError("model card needs explicit license from publication approval")
     task_type = train_data.get("task_type") or ("decision_model" if is_laya else "unspecified")
     if task_type == "preprocess_card":
         raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
     lines = [
         "---",
-        "license: apache-2.0",
+        f"license: {license_id}",
         f"base_model: {base_model}",
         f"pipeline_tag: {'text-classification' if is_laya else 'text-generation'}",
         "tags:",
@@ -165,8 +262,9 @@ def publish_run_to_hf(
     repo_id: str,
     *,
     token: str | None = None,
-    private: bool = False,
+    private: bool = True,
     commit_message: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Publish a single fine-tuned model run (adapter or Laya checkpoint) to Hugging Face."""
     run_path = Path(run_dir).resolve()
@@ -185,41 +283,89 @@ def publish_run_to_hf(
     else:
         raise ValueError(f"No model artifacts (adapter/ or checkpoint/ or .safetensors) found in {run_path}")
 
-    # Verify benchmark completion
-    after_benchmark = run_path / "benchmark-after.json"
-    if not after_benchmark.exists():
-        logger.warning("benchmark-after.json not found in %s; proceeding with available artifacts", run_path)
+    receipt_path = artifact_dir / "training_run.json"
+    if not receipt_path.is_file() and (run_path / "training_run.json").is_file():
+        receipt_path = run_path / "training_run.json"
+    if receipt_path.is_file():
+        try:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("training_run.json is invalid") from exc
+        if isinstance(receipt, dict) and receipt.get("task_type") == "preprocess_card":
+            raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
-    # Ensure model card README.md exists in artifact dir
-    readme_path = artifact_dir / "README.md"
-    generated_card = generate_model_card(run_path, repo_id, is_laya=is_laya)
-    readme_path.write_text(generated_card, encoding="utf-8")
-
-    # Copy benchmark reports into artifact dir if not present so consumers see metrics
-    for rpt in ("benchmark-after.json", "benchmark-before.json"):
-        src_rpt = run_path / rpt
-        dest_rpt = artifact_dir / rpt
-        if src_rpt.exists() and not dest_rpt.exists():
-            dest_rpt.write_text(src_rpt.read_text(encoding="utf-8"), encoding="utf-8")
-
-    auth_token = resolve_hf_token(token)
-
-    from huggingface_hub import HfApi
-
-    api = HfApi(token=auth_token)
-
-    logger.info("Creating / checking Hugging Face repository %s (private=%s)...", repo_id, private)
-    api.create_repo(repo_id=repo_id, private=private, exist_ok=True, repo_type="model")
-
-    msg = commit_message or f"Upload fine-tuned {artifact_dir.name} from Local AI Hub"
-    logger.info("Uploading folder %s to %s...", artifact_dir, repo_id)
-    commit_info = api.upload_folder(
-        folder_path=str(artifact_dir),
-        repo_id=repo_id,
-        repo_type="model",
-        commit_message=msg,
-        ignore_patterns=FORBIDDEN_UPLOAD_PATTERNS,
+    training, approval = _load_publish_approval(run_path, artifact_dir, private=private)
+    public_keys = (
+        "schema", "name", "task_type", "base_model", "base_revision", "resolved_model_revision",
+        "run_manifest_sha256", "train_sha256", "evaluation_sha256", "runtime", "quantization",
+        "quantization_format", "torch", "transformers", "peft", "seed", "epochs", "elapsed_seconds",
     )
+    public_record = {key: training[key] for key in public_keys if key in training}
+    public_record["base_model"] = approval["public_base_model"]
+    public_record["resolved_model_revision"] = approval["base_revision"]
+    public_record["qualification_id"] = approval["qualification_id"]
+    public_record["artifact_sha256"] = approval["artifact_sha256"]
+    card = generate_model_card(
+        run_path,
+        repo_id,
+        is_laya=is_laya,
+        license_id=approval["license"],
+        base_model_id=approval["public_base_model"],
+    )
+
+    with tempfile.TemporaryDirectory(prefix="local-ai-hub-publish-") as temporary_dir:
+        stage = Path(temporary_dir)
+        for source in artifact_dir.iterdir():
+            if source.is_file() and source.name in PUBLISH_ARTIFACT_ALLOWLIST:
+                destination = stage / source.name
+                if source.suffix == ".json":
+                    try:
+                        metadata = json.loads(source.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError) as exc:
+                        raise ValueError(f"allowlisted artifact metadata is invalid: {source.name}") from exc
+                    destination.write_text(
+                        json.dumps(_redact_model_metadata(metadata, approval["public_base_model"]), indent=2, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                    )
+                else:
+                    shutil.copy2(source, destination)
+        (stage / "README.md").write_text(card, encoding="utf-8")
+        (stage / "training_run.public.json").write_text(json.dumps(public_record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        local_identities = [str(run_path)]
+        if isinstance(training.get("base_model"), str) and Path(training["base_model"]).is_absolute():
+            local_identities.append(training["base_model"])
+        for staged_file in stage.iterdir():
+            if staged_file.is_file() and staged_file.suffix in {".json", ".md", ".txt"}:
+                content = staged_file.read_text(encoding="utf-8", errors="replace")
+                if any(identity and identity in content for identity in local_identities):
+                    raise ValueError(f"private local path remains in staged export: {staged_file.name}")
+
+        if dry_run:
+            return {
+                "repo_id": repo_id,
+                "private": private,
+                "qualification_id": approval["qualification_id"],
+                "files": sorted(path.name for path in stage.iterdir() if path.is_file()),
+                "dry_run": True,
+                "success": True,
+            }
+
+        auth_token = resolve_hf_token(token)
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=auth_token)
+
+        logger.info("Creating / checking Hugging Face repository %s (private=%s)...", repo_id, private)
+        api.create_repo(repo_id=repo_id, private=private, exist_ok=True, repo_type="model")
+        msg = commit_message or f"Upload qualified fine-tuned {artifact_dir.name} from Local AI Hub"
+        logger.info("Uploading allowlisted artifacts to %s...", repo_id)
+        commit_info = api.upload_folder(
+            folder_path=str(stage),
+            repo_id=repo_id,
+            repo_type="model",
+            commit_message=msg,
+            ignore_patterns=FORBIDDEN_UPLOAD_PATTERNS,
+        )
 
     repo_url = f"https://huggingface.co/{repo_id}"
     logger.info("Successfully published model to %s", repo_url)
@@ -238,7 +384,8 @@ def publish_matrix_to_hf(
     repo_prefix: str,
     *,
     token: str | None = None,
-    private: bool = False,
+    private: bool = True,
+    dry_run: bool = False,
 ) -> list[dict[str, Any]]:
     """Publish all models in a matrix run folder to Hugging Face under repo_prefix/model_name."""
     m_path = Path(matrix_dir).resolve()
@@ -265,7 +412,7 @@ def publish_matrix_to_hf(
         full_repo_id = f"{prefix}/{clean_model_name}" if "/" not in prefix else f"{prefix.split('/')[0]}/{prefix.split('/')[1]}-{clean_model_name}"
 
         logger.info("Publishing matrix component %s -> %s", d.name, full_repo_id)
-        res = publish_run_to_hf(d, full_repo_id, token=token, private=private)
+        res = publish_run_to_hf(d, full_repo_id, token=token, private=private, dry_run=dry_run)
         results.append(res)
 
     return results
@@ -277,7 +424,8 @@ def main() -> int:
     parser.add_argument("--repo-id", help="Full repository ID (e.g. username/my-model) for single run")
     parser.add_argument("--repo-prefix", help="Repository prefix (e.g. username) when publishing a matrix of models")
     parser.add_argument("--token", help="Hugging Face token (defaults to HF_TOKEN or huggingface-cli cache)")
-    parser.add_argument("--private", action="store_true", help="Create as private repository")
+    parser.add_argument("--public", action="store_true", help="Publish publicly; requires matching explicit public approval")
+    parser.add_argument("--dry-run", action="store_true", help="Validate approval and export allowlist without Hugging Face calls")
     parser.add_argument("--matrix", action="store_true", help="Treat run-dir as a matrix containing multiple models")
 
     args = parser.parse_args()
@@ -288,14 +436,14 @@ def main() -> int:
             args.repo_prefix = args.repo_id
         if not args.repo_prefix:
             parser.error("--repo-prefix or --repo-id required for matrix publishing")
-        res = publish_matrix_to_hf(args.run_dir, args.repo_prefix, token=args.token, private=args.private)
+        res = publish_matrix_to_hf(args.run_dir, args.repo_prefix, token=args.token, private=not args.public, dry_run=args.dry_run)
         print(json.dumps(res, indent=2))
         return 0
 
     if not args.repo_id:
         parser.error("--repo-id required when publishing a single run")
 
-    res = publish_run_to_hf(args.run_dir, args.repo_id, token=args.token, private=args.private)
+    res = publish_run_to_hf(args.run_dir, args.repo_id, token=args.token, private=not args.public, dry_run=args.dry_run)
     print(json.dumps(res, indent=2))
     return 0
 

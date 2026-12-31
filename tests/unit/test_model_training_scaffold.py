@@ -10,6 +10,7 @@ import pytest
 
 from tools.model_training.manifest import validate_dataset_pair
 from tools.model_training.runtime import resolve_runtime
+from tools.model_training.train import _model_class_for_architectures
 
 
 def _row(
@@ -41,6 +42,28 @@ def _row(
 
 def _write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def test_training_selects_qwen35_conditional_generation_class() -> None:
+    qwen_class = type("QwenClass", (), {})
+    auto_class = type("AutoClass", (), {})
+    module = type("TransformersStub", (), {
+        "Qwen3_5ForConditionalGeneration": qwen_class,
+        "AutoModelForCausalLM": auto_class,
+    })
+
+    assert _model_class_for_architectures(module, ["Qwen3_5ForConditionalGeneration"]) is qwen_class
+    assert _model_class_for_architectures(module, ["SomeCausalLM"]) is auto_class
+
+
+def test_training_refuses_unknown_architecture_metadata() -> None:
+    module = type("TransformersStub", (), {"AutoModelForCausalLM": object})
+
+    with pytest.raises(ValueError, match="architectures list"):
+        _model_class_for_architectures(module, None)
+
+    with pytest.raises(RuntimeError, match="Qwen3.5 training needs"):
+        _model_class_for_architectures(module, ["Qwen3_5ForConditionalGeneration"])
 
 
 def test_dataset_pair_accepts_disjoint_project_groups(tmp_path: Path) -> None:

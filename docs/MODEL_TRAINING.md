@@ -218,10 +218,13 @@ The saved `checkpoint/` uses Laya's native format and loads with `laya.load(path
 - CUDA is required by default. A CUDA request never falls back silently to CPU; set `training.device` to `cpu` only when CPU training is intentional.
 - CUDA precision selects BF16 when supported, otherwise FP16. Built-in SDPA and fused AdamW are used when available and recorded in the run receipt.
 - Gradient checkpointing and configurable micro-batches/accumulation limit VRAM use. `training.quantization` must be `4bit` NF4 for QLoRA. Laya uses adapter-based LoRA without quantization; use full fine-tuning only for a documented quality exception.
+- The Transformers QLoRA runner selects model class from the local checkpoint's `config.architectures`. Qwen3.5 uses `Qwen3_5ForConditionalGeneration`; other architectures keep the causal-LM auto class. This class selection is CPU-testable and does not prove that the local Transformers/PEFT/bitsandbytes versions can train that checkpoint. No Qwen3.5 training or GPU allocation is part of the CPU smoke.
 - Models run sequentially to avoid competing for the same GPU. The scaffold does not manage or terminate other GPU processes.
 
 ## Hugging Face Distribution
 
 Keep first candidates private under the user's account. Generic models publish an adapter; Laya publishes its native checkpoint plus model card and safe provenance. Never upload source repositories, generated project cards, or private datasets. Before public release, check the base model's license, rights to the fine-tuning data, and evaluation results. The Hugging Face Hub supports private model repositories, and model cards carry base-model, task, license, and training details. [Repository visibility](https://huggingface.co/docs/hub/repositories-settings), [model cards](https://huggingface.co/docs/hub/model-cards).
+
+`publish_hf.py` defaults to private and requires operator-authored `publish_approval.json` beside the run. Receipt must state `schema_version: 1`, `approved: true`, non-empty `qualification_id`, visibility, exact local `base_model`, exact `base_revision`, public `owner/repository` base ID, explicit SPDX `license`, and `artifact_sha256` mapping that exactly matches allowlisted artifact files. Public publication also requires `--public` and matching `visibility: "public"`. Upload uses a temporary allowlisted export with redacted model metadata and `training_run.public.json`; raw training receipts, private paths, data, and benchmark reports never enter upload folder. `--dry-run` validates the export without token lookup or Hub calls. Publisher tests use stubs and do not publish.
 
 This scaffold intentionally has no Hugging Face upload command. Publishing is a separate deliberate release step after review.
