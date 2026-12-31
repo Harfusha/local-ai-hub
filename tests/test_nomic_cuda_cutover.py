@@ -13,6 +13,7 @@ from local_ai_hub.rag_index import RAGIndexMixin
 from local_ai_hub.rag_constants import RAG_CHUNKER_VERSION
 from local_ai_hub.rag_search import RAGSearchMixin
 from local_ai_hub.nomic_retrieval_config import nomic_cpu_index_filename
+from tests.test_audit_round3_rag import fixture_store  # noqa: F401
 from tools import nomic_shadow_coverage
 from tools.nomic_shadow_coverage import _verify_connections, _unit256
 
@@ -482,12 +483,134 @@ def test_legacy_and_published_nomic_keep_ordinary_search_path():
             raise AssertionError("ordinary search path was replaced")
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("mutation", ["missing", "foreign", "extra", "standalone"])
+def test_shadow_rejects_matching_unbound_file_owners(tmp_path, device, mutation):
+    route = _cpu_route if device == "cpu" else _route
+    root = str(tmp_path.resolve())
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        for con in (old, new):
+            con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
+                RAGIndexMixin._project_root_identity(tmp_path), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
+            con.execute("UPDATE project_file_owners SET root=?", (root,))
+            if mutation == "missing":
+                con.execute("DELETE FROM project_file_owners")
+            elif mutation == "foreign":
+                con.execute("UPDATE project_file_owners SET root='untrusted'")
+            elif mutation == "extra":
+                con.execute("INSERT INTO project_file_owners VALUES(?, 'other', 'a.py')", (WORKSPACE,))
+            else:
+                con.execute("INSERT INTO project_file_owners VALUES(?, ?, 'manual:note')", (WORKSPACE, root))
+        with pytest.raises(ValueError, match="file owner"):
+            _verify_connections(old, new, legacy_fingerprint=LEGACY, candidate_fingerprint=CANDIDATE,
+                                space=SPACE, document_route=route, workspace_roots={WORKSPACE: root})
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_full_scan_compares_project_inventory_outside_both_databases(tmp_path, device, monkeypatch):
+    import os
+
+    root = tmp_path.resolve()
+    project = root / "a.py"
+    project.write_bytes(b"alpha beta")
+    source_hash = hashlib.sha1(project.read_bytes(), usedforsecurity=False).hexdigest()
+    config = {"server": {"state_dir": str(root / "state")},
+              "rag": {"extensions": [".py"], "ignore_dirs": ["ignored"]}}
+    route = _cpu_route if device == "cpu" else _route
+    (root / "ignored").mkdir()
+    (root / "ignored" / "other.py").write_bytes(b"not indexed")
+    (root / "other.bin").write_bytes(b"excluded")
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        for con in (old, new):
+            con.execute("UPDATE project_file_owners SET root=?", (str(root),))
+            con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
+                RAGIndexMixin._project_root_identity(root), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
+            route_id = con.execute("SELECT route_id FROM files WHERE path='a.py'").fetchone()[0]
+            identity = stable_hash({"content_hash": source_hash, "language": "en", "route_id": route_id})
+            con.execute("UPDATE files SET source_hash=?,content_hash=? WHERE path='a.py'", (source_hash, identity))
+        for i, part in enumerate(["alpha ", "beta"]):
+            digest = stable_hash({"chunk_hash": _fragment_hash(part), "language": "en", "route_id": route_id})
+            new.execute("UPDATE chunks SET text=?,content_hash=? WHERE path='a.py' AND chunk_no=?", (part, digest, i))
+
+        def check(scan=True, roots=None):
+            return _verify_connections(old, new, legacy_fingerprint=LEGACY, candidate_fingerprint=CANDIDATE,
+                                       space=SPACE, document_route=route, candidate_config=config,
+                                       workspace_roots=roots, scan_full_projects=scan)
+
+        roots = {WORKSPACE: str(root)}
+        before = (list(old.iterdump()), list(new.iterdump()))
+        assert check(False, roots)["full_scan_project_files"] is None
+        with pytest.raises(ValueError, match="trusted workspace"):
+            check()
+        with pytest.raises(ValueError, match="boolean"):
+            check("true", roots)
+        report = check(True, roots)
+        assert report["full_scan_project_files"] == 1
+        assert report["files"] == 2 and not report["source_chunks_verified"]
+        assert not report["activation_allowed"]
+        new.execute("SAVEPOINT inconsistent_chunk")
+        digest = stable_hash({"chunk_hash": _fragment_hash("wrong"), "language": "en", "route_id": route_id})
+        new.execute("UPDATE chunks SET text='wrong',content_hash=? WHERE path='a.py' AND chunk_no=1", (digest,))
+        with pytest.raises(ValueError, match="source"):
+            check(True, roots)
+        new.execute("ROLLBACK TO inconsistent_chunk")
+        new.execute("RELEASE inconsistent_chunk")
+        extra = root / "new.py"
+        extra.write_bytes(b"")
+        with pytest.raises(ValueError, match="unindexed"):
+            check(True, roots)
+        extra.write_bytes(b"01234567890")
+        config["rag"]["max_file_bytes"] = 10
+        with pytest.raises(ValueError, match="incomplete"):
+            check(True, roots)
+        extra.unlink()
+        stat = project.stat()
+        project.write_bytes(b"alpha zeta")
+        os.utime(project, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        with pytest.raises(ValueError, match="changed project content"):
+            check(True, roots)
+        project.write_bytes(b"alpha beta")
+        def unreadable(path):
+            raise PermissionError("test discovery unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", unreadable)
+            with pytest.raises(ValueError, match="incomplete"):
+                check(True, roots)
+        project.unlink()
+        with pytest.raises(ValueError, match="incomplete"):
+            check(True, roots)
+        assert not (root / "state").exists()
+        assert before == (list(old.iterdump()), list(new.iterdump()))
+
+
+def test_full_scan_replays_published_project_after_reindex(fixture_store):
+    root, store = fixture_store
+    source = root / "example.py"
+    source.write_bytes(b"def example():\r\n    return 17\r\n")
+    (root / "empty.txt").write_bytes(b" \n")
+    assert store.index(str(root), workspace=WORKSPACE)["success"]
+
+    def verify():
+        with closing(store._connect()) as con:
+            con.execute("PRAGMA query_only=ON")
+            return nomic_shadow_coverage._verify_full_project_scan(con, store.config, {WORKSPACE: root})
+
+    assert verify() == 2
+    source.write_bytes(b"def example():\r\n    return 42\r\n")
+    with pytest.raises(ValueError, match="changed project content"):
+        verify()
+    assert store.index(str(root), workspace=WORKSPACE)["success"]
+    assert verify() == 2
+
+
 def test_public_shadow_preflight_opens_existing_indexes_read_only(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     old_path, new_path = state / "rag.sqlite3", state / "candidate.sqlite3"
     for path, candidate in ((old_path, False), (new_path, True)):
         con = _db(candidate)
+        con.execute("UPDATE project_file_owners SET root=?", (str(tmp_path.resolve()),))
         con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
             RAGIndexMixin._project_root_identity(tmp_path), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
         writer = sqlite3.connect(path)
@@ -548,6 +671,7 @@ def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_p
             con.execute("DELETE FROM project_file_owners")
             con.execute("DELETE FROM files WHERE path='a.py'")
             con.execute("DELETE FROM chunks WHERE path='a.py'")
+        con.execute("UPDATE project_file_owners SET root=?", (str(tmp_path.resolve()),))
         con.execute("UPDATE rag_meta SET value=? WHERE key=?", (
             RAGIndexMixin._project_root_identity(tmp_path), RAGIndexMixin._workspace_root_identity_key(WORKSPACE)))
         writer = sqlite3.connect(path)
@@ -579,6 +703,12 @@ def test_public_shadow_preflight_accepts_only_separate_qualified_cpu_index(tmp_p
     assert result["workspace_roots_verified"] is True
     assert result["coverage_verified"] is True and result["activation_allowed"] is False
     assert result["embedding_space_id"] == SPACE
+    if standalone_only:
+        scanned = nomic_shadow_coverage.verify_nomic_shadow_coverage(
+            legacy, {**candidate, "rag": {"extensions": [".py"], "ignore_dirs": ["state"]}},
+            workspace_roots={WORKSPACE: str(tmp_path.resolve())}, scan_full_projects=True)
+        assert scanned["full_scan_project_files"] == 0
+        assert not scanned["source_chunks_verified"] and not scanned["activation_allowed"]
     assert before == (old_path.read_bytes(), new_path.read_bytes())
 
     ambiguous = {**candidate, "nomic_cuda": True}

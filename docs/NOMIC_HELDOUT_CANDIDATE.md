@@ -138,7 +138,24 @@ the Hub's runtime binding rules against the open read-only snapshot. Missing
 or extra entries, unavailable directories and mismatched roots fail the
 check. Without this independent inventory, `workspace_roots_verified` stays
 false even when the stored digests agree. Never derive this mapping from
-paths in the databases.
+paths in the databases. Each project file must have exactly one owner matching
+the resolved root. Standalone documents must have no project file owner.
+
+For frozen projects indexed by the full RAG scanner, explicitly pass
+`scan_full_projects=True` with `workspace_roots=` and the complete candidate
+configuration. This reads the authorized directories using the full indexer's
+extensions, exclusions and project policy. It compares eligible paths, bounded
+source bytes and candidate chunk partitions. A new file missing from both
+indexes, a failed directory read, a policy change or a policy-eligible file
+above the RAG byte limit prevents verification. Keep the roots and databases
+quiescent for the entire check. No models or index writers are started.
+
+`full_scan_project_files` counts verified project files and is null when
+the scan is omitted. Zero means no eligible project files were found.
+Standalone documents still need their original ingest inputs. For incremental
+workspaces with deterministic exclusions, use the authorized preprocessing
+inventory and source snapshot below. The full scanner can reject a different
+set of paths and cannot certify registry completion or retrieval quality.
 
 For independent source comparison, pass `source_snapshot=` to
 `verify_nomic_shadow_coverage`. Supply a complete mapping keyed by

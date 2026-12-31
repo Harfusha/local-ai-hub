@@ -792,6 +792,8 @@ class RAGStorageMixin:
         root: Path,
         project_context: Any | None = None,
         discovery_errors: set[str] | None = None,
+        *,
+        report_size_gaps: bool = False,
     ) -> Iterable[Path]:
         cfg = self.config.get("rag", {})
         extensions = {x.lower() for x in cfg.get("extensions", [])}
@@ -840,7 +842,7 @@ class RAGStorageMixin:
                             continue
                     stat = entry.stat(follow_symlinks=True)
                     size_bytes = int(stat.st_size)
-                    if size_bytes > max_bytes:
+                    if size_bytes > max_bytes and not report_size_gaps:
                         continue
                     if api is not None and settings is not None:
                         allowed, kind = self._project_path_decision(
@@ -848,6 +850,12 @@ class RAGStorageMixin:
                         )
                         if not allowed or kind == "binary":
                             continue
+                    if size_bytes > max_bytes:
+                        # An offline full-coverage check must account for
+                        # policy-eligible files beyond the reader's limit.
+                        if discovery_errors is not None:
+                            discovery_errors.add(path.relative_to(root).as_posix())
+                        continue
                     yield path
                 except OSError:
                     if discovery_errors is not None:

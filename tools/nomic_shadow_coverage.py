@@ -106,6 +106,68 @@ class _SourceChunker(RAGStorageMixin, RAGIndexMixin):
         self.config = config
 
 
+def _verify_partition(con: sqlite3.Connection, chunker: _SourceChunker, workspace: str,
+                      path: str, seeds: list[str]) -> None:
+    # Replay deterministic bisection, accepting a leaf only where the
+    # next persisted part matches. Blank-only leaves are never published.
+    rows = con.execute("SELECT text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",
+                       (workspace, path))
+    current = next(rows, None)
+
+    def matches(part: str) -> bool:
+        nonlocal current
+        if not part.strip():
+            return True
+        if current is None or (len(part) == 1 and part != current[0]):
+            raise ValueError("Nomic chunk order or content differs from source")
+        if part != current[0]:
+            return False
+        current = next(rows, None)
+        return True
+
+    for seed in seeds:
+        chunker._split_chunks_by_fit([seed], matches, require_fit=True)
+    if current is not None:
+        raise ValueError("Nomic source has extra stored chunks")
+
+
+def _verify_full_project_scan(con: sqlite3.Connection, config: dict[str, Any],
+                              roots: Mapping[str, Path]) -> int:
+    """Compare frozen, authorized full-index roots to the project rows only."""
+    from local_ai_hub.rag_chunking import _read_bounded_file
+
+    reader = _SourceChunker(config)
+    checked = 0
+    for workspace, root in roots.items():
+        context = reader.project_context(root)
+        if (context is None or context.resolution.error_codes or not context.config_is_current()
+                or not reader._project_phase_allowed(context, "rag")):
+            raise ValueError("Nomic full scan requires a current, enabled project policy")
+        limit = int(config.get("rag", {}).get("max_file_bytes", 2_000_000))
+        if context.settings.max_file_size_bytes is not None:
+            limit = min(limit, int(context.settings.max_file_size_bytes))
+        errors: set[str] = set()
+        remaining = dict(con.execute(
+            """SELECT f.path,f.source_hash FROM files f
+               JOIN project_file_owners o ON o.workspace=f.workspace AND o.path=f.path
+               WHERE f.workspace=?""", (workspace,)))
+        for path in reader._iter_files(root, context, errors, report_size_gaps=True):
+            # Paths come exclusively from discovery, never from SQLite.
+            relative = path.relative_to(root).as_posix()
+            expected = remaining.pop(relative, None)
+            if expected is None:
+                raise ValueError("Nomic full scan found an unindexed project file")
+            raw = _read_bounded_file(path, limit, root=root)
+            text = decode_rag_text(raw) if raw is not None else None
+            if raw is None or text is None or hashlib.sha1(raw, usedforsecurity=False).hexdigest() != expected:
+                raise ValueError("Nomic full scan found unreadable or changed project content")
+            _verify_partition(con, reader, workspace, relative, reader._chunks(text, path=relative))
+            checked += 1
+        if errors or remaining or not context.config_is_current():
+            raise ValueError("Nomic full scan incomplete or project policy changed")
+    return checked
+
+
 def _verify_source_chunks(con: sqlite3.Connection, config: dict[str, Any],
                           sources: Mapping[tuple[str, str], bytes | str]) -> None:
     chunker = _SourceChunker(config)
@@ -126,27 +188,7 @@ def _verify_source_chunks(con: sqlite3.Connection, config: dict[str, Any],
                 raise ValueError("Nomic project source cannot be decoded")
             seeds = chunker._chunks(text, path=path)
 
-        # Replay deterministic bisection, accepting a leaf only where the
-        # next persisted part matches. Blank-only leaves are never published.
-        rows = con.execute("SELECT text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",
-                           (workspace, path))
-        current = next(rows, None)
-
-        def matches(part: str) -> bool:
-            nonlocal current
-            if not part.strip():
-                return True
-            if current is None or (len(part) == 1 and part != current[0]):
-                raise ValueError("Nomic chunk order or content differs from source")
-            if part != current[0]:
-                return False
-            current = next(rows, None)
-            return True
-
-        for seed in seeds:
-            chunker._split_chunks_by_fit([seed], matches, require_fit=True)
-        if current is not None:
-            raise ValueError("Nomic source has extra stored chunks")
+        _verify_partition(con, chunker, workspace, path, seeds)
         checked += 1
     if checked != len(sources):
         raise ValueError("Nomic source inventory differs from indexed files")
@@ -157,7 +199,8 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         space: str, document_route: Callable[[str], dict[str, Any] | None],
                         source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
                         candidate_config: dict[str, Any] | None = None,
-                        workspace_roots: Mapping[str, str] | None = None) -> dict[str, Any]:
+                        workspace_roots: Mapping[str, str] | None = None,
+                        scan_full_projects: bool = False) -> dict[str, Any]:
     """Compare exact persisted metadata and payloads in two frozen snapshots."""
     if (legacy_fingerprint == candidate_fingerprint
             or _meta(old, "embedding_reset_version") != RESET_VERSION
@@ -237,6 +280,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
     if workspace_roots is not None and (
             not isinstance(workspace_roots, Mapping) or set(workspace_roots) != workspaces):
         raise ValueError("Nomic workspace root binding inventory differs")
+    verified_roots: dict[str, Path] = {}
     for workspace in workspaces:
         generation_key = RAGIndexMixin._workspace_index_generation_key(workspace)
         publication_key = RAGIndexMixin._workspace_publication_key(workspace)
@@ -252,10 +296,24 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
             if type(root) is not str or not Path(root).is_absolute():
                 raise ValueError("Nomic workspace root binding needs an absolute path")
             try:
-                _SourceChunker(candidate_config or {}).require_workspace_root_metadata(
-                    workspace=workspace, root=root, _connection=new)
+                resolved, bound = _SourceChunker(candidate_config or {})._verified_workspace_root_binding(
+                    workspace=workspace, root=root, metadata_only=True, connection=new)
+                if not bound:
+                    raise ValueError("Nomic workspace root binding missing")
+                verified_roots[workspace] = resolved
             except ValueError as exc:
                 raise ValueError("Nomic workspace root binding failed runtime validation") from exc
+            # The root digest alone does not bind individual files. Both
+            # snapshots already have identical owner and standalone keys.
+            if new.execute("""
+                    SELECT 1 FROM files f
+                    LEFT JOIN rag_documents d ON d.workspace=f.workspace AND d.path=f.path
+                    LEFT JOIN project_file_owners o ON o.workspace=f.workspace AND o.path=f.path
+                    WHERE f.workspace=? AND (
+                        (d.path IS NULL AND o.root IS NOT ?)
+                        OR (d.path IS NOT NULL AND o.path IS NOT NULL))
+                    LIMIT 1""", (workspace, str(resolved))).fetchone():
+                raise ValueError("Nomic project file owner differs from workspace binding")
         for con in (old, new):
             generation = _meta(con, generation_key)
             publication = _meta(con, publication_key)
@@ -289,7 +347,15 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         if candidate_config is None:
             raise ValueError("Nomic source verification requires the candidate config")
         _verify_source_chunks(new, candidate_config, source_snapshot)
+    scanned = None
+    if type(scan_full_projects) is not bool:
+        raise ValueError("Nomic full scan requires an explicit boolean")
+    if scan_full_projects:
+        if workspace_roots is None or candidate_config is None:
+            raise ValueError("Nomic full scan requires trusted workspace roots and config")
+        scanned = _verify_full_project_scan(new, candidate_config, verified_roots)
     return {"coverage_verified": True, "lexical_rows_verified": lexical,
+            "full_scan_project_files": scanned,
             "source_chunks_verified": source_snapshot is not None,
             "workspace_roots_verified": workspace_roots is not None,
             "workspaces": len(workspaces), "files": files,
@@ -303,6 +369,7 @@ def verify_nomic_shadow_coverage(
     legacy_config: dict[str, Any], candidate_config: dict[str, Any], *,
     source_snapshot: Mapping[tuple[str, str], bytes | str] | None = None,
     workspace_roots: Mapping[str, str] | None = None,
+    scan_full_projects: bool = False,
 ) -> dict[str, Any]:
     """Use the exact prior and proposed configurations; open existing DBs read-only.
 
@@ -349,4 +416,5 @@ def verify_nomic_shadow_coverage(
             candidate_fingerprint=candidate_fingerprint, space=space,
             document_route=qualified_document_route, source_snapshot=source_snapshot,
             candidate_config=candidate_config, workspace_roots=workspace_roots,
+            scan_full_projects=scan_full_projects,
         )
