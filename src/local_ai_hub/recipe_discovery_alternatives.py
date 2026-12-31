@@ -63,6 +63,9 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                                 preferred_model_ids: tuple[str, ...] = (),
                                 local_model_paths: Mapping[str, str] | None = None) -> dict:
     """Rank declared alternatives only after the qualified path is exhausted."""
+    if (not isinstance(preferred_model_ids, (list, tuple))
+            or any(type(item) is not str or not item.strip() for item in preferred_model_ids)):
+        raise ValueError("recipe_preferred_model_ids_invalid")
     if plan.get("baseline") is not None:
         return {"status": "qualified_path_available", "alternatives": [], "execution_authorized": False}
     rejected = {row["candidate_id"]: row.get("reasons", []) for row in plan.get("rejected_candidates", [])}

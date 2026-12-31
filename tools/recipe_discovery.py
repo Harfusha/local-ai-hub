@@ -101,6 +101,7 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
 
         result["discovery_next_steps"] = plan_discovery_alternatives(
             result, candidates, local_model_paths=value.get("local_model_paths"),
+            preferred_model_ids=value.get("preferred_model_ids", ()),
         )
         result["catalog_sources"] = {
             "catalog": "selected_stock_models",
