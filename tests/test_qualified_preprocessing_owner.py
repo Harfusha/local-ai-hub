@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import threading
 import time
@@ -70,6 +71,52 @@ def test_owned_chat_pins_peer_and_preserves_exact_recipe(owner, monkeypatch):
     with owner.open_chat(payload, deadline=time.monotonic() + 5) as response:
         assert response == "response"
     assert owner.close()
+
+
+def test_runtime_bridge_streams_over_loopback_transport(owner):
+    from local_ai_hub.qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
+
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            frames = [
+                {"model": "model-alias", "choices": [{"delta": {"content": "{}"}, "finish_reason": None}]},
+                {"model": "model-alias", "choices": [{"delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+            ]
+            data = b"".join(("data: " + json.dumps(frame) + "\n\n").encode() for frame in frames) + b"data: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            owner._owner._port = server.server_port
+            owner.start()
+            runtime = QualifiedPreprocessingRuntime({}, "gemma", object(), lambda: True)
+            runtime.owner, runtime.recipe = owner, owner._candidate["recipe"]
+            attempts = []
+            result = runtime.request_interruptible("/api/generate", {
+                "model": "gemma", "prompt": "hello", "system": "system", "think": False,
+                "format": {"type": "object"}, "options": {"num_predict": 3072},
+            }, lambda: False, timeout=5, on_request_attempt=attempts.append)
+            assert result["done"] and result["response"] == "{}" and len(attempts) == 1
+            assert received[0][0] == "/v1/chat/completions"
+            assert received[0][1]["model"] == "model-alias"
+            assert received[0][1]["max_tokens"] == 3072
+        finally:
+            owner.close()
+            server.shutdown()
+            thread.join(timeout=5)
 
 
 def test_output_limit_follows_qualified_context(owner, monkeypatch):
