@@ -24,6 +24,11 @@ A timeout or a failed readiness check does not establish that the service
 stopped. After the service controller confirms shutdown, `hubctl stop`
 also requires the configured port to refuse the connection.
 
+For a managed installation, `hubctl start` checks the running package
+fingerprint both when reusing an existing listener and after a cold start.
+On `runtime_source_mismatch`, review the installed revision and local changes
+before coordinating a restart. The command leaves the listener in place.
+
 Start, stop or restart the existing installation explicitly:
 
 ```sh

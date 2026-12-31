@@ -266,21 +266,40 @@ def _running_hub_ready() -> bool | None:
             connection.request("GET", "/ready")
             with connection.getresponse() as response:
                 if response.status != 200:
-                    print(f"Hub readiness returned HTTP {response.status}. No service changes made.", file=sys.stderr)
+                    print(f"Hub readiness returned HTTP {response.status}.", file=sys.stderr)
                     return False
-                ready = json.loads(response.read(8192))
+                body = response.read(8193)
+                if len(body) > 8192:
+                    raise ValueError("Oversized readiness response")
+                ready = json.loads(body)
     except (HTTPException, OSError, ValueError) as exc:
-        print(f"Hub readiness unknown ({type(exc).__name__}). No service changes made.", file=sys.stderr)
+        print(f"Hub readiness unknown ({type(exc).__name__}).", file=sys.stderr)
         return False
     try:
-        expected = read_install_identity(ROOT).install_id if (ROOT / INSTALL_MANIFEST_NAME).exists() else None
+        try:
+            (ROOT / INSTALL_MANIFEST_NAME).lstat()
+        except FileNotFoundError:
+            expected = None
+        else:
+            expected = read_install_identity(ROOT).install_id
     except (OSError, ValueError):
         print("Cannot verify Hub installation identity.", file=sys.stderr)
         return False
     if (not isinstance(ready, dict) or ready.get("ready") is not True or ready.get("success") is not True
             or ready.get("version") != __version__ or ready.get("install_id") != expected):
-        print("Hub readiness, version or installation identity mismatch. No service changes made.", file=sys.stderr)
+        print("Hub readiness, version or installation identity mismatch.", file=sys.stderr)
         return False
+    if expected is not None:
+        from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+        try:
+            source = package_source_fingerprint(ROOT / "src" / "local_ai_hub")
+        except (OSError, ValueError):
+            print("Cannot verify installed Hub source.", file=sys.stderr)
+            return False
+        if ready.get("runtime_source_sha256") != source:
+            print("Hub runtime_source_mismatch. Check the installed revision.", file=sys.stderr)
+            return False
     return True
 
 
@@ -288,14 +307,18 @@ def start(verbose: bool = True) -> bool:
     ready = _running_hub_ready()
     if ready is not None:
         return ready
-    if _service("start"):
+    managed = _service("start")
+    with contextlib.closing(client()) as c:
+        if not managed:
+            return c.ensure_server() and _running_hub_ready() is True
         deadline = time.time() + _startup_wait_seconds()
-        c = client()
         start_t = time.time()
         is_tty = hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
         last_feedback = 0.0
         while time.time() < deadline:
             if c._online():
+                if _running_hub_ready() is not True:
+                    return False
                 if is_tty and verbose:
                     sys.stdout.write(f"\rLocal AI Hub started in {time.time() - start_t:.1f}s.        \n")
                     sys.stdout.flush()
@@ -311,8 +334,7 @@ def start(verbose: bool = True) -> bool:
             sys.stdout.flush()
         # A successfully launched managed supervisor owns startup. Do not make the
         # control client race it with a direct spawn after an ordinary cold start.
-        return c._online()
-    return client().ensure_server()
+        return c._online() and _running_hub_ready() is True
 
 
 def status_inventory_lines(st: dict) -> tuple[str, str]:
