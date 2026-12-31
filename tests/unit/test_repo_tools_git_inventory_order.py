@@ -53,6 +53,35 @@ def test_git_inventory_sorts_tracked_and_untracked_paths_with_bounded_result(tmp
     assert inventory.complete is False
 
 
+@pytest.mark.skipif(not shutil.which("git"), reason="Git unavailable")
+def test_git_metadata_checks_each_leaf_without_following_it_again(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True, timeout=10)
+    small = tmp_path / "small.py"
+    large = tmp_path / "large.py"
+    small.write_bytes(b"ok")
+    large.write_bytes(b"large")
+    tools = RepositoryTools({})
+    tools.max_file_bytes = 3
+    original = Path.stat
+    checked = []
+
+    def observe(path, *, follow_symlinks=True):
+        if path in (small, large):
+            checked.append((path.name, follow_symlinks))
+        return original(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", observe)
+    page = tools.file_inventory_metadata_page(str(tmp_path))
+    assert page["page_valid"] and not page["complete"]
+    assert page["inventory_status"]["reasons"] == ["oversized_file"]
+    assert [(row["path"], row["size"]) for row in page["files"]] == [("small.py", 2)]
+    # The retained candidate is revalidated before publication. Neither pass
+    # should follow a link swapped in after checking the leaf.
+    assert sorted(checked) == [("large.py", False), ("small.py", False), ("small.py", False)]
+
+
 def test_git_inventory_sorts_unicode_paths(tmp_path):
     if shutil.which("git") is None:
         pytest.skip("Git is required for the Git inventory integration test")

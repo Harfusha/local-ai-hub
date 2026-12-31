@@ -60,13 +60,13 @@ def test_git_metadata_pages_bound_safety_checks_and_keep_late_names(tmp_path, mo
     tools = RepositoryTools({"search": {"prefer_git_files": True, "max_files": 2}})
     tools.max_file_bytes = 16
     checked = []
-    safe = tools._inventory_path_safe
+    safe = tools._resolve_inventory_path_safe_with_stat
 
-    def record(base, path):
+    def record(base, path, **kwargs):
         checked.append(path.relative_to(base).as_posix())
-        return safe(base, path)
+        return safe(base, path, **kwargs)
 
-    monkeypatch.setattr(tools, "_inventory_path_safe", record)
+    monkeypatch.setattr(tools, "_resolve_inventory_path_safe_with_stat", record)
     first = tools.file_inventory_metadata_page(str(tmp_path))
     assert first["page_valid"] and not first["complete"]
     assert [row["path"] for row in first["files"]] == ["a.py", "b.py"]

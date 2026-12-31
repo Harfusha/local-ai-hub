@@ -632,7 +632,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         if inventory_status is not None:
                             _record_out_of_scope(inventory_status, relative)
                         return True
-                    if inventory_status is not None and not self._inventory_path_safe(root, root / rel):
+                    # Keep the no-follow leaf metadata from this traversal.
+                    # Retained paths get a fresh independent check before yield.
+                    checked = (self._resolve_inventory_path_safe_with_stat(
+                        root, root / rel, resolved_base=root_resolved,
+                    ) if inventory_status is not None else None)
+                    if inventory_status is not None and checked is None:
                         try:
                             intentional_link = self._inventory_path_has_link(root, root / rel)
                             if intentional_link:
@@ -646,7 +651,8 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         return True
                     try:
                         file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
-                        if (root / rel).stat().st_size > file_byte_limit:
+                        info = checked[2] if checked is not None else (root / rel).stat()
+                        if info.st_size > file_byte_limit:
                             _record_security_inventory_issue(inventory_status, root, "oversized_file", root / rel)
                             return True
                     except FileNotFoundError:
@@ -884,9 +890,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             return False
 
         base = self._root(root)
-        def safe(path: Path) -> bool:
-            if self._inventory_path_safe(base, path):
-                return True
+        base_resolved = base.resolve(strict=False)
+
+        def safe(path: Path) -> os.stat_result | None:
+            checked = self._resolve_inventory_path_safe_with_stat(base, path, resolved_base=base_resolved)
+            if checked is not None:
+                return checked[2]
             if inventory_status is not None:
                 try:
                     intentional_link = self._inventory_path_has_link(base, path)
@@ -894,7 +903,7 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         incomplete("unavailable_path", path)
                 except (OSError, ValueError):
                     incomplete("inventory_error", path)
-            return False
+            return None
 
         limit = self.max_files if max_files is None else max(0, int(max_files))
         if expired():
@@ -1012,7 +1021,8 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         if is_root_archive_path(relative):
                             _record_ignored_file(inventory_status, p)
                             continue
-                    if not safe(p):
+                    info = safe(p)
+                    if info is None:
                         continue
                     if p.suffix.lower() in self.ignore_extensions:
                         _record_ignored_file(inventory_status, p)
@@ -1023,13 +1033,9 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                             _record_out_of_scope(inventory_status, p)
                         continue
                     if max_files is not None:
-                        try:
-                            file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
-                            if p.stat().st_size > file_byte_limit:
-                                incomplete("oversized_file", p)
-                                continue
-                        except OSError:
-                            incomplete("inventory_error", p)
+                        file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
+                        if info.st_size > file_byte_limit:
+                            incomplete("oversized_file", p)
                             continue
                     if retained is not None:
                         retained.add(p.relative_to(base).as_posix())
@@ -1071,19 +1077,15 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                     else:
                         _record_out_of_scope(inventory_status, relative)
                 continue
-            if not safe(path):
+            info = safe(path)
+            if info is None:
                 continue
-            try:
-                stat = path.stat()
-                file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
-                if stat.st_size > file_byte_limit:
-                    incomplete("oversized_file", path)
-                    continue
-            except OSError:
-                incomplete("inventory_error", path)
+            file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
+            if info.st_size > file_byte_limit:
+                incomplete("oversized_file", path)
                 continue
             count += 1
-            yield path, stat
+            yield path, info
 
     def _read_snapshot(
         self,
