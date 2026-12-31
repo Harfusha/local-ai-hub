@@ -2,9 +2,13 @@
 
 `POST /api/models/manage` accepts `evaluate_nomic_holdout_candidate` as a
 local, operator-only measurement action. It uses the registered embedding
-owner through the internal candidate hook. The active owner must satisfy the
-exact Nomic Q5 candidate contract; a BGE or other owner is rejected without
-fallback.
+owner through the internal candidate hook. For CUDA measurement, the
+registered incumbent must be `Harfusha/local-ai-hub-bge-small-en-v1-5-code`
+with backend `auto` or `sentence-transformers` and device `auto`, `cuda` or
+`cuda:0`. It must be unloaded with no snapshot pin or in-flight work. The
+measurement uses a private Nomic Q5 configuration under the same owner locks
+and GPU reservation. BGE never supplies candidate vectors. CPU measurement
+uses its own registered CPU route and installed runtime manifest.
 
 The request uses the existing desktop, loopback, durable request ID, and
 cancel-on-disconnect headers. Its JSON body has exactly these fields:
@@ -41,9 +45,11 @@ the HTTP request journal.
 The dataset schema is `embedding_retrieval_dataset.v1`. It must set
 `held_out: true`, a non-empty `operator_id`, `dataset_role: "holdout"`, and
 `label_scope: "document"`. It accepts at most 80 documents and 80 queries.
-Each query must classify every document as relevant or judged negative. Every
-language represented by either role needs at least 20 distinct inputs in both
-roles. Exact duplicate inputs within a language are rejected.
+Each query must classify every document as relevant or judged negative. Use Czech (`cs`) and English (`en`) with at least 20 distinct documents and
+20 distinct queries each. The owner checks both original and prefixed inputs
+within each role and language after Unicode NFKC normalization, whitespace
+folding and case folding. For example, `foo` and `search_query: foo` count
+as a duplicate pair of queries.
 
 For held-out evaluation on Windows, select `cuda:0` with the exact pinned
 AdamPC CUDA roster or explicitly select `cpu` with the installed managed
@@ -135,6 +141,24 @@ This is source evidence only: no NTB managed-owner receipt, independent
 held-out dataset evaluation, complete shadow-index coverage, or production
 switch is claimed. The standalone NTB observer receipt has grouped HTTP timing
 and no managed lease/cleanup IDs, so it cannot qualify the Hub candidate.
+
+## Offline timing review of CUDA service output
+
+Save the successful operator response locally. Treat it as restricted evidence
+because it includes the managed process and reservation identities. Preserve
+the exact report digest and independently bind the dataset, operator,
+`candidate_measurement.producer`, observation and terminal digests before
+relying on the result. A self-consistent response alone cannot establish
+independent provenance.
+
+Pass `[result["candidate_measurement"]["cuda_session"]]` to
+`local_ai_hub.nomic_candidate_measurements.aggregate_candidate_measurements`
+with `languages=["cs", "en"]`, the current timezone-aware ISO timestamp as
+`now`, and explicit `budgets` keyed first by `query` or `document`, then
+by language. Each budget needs `latency_budget_ms` and `memory_budget_bytes`.
+Review before the attested expiry. The collector rechecks the owner, request
+digests, timings and terminal cleanup. Its four groups describe timing and
+memory only. A draft cannot authorize a route or replace relevance review.
 
 ## Offline review of CPU service output
 

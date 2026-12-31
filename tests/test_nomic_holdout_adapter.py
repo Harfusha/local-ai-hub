@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from local_ai_hub import service_repository
+from local_ai_hub.nomic_candidate_measurements import RUNTIME_ROSTER_SHA
 
 
 def _holdout_bytes() -> bytes:
@@ -32,7 +33,7 @@ def _holdout_bytes() -> bytes:
 
 
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
-                                           "wrong_input", "duplicate_request"])
+                                           "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count"])
 def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case):
     class FakeEmbeddingModel:
         def __init__(self, config):
@@ -62,8 +63,15 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     captured = {}
 
     def run_owner(actual_owner, **kwargs):
-        from local_ai_hub.nomic_candidate_measurements import canonical_digest
-        from local_ai_hub.nomic_contract import apply_nomic_prefix
+        from local_ai_hub.nomic_candidate_measurements import (
+            PEAK_BASIS, RUNTIME_ROSTER_SHA, _TERMINAL_FLAGS, canonical_digest, owner_identity,
+            nomic_cuda_runtime_fingerprint,
+        )
+        from local_ai_hub.nomic_contract import apply_nomic_prefix, NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+        from local_ai_hub.nomic_managed_owner import (
+            NOMIC_CUDA_ENGINE_SHA256, NOMIC_CUDA_BUILD, NOMIC_OWNED_EXECUTION_PROTOCOL,
+        )
+        from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 
         captured.update(kwargs)
         requests = kwargs["requests"]
@@ -103,34 +111,68 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             producer["attestation_sha256"] = "0" * 64
         elif producer_case == "unverified":
             producer["provenance_status"] = "verified"
+        receipt = {
+            "model": NOMIC_V2_MOE_MODEL, "model_digest": NOMIC_Q5_SHA256,
+            "engine_sha256": NOMIC_CUDA_ENGINE_SHA256, "build_info": NOMIC_CUDA_BUILD,
+            "device": "CUDA0", "alias": "fixture", "gpu_identity": "d" * 64,
+            "native_process_identity": [123, 456], "reservation_generation": "e" * 32,
+            "embedding_execution_protocol": NOMIC_OWNED_EXECUTION_PROTOCOL,
+            "embedding_input_protocol": nomic_input_protocol_id(256),
+            "embedding_dimension": 256, "embedding_normalized": True,
+        }
+        owner_hash = canonical_digest(owner_identity(receipt))
+        terminal = {
+            "schema": "nomic_wide_stock_cuda_terminal_v1", "owner_identity_sha256": owner_hash,
+            "runtime_manifest_sha256": RUNTIME_ROSTER_SHA, "owner_trace_sha256": "a" * 64,
+            "resource_receipt_sha256": "b" * 64, "runtime_closure_receipt_sha256": "d" * 64,
+            "guard": [], **dict.fromkeys(_TERMINAL_FLAGS, True),
+        }
+        measured_at = datetime.now(timezone.utc)
+        if producer_case == "wrong_item_count":
+            planned[0]["item_count"] = 2
+        measured = []
+        for i, plan in enumerate(planned):
+            begin = 1000000 + i * 3000000
+            measured.append({
+                **plan, "query": plan["role"] == "query", "load_state": "cold" if i == 0 else "warm",
+                "started_ns": begin, "completed_ns": begin + 2000000,
+                "owner_result_identity_sha256": canonical_digest({
+                    "owner_identity_sha256": owner_hash, "plan": plan, "dimension": 256,
+                    "normalized": True, "query": plan["role"] == "query",
+                }), "result_verified": True,
+            })
+        if producer_case == "duplicate_request":
+            measured.append(dict(measured[0]))
+        observation = {
+            "schema": "nomic_owned_candidate_measurement.v1", "run_id": kwargs["run_id"],
+            "dataset_sha256": dataset_sha, "host_fingerprint": "c" * 64,
+            "runtime_fingerprint": nomic_cuda_runtime_fingerprint(), "owner_identity_sha256": owner_hash,
+            "terminal_sha256": canonical_digest(terminal), "resource_receipt_sha256": "b" * 64,
+            "cold_started_ns": 1100000, "ready_ns": 1200000, "terminal_ns": 250000000,
+            "peak_memory_bytes": 1024, "peak_memory_basis": PEAK_BASIS,
+            "peak_observed_on_retained_job": True, "measured_at": measured_at.isoformat(),
+            "requests": measured,
+        }
         return {"success": True, "candidate_only": True, "production_authorized": False,
                 "device": "cuda:0", "metadata": {
                     "runtime_manifest_sha256": ("0" * 64 if producer_case == "wrong_manifest"
                                                 else kwargs["approved_runtime_manifest_sha256"]),
                     "dataset_sha256": dataset_sha, "run_id": kwargs["run_id"], "device": "cuda:0",
-                    "owner_receipt": {}, "planned_requests": planned, "observation": {}, "terminal": {},
-                    "observation_sha256": "a" * 64, "terminal_sha256": "b" * 64,
-                    "host_fingerprint": "c" * 64, "started_at": kwargs["valid_until"],
-                    "valid_until": kwargs["valid_until"],
+                    "owner_receipt": receipt, "planned_requests": planned, "observation": observation, "terminal": terminal,
+                    "observation_sha256": canonical_digest(observation), "terminal_sha256": canonical_digest(terminal),
+                    "host_fingerprint": "c" * 64, "started_at": (measured_at - timedelta(seconds=1)).isoformat(),
+                    "valid_until": ("2031-01-01T00:00:00+00:00" if producer_case == "wrong_expiry"
+                                    else kwargs["valid_until"]),
                     "operator_attestation": producer},
                 "rankings_vectors": returned_vectors}
-
-    def collect(**kwargs):
-        measured = [{**row, "total_ms": 2.0} for row in kwargs["planned_requests"]]
-        if producer_case == "duplicate_request":
-            measured.append(dict(measured[0]))
-        return {"owner_identity_sha256": "e" * 64, "runtime_fingerprint": "f" * 64,
-                "host_fingerprint": "c" * 64, "cold_load_ms": 19.0, "peak_memory_bytes": 1024,
-                "requests": measured}
 
     with (patch.object(service_repository, "current_execution_budget", return_value=object()),
           patch("local_ai_hub.embeddings.EmbeddingModel", FakeEmbeddingModel),
           patch("local_ai_hub.model_capability_matrix.host_fingerprint", return_value="c" * 64),
-          patch("local_ai_hub.nomic_candidate_execution.run_nomic_heldout_candidate", side_effect=run_owner),
-          patch("local_ai_hub.nomic_candidate_measurements.collect_candidate_session", side_effect=collect)):
+          patch("local_ai_hub.nomic_candidate_execution.run_nomic_heldout_candidate", side_effect=run_owner)):
         result = service.evaluate_nomic_embedding_candidate_holdout(
             raw, expected_device="cuda:0", run_id="a" * 32,
-            approved_runtime_manifest_sha256="1" * 64, runtime_manifest_raw=b"manifest",
+            approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"manifest",
             heldout_attestation=attestation, valid_until=attestation["valid_until"])
 
     if producer_case != "valid":
@@ -146,6 +188,19 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     assert result["request_count"] == 80
     assert result["retrieval_metrics"]["recall_at_5"] == 1.0
     assert result["candidate_measurement"]["peak_memory_bytes"] == 1024
+    from local_ai_hub.nomic_candidate_measurements import aggregate_candidate_measurements
+    from local_ai_hub.model_capability_matrix import EMBEDDING_RETRIEVAL_PURPOSES
+
+    assert set(result["candidate_measurement"]["producer"]) == {"source_sha256", "service_sha256", "evaluator_sha256"}
+    packet = json.loads(json.dumps(result["candidate_measurement"]["cuda_session"]))
+    serialized = json.dumps(packet)
+    assert '"text"' not in serialized and '"embedding"' not in serialized
+    budgets = {role: {language: {"latency_budget_ms": 1000, "memory_budget_bytes": 4096}
+                      for language in ("cs", "en")} for role in EMBEDDING_RETRIEVAL_PURPOSES}
+    review = aggregate_candidate_measurements([packet], languages=["cs", "en"], budgets=budgets,
+                                              now=datetime.now(timezone.utc).isoformat())
+    assert len(review["groups"]) == 4
+    assert all(group["within_declared_budgets"] for group in review["groups"])
     assert "embeddings" not in result
     assert route_calls == [(owner, 600.0, True)]
     assert len(captured["requests"]) == 80

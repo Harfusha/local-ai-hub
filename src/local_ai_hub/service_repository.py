@@ -557,10 +557,9 @@ class ServiceRepositoryMixin:
                                                ("evaluator_sha256", embedding_retrieval_eval.__file__),
                                                ("service_sha256", __file__))}
                 except (OSError, TypeError):
-                    raise ValueError("CPU measurement source unavailable") from None
+                    raise ValueError("Measurement source unavailable") from None
 
-            if expected_device == "cpu":
-                producer = producer_hashes()
+            producer = producer_hashes()
             if (heldout_attestation.get("schema") != "nomic_operator_heldout_attestation.v1"
                     or heldout_attestation.get("operator_id") != dataset["operator_id"]
                     or heldout_attestation.get("dataset_sha256") != dataset_sha256
@@ -699,16 +698,23 @@ class ServiceRepositoryMixin:
                 }
             else:
                 if (metadata.get("operator_attestation") != operator_attestation
-                        or metadata.get("runtime_manifest_sha256") != approved_runtime_manifest_sha256):
+                        or metadata.get("runtime_manifest_sha256") != approved_runtime_manifest_sha256
+                        or metadata["terminal"]["runtime_manifest_sha256"] != approved_runtime_manifest_sha256):
                     raise ValueError("CUDA held-out attestation or runtime manifest mismatch")
-                measured = collect_candidate_session(
+                if (datetime.fromisoformat(metadata["valid_until"].replace("Z", "+00:00"))
+                        != datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+                        or any(row["item_count"] != 1 for row in metadata["planned_requests"])):
+                    raise ValueError("CUDA held-out expiry or request size mismatch")
+                # Export only the fields checked by the offline session collector.
+                # The full owner metadata also contains private execution traces.
+                cuda_session = dict(
                     owner_receipt=metadata["owner_receipt"], planned_requests=metadata["planned_requests"],
                     observation=metadata["observation"], terminal=metadata["terminal"],
                     expected_observation_sha256=metadata["observation_sha256"],
                     expected_terminal_sha256=metadata["terminal_sha256"],
                     expected_host_fingerprint=runtime_identity, dataset_sha256=dataset_sha256,
-                    run_id=run_id, started_at=metadata["started_at"], valid_until=metadata["valid_until"], now=now)
-                planned = measured["requests"]
+                    run_id=run_id, started_at=metadata["started_at"], valid_until=metadata["valid_until"])
+                measured = collect_candidate_session(**cuda_session, now=now)
             expected_requests = {
                 row["request_id"]: (row["role"], row["language"]) for row in requests
             }
@@ -739,8 +745,8 @@ class ServiceRepositoryMixin:
                 if row["role"] == "query" and identities[row["request_id"]] == case["case_id"])]
                 for case in cases}
             evaluation = evaluate_retrieval_vectors(documents, doc_vectors, cases, query_vectors, full_relevance=True)
-            if expected_device == "cpu" and producer_hashes() != producer:
-                raise ValueError("CPU measurement source changed")
+            if producer_hashes() != producer:
+                raise ValueError("Measurement source changed")
             owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
             cleanup_receipt_id = (metadata["owner_receipt"]["cleanup_receipt_id"]
                                   if expected_device == "cpu" else None)
@@ -768,6 +774,7 @@ class ServiceRepositoryMixin:
             vector_by_id.clear()
 
         candidate_measurement = {
+            "producer": producer,
             "cold_load_ms": measured["cold_load_ms"], "peak_memory_bytes": measured["peak_memory_bytes"],
             "peak_memory_basis": measured["peak_memory_basis"] if expected_device == "cpu"
                                 else "retained_windows_job_peak_memory_used_bytes",
@@ -781,7 +788,6 @@ class ServiceRepositoryMixin:
         }
         if expected_device == "cpu":
             candidate_measurement.update({
-                "producer": producer,
                 "cpu_capabilities_sha256": metadata["cpu_terminal_receipt"]["cpu_capabilities_sha256"],
                 "preclose_peak_rss_bytes": measured["preclose_peak_rss_bytes"],
                 "runtime_roster_sha256": metadata["cpu_terminal_receipt"]["runtime_roster_sha256"],
@@ -792,6 +798,7 @@ class ServiceRepositoryMixin:
             })
         else:
             candidate_measurement["observation_sha256"] = metadata["observation_sha256"]
+            candidate_measurement["cuda_session"] = cuda_session
         return {"success": True, "schema": "nomic_embedding_retrieval_candidate.v1",
                 "dataset_sha256": dataset_sha256, "operator_id": dataset["operator_id"],
                 "held_out_claimed_by_operator": True, "host_fingerprint": measured["host_fingerprint"],
