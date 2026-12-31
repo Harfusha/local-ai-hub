@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.cache import stable_hash
+from local_ai_hub import embedding_retrieval_eval
 from tools import qualify_embedding_retrieval as qualification
 
 
@@ -39,6 +40,47 @@ def _dataset() -> dict:
             {"case_id": "q2", "text": "beta", "language": "en", "relevant_document_ids": ["b"], "judged_negative_document_ids": ["a"]},
         ],
     }
+
+
+def _nomic_holdout_dataset() -> dict:
+    document_ids = [f"d-{language}-{index}" for language in ("cs", "en") for index in range(20)]
+    return {
+        "schema": "embedding_retrieval_dataset.v1", "held_out": True,
+        "operator_id": "operator-1", "dataset_role": "holdout", "label_scope": "document",
+        "documents": [
+            {"document_id": document_id, "text": f"dokument {index}" if language == "cs" else f"document {index}", "language": language}
+            for language in ("cs", "en") for index in range(20)
+            for document_id in [f"d-{language}-{index}"]
+        ],
+        "cases": [
+            {"case_id": f"q-{language}-{index}", "text": f"dotaz {index}" if language == "cs" else f"query {index}",
+             "language": language, "relevant_document_ids": [f"d-{language}-{index}"],
+             "judged_negative_document_ids": [other for other in document_ids if other != f"d-{language}-{index}"]}
+            for language in ("cs", "en") for index in range(20)
+        ],
+    }
+
+
+def test_heldout_retrieval_parser_binds_complete_distinct_document_pool():
+    dataset = _nomic_holdout_dataset()
+    raw = json.dumps(dataset, separators=(",", ":")).encode()
+    parsed, digest = embedding_retrieval_eval.parse_heldout_retrieval_dataset(raw)
+    assert parsed == dataset
+    assert digest == hashlib.sha256(raw).hexdigest()
+
+    duplicate = json.loads(raw)
+    duplicate["cases"][1]["text"] = duplicate["cases"][0]["text"]
+    with pytest.raises(ValueError, match="query inputs must be distinct"):
+        embedding_retrieval_eval.parse_heldout_retrieval_dataset(json.dumps(duplicate).encode())
+
+    incomplete = json.loads(raw)
+    incomplete["cases"][0]["judged_negative_document_ids"].pop()
+    with pytest.raises(ValueError, match="fully judge"):
+        embedding_retrieval_eval.parse_heldout_retrieval_dataset(json.dumps(incomplete).encode())
+
+    with pytest.raises(ValueError, match="duplicate JSON keys"):
+        embedding_retrieval_eval.parse_heldout_retrieval_dataset(
+            b'{"schema":"embedding_retrieval_dataset.v1","schema":"other"}')
 
 
 def test_rank_embedding_vectors_is_deterministic_and_rejects_bad_vectors():

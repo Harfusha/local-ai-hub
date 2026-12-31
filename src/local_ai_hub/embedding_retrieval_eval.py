@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import math
+import hashlib
+import json
+import re
 from typing import Any
 
 
@@ -12,6 +15,88 @@ def _finite_number(value: Any) -> bool:
         return math.isfinite(float(value))
     except (OverflowError, ValueError):
         return False
+
+
+def parse_heldout_retrieval_dataset(raw: bytes) -> tuple[dict[str, Any], str]:
+    """Parse strict document-scope holdout and bind exact source bytes."""
+    if type(raw) is not bytes or not 1 <= len(raw) <= 3_000_000:
+        raise ValueError("held-out dataset size is invalid")
+
+    def object_without_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("held-out dataset has duplicate JSON keys")
+            result[key] = value
+        return result
+
+    dataset = json.loads(raw.decode("utf-8"), object_pairs_hook=object_without_duplicate_keys)
+    top_keys = {"schema", "held_out", "operator_id", "dataset_role", "label_scope", "documents", "cases"}
+    if (type(dataset) is not dict or set(dataset) - top_keys
+            or dataset.get("schema") != "embedding_retrieval_dataset.v1"
+            or dataset.get("held_out") is not True
+            or dataset.get("dataset_role") != "holdout"
+            or dataset.get("label_scope") != "document"
+            or type(dataset.get("operator_id")) is not str or not dataset["operator_id"].strip()
+            or len(dataset["operator_id"]) > 128
+            or any(ord(char) < 0x20 for char in dataset["operator_id"])):
+        raise ValueError("dataset must be an operator-attested document holdout")
+    documents, cases = dataset.get("documents"), dataset.get("cases")
+    if (type(documents) is not list or not 1 <= len(documents) <= 80
+            or type(cases) is not list or not 1 <= len(cases) <= 80):
+        raise ValueError("held-out dataset request counts are invalid")
+    document_ids: set[str] = set()
+    document_inputs: set[tuple[str, str]] = set()
+    for row in documents:
+        if (type(row) is not dict or set(row) != {"document_id", "text", "language"}
+                or type(row["document_id"]) is not str or not row["document_id"].strip()
+                or len(row["document_id"]) > 128
+                or any(ord(char) < 0x20 for char in row["document_id"])
+                or row["document_id"] in document_ids or type(row["text"]) is not str
+                or not row["text"].strip() or "\x00" in row["text"]
+                or len(row["text"].encode("utf-8")) > 16_384 or type(row["language"]) is not str
+                or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", row["language"]) is None):
+            raise ValueError("held-out document row is invalid")
+        document_input = (row["language"], " ".join(row["text"].split()))
+        if document_input in document_inputs:
+            raise ValueError("held-out document inputs must be distinct per language")
+        document_inputs.add(document_input)
+        document_ids.add(row["document_id"])
+    case_ids: set[str] = set()
+    query_inputs: set[tuple[str, str]] = set()
+    for row in cases:
+        allowed = {"case_id", "text", "language", "relevant_document_ids", "judged_negative_document_ids"}
+        relevant = row.get("relevant_document_ids") if type(row) is dict else None
+        negative = row.get("judged_negative_document_ids") if type(row) is dict else None
+        if (type(row) is not dict or set(row) != allowed
+                or type(row["case_id"]) is not str or not row["case_id"].strip()
+                or len(row["case_id"]) > 128
+                or any(ord(char) < 0x20 for char in row["case_id"])
+                or row["case_id"] in case_ids or type(row["text"]) is not str
+                or not row["text"].strip() or "\x00" in row["text"]
+                or len(row["text"].encode("utf-8")) > 16_384 or type(row["language"]) is not str
+                or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", row["language"]) is None
+                or type(relevant) is not list or not relevant
+                or type(negative) is not list
+                or any(type(item) is not str for item in [*relevant, *negative])
+                or len(set(relevant)) != len(relevant) or len(set(negative)) != len(negative)
+                or set(relevant) & set(negative) or set(relevant) | set(negative) != document_ids):
+            raise ValueError("held-out case row must fully judge the document pool")
+        query_input = (row["language"], " ".join(row["text"].split()))
+        if query_input in query_inputs:
+            raise ValueError("held-out query inputs must be distinct per language")
+        query_inputs.add(query_input)
+        case_ids.add(row["case_id"])
+    languages = {row["language"] for row in cases}
+    if languages != {"cs", "en"} or {row["language"] for row in documents} != languages:
+        raise ValueError("held-out dataset must cover Czech and English")
+    for language in languages:
+        if sum(row["language"] == language for row in documents) < 20:
+            raise ValueError("held-out language has fewer than 20 document inputs")
+    for language in {row["language"] for row in documents}:
+        if sum(row["language"] == language for row in cases) < 20:
+            raise ValueError("held-out language has fewer than 20 query inputs")
+    return dataset, hashlib.sha256(raw).hexdigest()
 
 
 def rank_embedding_vectors(query_vector: Any, documents: list[dict[str, Any]],

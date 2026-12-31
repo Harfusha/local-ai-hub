@@ -1122,5 +1122,72 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
                     observer._query_retained_peak_bytes(invalid)
             self.assertEqual(query.calls, 4)
 
+    def test_heldout_workload_requires_operator_attestation_and_unique_role_language_inputs(self):
+        from datetime import datetime, timedelta, timezone
+        from local_ai_hub.nomic_candidate_measurements import MeasurementHold, RUNTIME_ROSTER_SHA
+        from local_ai_hub.nomic_candidate_workload import NomicHeldOutMeasurementWorkload
+
+        requests = []
+        index = 0
+        for role in ("query", "document"):
+            for language in ("cs", "en"):
+                for ordinal in range(20):
+                    requests.append({"request_id": f"{index:064x}", "role": role,
+                                     "language": language, "text": f"{role} {language} heldout {ordinal}"})
+                    index += 1
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(minutes=20)
+        dataset = "d" * 64
+        attestation = {"schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
+                       "dataset_sha256": dataset, "held_out_confirmed": True,
+                       "label_provenance": "operator supplied held-out labels",
+                       "attested_at": now.isoformat(), "valid_until": expiry.isoformat()}
+        with patch("local_ai_hub.nomic_candidate_workload._manifest_rows",
+                   return_value=(Path("/virtual"), {}, "a" * 64)):
+            workload = NomicHeldOutMeasurementWorkload(
+                approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"fixture",
+                heldout_attestation=attestation, dataset_sha256=dataset, requests=requests,
+                run_id="fixture-run", valid_until=expiry.isoformat(), device="cuda:0")
+        self.assertEqual(len(workload.requests), 80)
+        self.assertEqual(len(workload._validate_requests(requests)), 80)
+        self.assertEqual(workload.dataset_sha256, dataset)
+
+        duplicate = [dict(request) for request in requests]
+        duplicate[1]["text"] = "  QUERY   CS HELDOUT 0  "
+        with self.assertRaises(MeasurementHold):
+            workload._validate_requests(duplicate)
+        over_limit = [dict(request) for request in requests] + [
+            {"request_id": f"{index + extra:064x}", "role": "query", "language": "cs",
+             "text": f"extra query {extra}"} for extra in range(41)]
+        with self.assertRaises(MeasurementHold):
+            workload._validate_requests(over_limit)
+        wrong_runtime = dict(approved_runtime_manifest_sha256="0" * 64, runtime_manifest_raw=b"fixture",
+                             heldout_attestation=attestation, dataset_sha256=dataset,
+                             requests=requests, run_id="fixture-run", valid_until=expiry.isoformat(),
+                             device="cuda:0")
+        with self.assertRaises(MeasurementHold):
+            NomicHeldOutMeasurementWorkload(**wrong_runtime)
+        wrong_device = dict(approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"fixture",
+                           heldout_attestation=attestation, dataset_sha256=dataset,
+                           requests=requests, run_id="fixture-run", valid_until=expiry.isoformat(), device="cpu")
+        with self.assertRaises(MeasurementHold):
+            NomicHeldOutMeasurementWorkload(**wrong_device)
+
+    def test_cpu_heldout_candidate_is_rejected_without_measured_owner_observer(self):
+        from local_ai_hub.nomic_candidate_execution import run_nomic_heldout_candidate
+
+        result = run_nomic_heldout_candidate(
+            object(), device="cpu", approved_runtime_manifest_sha256="0" * 64,
+            runtime_manifest_raw=b"", heldout_attestation={}, dataset_sha256="d" * 64,
+            requests=[], run_id="cpu-heldout", valid_until="", priority=3,
+            wait_timeout_seconds=1.0, cancel_event=None,
+            measurement_model_dir="", measurement_url="",
+        )
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_code"], "nomic_cpu_heldout_owner_observer_unavailable")
+        self.assertTrue(result["operation_not_started"])
+        self.assertTrue(result["terminal"])
+        self.assertFalse(result.get("outcome_unknown", False))
+
 if __name__ == "__main__":
     unittest.main()

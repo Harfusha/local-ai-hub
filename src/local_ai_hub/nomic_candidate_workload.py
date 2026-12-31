@@ -15,6 +15,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import time
+import unicodedata
 from typing import Any
 
 from .nomic_candidate_measurements import MeasurementHold, RUNTIME_ROSTER_SHA, canonical_digest, owner_identity
@@ -25,6 +26,7 @@ from .nomic_contract import NOMIC_V2_MOE_MODEL
 from .nomic_retrieval_config import nomic_cuda_runtime_fingerprint
 
 SYNTHETIC_MANIFEST_SHA = "99b97f94bfcd65c66359b10274682611a6f14efe8e3b034435a00c79f21f3e18"
+NOMIC_CUDA_RUNTIME_MANIFEST_SHA = RUNTIME_ROSTER_SHA
 _MODEL_BYTES = 370828256
 _RUNTIME_BYTES = 835303248
 _REQUIRED_MODULES = frozenset({"llama-server.exe", "llama-server-impl.dll", "llama-common.dll",
@@ -523,3 +525,228 @@ class NomicMeasuredWorkload:
                 "started_at": self.started_at, "valid_until": self.valid_until,
                 **({"wire_comparison": wire_report,
                     "wire_comparison_sha256": trace["wire_comparison_sha256"]} if wire_report is not None else {})}
+
+
+class NomicHeldOutMeasurementWorkload(NomicMeasuredWorkload):
+    """Operator-attested held-out requests; synthetic workload remains separate."""
+
+    PROFILE_DEVICE = "cuda:0"
+
+    _ATTESTATION_KEYS = frozenset({"schema", "operator_id", "dataset_sha256", "held_out_confirmed",
+                                   "label_provenance", "attested_at", "valid_until"})
+
+    def __init__(self, *, approved_runtime_manifest_sha256: str, runtime_manifest_raw: bytes,
+                 heldout_attestation: dict[str, Any], dataset_sha256: str,
+                 requests: list[dict[str, Any]], run_id: str, valid_until: str, device: str):
+        _need(type(device) is str and device == self.PROFILE_DEVICE,
+              "candidate_heldout_device_unavailable")
+        _need(approved_runtime_manifest_sha256 == NOMIC_CUDA_RUNTIME_MANIFEST_SHA,
+              "candidate_heldout_runtime_manifest_unapproved")
+        _need(type(run_id) is str and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", run_id),
+              "candidate_heldout_run_id_invalid")
+        _need(type(dataset_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", dataset_sha256)
+              and dataset_sha256 != SYNTHETIC_MANIFEST_SHA,
+              "candidate_heldout_dataset_invalid")
+        now = datetime.now(timezone.utc)
+        try:
+            expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise MeasurementHold("candidate_measurement_expiry") from exc
+        _need(expiry.tzinfo is not None and now < expiry <= now + timedelta(hours=24),
+              "candidate_measurement_expiry")
+        self._validate_attestation(heldout_attestation, dataset_sha256, expiry, now)
+        normalized_requests = self._validate_requests(requests)
+
+        self.wire_encoding = None
+        self.wire_comparison = None
+        self.started_at, self.valid_until, self.run_id = now.isoformat(), expiry.isoformat(), run_id
+        self.dataset_sha256 = dataset_sha256
+        self.device = device
+        self.heldout_attestation = dict(heldout_attestation)
+        self.requests = normalized_requests
+        self._request_manifest_sha256 = canonical_digest(self._request_manifest())
+        self.root, self.runtime_manifest, self.snapshot_digest = _manifest_rows(runtime_manifest_raw)
+        self.plans: list[dict[str, Any]] = []
+        self.resources: list[dict[str, Any]] = []
+        self.loaded: list[list[str]] = []
+        self._still_matches = None
+        self.fragment = self.durable = None
+        self.host_fingerprint = None
+        self.log_anchor = self.placement = None
+        self._vectors: list[dict[str, Any]] = []
+
+    @classmethod
+    def _validate_attestation(cls, attestation: Any, dataset_sha256: str,
+                              expiry: datetime, now: datetime) -> None:
+        _need(type(attestation) is dict and frozenset(attestation) == cls._ATTESTATION_KEYS
+              and attestation.get("schema") == "nomic_operator_heldout_attestation.v1"
+              and type(attestation.get("operator_id")) is str
+              and re.fullmatch(r"[A-Za-z0-9._:@-]{1,128}", attestation["operator_id"])
+              and attestation.get("dataset_sha256") == dataset_sha256
+              and type(attestation.get("held_out_confirmed")) is bool
+              and attestation["held_out_confirmed"] is True
+              and type(attestation.get("label_provenance")) is str
+              and 1 <= len(attestation["label_provenance"].strip()) <= 2048,
+              "candidate_heldout_attestation_invalid")
+        try:
+            attested_at = datetime.fromisoformat(attestation["attested_at"].replace("Z", "+00:00"))
+            attested_expiry = datetime.fromisoformat(attestation["valid_until"].replace("Z", "+00:00"))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise MeasurementHold("candidate_heldout_attestation_invalid") from exc
+        _need(attested_at.tzinfo is not None and attested_expiry.tzinfo is not None
+              and attested_at <= now and now < attested_expiry <= now + timedelta(hours=24)
+              and attested_expiry == expiry,
+              "candidate_heldout_attestation_invalid")
+
+    @staticmethod
+    def _validate_requests(requests: Any) -> list[dict[str, Any]]:
+        _need(type(requests) is list and 80 <= len(requests) <= 160,
+              "candidate_heldout_request_count_invalid")
+        ids: set[str] = set()
+        normalized: dict[tuple[str, str], set[str]] = {}
+        counts = {(role, language): 0 for role in ("query", "document") for language in ("cs", "en")}
+        output = []
+        role_counts = {"query": 0, "document": 0}
+        for request in requests:
+            _need(type(request) is dict and set(request) == {"request_id", "role", "language", "text"}
+                  and type(request.get("request_id")) is str
+                  and re.fullmatch(r"[0-9a-f]{64}", request["request_id"])
+                  and request["request_id"] not in ids
+                  and request.get("role") in ("query", "document")
+                  and request.get("language") in ("cs", "en")
+                  and type(request.get("text")) is str
+                  and request["text"].strip() and "\x00" not in request["text"]
+                  and len(request["text"].encode("utf-8")) <= 65536,
+                  "candidate_heldout_request_invalid")
+            role, language = request["role"], request["language"]
+            normalized_text = " ".join(unicodedata.normalize("NFKC", request["text"]).split()).casefold()
+            seen = normalized.setdefault((role, language), set())
+            _need(normalized_text not in seen, "candidate_heldout_duplicate_input")
+            ids.add(request["request_id"])
+            seen.add(normalized_text)
+            counts[(role, language)] += 1
+            role_counts[role] += 1
+            output.append(dict(request))
+        _need(all(value >= 20 for value in counts.values())
+              and all(value <= 80 for value in role_counts.values()),
+              "candidate_heldout_request_coverage_invalid")
+        return output
+
+    def _request_manifest(self) -> list[dict[str, Any]]:
+        return [{"request_id": row["request_id"], "role": row["role"],
+                 "language": row["language"], "text": row["text"]} for row in self.requests]
+
+    def _manifest_current(self) -> None:
+        _need(canonical_digest(self._request_manifest()) == self._request_manifest_sha256,
+              "candidate_heldout_manifest_changed")
+
+    def before_start(self, owner: Any, preset: Any, budget: Any, deadline: float, stop: Any) -> None:
+        from .model_capability_matrix import host_fingerprint
+
+        self._manifest_current()
+        self.plans = []
+        total = 0
+        for request in self.requests:
+            texts = [request["text"]]
+            self.plans.append({"request_id": request["request_id"], "role": request["role"],
+                               "language": request["language"], "item_count": 1,
+                               "input_sha256": candidate_input_digest(
+                                   preset, texts, query=request["role"] == "query")})
+            total += 512
+        _need(len(self.plans) == len(self.requests) and 80 <= len(self.plans) <= 160,
+              "candidate_heldout_plan_invalid")
+        budget.check("Nomic held-out workload preflight")
+        snapshot = budget.snapshot()
+        limits, usage = snapshot["limits"], snapshot["usage"]
+        _need(limits["max_auxiliary_calls"] - usage["auxiliary_calls"] >= len(self.plans)
+              and limits["max_auxiliary_input_tokens"] - usage["auxiliary_input_tokens"] >= total
+              and limits["max_input_tokens_per_call"] >= 512,
+              "candidate_measurement_budget")
+        self.host_fingerprint = host_fingerprint(owner.config["_hardware"])
+        _need(type(self.host_fingerprint) is str and re.fullmatch(r"[0-9a-f]{64}", self.host_fingerprint),
+              "candidate_measurement_host")
+        owner._active(deadline, stop)
+        def check():
+            if stop():
+                raise MeasurementHold("candidate_measurement_cancelled")
+        self._still_matches = _runtime_ready(owner.engine_path.parent, self.root,
+                                             self.runtime_manifest, self.snapshot_digest, check)
+        owner._active(deadline, stop)
+        self.resources.append(_resource(owner.config, None, loading=True))
+        self.log_anchor = _log_anchor(owner)
+        owner._active(deadline, stop)
+
+    def run(self, owner: Any, measured: Any, receipt: dict[str, Any], preset: Any,
+            deadline: float, stop: Any) -> None:
+        from .auxiliary_execution import auxiliary_identity, auxiliary_call, admit_auxiliary
+
+        self._manifest_current()
+        identity = owner_identity(receipt)
+        _need(identity["gpu_identity"] == self.resources[0]["gpu_identity"]
+              and len(self.plans) == len(self.requests), "candidate_heldout_owner_binding")
+        owner._verify_durable_binding(owner._capacity_lease, owner._managed_process)
+        measured.require_durable_terminal_row()
+        self._loaded_check(owner, receipt, deadline, stop)
+        self.placement = _observe_startup_placement(owner, self.log_anchor)
+        try:
+            for plan, request in zip(self.plans, self.requests):
+                _need(not stop(), "candidate_measurement_cancelled")
+                texts = [request["text"]]
+                query = plan["role"] == "query"
+                payload = {"model": preset.alias,
+                           "input": [nomic_tokenize_payload(preset, texts[0], query=query)["content"]],
+                           "encoding_format": "float", "embd_normalize": 2}
+                execution = auxiliary_identity(model_digest=receipt["model_digest"], provider="llama_cpp",
+                                               device="cuda:0", payload=payload,
+                                               contract=NOMIC_OWNED_EXECUTION_PROTOCOL,
+                                               runtime_version=receipt["build_info"], quantization="Q5_K_M")
+                admit_auxiliary(owner.config, kind="embedding", model=preset.alias, purpose=plan["role"],
+                                payload=payload, execution=execution, input_tokens=512,
+                                resource_counts={"items": 1}, language=plan["language"])
+                with auxiliary_call(model=NOMIC_V2_MOE_MODEL, kind="embedding", input_tokens=512):
+                    result = measured.embed(texts, query=query, language=plan["language"], plan=plan,
+                                            deadline=deadline, should_stop=stop)
+                self._vectors.append({"request_id": plan["request_id"], "role": plan["role"],
+                                      "language": plan["language"], "embedding": result["embeddings"][0]})
+                request["text"] = ""
+            self._loaded_check(owner, receipt, deadline, stop)
+            owner._verify_durable_binding(owner._capacity_lease, owner._managed_process)
+        finally:
+            for request in self.requests:
+                request["text"] = ""
+
+    def owner_finished(self, owner: Any, measured: Any) -> dict[str, Any]:
+        _need(owner.cleanup_event.is_set() and owner._job_closed and owner._marker_cleaned
+              and owner._capacity_lease is None and owner._managed_process is None and owner._owned_job is None,
+              "candidate_measurement_owner_cleanup")
+        self.fragment = measured.observation_fields()
+        self.durable = measured.durable_terminal_fields()
+        _need(len(self.fragment["owner_observation_fields"]["requests"]) == len(self.plans)
+              and self.durable["job_active_processes"] == 0 and len(self.loaded) == 2
+              and len(self.resources) == 3 and type(self.placement) is dict
+              and self.placement.get("offloaded_layers") == 13
+              and self.placement.get("total_offloadable_layers") == 13
+              and self.placement.get("cuda0_model_buffer_mib", 0) > 0,
+              "candidate_measurement_incomplete")
+        return {"success": True, "candidate_only": True, "production_authorized": False}
+
+    def parent_finished(self, store: Any, reservation: tuple[str, str], owner: Any) -> dict[str, Any]:
+        evidence = super().parent_finished(store, reservation, owner)
+        evidence.pop("synthetic_only", None)
+        evidence["dataset_sha256"] = self.dataset_sha256
+        evidence["observation"]["dataset_sha256"] = self.dataset_sha256
+        evidence["observation_sha256"] = canonical_digest(evidence["observation"])
+        evidence["operator_attestation"] = {
+            "schema": self.heldout_attestation["schema"],
+            "operator_id": self.heldout_attestation["operator_id"],
+            "attestation_sha256": canonical_digest(self.heldout_attestation),
+            "provenance_status": "unverified_operator_assertion",
+        }
+        evidence.update(device=self.device, runtime_manifest_sha256=NOMIC_CUDA_RUNTIME_MANIFEST_SHA,
+                        candidate_only=True, production_authorized=False,
+                        qualification_receipt_issued=False, activation_allowed=False, fallback=False)
+        return evidence
+
+    def take_vectors(self) -> list[dict[str, Any]]:
+        vectors, self._vectors = self._vectors, []
+        return vectors

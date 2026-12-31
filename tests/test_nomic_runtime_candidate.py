@@ -1,6 +1,8 @@
 """Synthetic explicit Nomic runtime candidate; no model, HTTP, or state I/O."""
 from contextlib import contextmanager, ExitStack
 from types import SimpleNamespace
+import json
+import io
 import os
 import threading
 import time
@@ -1327,6 +1329,59 @@ class NomicProjectedReservationTests(unittest.TestCase):
                 self.assertIs(owner._claim_nomic_measurement_gpu(projected, target), False)
             self.assertEqual(events, [])
 
+class NomicHeldoutCandidateTests(unittest.TestCase):
+    def dataset_raw(self):
+        documents = [
+            {"document_id": f"d-{language}-{index}",
+             "text": f"dokument {index}" if language == "cs" else f"document {index}",
+             "language": language}
+            for language in ("cs", "en") for index in range(20)
+        ]
+        cases = [
+            {"case_id": f"q-{language}-{index}",
+             "text": f"dotaz {index}" if language == "cs" else f"query {index}",
+             "language": language, "relevant_document_ids": [f"d-{language}-{index}"],
+             "judged_negative_document_ids": [row["document_id"] for row in documents
+                                               if row["document_id"] != f"d-{language}-{index}"]}
+            for language in ("cs", "en") for index in range(20)
+        ]
+        return json.dumps({"schema":"embedding_retrieval_dataset.v1", "held_out":True,
+            "operator_id":"operator-1", "dataset_role":"holdout", "label_scope":"document",
+            "documents":documents, "cases":cases}, separators=(",", ":")).encode()
+
+    def test_cpu_holdout_is_rejected_before_owner_admission(self):
+        from local_ai_hub import service_repository as repository
+        service = object.__new__(repository.ServiceRepositoryMixin)
+        calls = []
+        service.config = {}
+        service.probe_nomic_embedding_runtime_candidate = lambda *args, **kwargs: calls.append(args)
+        with rb.execution_budget_scope(budget(calls=80, tokens=65536)):
+            result = service.evaluate_nomic_embedding_candidate_holdout(
+                self.dataset_raw(), expected_device="cpu", run_id="d" * 32,
+                approved_runtime_manifest_sha256="0" * 64, runtime_manifest_raw=b"",
+                heldout_attestation={}, valid_until="")
+        self.assertFalse(result["success"])
+        self.assertTrue(result["operation_not_started"])
+        self.assertEqual(result["error_code"], "nomic_holdout_candidate_input_invalid")
+        self.assertEqual(calls, [])
+        self.assertTrue(result["candidate_only"])
+        self.assertFalse(result["production_authorized"])
+
+    def test_unavailable_holdout_device_is_rejected_before_owner_admission(self):
+        from local_ai_hub import service_repository as repository
+        service = object.__new__(repository.ServiceRepositoryMixin)
+        service.config = {}
+        with rb.execution_budget_scope(budget(calls=80, tokens=65536)):
+            result = service.evaluate_nomic_embedding_candidate_holdout(
+                self.dataset_raw(), expected_device="cuda:9", run_id="e" * 32,
+                approved_runtime_manifest_sha256="0" * 64, runtime_manifest_raw=b"",
+                heldout_attestation={}, valid_until="")
+        self.assertFalse(result["success"])
+        self.assertTrue(result["operation_not_started"])
+        self.assertFalse(result.get("outcome_unknown", False))
+        self.assertTrue(result["terminal"])
+
+
 class NomicMeasurementAdminTests(unittest.TestCase):
     def admin_case(self, mode="ok"):
         import base64
@@ -1339,10 +1394,25 @@ class NomicMeasurementAdminTests(unittest.TestCase):
         raw = b"x"*5149
         digest = hashlib.sha256(raw).hexdigest()
         run_id = "a"*32
+        valid_until = (datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()
         payload = {"action": "measure_nomic_cuda_candidate", "model": MODEL, "confirm": True,
                    "approved_manifest_sha256": w.SYNTHETIC_MANIFEST_SHA,
                    "runtime_manifest_b64": base64.b64encode(raw).decode("ascii"),
-                   "run_id": run_id, "valid_until": (datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()}
+                   "run_id": run_id, "valid_until": valid_until}
+        holdout_raw = b'{"schema":"embedding_retrieval_dataset.v1","fixture":true}'
+        if mode in ("holdout", "holdout_path", "holdout_digest"):
+            payload = {"action":"evaluate_nomic_holdout_candidate", "model":MODEL, "confirm":True,
+                "device":"cuda:0", "dataset_path":r"C:\AI\benchmarks\heldout.json",
+                "dataset_sha256":hashlib.sha256(holdout_raw).hexdigest(),
+                "approved_manifest_sha256":digest,
+                "runtime_manifest_b64":base64.b64encode(raw).decode("ascii"),
+                "heldout_attestation":{"schema":"nomic_operator_heldout_attestation.v1",
+                    "operator_id":"operator-1", "dataset_sha256":hashlib.sha256(holdout_raw).hexdigest(),
+                    "held_out_confirmed":True,"label_provenance":"reviewed source records",
+                    "attested_at":datetime.now(timezone.utc).isoformat(),"valid_until":valid_until},
+                "run_id":run_id, "valid_until":valid_until}
+            if mode == "holdout_path": payload["dataset_path"] = r"C:\AI\models\heldout.json"
+            if mode == "holdout_digest": payload["dataset_sha256"] = "0" * 64
         handler = SimpleNamespace(_authorization_actor="local", _loopback_client=lambda: True,
             headers={"X-LocalAI-Client":"desktop", "X-LocalAI-Cancel-On-Disconnect":"1", "X-LocalAI-Request-ID":run_id},
             _journal_request_id=run_id, _journal_finished=False, connection=object())
@@ -1396,8 +1466,38 @@ class NomicMeasurementAdminTests(unittest.TestCase):
                     "activation_allowed":False,"cleanup_confirmed":True,
                     **({"wire_comparison":{"encoding_format":expected_wire,"requests":[{} for _ in range(80)]}}
                        if expected_wire is not None and mode != "wire_missing" else {})}
+        def evaluate_holdout(raw_bytes, **kw):
+            events.append("measure")
+            case.assertEqual(raw_bytes, holdout_raw)
+            case.assertEqual(kw["expected_device"], "cuda:0")
+            case.assertEqual(kw["run_id"], run_id)
+            case.assertEqual(kw["runtime_manifest_raw"], raw)
+            case.assertEqual(kw["approved_runtime_manifest_sha256"], digest)
+            for _ in range(80):
+                with auxiliary_call(model=MODEL,kind="embedding",input_tokens=512):
+                    pass
+            requests = [{"request_id":f"{index:064x}", "input_sha256":f"{index + 1:064x}",
+                         "role":"query" if index >= 40 else "document", "latency_ms":1.0,
+                         "owner_identity_sha256":"a"*64, "runtime_fingerprint":"c"*64,
+                         "cleanup_confirmed":True, "cleanup_receipt_id":None}
+                        for index in range(80)]
+            return {"success":True, "schema":"nomic_embedding_retrieval_candidate.v1",
+                    "request_count":80, "requests":requests, "candidate_only":True,
+                    "production_authorized":False, "qualification_receipt_issued":False,
+                    "activation_allowed":False, "cleanup_confirmed":True,
+                    "held_out_claimed_by_operator":True,
+                    "dataset_sha256":hashlib.sha256(holdout_raw).hexdigest(),
+                    "host_fingerprint":"f"*64, "runtime_fingerprint":"c"*64,
+                    "total_elapsed_ms":40.0, "model_digest":DIGEST,
+                    "backend":"llama_cpp", "device":"cuda:0",
+                    "candidate_measurement":{"peak_memory_bytes":1024,
+                        "peak_memory_basis":"retained_windows_job_peak_memory_used_bytes",
+                        "cold_load_ms":10.0,"observation_sha256":"d"*64,
+                        "terminal_sha256":"e"*64,
+                        "provenance_status":"unverified_operator_assertion"}}
         app = SimpleNamespace(recovery=object(),async_jobs=Jobs(),scheduler=SimpleNamespace(status=status),
-                              services=SimpleNamespace(probe_nomic_embedding_measurement_workload=measure))
+                              services=SimpleNamespace(probe_nomic_embedding_measurement_workload=measure,
+                                  evaluate_nomic_embedding_candidate_holdout=evaluate_holdout))
         registry=SimpleNamespace(active_count=lambda:1 if mode=="delegate" else 0)
         def invoke(reg, callback, body, *, connection):
             case.assertIs(reg,registry)
@@ -1405,10 +1505,26 @@ class NomicMeasurementAdminTests(unittest.TestCase):
             cancel=threading.Event()
             if mode=="cancel":cancel.set()
             return callback(body,cancel_event=cancel)
-        with (patch.object(http_server,"APP",app),patch.object(http_server,"_ACTIVE_DELEGATES",registry),
+        patches = [patch.object(http_server,"APP",app),patch.object(http_server,"_ACTIVE_DELEGATES",registry),
               patch.object(http_server,"_invoke_cancellable_request",invoke),
               patch.object(adapter,"RUNTIME_ROSTER_SHA",digest),patch.object(os,"name","nt"),
-              patch.dict(os.environ,{"COMPUTERNAME":"AdamPC"})):
+              patch.dict(os.environ,{"COMPUTERNAME":"AdamPC"})]
+        if mode in ("holdout", "holdout_path", "holdout_digest"):
+            class FixturePath:
+                def __init__(self, value): self.value = str(value)
+                def resolve(self, strict=False): return self
+                def absolute(self): return self
+                def is_absolute(self): return True
+                def is_file(self): return True
+                def is_relative_to(self, other): return self.value.startswith(other.value + "\\")
+                def stat(self): return SimpleNamespace(st_size=len(holdout_raw))
+                def open(self, mode):
+                    case.assertEqual(mode, "rb")
+                    return io.BytesIO(holdout_raw)
+                def __eq__(self, other): return isinstance(other, FixturePath) and self.value == other.value
+            patches.append(patch("pathlib.Path", FixturePath))
+        with ExitStack() as stack:
+            for item in patches: stack.enter_context(item)
             result=HTTPAdminMixin._handle_nomic_measurement_action(handler,payload)
         return result,events
 
@@ -1440,6 +1556,14 @@ class NomicMeasurementAdminTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertTrue(result["outcome_unknown"])
         self.assertEqual(events,["begin","measure","end"])
+        result,events=self.admin_case("holdout")
+        self.assertTrue(result["success"],result)
+        self.assertEqual(events,["begin","measure","end"])
+        self.assertEqual(result["measurement_budget_usage"]["physical_calls"],80)
+        for mode in ("holdout_path", "holdout_digest"):
+            result,events=self.admin_case(mode)
+            self.assertFalse(result["success"],result)
+            self.assertNotIn("measure",events)
 
     def test_exclusive_resource_release_preserves_ordinary_reference_counts(self):
         from local_ai_hub.async_jobs import AsyncJobManager
@@ -1463,8 +1587,6 @@ def test_http_post_models_manage_dispatches_nomic_measurement_after_local_author
     from local_ai_hub import http_admin
 
     base_url, _app = running_http_hub
-    run_id = "a" * 32
-    payload = {"action": "measure_nomic_cuda_candidate", "marker": "route-dispatch"}
     received = []
 
     def record_dispatch(handler, body):
@@ -1473,24 +1595,27 @@ def test_http_post_models_manage_dispatches_nomic_measurement_after_local_author
 
     monkeypatch.setattr(http_admin.HTTPAdminMixin, "_handle_nomic_measurement_action", record_dispatch)
     endpoint = urlsplit(base_url)
-    connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=10)
-    try:
-        connection.request(
-            "POST",
-            "/api/models/manage",
-            body=json.dumps(payload),
-            headers={
-                "Content-Type": "application/json",
-                "X-LocalAI-Client": "desktop",
-                "X-LocalAI-Cancel-On-Disconnect": "1",
-                "X-LocalAI-Request-ID": run_id,
-            },
-        )
-        response = connection.getresponse()
-        result = json.loads(response.read())
-    finally:
-        connection.close()
-
-    assert response.status == 200
-    assert result == {"success": True, "route_dispatch": True, "request_id": run_id}
-    assert received == [("local", run_id, payload)]
+    for action, run_id in (("measure_nomic_cuda_candidate", "a" * 32),
+                           ("evaluate_nomic_holdout_candidate", "b" * 32)):
+        payload = {"action": action, "marker": "route-dispatch"}
+        connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=10)
+        try:
+            connection.request(
+                "POST",
+                "/api/models/manage",
+                body=json.dumps(payload),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-LocalAI-Client": "desktop",
+                    "X-LocalAI-Cancel-On-Disconnect": "1",
+                    "X-LocalAI-Request-ID": run_id,
+                },
+            )
+            response = connection.getresponse()
+            result = json.loads(response.read())
+        finally:
+            connection.close()
+        assert response.status == 200
+        assert result == {"success": True, "route_dispatch": True, "request_id": run_id}
+    assert received == [("local", "a" * 32, {"action": "measure_nomic_cuda_candidate", "marker": "route-dispatch"}),
+                        ("local", "b" * 32, {"action": "evaluate_nomic_holdout_candidate", "marker": "route-dispatch"})]

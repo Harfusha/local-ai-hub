@@ -837,18 +837,21 @@ class HTTPAdminMixin:
             return {"success": False, "error": f"Ollama query failed: {exc}", "models": []}
 
     def _handle_nomic_measurement_action(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Local operator-only fixed synthetic measurement; not a model manager/promotion."""
+        """Local operator-only Nomic candidate measurements; never promote a route."""
         import base64
         import binascii
         import hashlib
+        import math
         import os
         import re
         import threading
+        from pathlib import Path
         from datetime import datetime, timedelta, timezone
         from . import http_server as services_module
         from .nomic_candidate_measurements import RUNTIME_ROSTER_SHA
         from .nomic_candidate_workload import SYNTHETIC_MANIFEST_SHA
         from .nomic_contract import NOMIC_V2_MOE_MODEL
+        from .nomic_managed_preset import NOMIC_Q5_SHA256
         from .request_budget import ExecutionBudget, execution_budget_scope
 
         def hold(reason: str, status: int = 409, *, uncertain: bool = False):
@@ -867,15 +870,25 @@ class HTTPAdminMixin:
                 or any(headers.get(name) for name in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"))
                 or headers.get("X-LocalAI-Cancel-On-Disconnect") != "1"):
             return hold("nomic_measurement_local_operator_required", 403)
-        required = {"action", "model", "confirm", "approved_manifest_sha256",
-                    "runtime_manifest_b64", "run_id", "valid_until"}
-        if (type(payload) is not dict or set(payload) not in (required, required | {"measurement_encoding_format"})
-                or ("measurement_encoding_format" in payload and (
+        holdout_action = type(payload) is dict and payload.get("action") == "evaluate_nomic_holdout_candidate"
+        synthetic_required = {"action", "model", "confirm", "approved_manifest_sha256",
+                              "runtime_manifest_b64", "run_id", "valid_until"}
+        holdout_required = {"action", "model", "confirm", "device", "dataset_path",
+                            "dataset_sha256", "approved_manifest_sha256", "runtime_manifest_b64",
+                            "heldout_attestation", "run_id", "valid_until"}
+        required = holdout_required if holdout_action else synthetic_required
+        allowed_payloads = (required,) if holdout_action else (required, required | {"measurement_encoding_format"})
+        if (type(payload) is not dict or set(payload) not in allowed_payloads
+                or (not holdout_action and "measurement_encoding_format" in payload and (
                     type(payload["measurement_encoding_format"]) is not str
                     or payload["measurement_encoding_format"] not in ("float", "base64")))
-                or payload.get("action") != "measure_nomic_cuda_candidate"
+                or payload.get("action") != ("evaluate_nomic_holdout_candidate" if holdout_action
+                                              else "measure_nomic_cuda_candidate")
                 or payload.get("model") != NOMIC_V2_MOE_MODEL or payload.get("confirm") is not True
-                or payload.get("approved_manifest_sha256") != SYNTHETIC_MANIFEST_SHA):
+                or (not holdout_action and payload.get("approved_manifest_sha256") != SYNTHETIC_MANIFEST_SHA)
+                or (holdout_action and (payload.get("device") != "cuda:0"
+                    or payload.get("approved_manifest_sha256") != RUNTIME_ROSTER_SHA
+                    or type(payload.get("heldout_attestation")) is not dict))):
             return hold("nomic_measurement_explicit_approval_required", 400)
         run_id = payload["run_id"]
         if (type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
@@ -889,15 +902,57 @@ class HTTPAdminMixin:
             if type(valid_until) is not str or not 1 <= len(valid_until) <= 40:
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
             expiry = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+            if expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15):
+                return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
             encoded = payload["runtime_manifest_b64"]
-            if (expiry.utcoffset() != timedelta(0) or not now < expiry <= now + timedelta(minutes=15)
-                    or type(encoded) is not str or len(encoded) != 6868):
+            expected_runtime_sha = RUNTIME_ROSTER_SHA
+            if (type(encoded) is not str or len(encoded) != 6868):
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
-            raw = base64.b64decode(encoded, validate=True)
-            if (len(raw) != 5149 or hashlib.sha256(raw).hexdigest() != RUNTIME_ROSTER_SHA
-                    or base64.b64encode(raw).decode("ascii") != encoded):
+            runtime_manifest_raw = base64.b64decode(encoded, validate=True)
+            if (len(runtime_manifest_raw) != 5149
+                    or hashlib.sha256(runtime_manifest_raw).hexdigest() != expected_runtime_sha
+                    or base64.b64encode(runtime_manifest_raw).decode("ascii") != encoded):
                 return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
-        except (AttributeError, TypeError, ValueError, UnicodeError, binascii.Error, OverflowError):
+            if holdout_action:
+                attestation = payload["heldout_attestation"]
+                if (set(attestation) != {"schema", "operator_id", "dataset_sha256", "held_out_confirmed",
+                                         "label_provenance", "attested_at", "valid_until"}
+                        or attestation.get("schema") != "nomic_operator_heldout_attestation.v1"
+                        or type(attestation.get("operator_id")) is not str
+                        or type(attestation.get("dataset_sha256")) is not str
+                        or attestation.get("dataset_sha256") != payload.get("dataset_sha256")
+                        or type(attestation.get("held_out_confirmed")) is not bool
+                        or attestation.get("held_out_confirmed") is not True
+                        or type(attestation.get("label_provenance")) is not str
+                        or not attestation["label_provenance"].strip()
+                        or len(attestation["label_provenance"]) > 2048
+                        or type(attestation.get("attested_at")) is not str
+                        or attestation.get("valid_until") != valid_until):
+                    return hold("nomic_holdout_attestation_invalid", 400)
+                dataset_path = payload["dataset_path"]
+                expected_dataset_sha = payload["dataset_sha256"]
+                if (type(dataset_path) is not str or not dataset_path or type(expected_dataset_sha) is not str
+                        or re.fullmatch(r"[a-f0-9]{64}", expected_dataset_sha) is None):
+                    return hold("nomic_holdout_dataset_reference_invalid", 400)
+                try:
+                    root = Path(r"C:\AI\benchmarks").resolve(strict=True)
+                    requested = Path(dataset_path)
+                    resolved = requested.resolve(strict=True)
+                    if (not requested.is_absolute() or requested.absolute() != resolved
+                            or not resolved.is_file() or not resolved.is_relative_to(root)
+                            or resolved.stat().st_size > 3_000_000):
+                        return hold("nomic_holdout_dataset_reference_invalid", 400)
+                    with resolved.open("rb") as stream:
+                        raw = stream.read(3_000_001)
+                except (OSError, RuntimeError, TypeError, ValueError):
+                        return hold("nomic_holdout_dataset_reference_invalid", 400)
+                if len(raw) > 3_000_000:
+                    return hold("nomic_holdout_dataset_reference_invalid", 400)
+                if hashlib.sha256(raw).hexdigest() != expected_dataset_sha:
+                    return hold("nomic_holdout_dataset_digest_mismatch", 409)
+            else:
+                raw = runtime_manifest_raw
+        except (AttributeError, TypeError, ValueError, UnicodeError, OSError, binascii.Error, OverflowError):
             return hold("nomic_measurement_manifest_or_expiry_invalid", 400)
         app = services_module.APP
         if (os.name != "nt" or os.environ.get("COMPUTERNAME", "").casefold() != "adampc"
@@ -909,7 +964,9 @@ class HTTPAdminMixin:
         if not all(callable(fn) for fn in (getattr(jobs, "try_begin_exclusive_resource_release", None),
                     getattr(jobs, "end_resource_release", None), getattr(jobs, "register_resource_release_worker", None),
                     getattr(jobs, "inference_actions_active", None), getattr(jobs, "stats", None),
-                    getattr(scheduler, "status", None), getattr(services, "probe_nomic_embedding_measurement_workload", None))):
+                    getattr(scheduler, "status", None),
+                    getattr(services, "evaluate_nomic_embedding_candidate_holdout" if holdout_action
+                            else "probe_nomic_embedding_measurement_workload", None))):
             return hold("nomic_measurement_owner_unavailable")
         token = None
         dispatched = False
@@ -936,10 +993,11 @@ class HTTPAdminMixin:
             delegate_count = services_module._ACTIVE_DELEGATES.active_count()
             if type(delegate_count) is not int or delegate_count != 0:
                 return hold("nomic_measurement_resource_busy")
+            expected_calls = 160 if holdout_action else 80
             budget = ExecutionBudget({"timeout_seconds": 600.0, "max_model_calls": 0,
                         "max_input_tokens_per_call": 65536, "max_input_tokens": 262144,
                         "max_output_tokens": 0, "max_retries": 0, "max_model_switches": 0,
-                        "max_auxiliary_calls": 80, "max_auxiliary_input_tokens": 102400})
+                        "max_auxiliary_calls": expected_calls, "max_auxiliary_input_tokens": 102400})
             def run(_payload, *, cancel_event):
                 nonlocal dispatched
                 if cancel_event.is_set():
@@ -947,18 +1005,81 @@ class HTTPAdminMixin:
                 with execution_budget_scope(budget) as effective:
                     before = effective.snapshot()["usage"]
                     dispatched = True
-                    result = services.probe_nomic_embedding_measurement_workload(
-                        approved_manifest_sha256=SYNTHETIC_MANIFEST_SHA, runtime_manifest_raw=raw,
-                        run_id=run_id, valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
-                        cancel_event=cancel_event, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
-                        measurement_url="http://127.0.0.1:12675",
-                        **({"measurement_encoding_format": payload["measurement_encoding_format"]}
-                           if "measurement_encoding_format" in payload else {}))
+                    if holdout_action:
+                        result = services.evaluate_nomic_embedding_candidate_holdout(
+                            raw, expected_device=payload["device"], run_id=run_id,
+                            approved_runtime_manifest_sha256=payload["approved_manifest_sha256"],
+                            runtime_manifest_raw=runtime_manifest_raw,
+                            heldout_attestation=payload["heldout_attestation"],
+                            valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
+                            cancel_event=cancel_event)
+                    else:
+                        result = services.probe_nomic_embedding_measurement_workload(
+                            approved_manifest_sha256=SYNTHETIC_MANIFEST_SHA, runtime_manifest_raw=raw,
+                            run_id=run_id, valid_until=expiry.isoformat(), priority=3, wait_timeout=600.0,
+                            cancel_event=cancel_event, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
+                            measurement_url="http://127.0.0.1:12675",
+                            **({"measurement_encoding_format": payload["measurement_encoding_format"]}
+                               if "measurement_encoding_format" in payload else {}))
                     after = effective.snapshot()["usage"]
                 if type(result) is not dict:
                     return hold("nomic_measurement_result_unconfirmed", 503, uncertain=True)
                 usage = {k: after[k] - before[k] for k in ("auxiliary_calls", "auxiliary_input_tokens",
                                                               "physical_calls", "physical_input_tokens")}
+                if holdout_action:
+                    count = result.get("request_count")
+                    requests = result.get("requests")
+                    valid_requests = (type(count) is int and 80 <= count <= 160
+                        and type(requests) is list and len(requests) == count
+                        and all(type(row) is dict and type(row.get("request_id")) is str
+                            and re.fullmatch(r"[a-f0-9]{64}", row["request_id"]) is not None
+                            and type(row.get("input_sha256")) is str
+                            and re.fullmatch(r"[a-f0-9]{64}", row["input_sha256"]) is not None
+                            and type(row.get("latency_ms")) in (int, float)
+                            and math.isfinite(row["latency_ms"]) and row["latency_ms"] >= 0
+                            and row.get("role") in ("query", "document")
+                            and type(row.get("owner_identity_sha256")) is str
+                            and re.fullmatch(r"[a-f0-9]{64}", row["owner_identity_sha256"]) is not None
+                            and row.get("runtime_fingerprint") == result.get("runtime_fingerprint")
+                            and row.get("cleanup_confirmed") is True
+                            and (type(row.get("cleanup_receipt_id")) is str
+                                 and re.fullmatch(r"[a-f0-9]{32}", row["cleanup_receipt_id"]) is not None
+                                 if payload["device"] == "cpu" else row.get("cleanup_receipt_id") is None)
+                            for row in requests)
+                        and len({row.get("request_id") for row in requests if type(row) is dict}) == count)
+                    if result.get("success") is True and (not valid_requests
+                            or usage["auxiliary_calls"] != count or usage["physical_calls"] != count
+                            or usage["auxiliary_input_tokens"] != count * 512
+                            or usage["physical_input_tokens"] != count * 512
+                            or result.get("candidate_only") is not True
+                            or result.get("production_authorized") is not False
+                            or result.get("cleanup_confirmed") is not True
+                            or result.get("held_out_claimed_by_operator") is not True
+                            or result.get("dataset_sha256") != expected_dataset_sha
+                            or type(result.get("host_fingerprint")) is not str
+                            or re.fullmatch(r"[a-f0-9]{64}", result["host_fingerprint"]) is None
+                            or type(result.get("runtime_fingerprint")) is not str
+                            or re.fullmatch(r"[a-f0-9]{64}", result["runtime_fingerprint"]) is None
+                            or type(result.get("total_elapsed_ms")) not in (int, float)
+                            or not math.isfinite(result["total_elapsed_ms"])
+                            or type(result.get("candidate_measurement")) is not dict
+                            or type(result["candidate_measurement"].get("peak_memory_bytes")) is not int
+                            or result["candidate_measurement"]["peak_memory_bytes"] <= 0
+                            or result["candidate_measurement"].get("peak_memory_basis") != "retained_windows_job_peak_memory_used_bytes"
+                            or type(result["candidate_measurement"].get("cold_load_ms")) not in (int, float)
+                            or not math.isfinite(result["candidate_measurement"]["cold_load_ms"])
+                            or type(result["candidate_measurement"].get("observation_sha256")) is not str
+                            or re.fullmatch(r"[a-f0-9]{64}", result["candidate_measurement"]["observation_sha256"]) is None
+                            or type(result["candidate_measurement"].get("terminal_sha256")) is not str
+                            or re.fullmatch(r"[a-f0-9]{64}", result["candidate_measurement"]["terminal_sha256"]) is None
+                            or result["candidate_measurement"].get("provenance_status") != "unverified_operator_assertion"
+                            or result.get("qualification_receipt_issued") is not False
+                            or result.get("activation_allowed") is not False
+                            or result.get("model_digest") != NOMIC_Q5_SHA256
+                            or result.get("backend") != "llama_cpp" or result.get("device") != payload["device"]
+                            or "embeddings" in result):
+                        return hold("nomic_holdout_result_unconfirmed", 503, uncertain=True)
+                    return {**result, "measurement_budget_usage": usage}
                 if result.get("success") is True and (usage != {"auxiliary_calls": 80,
                         "auxiliary_input_tokens": 102400, "physical_calls": 80, "physical_input_tokens": 102400}
                         or result.get("candidate_only") is not True or result.get("synthetic_only") is not True

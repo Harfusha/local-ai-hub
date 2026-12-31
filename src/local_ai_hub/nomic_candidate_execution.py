@@ -119,6 +119,47 @@ def run_nomic_measurement_candidate(
                             measurement_target=target)
 
 
+def run_nomic_heldout_candidate(
+    embedder: Any, *, device: str, approved_runtime_manifest_sha256: str, runtime_manifest_raw: bytes,
+    heldout_attestation: dict[str, Any], dataset_sha256: str, requests: list[dict[str, Any]],
+    run_id: str, valid_until: str, priority: int, wait_timeout_seconds: float,
+    cancel_event: Any, measurement_model_dir: str, measurement_url: str,
+) -> dict[str, Any]:
+    """Run operator-attested held-out requests through existing registered owner only."""
+    from .nomic_candidate_workload import NomicHeldOutMeasurementWorkload
+    if type(device) is str and device == "cpu":
+        # The CPU owner has a separate launch/cleanup receipt, but no
+        # retained-job observer for per-request held-out timing and pre-close
+        # peak RSS. Keep that route closed until those measurements exist.
+        return _rejection("nomic_cpu_heldout_owner_observer_unavailable")
+    if type(device) is not str or device != "cuda:0":
+        return _rejection("nomic_candidate_device_unavailable")
+    try:
+        workload = NomicHeldOutMeasurementWorkload(
+            approved_runtime_manifest_sha256=approved_runtime_manifest_sha256,
+            runtime_manifest_raw=runtime_manifest_raw, heldout_attestation=heldout_attestation,
+            dataset_sha256=dataset_sha256, requests=requests, run_id=run_id, valid_until=valid_until,
+            device=device)
+    except (ValueError, TypeError, OSError, RuntimeError, OverflowError):
+        return _rejection("nomic_candidate_heldout_manifest_invalid")
+    if type(measurement_model_dir) is not str or type(measurement_url) is not str:
+        return _rejection("nomic_candidate_measurement_target_invalid")
+    first = workload.requests[0]
+    result = _run_owned_nomic(
+        embedder, [first["text"]], expected_model_digest=NOMIC_Q5_SHA256,
+        expected_backend="llama_cpp", expected_device="cuda:0", query=first["role"] == "query",
+        priority=priority, wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
+        language=first["language"], measurement_workload=workload,
+        measurement_target=(measurement_model_dir, measurement_url))
+    if result.get("success") is not True:
+        return result
+    return {"success": True, "candidate_only": True, "production_authorized": False,
+            "device": device,
+            "qualification": False, "qualification_receipt_issued": False, "activation_allowed": False,
+            "fallback": False, "cleanup_confirmed": True, "metadata": result,
+            "rankings_vectors": workload.take_vectors()}
+
+
 def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: str,
                      expected_backend: Any, expected_device: Any, query: bool,
                      priority: int, wait_timeout_seconds: Any, cancel_event: Any, language: str,
@@ -156,12 +197,14 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                   or len(measurement_target) != 2 or any(type(v) is not str for v in measurement_target)):
         return _rejection("nomic_candidate_measurement_target_invalid")
     if measured:
-        from .nomic_candidate_workload import NomicMeasuredWorkload
+        from .nomic_candidate_workload import NomicHeldOutMeasurementWorkload, NomicMeasuredWorkload
 
-        if type(measurement_workload) is not NomicMeasuredWorkload or production or document_splitter is not None:
+        if type(measurement_workload) not in (NomicMeasuredWorkload, NomicHeldOutMeasurementWorkload) \
+                or production or document_splitter is not None:
             return _rejection("nomic_candidate_invalid_or_unqualified")
         first = measurement_workload.requests[0]
-        if (texts != first["texts"] or query is not (first["role"] == "query")
+        first_texts = first["texts"] if type(measurement_workload) is NomicMeasuredWorkload else [first["text"]]
+        if (texts != first_texts or query is not (first["role"] == "query")
                 or language != first["language"]):
             return _rejection("nomic_candidate_invalid_or_unqualified")
     if document_splitter is not None and (not production or query is not False or not callable(document_splitter)):

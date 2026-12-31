@@ -501,6 +501,198 @@ class ServiceRepositoryMixin:
             )
         return run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
 
+    def evaluate_nomic_embedding_candidate_holdout(
+        self, dataset_raw: bytes, *, expected_device: str, run_id: str,
+        approved_runtime_manifest_sha256: str, runtime_manifest_raw: bytes,
+        heldout_attestation: dict[str, Any], valid_until: str,
+        priority: int = 3, wait_timeout: float = 600.0,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run held-out retrieval in one retained, registered CUDA owner job."""
+        import hashlib
+        import json
+        import re
+        import time
+        from datetime import datetime, timezone
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+        from .async_jobs import capture_job_cancellation
+        from .embedding_retrieval_eval import evaluate_retrieval_vectors, parse_heldout_retrieval_dataset
+        from .embeddings import EmbeddingModel
+        from .model_capability_matrix import host_fingerprint
+        from .nomic_candidate_execution import NOMIC_Q5_SHA256, run_nomic_heldout_candidate
+        from .nomic_candidate_measurements import collect_candidate_session
+
+        budget = current_execution_budget()
+        if (budget is None or expected_device != "cuda:0"
+                or type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
+                or type(priority) is not int or not 0 <= priority <= 5
+                or type(approved_runtime_manifest_sha256) is not str
+                or type(runtime_manifest_raw) is not bytes
+                or type(heldout_attestation) is not dict or type(valid_until) is not str
+                or not ((type(wait_timeout) is int and 0 < wait_timeout <= 600)
+                        or (type(wait_timeout) is float and math.isfinite(wait_timeout)
+                            and 0 < wait_timeout <= 600))):
+            return {"success": False, "error_code": "nomic_holdout_candidate_input_invalid",
+                    "candidate_only": True, "production_authorized": False,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+        try:
+            dataset, dataset_sha256 = parse_heldout_retrieval_dataset(dataset_raw)
+            if (heldout_attestation.get("schema") != "nomic_operator_heldout_attestation.v1"
+                    or heldout_attestation.get("operator_id") != dataset["operator_id"]
+                    or heldout_attestation.get("dataset_sha256") != dataset_sha256
+                    or heldout_attestation.get("held_out_confirmed") is not True
+                    or heldout_attestation.get("valid_until") != valid_until):
+                raise ValueError("held-out attestation does not bind dataset")
+            runtime_identity = host_fingerprint(self.config.get("_hardware", {}))
+            if type(runtime_identity) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime_identity) is None:
+                raise ValueError("host fingerprint unavailable")
+        except (AttributeError, TypeError, ValueError, UnicodeError, OverflowError):
+            return {"success": False, "error_code": "nomic_holdout_dataset_or_attestation_invalid",
+                    "candidate_only": True, "production_authorized": False,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
+        owner = getattr(self, "embeddings", None)
+        run_route = getattr(self, "_run_embedding_route", None)
+        if not isinstance(owner, EmbeddingModel) or owner.config is not self.config or not callable(run_route):
+            return {"success": False, "error_code": "nomic_holdout_registered_owner_unavailable",
+                    "candidate_only": True, "production_authorized": False,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
+        requests, identities = [], {}
+        for role, records, id_key in (
+                ("document", dataset["documents"], "document_id"),
+                ("query", dataset["cases"], "case_id")):
+            for row in records:
+                identity, language, text = row[id_key], row["language"], row["text"]
+                source_sha = hashlib.sha256(json.dumps(
+                    {"role": role, "language": language, "text": text}, sort_keys=True,
+                    separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+                request_id = hashlib.sha256(
+                    f"{run_id}\0{role}\0{identity}\0{source_sha}".encode("utf-8")).hexdigest()
+                requests.append({"request_id": request_id, "role": role,
+                                 "language": language, "text": text})
+                identities[request_id] = identity
+        documents = [{"document_id": row["document_id"], "language": row["language"]}
+                     for row in dataset["documents"]]
+        cases = [{key: row[key] for key in (
+            "case_id", "language", "relevant_document_ids", "judged_negative_document_ids")}
+                 for row in dataset["cases"]]
+        for row in [*dataset["documents"], *dataset["cases"]]:
+            row["text"] = ""
+
+        inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
+        job_stop = capture_job_cancellation()
+        started_all = time.perf_counter_ns()
+        try:
+            def run_candidate(shutdown: threading.Event) -> dict[str, Any]:
+                linked = _LinkedCancelEvent(threading.Event(), lambda: (
+                    shutdown.is_set() or owner.config is not self.config
+                    or (cancel_event is not None and cancel_event.is_set())
+                    or (inherited is not None and inherited.is_set())
+                    or (job_stop is not None and job_stop())))
+                return run_nomic_heldout_candidate(
+                    owner, device="cuda:0",
+                    approved_runtime_manifest_sha256=approved_runtime_manifest_sha256,
+                    runtime_manifest_raw=runtime_manifest_raw, heldout_attestation=heldout_attestation,
+                    dataset_sha256=dataset_sha256, requests=requests, run_id=run_id,
+                    valid_until=valid_until, priority=priority, wait_timeout_seconds=wait_timeout,
+                    cancel_event=linked, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
+                    measurement_url="http://127.0.0.1:12675")
+            result = run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
+        finally:
+            for row in requests:
+                row["text"] = ""
+        if type(result) is not dict or result.get("success") is not True:
+            return dict(result) if type(result) is dict else {
+                "success": False, "error_code": "nomic_holdout_candidate_result_invalid",
+                "candidate_only": True, "production_authorized": False,
+                "outcome_unknown": True, "terminal": False, "retryable": False}
+
+        metadata, vector_rows = result.get("metadata"), result.get("rankings_vectors")
+        vector_by_id = {}
+        try:
+            now = datetime.now(timezone.utc).isoformat()
+            if (type(metadata) is not dict or metadata.get("dataset_sha256") != dataset_sha256
+                    or metadata.get("run_id") != run_id or metadata.get("device") != "cuda:0"
+                    or metadata.get("host_fingerprint") != runtime_identity
+                    or type(vector_rows) is not list or len(vector_rows) != len(identities)):
+                raise ValueError("held-out owner result identity mismatch")
+            measured = collect_candidate_session(
+                owner_receipt=metadata["owner_receipt"], planned_requests=metadata["planned_requests"],
+                observation=metadata["observation"], terminal=metadata["terminal"],
+                expected_observation_sha256=metadata["observation_sha256"],
+                expected_terminal_sha256=metadata["terminal_sha256"],
+                expected_host_fingerprint=runtime_identity, dataset_sha256=dataset_sha256,
+                run_id=run_id, started_at=metadata["started_at"], valid_until=metadata["valid_until"], now=now)
+            expected_requests = {
+                row["request_id"]: (row["role"], row["language"]) for row in requests
+            }
+            for row in vector_rows:
+                request_id = row.get("request_id") if type(row) is dict else None
+                vector = row.get("embedding") if type(row) is dict else None
+                if (type(request_id) is not str or request_id not in identities or request_id in vector_by_id
+                        or row.get("role") != expected_requests[request_id][0]
+                        or row.get("language") != expected_requests[request_id][1]
+                        or type(vector) is not list or len(vector) != 256
+                        or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)
+                        or abs(math.fsum(value * value for value in vector) - 1.0) > 1e-5):
+                    raise ValueError("held-out vector identity invalid")
+                vector_by_id[request_id] = vector
+            planned = measured["requests"]
+            if ({row["request_id"] for row in planned} != set(identities)
+                    or len(vector_by_id) != len(identities)
+                    or any(row["role"] != expected_requests[row["request_id"]][0]
+                           or row["language"] != expected_requests[row["request_id"]][1]
+                           for row in planned)):
+                raise ValueError("held-out request roster mismatch")
+            doc_vectors = [vector_by_id[next(row["request_id"] for row in planned
+                if row["role"] == "document" and identities[row["request_id"]] == doc["document_id"])]
+                for doc in documents]
+            query_vectors = {case["case_id"]: vector_by_id[next(row["request_id"] for row in planned
+                if row["role"] == "query" and identities[row["request_id"]] == case["case_id"])]
+                for case in cases}
+            evaluation = evaluate_retrieval_vectors(documents, doc_vectors, cases, query_vectors, full_relevance=True)
+            owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
+            public_requests = [{
+                "request_id": row["request_id"], "input_sha256": row["input_sha256"],
+                "role": row["role"], "language": row["language"], "latency_ms": row["total_ms"],
+                "owner_identity_sha256": owner_hash, "runtime_fingerprint": runtime,
+                "cleanup_confirmed": True, "cleanup_receipt_id": None,
+            } for row in planned]
+        except (AttributeError, KeyError, StopIteration, TypeError, ValueError, OverflowError):
+            return {"success": False, "error_code": "nomic_holdout_candidate_receipt_invalid",
+                    "dataset_sha256": dataset_sha256, "candidate_only": True,
+                    "production_authorized": False, "qualification_receipt_issued": False,
+                    "activation_allowed": False, "outcome_unknown": True, "terminal": False, "retryable": False}
+        finally:
+            for row in vector_rows if type(vector_rows) is list else []:
+                if type(row) is dict and type(row.get("embedding")) is list:
+                    row["embedding"].clear()
+            for vector in locals().get("doc_vectors", []):
+                if type(vector) is list:
+                    vector.clear()
+            for vector in locals().get("query_vectors", {}).values():
+                if type(vector) is list:
+                    vector.clear()
+            vector_by_id.clear()
+
+        return {"success": True, "schema": "nomic_embedding_retrieval_candidate.v1",
+                "dataset_sha256": dataset_sha256, "operator_id": dataset["operator_id"],
+                "held_out_claimed_by_operator": True, "host_fingerprint": measured["host_fingerprint"],
+                "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cuda:0",
+                "runtime_fingerprint": runtime, "request_count": len(public_requests),
+                "requests": public_requests, "total_elapsed_ms": (time.perf_counter_ns() - started_all) / 1e6,
+                "candidate_measurement": {
+                    "cold_load_ms": measured["cold_load_ms"], "peak_memory_bytes": measured["peak_memory_bytes"],
+                    "peak_memory_basis": "retained_windows_job_peak_memory_used_bytes",
+                    "runtime_manifest_sha256": approved_runtime_manifest_sha256,
+                    "owner_identity_sha256": owner_hash, "observation_sha256": metadata["observation_sha256"],
+                    "terminal_sha256": metadata["terminal_sha256"],
+                    "operator_attestation_sha256": metadata["operator_attestation"]["attestation_sha256"],
+                    "provenance_status": metadata["operator_attestation"]["provenance_status"]},
+                **evaluation, "cleanup_confirmed": True, "candidate_only": True,
+                "production_authorized": False, "qualification_receipt_issued": False, "activation_allowed": False}
+
     def probe_nomic_embedding_measurement_workload(
         self, *, approved_manifest_sha256: str, runtime_manifest_raw: bytes,
         run_id: str, valid_until: str, priority: int = 3, wait_timeout: float,
