@@ -790,6 +790,43 @@ def _metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str
             for language in languages}
 
 
+def rank_embedding_vectors(query_vector: Any, documents: list[dict[str, Any]],
+                           document_vectors: list[Any]) -> list[tuple[float, str]]:
+    """Rank one query against already verified vectors from any candidate owner."""
+    if (type(documents) is not list or not documents or type(document_vectors) is not list
+            or len(documents) != len(document_vectors) or type(query_vector) is not list
+            or not query_vector):
+        raise ValueError("embedding result is incomplete")
+    dimension = len(query_vector)
+    def valid_vector(vector: Any) -> bool:
+        return (type(vector) is list and len(vector) == dimension
+                and all(_finite_number(value) for value in vector))
+    if not valid_vector(query_vector) or any(not valid_vector(row) for row in document_vectors):
+        raise ValueError("query and document embedding dimensions or values are invalid")
+    query_values = [float(value) for value in query_vector]
+    query_norm = math.hypot(*query_values)
+    if not math.isfinite(query_norm) or query_norm == 0:
+        raise ValueError("query embedding output is invalid")
+    scored: list[tuple[float, str]] = []
+    seen: set[str] = set()
+    for doc, candidate in zip(documents, document_vectors, strict=True):
+        document_id = doc.get("document_id") if type(doc) is dict else None
+        if type(document_id) is not str or not document_id or document_id in seen:
+            raise ValueError("candidate document identity is invalid")
+        seen.add(document_id)
+        document_values = [float(value) for value in candidate]
+        document_norm = math.hypot(*document_values)
+        if not math.isfinite(document_norm) or document_norm == 0:
+            raise ValueError("document embedding output is invalid")
+        score = math.fsum((a / query_norm) * (b / document_norm)
+                          for a, b in zip(query_values, document_values, strict=True))
+        if not math.isfinite(score):
+            raise ValueError("embedding output contains invalid values")
+        scored.append((score, document_id))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return scored
+
+
 def _case_counts(cases: list[dict[str, Any]]) -> dict[str, int]:
     return {language: sum(case["language"] == language for case in cases)
             for language in sorted({case["language"] for case in cases})}
@@ -1332,21 +1369,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                         or result.get("backend") != "sentence-transformers" or result.get("device") != "cpu"
                         or result.get("degraded") is True or result.get("embedding_space_id") != space_id):
                     raise ValueError(f"query embedding lacks exact runtime snapshot digest or CPU route for {case['case_id']}")
-                vector = result.get("embeddings", [None])[0]
-                if not isinstance(vector, list) or not vector:
-                    raise ValueError("query embedding result is empty")
-                scored = []
-                for doc, candidate in zip(docs, doc_vectors, strict=True):
-                    if not isinstance(candidate, list) or len(candidate) != len(vector):
-                        raise ValueError("query and document embedding dimensions differ")
-                    dot = sum(float(a) * float(b) for a, b in zip(vector, candidate, strict=True))
-                    norm_q = math.sqrt(sum(float(value) ** 2 for value in vector))
-                    norm_d = math.sqrt(sum(float(value) ** 2 for value in candidate))
-                    score = dot / (norm_q * norm_d) if norm_q and norm_d else float("-inf")
-                    if not math.isfinite(score):
-                        raise ValueError("embedding output contains invalid values")
-                    scored.append((score, doc["document_id"]))
-                scored.sort(key=lambda item: (-item[0], item[1]))
+                scored = rank_embedding_vectors(result.get("embeddings", [None])[0], docs, doc_vectors)
                 ranked[case["case_id"]] = [doc_id for _, doc_id in scored]
                 query_latencies.append((time.perf_counter() - started) * 1000)
                 if scope == "file" and case["negative"]:

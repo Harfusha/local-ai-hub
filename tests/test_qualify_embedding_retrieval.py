@@ -41,6 +41,24 @@ def _dataset() -> dict:
     }
 
 
+def test_rank_embedding_vectors_is_deterministic_and_rejects_bad_vectors():
+    docs = [{"document_id": "z"}, {"document_id": "a"}, {"document_id": "b"}]
+    vectors = [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+    assert qualification.rank_embedding_vectors([1.0, 0.0], docs, vectors) == [
+        (1.0, "a"), (1.0, "z"), (0.0, "b"),
+    ]
+    for query, rows, candidates in [
+        ([1.0, 0.0], docs, vectors[:2]),
+        ([1.0, 0.0], docs, [[1.0], [1.0, 0.0], [0.0, 1.0]]),
+        ([0.0, 0.0], docs, vectors),
+        ([True, 0.0], docs, vectors),
+        ([10**400, 0.0], docs, vectors),
+        ([1.0, 0.0], [{"document_id": "same"}, {"document_id": "same"}], [[1.0, 0.0]] * 2),
+    ]:
+        with pytest.raises(ValueError):
+            qualification.rank_embedding_vectors(query, rows, candidates)
+
+
 def test_dataset_case_limit_accepts_117_and_rejects_above_128():
     dataset = _dataset()
     dataset["cases"] = [
