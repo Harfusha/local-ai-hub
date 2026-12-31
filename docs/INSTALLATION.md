@@ -255,6 +255,9 @@ and in the setup log. `installation_mismatch` means a different installation
 answered. `runtime_source_mismatch` means the running package differs from
 the installed files. A null reason can also mean the check was skipped.
 Only `ready: true` confirms that the final check passed.
+When service setup was selected, a missing, invalid or failed check keeps
+the wizard draft and offers **Review and retry**. Skipping service setup
+requires an explicit null readiness result.
 
 For a headless source installation, use the platform bootstrap:
 

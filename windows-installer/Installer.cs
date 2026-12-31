@@ -23,14 +23,15 @@ internal sealed class Installer : IDisposable
     internal string? LogPath { get; }
     internal string? LogError { get; private set; }
 
-    internal Installer(Action<string> writeLog)
+    internal Installer(Action<string> writeLog, string? smokeLogDirectory = null)
     {
         this.writeLog = writeLog;
         var name = $"setup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log";
-        foreach (var directory in new[] {
+        var directories = smokeLogDirectory is null ? new[] {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Local AI Hub", "Setup logs"),
             Path.GetTempPath(),
-        })
+        } : new[] { smokeLogDirectory };
+        foreach (var directory in directories)
         {
             if (!Path.IsPathFullyQualified(directory)) continue;
             try

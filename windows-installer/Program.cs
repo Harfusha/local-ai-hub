@@ -12,9 +12,10 @@ internal static class Program
         {
             try
             {
-                using var detector = new Installer(_ => { });
+                var logs = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(result))!, "smoke-logs");
+                using var detector = new Installer(_ => { }, logs);
                 var detected = Task.Run(detector.ProbeHardware).GetAwaiter().GetResult();
-                using var wizard = new Wizard();
+                using var wizard = new Wizard(logs);
                 var screenshots = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(result))!, "screenshots"));
                 wizard.RenderSmoke(JsonNode.Parse(File.ReadAllText(fixture))!.AsObject(), detected, screenshots.FullName);
                 File.WriteAllText(result, "Probed Windows hardware, checked manual profile selection and preselected downloads, and rendered both setup paths.");

@@ -46,15 +46,20 @@ internal sealed class Wizard : Form
     private JsonObject Choices => request["choices"]!.AsObject();
     private JsonObject Options => inspection!["options"]!.AsObject();
     private JsonObject Settings => request["settings"] as JsonObject ?? CreateSettings();
+    private bool ReadinessAccepted => review?["service"] is JsonValue service
+        && service.TryGetValue<bool>(out var selected) && result is not null && result.ContainsKey("ready")
+        && (selected
+            ? result["ready"] is JsonValue ready && ready.TryGetValue<bool>(out var available) && available
+            : result["ready"] is null);
     private bool InstallCompleted => (Value(result, "status") is "completed" or "completed_with_manual_steps")
         && result?["exit_code"] is JsonValue exit && exit.TryGetValue<int>(out var code) && code == 0
-        && !Flag(result, "needs_repair");
+        && !Flag(result, "needs_repair") && ReadinessAccepted;
     private bool DesktopAvailable => Value(result?["desktop"], "status") == "installed"
         && Value(result?["desktop"], "path") is { Length: > 0 } path && File.Exists(path);
 
-    internal Wizard()
+    internal Wizard(string? smokeLogDirectory = null)
     {
-        installer = new Installer(AppendLog);
+        installer = new Installer(AppendLog, smokeLogDirectory);
         Text = "Local AI Hub Setup";
         AccessibilityObject.Name = Text;
         StartPosition = FormStartPosition.CenterScreen;
@@ -1025,7 +1030,7 @@ internal sealed class Wizard : Form
     {
         var state = Value(result, "status");
         var title = result is null ? "Installing Local AI Hub" : state switch {
-            "completed" when Flag(result, "needs_repair") => "Installation needs your attention",
+            "completed" when !InstallCompleted => "Installation needs your attention",
             "completed" => "Local AI Hub installed",
             "completed_with_manual_steps" => "Installation needs your attention",
             _ => "Installation incomplete",
@@ -1039,8 +1044,10 @@ internal sealed class Wizard : Form
             installPhase = new Label { Text = "Checking the reviewed settings", AutoSize = true, ForeColor = Accent, Font = new(Font, FontStyle.Bold) };
             Add(installPhase);
         }
-        if (result?["ready"] is JsonValue ready)
-            Paragraph(ready.GetValue<bool>() ? "The local service responded to its readiness check." : "The local service did not pass its readiness check.");
+        if (result?["ready"] is JsonValue ready && ready.TryGetValue<bool>(out var available))
+            Paragraph(available ? "The local service responded to its readiness check." : "The local service did not pass its readiness check.");
+        else if (result is not null && Flag(review, "service"))
+            Paragraph("The local service readiness result is missing or invalid.");
         if (Flag(result, "laya_cpu_verified"))
             Paragraph("Laya passed its readiness check on CPU.");
         foreach (var action in Items(result?["manual_actions"]))
@@ -1196,8 +1203,30 @@ internal sealed class Wizard : Form
             SaveSmokeFrame(Path.Combine(screenshotFolder, $"step-{step}.png"));
         }
         step = 6;
+        review = new JsonObject { ["service"] = true };
         result = new JsonObject {
-            ["status"] = "completed_with_manual_steps", ["exit_code"] = 0,
+            ["status"] = "completed", ["exit_code"] = 0, ["needs_repair"] = false,
+        };
+        if (InstallCompleted)
+            throw new InvalidOperationException("Selected service requires a readiness result.");
+        result["ready"] = false;
+        Render();
+        if (InstallCompleted || next.Text != "Review and retry" || !back.Enabled)
+            throw new InvalidOperationException("Failed readiness must prevent completion.");
+        SaveSmokeFrame(Path.Combine(screenshotFolder, "readiness-failed.png"));
+        result["ready"] = "true";
+        if (InstallCompleted)
+            throw new InvalidOperationException("Invalid readiness must prevent completion.");
+        result["ready"] = true;
+        if (!InstallCompleted)
+            throw new InvalidOperationException("Verified readiness must allow completion.");
+        review["service"] = false;
+        result["ready"] = null;
+        if (!InstallCompleted)
+            throw new InvalidOperationException("Unselected service must allow null readiness.");
+        review["service"] = true;
+        result = new JsonObject {
+            ["status"] = "completed_with_manual_steps", ["exit_code"] = 0, ["ready"] = true,
             ["needs_repair"] = true, ["manual_actions"] = new JsonArray("Desktop installation failed."),
         };
         Render();
