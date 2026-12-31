@@ -23,6 +23,8 @@ except ImportError:  # Running the script directly from a source checkout.
     from local_ai_hub.classical_decisions import _encode_features
 
 
+from local_ai_hub.training_teacher import validate_teacher_proposal
+
 _FORMAT = "local-ai-hub-linear-decision-v1"
 _MAX_RUNTIME_ARTIFACT_BYTES = 4 * 1024 * 1024
 _MAX_REPORT_BYTES = 8 * 1024 * 1024
@@ -54,6 +56,41 @@ def _softmax(scores: Mapping[str, float], temperature: float = 1.0) -> dict[str,
     exp = {key: math.exp(max(-80.0, value - peak)) for key, value in scaled.items()}
     total = sum(exp.values())
     return {key: value / total for key, value in exp.items()}
+
+
+def _approved_decision_label(approval: Mapping[str, Any], row: Mapping[str, Any],
+                             sample: Mapping[str, Any], features: Mapping[str, Any],
+                             options: list[str], role: str) -> str | None:
+    """Bind structured adjudications to this exact captured example."""
+    proposal = approval.get("approved_proposal")
+    if proposal is None:
+        if approval["label"] not in options:
+            raise ValueError("approved label is outside allowed_options")
+        return approval["label"]
+    if not isinstance(proposal, Mapping) or not validate_teacher_proposal(proposal).verified:
+        raise ValueError("invalid approved decision proposal")
+    request = sample["input"].get("request")
+    if not isinstance(request, str) or not request.strip():
+        request = json.dumps({"role": role, "features": dict(features)}, ensure_ascii=False, sort_keys=True)
+    if (proposal["task"] != "decision" or proposal["example_id"] != row["record_id"]
+            or proposal["input"] != {"request": request, "options": options,
+                                     "contract_version": sample["contract_version"]}):
+        raise ValueError("approved decision proposal does not match captured input")
+    if (approval.get("human_approved") is not True
+            or approval["label"] != _canonical(proposal["label"]).decode("utf-8")):
+        raise ValueError("approved decision label does not match proposal")
+    receipt = approval.get("review_receipt")
+    decision = approval.get("decision")
+    if (not isinstance(receipt, Mapping) or receipt.get("version") != "teacher-independent-review-v1"
+            or receipt.get("human_approved") is not False
+            or receipt.get("status") not in ("agreement", "disagreement")
+            or decision not in ("primary", "secondary")):
+        raise ValueError("approved decision lacks independent review evidence")
+    hashes = receipt.get("proposal_sha256")
+    if (not isinstance(hashes, list) or len(hashes) != 2
+            or hashes[0 if decision == "primary" else 1] != _sha256(_canonical(proposal))):
+        raise ValueError("approved decision proposal differs from review receipt")
+    return proposal["label"]["selected"]
 
 
 def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[str, Any]], list[str], str]:
@@ -106,7 +143,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         options = sample.get("allowed_options")
         if (not isinstance(options, list) or len(options) < 2
                 or any(not isinstance(item, str) or not item for item in options)
-                or len(set(options)) != len(options)):
+                or "ABSTAIN" in options or len(set(options)) != len(options)):
             raise ValueError("example needs unique allowed_options")
         contract = tuple(options)
         if option_contract is None:
@@ -121,9 +158,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         if any(not isinstance(approval.get(key), str) or not approval[key].strip()
                for key in ("reviewer", "reason", "label")):
             raise ValueError("approved label needs human reviewer, reason, and label")
-        label = approval["label"]
-        if label not in options:
-            raise ValueError("approved label is outside allowed_options")
+        label = _approved_decision_label(approval, row, sample, features, options, role)
         feature_digest = _sha256(_canonical({
             "role": role,
             "contract_version": sample["contract_version"],
@@ -149,7 +184,8 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         if previous_near_split is not None and previous_near_split != split:
             raise ValueError("near-duplicate decision features cross dataset splits")
         near_feature_splits[near_digest] = split
-        split_labels[split].add(label)
+        if label is not None:
+            split_labels[split].add(label)
         rows.append({"split": split, "group_id": group, "features": encoded, "label": label})
     if option_contract is None or any(not any(row["split"] == split for row in rows) for split in _SPLITS):
         raise ValueError("train, dev, and test splits must all be non-empty")
@@ -227,12 +263,13 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
         loss = 0.0
         for row in rows:
             probabilities = _predict(row["features"], bias, weights, options, temperature)
-            loss -= math.log(max(1e-12, probabilities[row["label"]]))
-        loss /= len(rows)
+            if row["label"] is not None:
+                loss -= math.log(max(1e-12, probabilities[row["label"]]))
+        loss /= max(1, sum(row["label"] is not None for row in rows))
         if loss < best_loss:
             best_loss, best_temperature = loss, temperature
     probabilities = [_predict(row["features"], bias, weights, options, best_temperature) for row in rows]
-    probability_floors = sorted({0.0, *(round(value, 4) for item in probabilities for value in item.values())})
+    probability_floors = sorted({0.0, 1.0, *(round(value, 4) for item in probabilities for value in item.values())})
     margin_floors = sorted({0.0, *(round(sorted(item.values(), reverse=True)[0]
                                       - sorted(item.values(), reverse=True)[1], 4)
                             for item in probabilities)})
@@ -245,36 +282,54 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
                 if ranked[0] >= minimum and ranked[0] - ranked[1] >= margin_floor:
                     accepted.append((row, probs))
             coverage = len(accepted) / len(rows)
-            if coverage < 0.5 or not accepted:
-                continue
-            accuracy = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted) / len(accepted)
-            score = 0.75 * accuracy + 0.25 * coverage
+            has_abstentions = any(row["label"] is None for row in rows)
+            if has_abstentions:
+                correct = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted)
+                rejected_abstentions = sum(row["label"] is None for row in rows) - sum(
+                    row["label"] is None for row, _ in accepted)
+                score = (correct + rejected_abstentions) / len(rows)
+            else:
+                if coverage < 0.5 or not accepted:
+                    continue
+                accuracy = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted) / len(accepted)
+                score = 0.75 * accuracy + 0.25 * coverage
             candidate = (score, coverage, minimum, margin_floor)
             if candidate > best:
                 best = candidate
-    return best_temperature, best[2], {"min_margin": best[3], "dev_coverage": best[1], "dev_selective_accuracy": (best[0] - .25 * best[1]) / .75}
+    accepted = []
+    for row, probs in zip(rows, probabilities):
+        ranked = sorted(probs.values(), reverse=True)
+        if ranked[0] >= best[2] and ranked[0] - ranked[1] >= best[3]:
+            accepted.append((row, probs))
+    correct = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted)
+    return best_temperature, best[2], {"min_margin": best[3], "dev_coverage": best[1],
+                                       "dev_selective_accuracy": correct / len(accepted) if accepted else 0.0}
 
 
 def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Mapping[str, Mapping[str, float]],
              options: list[str], temperature: float, minimum: float, margin_floor: float) -> dict[str, Any]:
-    confusion = {actual: {predicted: 0 for predicted in [*options, "ABSTAIN"]} for actual in options}
-    accepted = correct = 0
+    confusion = {actual: {predicted: 0 for predicted in [*options, "ABSTAIN"]} for actual in [*options, "ABSTAIN"]}
+    accepted = correct = false_acceptance = 0
     for row in rows:
         probs = _predict(row["features"], bias, weights, options, temperature)
         ranked = sorted(((value, option) for option, value in probs.items()), reverse=True)
         prediction = ranked[0][1] if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin_floor else "ABSTAIN"
-        confusion[row["label"]][prediction] += 1
+        actual = row["label"] if row["label"] is not None else "ABSTAIN"
+        confusion[actual][prediction] += 1
         if prediction != "ABSTAIN":
             accepted += 1
-            correct += prediction == row["label"]
+            correct += prediction == actual
+            false_acceptance += actual == "ABSTAIN"
     f1s = []
     for option in options:
         tp = confusion[option][option]
-        fp = sum(confusion[actual][option] for actual in options if actual != option)
+        fp = sum(confusion[actual][option] for actual in confusion if actual != option)
         fn = sum(confusion[option][predicted] for predicted in confusion[option] if predicted != option)
         f1s.append(2 * tp / max(1, 2 * tp + fp + fn))
     return {
         "count": len(rows), "coverage": accepted / len(rows),
+        "abstention_examples": sum(row["label"] is None for row in rows),
+        "false_acceptance": false_acceptance,
         "accuracy_all": correct / len(rows),
         "selective_accuracy": correct / accepted if accepted else 0.0,
         "macro_f1": sum(f1s) / len(f1s), "confusion": confusion,
@@ -288,7 +343,7 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
         raise ValueError("seed must be a non-negative integer")
     rows, options, dataset_sha = _validated_rows(manifest, role)
     splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
-    bias, weights = _fit(splits["train"], options, seed=seed)
+    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed)
     temperature, min_probability, dev = _dev_thresholds(splits["dev"], bias, weights, options)
     # Test data is touched only here, after every train/dev parameter is fixed.
     test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"])
@@ -352,6 +407,7 @@ def write_report(path: str | Path, report: Mapping[str, Any]) -> str:
 def orchestrator_adapter(
     manifest: Mapping[str, Any], *, role: str, artifact_path: str | Path,
     report_path: str | Path, seed: int = 17, output_root: str | Path | None = None,
+    trainer_id: str = "decision_classical",
 ):
     """Bind an approved manifest to the shared durable CPU training runner.
 
@@ -395,7 +451,7 @@ def orchestrator_adapter(
             raise ValueError("orchestrator job manifest digest does not match bound approved data")
         recipe = job.get("recipe")
         expected_recipe = {
-            "trainer": "decision_classical", "kind": "decision_classical",
+            "trainer": trainer_id, "kind": "decision_classical",
             "role": role, "seed": seed, "trainer_version": 1,
         }
         if not isinstance(recipe, Mapping) or dict(recipe) != expected_recipe:
