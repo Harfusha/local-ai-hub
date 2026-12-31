@@ -212,7 +212,7 @@ def run_nomic_cpu_heldout_candidate(
     terminal = result.get("cpu_terminal_receipt")
     runtime_receipt = result.get("owner_receipt")
     vectors = result.get("rankings_vectors")
-    if (type(terminal) is not dict or terminal.get("schema") != "nomic_cpu_heldout_terminal.v1"
+    if (type(terminal) is not dict or terminal.get("schema") != "nomic_cpu_heldout_terminal.v2"
             or type(runtime_receipt) is not dict or type(vectors) is not list
             or terminal.get("run_id") != run_id or terminal.get("dataset_sha256") != dataset_sha256
             or terminal.get("runtime_manifest_sha256") != approved_runtime_manifest_sha256

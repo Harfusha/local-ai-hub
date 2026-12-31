@@ -633,8 +633,8 @@ class ServiceRepositoryMixin:
                 terminal = metadata["cpu_terminal_receipt"]
                 runtime_receipt = metadata["owner_receipt"]
                 if (type(terminal) is not dict
-                        or terminal.get("schema") != "nomic_cpu_heldout_terminal.v1"
-                        or terminal.get("runner_version") != "nomic_cpu_heldout_runner.v1"
+                        or terminal.get("schema") != "nomic_cpu_heldout_terminal.v2"
+                        or terminal.get("runner_version") != "nomic_cpu_heldout_runner.v2"
                         or terminal.get("terminal_sha256") != canonical_digest(
                             {key: value for key, value in terminal.items() if key != "terminal_sha256"})
                         or terminal.get("run_id") != run_id or terminal.get("dataset_sha256") != dataset_sha256
@@ -756,6 +756,11 @@ class ServiceRepositoryMixin:
             candidate_measurement.update({
                 "cpu_capabilities_sha256": metadata["cpu_terminal_receipt"]["cpu_capabilities_sha256"],
                 "preclose_peak_rss_bytes": measured["preclose_peak_rss_bytes"],
+                "runtime_roster_sha256": metadata["cpu_terminal_receipt"]["runtime_roster_sha256"],
+                # Preserve the exact receipts so offline qualification can verify
+                # terminal timing, owner cleanup and manifest/roster identity.
+                "cpu_runtime_receipt": metadata["owner_receipt"],
+                "cpu_terminal_receipt": metadata["cpu_terminal_receipt"],
             })
         else:
             candidate_measurement["observation_sha256"] = metadata["observation_sha256"]

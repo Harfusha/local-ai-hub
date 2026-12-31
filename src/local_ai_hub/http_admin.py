@@ -47,6 +47,121 @@ def _installed_hub_version() -> str | None:
         return None
 
 
+def _valid_nomic_cpu_candidate_receipts(
+    result: Any, *, expected_dataset_sha256: str, expected_manifest_sha256: str,
+    expected_run_id: str, expected_count: int,
+) -> bool:
+    """Revalidate the complete registered-owner CPU receipt bundle at HTTP egress."""
+    try:
+        import re
+        from .nomic_candidate_measurements import (
+            NOMIC_CPU_HELDOUT_RUNNER_VERSION, PEAK_BASIS,
+            cpu_heldout_owner_identity, cpu_heldout_terminal_receipt,
+        )
+        from .nomic_retrieval_config import (
+            NOMIC_CPU_RUNTIME_ROSTER_SHA, parse_nomic_cpu_runtime_receipt,
+        )
+        from .nomic_managed_preset import NOMIC_Q5_SHA256
+
+        measurement = result.get("candidate_measurement")
+        if type(measurement) is not dict:
+            return False
+        runtime = measurement.get("cpu_runtime_receipt")
+        terminal = measurement.get("cpu_terminal_receipt")
+        if type(runtime) is not dict or type(terminal) is not dict:
+            return False
+        parsed = parse_nomic_cpu_runtime_receipt(
+            runtime, expected_host_fingerprint=result.get("host_fingerprint"))
+        if (
+            terminal.get("schema") != "nomic_cpu_heldout_terminal.v2"
+            or terminal.get("runner_version") != NOMIC_CPU_HELDOUT_RUNNER_VERSION
+            or terminal.get("run_id") != expected_run_id
+            or terminal.get("dataset_sha256") != expected_dataset_sha256
+            or terminal.get("model_digest") != NOMIC_Q5_SHA256
+            or terminal.get("backend") != "llama_cpp"
+            or terminal.get("device") != "cpu"
+            or terminal.get("runtime_manifest_sha256") != expected_manifest_sha256
+            or parsed.runtime_manifest_sha256 != expected_manifest_sha256
+            or terminal.get("runtime_roster_sha256") != NOMIC_CPU_RUNTIME_ROSTER_SHA
+            or parsed.runtime_roster_sha256 != NOMIC_CPU_RUNTIME_ROSTER_SHA
+            or terminal.get("runtime_fingerprint") != parsed.runtime_fingerprint
+            or terminal.get("cpu_runtime_receipt") != runtime
+            or terminal.get("cleanup_receipt_id") != parsed.cleanup_receipt_id
+            or terminal.get("candidate_only") is not True
+            or terminal.get("production_authorized") is not False
+            or terminal.get("qualification_receipt_issued") is not False
+            or terminal.get("activation_allowed") is not False
+            or terminal.get("fallback") is not False
+            or terminal.get("cleanup_confirmed") is not True
+        ):
+            return False
+        process_created = terminal.get("owner_process_created")
+        if type(process_created) not in (int, float) or not math.isfinite(process_created) or process_created <= 0:
+            return False
+        rebuilt = cpu_heldout_terminal_receipt(
+            run_id=expected_run_id, dataset_sha256=expected_dataset_sha256,
+            runtime_receipt=runtime, process_identity=(parsed.owner_pid, process_created),
+            cpu_capabilities=terminal.get("cpu_capabilities"),
+            cpu_capabilities_sha256=terminal.get("cpu_capabilities_sha256"),
+            measured_at=terminal.get("measured_at"), valid_until=terminal.get("valid_until"),
+            now=terminal.get("measured_at"), request_rows=terminal.get("requests"),
+            preclose_peak_rss_bytes=terminal.get("preclose_peak_rss_bytes"),
+            retained_job_peak_bytes=terminal.get("retained_job_peak_bytes"),
+            cold_started_ns=terminal.get("cold_started_ns"), ready_ns=terminal.get("ready_ns"),
+            terminal_ns=terminal.get("terminal_ns"),
+        )
+        if rebuilt != terminal:
+            return False
+        requests = result.get("requests")
+        if type(requests) is not list or len(requests) != expected_count or expected_count != terminal.get("request_count"):
+            return False
+        terminal_requests = terminal.get("requests")
+        if type(terminal_requests) is not list or len(terminal_requests) != expected_count:
+            return False
+        for public, measured in zip(requests, terminal_requests, strict=True):
+            if (type(public) is not dict
+                    or public.get("request_id") != measured.get("request_id")
+                    or public.get("input_sha256") != measured.get("input_sha256")
+                    or public.get("role") != measured.get("role")
+                    or public.get("language") != measured.get("language")
+                    or public.get("latency_ms") != measured.get("latency_ms")
+                    or public.get("owner_identity_sha256") != terminal.get("owner_identity_sha256")
+                    or public.get("runtime_fingerprint") != parsed.runtime_fingerprint
+                    or public.get("cleanup_confirmed") is not True
+                    or public.get("cleanup_receipt_id") != parsed.cleanup_receipt_id):
+                return False
+        cold_ms = (terminal["ready_ns"] - terminal["cold_started_ns"]) / 1e6
+        return (
+            result.get("success") is True
+            and result.get("dataset_sha256") == expected_dataset_sha256
+            and result.get("host_fingerprint") == parsed.host_fingerprint
+            and result.get("runtime_fingerprint") == parsed.runtime_fingerprint
+            and result.get("model_digest") == NOMIC_Q5_SHA256
+            and result.get("backend") == "llama_cpp" and result.get("device") == "cpu"
+            and result.get("candidate_only") is True
+            and result.get("production_authorized") is False
+            and result.get("qualification_receipt_issued") is False
+            and result.get("activation_allowed") is False
+            and result.get("cleanup_confirmed") is True
+            and measurement.get("runtime_manifest_sha256") == expected_manifest_sha256
+            and measurement.get("runtime_roster_sha256") == NOMIC_CPU_RUNTIME_ROSTER_SHA
+            and measurement.get("terminal_sha256") == terminal.get("terminal_sha256")
+            and measurement.get("owner_identity_sha256") == terminal.get("owner_identity_sha256")
+            and measurement.get("cpu_capabilities_sha256") == terminal.get("cpu_capabilities_sha256")
+            and measurement.get("peak_memory_bytes") == terminal.get("retained_job_peak_bytes")
+            and measurement.get("peak_memory_basis") == PEAK_BASIS
+            and measurement.get("preclose_peak_rss_bytes") == terminal.get("preclose_peak_rss_bytes")
+            and type(measurement.get("cold_load_ms")) in (int, float)
+            and math.isfinite(measurement["cold_load_ms"])
+            and math.isclose(measurement["cold_load_ms"], cold_ms, rel_tol=0, abs_tol=0.001)
+            and type(measurement.get("operator_attestation_sha256")) is str
+            and re.fullmatch(r"[a-f0-9]{64}", measurement["operator_attestation_sha256"]) is not None
+            and measurement.get("provenance_status") == "unverified_operator_assertion"
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 class HTTPAdminMixin:
     @staticmethod
     def _operator_settings_provenance(config: dict[str, Any]) -> dict[str, Any]:
@@ -1068,8 +1183,13 @@ class HTTPAdminMixin:
                             or result["candidate_measurement"].get("peak_memory_basis") != "retained_windows_job_peak_memory_used_bytes"
                             or type(result["candidate_measurement"].get("cold_load_ms")) not in (int, float)
                             or not math.isfinite(result["candidate_measurement"]["cold_load_ms"])
-                            or type(result["candidate_measurement"].get("observation_sha256")) is not str
-                            or re.fullmatch(r"[a-f0-9]{64}", result["candidate_measurement"]["observation_sha256"]) is None
+                            or (payload["device"] == "cuda:0" and (
+                                type(result["candidate_measurement"].get("observation_sha256")) is not str
+                                or re.fullmatch(r"[a-f0-9]{64}", result["candidate_measurement"]["observation_sha256"]) is None))
+                            or (payload["device"] == "cpu" and not _valid_nomic_cpu_candidate_receipts(
+                                result, expected_dataset_sha256=expected_dataset_sha,
+                                expected_manifest_sha256=payload["approved_manifest_sha256"],
+                                expected_run_id=run_id, expected_count=count))
                             or type(result["candidate_measurement"].get("terminal_sha256")) is not str
                             or re.fullmatch(r"[a-f0-9]{64}", result["candidate_measurement"]["terminal_sha256"]) is None
                             or result["candidate_measurement"].get("provenance_status") != "unverified_operator_assertion"

@@ -27,7 +27,7 @@ from .model_capability_matrix import EMBEDDING_RETRIEVAL_PURPOSES
 # Existing exact stock CUDA reference roster, not a loaded-module observation.
 RUNTIME_ROSTER_SHA = "edd94067afd63cc66a514c60c33b8d815b4f41f70e7eb96f7482d892bc966d96"
 # Exact NTB native CPU runtime roster comes from the strict CPU receipt contract.
-NOMIC_CPU_HELDOUT_RUNNER_VERSION = "nomic_cpu_heldout_runner.v1"
+NOMIC_CPU_HELDOUT_RUNNER_VERSION = "nomic_cpu_heldout_runner.v2"
 PEAK_BASIS = "retained_windows_job_peak_memory_used_bytes"
 CPU_PEAK_RSS_BASIS = "retained_process_peak_working_set_bytes"
 _OWNER_KEYS = ("model", "model_digest", "engine_sha256", "build_info", "device", "alias",
@@ -485,7 +485,7 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
           and _positive_int(retained_job_peak_bytes),
           "cpu_heldout_peak_or_timing_invalid")
     evidence = {
-        "schema": "nomic_cpu_heldout_terminal.v1", "runner_version": NOMIC_CPU_HELDOUT_RUNNER_VERSION,
+        "schema": "nomic_cpu_heldout_terminal.v2", "runner_version": NOMIC_CPU_HELDOUT_RUNNER_VERSION,
         "run_id": run_id, "dataset_sha256": dataset_sha256,
         "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cpu",
         "cpu_capabilities": dict(cpu_capabilities),
@@ -495,7 +495,8 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
         "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
         "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
         "runtime_roster_sha256": runtime_receipt["runtime_roster_sha256"],
-        "owner_identity_sha256": owner_sha, "cpu_runtime_receipt": dict(runtime_receipt),
+        "owner_identity_sha256": owner_sha, "owner_process_created": process_identity[1],
+        "cpu_runtime_receipt": dict(runtime_receipt),
         "cold_started_ns": cold_started_ns, "ready_ns": ready_ns, "terminal_ns": terminal_ns,
         "preclose_peak_rss_bytes": preclose_peak_rss_bytes,
         "preclose_peak_rss_basis": CPU_PEAK_RSS_BASIS,

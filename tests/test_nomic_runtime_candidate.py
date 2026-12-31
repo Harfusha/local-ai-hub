@@ -1404,7 +1404,7 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
                    "runtime_manifest_sha256":raw_manifest_sha,
                    "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
                    "runtime_fingerprint":"f" * 64, "cleanup_confirmed":True}
-        terminal = {"schema":"nomic_cpu_heldout_terminal.v1", "run_id":"cpu-heldout",
+        terminal = {"schema":"nomic_cpu_heldout_terminal.v2", "run_id":"cpu-heldout",
                     "dataset_sha256":dataset, "cpu_runtime_receipt":runtime,
                     "runtime_manifest_sha256":raw_manifest_sha,
                     "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,

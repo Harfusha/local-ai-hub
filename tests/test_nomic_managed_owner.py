@@ -1253,10 +1253,12 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             for language in ("cs", "en"):
                 for index in range(20):
                     start = (len(rows) + 1) * 2_000_000
+                    latency_ms = 0.0 if not rows else 1.0
                     rows.append({"request_id": f"{len(rows) + 1:064x}", "role": role,
                                  "language": language, "input_sha256": f"{len(rows) + 101:064x}",
-                                 "started_ns": start, "completed_ns": start + 1_000_000,
-                                 "latency_ms": 1.0, "owner_identity_sha256": owner_sha,
+                                 "started_ns": start,
+                                 "completed_ns": start + int(latency_ms * 1_000_000),
+                                 "latency_ms": latency_ms, "owner_identity_sha256": owner_sha,
                                  "result_verified": True})
         measured_at = "2026-12-31T12:00:00+00:00"
         receipt = cpu_heldout_terminal_receipt(
@@ -1267,7 +1269,7 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
             now="2026-12-31T12:01:00+00:00", request_rows=rows,
             preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
             cold_started_ns=0, ready_ns=1, terminal_ns=200_000_000)
-        self.assertEqual(receipt["schema"], "nomic_cpu_heldout_terminal.v1")
+        self.assertEqual(receipt["schema"], "nomic_cpu_heldout_terminal.v2")
         self.assertEqual(receipt["host_fingerprint"], "4" * 64)
         self.assertEqual(receipt["request_count"], 80)
         self.assertTrue(receipt["cleanup_confirmed"])
