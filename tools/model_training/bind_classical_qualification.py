@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
+from local_ai_hub.tfidf_decisions import qualification_features
 from .artifact_identity import artifact_bundle_sha256
 from .qualification import qualify_candidate
 from .train_decision_classical import _validated_rows
@@ -24,7 +25,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
             or training.get("qualification") != "training_only_not_qualified"
             or training.get("activation") != "not_performed"):
         raise ValueError("training receipt does not match artifact and approved manifest")
-    model = LinearDecisionModel(json.loads(artifact_bytes))
+    model = LinearDecisionModel.from_dict(json.loads(artifact_bytes))
     for split, filename in config["splits"].items():
         split_rows = [json.loads(line) for line in (config_path.parent / filename).read_text(encoding="utf-8").splitlines() if line.strip()]
         expected = {(row["record_id"], row["group_id"], row["events"][-1]["label"])
@@ -34,7 +35,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
     test = {row["record_id"]: row for row in manifest["examples"] if row["split"] == "test"}
     options = manifest["examples"][0]["sample"]["allowed_options"]
     baseline_bytes = baseline_path.read_bytes()
-    baseline = LinearDecisionModel(json.loads(baseline_bytes))
+    baseline = LinearDecisionModel.from_dict(json.loads(baseline_bytes))
     for name, predictor, digest in (("baseline", baseline, hashlib.sha256(baseline_bytes).hexdigest()),
                                     ("candidate", model, artifact_hash)):
         cases = config[name]["cases"]
@@ -43,7 +44,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
             raise ValueError(f"{name} evidence does not match artifact and test split")
         for case in cases:
             row = test[case["id"]]
-            prediction = predictor.predict(row["sample"]["input"]["features"], options)
+            prediction = predictor.predict(qualification_features(predictor, row["sample"]), options)
             if (case["expected"] != row["events"][-1]["label"] or case["prediction"] != prediction.suggestion
                     or case.get("confidence") != prediction.probability
                     or case.get("abstained", False) != (prediction.suggestion is None)):

@@ -14,6 +14,7 @@ from pathlib import Path
 import time
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
+from local_ai_hub.tfidf_decisions import qualification_features
 from .qualification import validate_splits
 from .train_decision_classical import _validated_rows
 
@@ -31,7 +32,7 @@ def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: 
         if path.stat().st_size > 4 * 1024 * 1024:
             raise ValueError("decision artifact exceeds size limit")
         raw = path.read_bytes()
-        model = LinearDecisionModel(json.loads(raw))
+        model = LinearDecisionModel.from_dict(json.loads(raw))
         if model.role != role or list(model.options) != options:
             raise ValueError("artifact role or options differ from manifest")
         models[name] = (model, hashlib.sha256(raw).hexdigest())
@@ -55,7 +56,7 @@ def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: 
             if row["split"] != "test":
                 continue
             start = time.perf_counter_ns()
-            prediction = model.predict(row["sample"]["input"]["features"], options)
+            prediction = model.predict(qualification_features(model, row["sample"]), options)
             elapsed = (time.perf_counter_ns() - start) / 1_000_000
             cases.append({"id": row["record_id"], "expected": row["events"][-1]["label"],
                           "prediction": prediction.suggestion, "confidence": prediction.probability,

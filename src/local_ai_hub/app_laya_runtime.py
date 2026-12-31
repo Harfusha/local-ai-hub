@@ -46,6 +46,7 @@ def _configured_laya_checkpoint_revision(runtime_cfg: Mapping[str, Any]) -> str:
 
 def _classical_decision_result(
     app: Any, request: Any, features: Mapping[str, Any], fallback_suggestion: str,
+    *, content: Mapping[str, str] | None = None,
 ) -> tuple[Any, str | None]:
     """Use qualified CPU artifact and retain the validated server baseline on abstention."""
     from .laya_decisions import DecisionResult, DecisionStatus
@@ -77,8 +78,11 @@ def _classical_decision_result(
             "suggestion": fallback_suggestion, "reason_codes": ["MODEL_UNAVAILABLE"],
         }), None
 
+    from .tfidf_decisions import TfidfDecisionModel, decision_text
+
     model, revision = resolved
-    prediction = model.predict(features, request.options)
+    model_features = {"text": decision_text(content)} if isinstance(model, TfidfDecisionModel) else features
+    prediction = model.predict(model_features, request.options)
     if prediction.suggestion is None:
         if not fallback_is_legal:
             return DecisionResult.from_mapping(request, {
@@ -107,6 +111,7 @@ def _capture_typed_decision_example(
     baseline: Mapping[str, Any],
     decision: Any,
     model_revision: int | None,
+    content: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None]:
     """Append feature-only, unlabeled decision data under explicit personal scope."""
     collector = getattr(app, "training_collector", None)
@@ -161,6 +166,13 @@ def _capture_typed_decision_example(
         },
         "quality": {"status": "unreviewed"},
     }
+    if capture_cfg.get("decision_text_enabled") is True:
+        from .tfidf_decisions import decision_text
+        from .training_capture import capture_payload_is_safe
+
+        text = decision_text(content)
+        if text and capture_payload_is_safe(text):
+            sample["input"]["text"] = text
     try:
         saved = record(sample, capture_authorized=True)
         record_id = saved.get("record_id") if isinstance(saved, Mapping) else None
@@ -618,12 +630,12 @@ class AppLayaRuntimeMixin:
             features[f"source_{index}_freshness"] = freshness.value
             features[f"source_{index}_coverage"] = coverage.value
         decision, model_revision = _classical_decision_result(
-            self, request, features, str(baseline["suggestion"]),
+            self, request, features, str(baseline["suggestion"]), content=evidence.training_content,
         )
         self._record_laya_runtime_decision(request, decision, None, baseline, evidence)
         capture_status, capture_record_id = _capture_typed_decision_example(
             self, request=request, task=task, root=canonical_root, features=features,
-            baseline=baseline, decision=decision, model_revision=model_revision,
+            baseline=baseline, decision=decision, model_revision=model_revision, content=evidence.training_content,
         )
         return {
             "success": decision.success,
@@ -753,12 +765,12 @@ class AppLayaRuntimeMixin:
         self._record_laya_decision_eligibility(request)
         features = {"decision_category": request.category.value, **dict(decision_input.state)}
         decision, model_revision = _classical_decision_result(
-            self, request, features, str(baseline["suggestion"]),
+            self, request, features, str(baseline["suggestion"]), content=decision_input.training_content,
         )
         self._record_laya_runtime_decision(request, decision, None, baseline, decision_input)
         capture_status, capture_record_id = _capture_typed_decision_example(
             self, request=request, task=task, root=canonical_root, features=features,
-            baseline=baseline, decision=decision, model_revision=model_revision,
+            baseline=baseline, decision=decision, model_revision=model_revision, content=decision_input.training_content,
         )
         return {
             "success": decision.success,

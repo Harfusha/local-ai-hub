@@ -1,0 +1,68 @@
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub.classical_decisions import LinearDecisionModel
+from local_ai_hub.tfidf_decisions import decision_text
+from tools.model_training.train_decision_classical import train_manifest, write_artifact
+from tools.model_training.train_decision_tfidf import train
+from tools.model_training.prepare_decision_qualification import prepare
+from tools.model_training.bind_classical_qualification import bind
+from test_decision_pipeline_capture import _app, _evaluate
+
+
+def test_text_uses_only_request_context():
+    assert decision_text({"task_input": "request", "context_excerpt": "context",
+                          "model_response": "target", "tool_output_excerpt": "result"}) == "request\ncontext"
+    assert decision_text(None) == ""
+
+
+def test_text_capture_requires_separate_opt_in(tmp_path, monkeypatch):
+    samples = []
+
+    def record(sample, **kwargs):
+        samples.append(sample)
+        return {"record_id": "a" * 32}
+
+    app, root, _ = _app(tmp_path, monkeypatch, enabled=True, store=SimpleNamespace(record=record))
+    _evaluate(app, root)
+    assert "text" not in samples[-1]["input"]
+    app.config["training_capture"]["decision_text_enabled"] = True
+    _evaluate(app, root)
+    assert samples[-1]["input"]["text"] == "private text must never persist"
+
+
+def test_tfidf_candidate_trains_loads_and_binds_on_synthetic_data(tmp_path):
+    rows = []
+    for split in ("train", "dev", "test"):
+        for i in range(4):
+            key = f"{split}-{i}"
+            label = "compact" if i % 2 else "standard"
+            text = f"brief narrow {key}" if i % 2 else f"broad detailed {key}"
+            rows.append({"record_id": key, "group_id": key, "split": split, "task_types": ["context_budget"],
+                         "sample": {"role": "context_budget", "input": {"features": {"size": len(rows) + 1}, "text": text},
+                                    "allowed_options": ["compact", "expanded", "standard"], "contract_version": "v1",
+                                    "provenance": {"source": "synthetic"}},
+                         "events": [{"stage": "approved", "reviewer": "fixture", "reason": "fixture", "label": label}]})
+    manifest = {"schema_version": 1, "task_type": "context_budget", "examples": rows}
+    manifest["sha256"] = hashlib.sha256(json.dumps(manifest, ensure_ascii=False, sort_keys=True,
+                                               separators=(",", ":")).encode()).hexdigest()
+    artifact, report = train(manifest, "context_budget")
+    assert train(manifest, "context_budget")[0] == artifact
+    path = tmp_path / "model.json"
+    report["artifact_sha256"] = write_artifact(path, artifact)
+    training = tmp_path / "training.json"
+    training.write_text(json.dumps(report), encoding="utf-8")
+    model = LinearDecisionModel.load(path)
+    assert model.predict({"text": "unseenword"}, artifact["linear"]["options"]).reason == "unknown_vocabulary"
+    assert model.predict({}, artifact["linear"]["options"]).reason == "invalid_text"
+    baseline, _ = train_manifest(manifest, role="context_budget")
+    baseline_path = tmp_path / "typed.json"
+    write_artifact(baseline_path, baseline)
+    config = prepare(manifest, "context_budget", baseline_path, path, tmp_path / "evidence", {"coverage": 0.0})
+    assert not bind(manifest, training, path, baseline_path, config, evidence_class="synthetic-fixture")["activation_eligible"]
+    artifact["idf"]["brief"] = float("nan")
+    with pytest.raises(ValueError):
+        LinearDecisionModel.from_dict(artifact)

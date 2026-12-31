@@ -79,8 +79,15 @@ class LinearDecisionModel:
             raise ValueError("decision artifact exceeds size limit")
         with artifact_path.open("r", encoding="utf-8") as stream:
             artifact = json.load(stream)
+        return cls.from_dict(artifact)
+
+    @classmethod
+    def from_dict(cls, artifact: dict) -> "LinearDecisionModel":
         if not isinstance(artifact, dict):
             raise ValueError("decision artifact must be an object")
+        if artifact.get("format") == "local-ai-hub-tfidf-decision-v1":
+            from .tfidf_decisions import TfidfDecisionModel
+            return TfidfDecisionModel(artifact)
         return cls(artifact)
 
     def predict(self, features: Mapping[str, Any], legal_options: Any) -> DecisionPrediction:
