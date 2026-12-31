@@ -77,6 +77,56 @@ def test_real_catalog_can_propose_cpu_qualification():
     assert [row["candidate_id"] for row in result["alternatives"]] == ["nomic-notebook-cpu-batch8-t4"]
 
 
+def test_local_cpu_metadata_estimate_updates_ram_and_ranking(monkeypatch):
+    from local_ai_hub import recipe_discovery_alternatives as alternatives_module
+
+    candidates = [
+        {"id": "preferred", "model_id": "existing", "backend_id": "llama_cpp:rev:cpu",
+         "artifact_provenance": [{"size_bytes": 1}], "recipe": {}},
+        {"id": "larger-ram", "model_id": "other", "backend_id": "llama_cpp:rev:cpu",
+         "artifact_provenance": [{"size_bytes": 10}], "recipe": {}},
+        {"id": "smaller-ram", "model_id": "third", "backend_id": "llama_cpp:rev:cpu",
+         "artifact_provenance": [{"size_bytes": 20}], "recipe": {}},
+        {"id": "fallback-small-artifact", "model_id": "fourth", "backend_id": "llama_cpp:rev:cpu",
+         "artifact_provenance": [{"size_bytes": 2}], "recipe": {}},
+    ]
+    estimates = {
+        "preferred": {"status": "gguf_header_estimate", "identity_verified": False,
+                       "estimate": {"required_memory_bytes": 900}},
+        "larger-ram": {"status": "gguf_header_estimate", "identity_verified": False,
+                       "estimate": {"required_memory_bytes": 800}},
+        "smaller-ram": {"status": "gguf_header_estimate", "identity_verified": False,
+                        "estimate": {"required_memory_bytes": 300}},
+        "fallback-small-artifact": {"status": "unavailable", "identity_verified": False},
+    }
+    inspected = []
+
+    def estimate(candidate, path, model_root, deadline):
+        inspected.append((candidate["id"], path, model_root))
+        return estimates[candidate["id"]]
+
+    monkeypatch.setattr(alternatives_module, "_estimate_local_cpu", estimate)
+    result = plan_discovery_alternatives(
+        {"baseline": None}, candidates, preferred_model_ids=("existing",),
+        local_model_paths={candidate["id"]: f"/models/{candidate['id']}.gguf" for candidate in candidates},
+    )
+
+    assert [row["candidate_id"] for row in result["alternatives"]] == [
+        "preferred", "smaller-ram", "larger-ram", "fallback-small-artifact",
+    ]
+    preferred = result["alternatives"][0]["resource_estimate"]
+    assert preferred["artifact_bytes"] == 1
+    assert preferred["ram_bytes"] == 900
+    assert preferred["status"] == "gguf_header_estimate_advisory"
+    assert preferred["local_cpu_metadata"]["identity_verified"] is False
+    assert result["alternatives"][-1]["resource_estimate"] == {
+        "artifact_bytes": 2, "ram_bytes": None, "vram_bytes": None,
+        "status": "artifact_size_only",
+        "local_cpu_metadata": {"status": "unavailable", "identity_verified": False},
+    }
+    assert len(inspected) == len(candidates)
+
+
 def test_local_header_estimate_requires_canonical_matching_cpu_artifact(tmp_path, monkeypatch):
     import time
     from local_ai_hub import backend_execution_identity

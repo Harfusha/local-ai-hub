@@ -129,13 +129,26 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
         for row in alternatives:
             path = local_model_paths.get(row["candidate_id"])
             if path is not None:
-                row["resource_estimate"]["local_cpu_metadata"] = _estimate_local_cpu(
+                metadata = _estimate_local_cpu(
                     by_id[row["candidate_id"]], path, Path("C:/AI/models"), deadline,
                 )
-    alternatives.sort(key=lambda row: (not row["reuses_preferred_model"],
-                                        row["resource_estimate"]["artifact_bytes"] is None,
-                                        row["resource_estimate"]["artifact_bytes"] or 0,
-                                        row["candidate_id"]))
+                row["resource_estimate"]["local_cpu_metadata"] = metadata
+                estimate = metadata.get("estimate") if metadata.get("status") == "gguf_header_estimate" else None
+                peak_ram = estimate.get("required_memory_bytes") if isinstance(estimate, Mapping) else None
+                if type(peak_ram) is int and peak_ram > 0:
+                    row["resource_estimate"]["ram_bytes"] = peak_ram
+                    row["resource_estimate"]["status"] = "gguf_header_estimate_advisory"
+    alternatives.sort(key=lambda row: (
+        not row["reuses_preferred_model"],
+        row["resource_estimate"]["ram_bytes"] is None,
+        row["resource_estimate"]["ram_bytes"]
+        if type(row["resource_estimate"]["ram_bytes"]) is int
+        else row["resource_estimate"]["artifact_bytes"] is None,
+        row["resource_estimate"]["ram_bytes"]
+        if type(row["resource_estimate"]["ram_bytes"]) is int
+        else row["resource_estimate"]["artifact_bytes"] or 0,
+        row["candidate_id"],
+    ))
     return {"status": "qualification_required" if alternatives else "capability_evidence_required",
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
             "execution_authorized": False, "installation_authorized": False}
