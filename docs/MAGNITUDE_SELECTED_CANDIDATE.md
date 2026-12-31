@@ -42,3 +42,28 @@ Do not guess them or point at an unverified installation. Keep model storage in
    profile. Otherwise leave it disabled and report HOLD.
 
 No production activation is authorized by this prepared profile.
+
+## Magnitude 0.3.60 staged comparison evidence
+
+Two isolated adapters now prepare the exact frozen27 remainder against the
+same existing IQ2_XXS artifact and 128K context. Both generated offline plans
+only; neither plan is native quality evidence.
+
+| Arm | Adapter SHA-256 | Offline plan SHA-256 | Plan state |
+| --- | --- | --- | --- |
+| Plain (`--plain`, embedded MTP disabled) | `1aca53ac81786429682f4101e1d118056acb3c023007735e2085dfc6dc618935` | `3e3391b95fab91e59e1819b91a810c35e21033b12961205cac6e35544bc927a3` | Exit 0; exact 11 remaining cases; no inference. |
+| Embedded MTP requested (`Reference`) | `791453f8e96255eb7a57445c41350c470475374af7ba909753f779b90770cbeb` | `c65f8d5f8fde2ddb0f9e9e2f964417d76dfe71a7cbe1bd62127379ed6e950171` | Exit 0; exact same 11 cases; `actual_inference=false`; no quality promotion. |
+
+Verified artifact paths:
+
+- Plain adapter and plan: `C:/AI/benchmarks/magnitude-0360-plain-settle-adapter-20261231-1aca53ac8178/`
+- Embedded-MTP adapter and plan: `C:/AI/benchmarks/magnitude-0360-embedded-mtp-adapter-20261231-791453f8e962/`
+
+The pair must hold model, runtime, context, prompt, output limits and memory
+guard fixed. Compare `DrafterChoice::None` with `Reference`, and retain
+`timings.draft_n` and `timings.draft_n_accepted`. A cross-thread QA message
+reports a completed 0.3.60 plain 22-phase receipt with zero draft tokens, but
+the receipt path and hash are not present in the local adapter directories;
+do not treat that arm as audited until its receipt is attached. The embedded
+adapter currently has only the verified offline plan. Neither arm may start
+without safe physical-memory admission and explicit GPU-slot handoff.
