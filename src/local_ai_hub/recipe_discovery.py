@@ -266,8 +266,13 @@ def _qualified_portable_failures(candidate: Mapping[str, Any], hardware: Mapping
         return ["qualified_capabilities_unreported"]
     normalized_arch = {"x86_64": "amd64", "x64": "amd64"}.get(arch.casefold(), arch.casefold())
     if (os_name.casefold() != requirements.get("os") or normalized_arch != requirements.get("architecture")
-            or not set(required_flags).issubset({flag.casefold() for flag in flags})
             or cores < min_cores or ram < min_ram):
+        return ["qualified_capabilities_mismatch"]
+    provenance = hardware.get("sample_provenance")
+    isa_provenance = provenance.get("cpu_isa") if isinstance(provenance, Mapping) else None
+    if isinstance(isa_provenance, Mapping) and isa_provenance.get("available") is False:
+        return ["qualified_capabilities_unreported"]
+    if not set(required_flags).issubset({flag.casefold() for flag in flags}):
         return ["qualified_capabilities_mismatch"]
     return []
 
