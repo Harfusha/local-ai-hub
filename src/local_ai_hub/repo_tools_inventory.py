@@ -195,6 +195,7 @@ class RepoToolsInventoryMixin(RepoToolsContract):
         self._rg = shutil.which("rg") if self.use_ripgrep else None
         self._git_files_lock = threading.RLock()
         self._git_files_cache: dict[str, tuple[float, tuple[str, ...], str | None]] = {}
+        self._git_files_metadata_status: dict[str, tuple[tuple[str, str], ...]] = {}
         self._git_blob_cache: dict[str, tuple[float, dict[str, str]]] = {}
         self._git_snapshot_cache: dict[str, tuple[float, GitSnapshot]] = {}
         self._git_snapshot_slow_until: dict[str, float] = {}
@@ -534,6 +535,43 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                 else:
                     self._git_stats["file_list_misses"] += 1
 
+            # Metadata paging can reuse a complete full-root path snapshot only
+            # while its HEAD and exact status evidence remain unchanged. A
+            # changed status could add a path before the caller's cursor, so a
+            # delta is not safe for continuing that cursor.
+            metadata_page = inventory_status is not None and not pathspecs
+            with self._git_files_lock:
+                metadata_status = self._git_files_metadata_status.get(key)
+            if metadata_page and after_path not in (None, "") and (
+                cached is None or cached[2] is None or metadata_status is None
+            ):
+                _record_security_inventory_issue(inventory_status, root, "inventory_changed")
+                return GitFileInventory([], complete=False)
+            if metadata_page and cached is not None and cached[2] is not None and metadata_status is not None:
+                changes = self._git_status_changes(root, deadline=deadline)
+                current_head = self._git_head_revision(root, deadline=deadline)
+                if changes == list(metadata_status) and current_head == cached[2]:
+                    updated_paths = cached[1]
+                    scanned_bytes = sum(
+                        len(rel.encode("utf-8", errors="surrogateescape")) + 1
+                        for rel in updated_paths
+                    )
+                    if len(updated_paths) <= MAX_EXACT_GIT_PATHS and scanned_bytes <= MAX_EXACT_GIT_PATH_BYTES:
+                        projected: list[Path] = []
+                        for rel in updated_paths:
+                            if after_path not in (None, "") and rel <= after_path:
+                                continue
+                            if deadline is not None and time.monotonic() >= deadline:
+                                _record_security_inventory_issue(inventory_status, root, "time_limit")
+                                return GitFileInventory([], complete=False, limit_reason="raw_scan")
+                            projected.append(root_resolved / rel)
+                        with self._git_files_lock:
+                            self._git_stats["file_list_hits"] += 1
+                        return GitFileInventory(projected, complete=True)
+                if after_path not in (None, ""):
+                    _record_security_inventory_issue(inventory_status, root, "inventory_changed")
+                    return GitFileInventory([], complete=False)
+
             if cached is not None and cached_paths is not None:
                 changes = self._git_status_changes(root, deadline=deadline)
                 current_head = self._git_head_revision(root, deadline=deadline)
@@ -548,9 +586,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         self._git_stats["file_list_hits"] += 1
                     return _project_cached_git_inventory(root_resolved, updated_paths, limit, selected_pattern, deadline)
 
+            metadata_snapshot = inventory_status is not None and after_path in (None, "") and not pathspecs
             cache_result = (
-                after_path is None and inventory_status is None and not pathspecs
-                and (max_files is None or max_files >= self.max_files)
+                after_path in (None, "") and not pathspecs and (
+                    (inventory_status is None and (max_files is None or max_files >= self.max_files))
+                    or metadata_snapshot
+                )
             )
             head_before = self._git_head_revision(root, deadline=deadline) if cache_result else None
             command = ["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"]
@@ -578,10 +619,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             timer = threading.Timer(git_timeout, kill_on_timeout)
             timer.daemon = True
             timer.start()
+            inventory_limit = MAX_EXACT_GIT_PATHS if metadata_snapshot else limit
             inventory_paths = (
                 _FindFilesRetention(root_resolved, limit, selected_pattern)
-                if selected_pattern not in (None, "*") else _BoundedSortedPaths(limit)
+                if selected_pattern not in (None, "*") else _BoundedSortedPaths(inventory_limit)
             )
+            snapshot_paths = _BoundedSortedPaths(MAX_EXACT_GIT_PATHS) if metadata_snapshot else None
             pending = bytearray()
             scanned_paths = 0
             scanned_bytes = 0
@@ -615,7 +658,9 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                         candidate.relative_to(root)
                     except ValueError:
                         return True
-                if max_files is not None:
+                if snapshot_paths is not None:
+                    snapshot_paths.add(rel)
+                if max_files is not None and not metadata_snapshot:
                     relative = Path(rel)
                     if after_path is not None and is_root_archive_path(relative):
                         _record_ignored_file(inventory_status, relative)
@@ -714,13 +759,42 @@ class RepoToolsInventoryMixin(RepoToolsContract):
                 ),
             )
             head_after = self._git_head_revision(root, deadline=deadline) if cache_result and scope_pattern is None else None
+            status_after = self._git_status_changes(root, deadline=deadline) if metadata_snapshot and scope_pattern is None else None
             with self._git_files_lock:
-                if cache_result and complete and scope_pattern is None:
-                    certified_head = head_after if head_before is not None and head_before == head_after else None
-                    self._git_files_cache[key] = (time.monotonic(), tuple(rels), certified_head)
+                snapshot_rels: tuple[str, ...] | None = None
+                snapshot_complete = False
+                if snapshot_paths is not None and not scan_capped:
+                    snapshot_values, snapshot_complete = snapshot_paths.finish()
+                    if snapshot_complete:
+                        snapshot_rels = tuple(snapshot_values)
+                snapshot_names = snapshot_paths._retained if snapshot_paths is not None else set()
+                status_matches_snapshot = bool(
+                    status_after is not None
+                    and not any(".gitignore" in relative.lower().split("/") for _status, relative in status_after)
+                    and snapshot_rels is not None
+                    and all(
+                        ("D" not in status or relative not in snapshot_names)
+                        and (not (status == "??" or "A" in status) or relative in snapshot_names)
+                        for status, relative in status_after
+                    )
+                )
+                cacheable = (
+                    cache_result and scope_pattern is None and head_before is not None
+                    and head_before == head_after
+                    and (
+                        not metadata_snapshot
+                        or status_matches_snapshot
+                    )
+                )
+                if cacheable:
+                    cached_values = snapshot_rels if snapshot_rels is not None else tuple(rels)
+                    self._git_files_cache[key] = (time.monotonic(), cached_values, head_after)
+                    if metadata_snapshot and status_after is not None:
+                        self._git_files_metadata_status[key] = tuple(status_after)
                     if len(self._git_files_cache) > 64:
                         for cache_key in list(self._git_files_cache.keys())[:-32]:
                             self._git_files_cache.pop(cache_key, None)
+                            self._git_files_metadata_status.pop(cache_key, None)
                 if scope_pattern is not None and cached is not None:
                     current = self._git_files_cache.get(key)
                     # No newer root scan can occur inside this flight. Concurrent
@@ -1056,8 +1130,6 @@ class RepoToolsInventoryMixin(RepoToolsContract):
         for path in candidates:
             if expired():
                 return
-            if count >= limit:
-                break
             try:
                 relative = path.relative_to(base)
             except ValueError:
@@ -1084,6 +1156,12 @@ class RepoToolsInventoryMixin(RepoToolsContract):
             if info.st_size > file_byte_limit:
                 incomplete("oversized_file", path)
                 continue
+            if count >= limit:
+                # Cached full-root snapshots project all remaining Git paths.
+                # Confirm one more eligible file before advertising a cursor;
+                # ignored, unsafe, missing and oversized paths are not pages.
+                incomplete("file_limit", path)
+                break
             count += 1
             yield path, info
 
