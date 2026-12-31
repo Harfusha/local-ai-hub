@@ -1,6 +1,7 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 from local_ai_hub.http_routes_post import build_recipe_discovery_response
-from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+from local_ai_hub.recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
+from local_ai_hub.recipe_experiment_scheduler import run_recipe_experiment_schedule
 
 
 def _candidate(candidate_id="qwen-cpu", **updates):
@@ -134,7 +135,7 @@ def test_rejected_recipe_is_not_reintroduced_as_a_qualification_candidate():
     assert result["benchmark"]["schedule"] == []
 
 
-def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity():
+def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity(tmp_path):
     candidate = _candidate("candidate", qualification_status="candidate")
     candidate.update(
         model_identity={"id": "approved/model", "revision": "r1", "sha256": "a" * 64},
@@ -171,6 +172,17 @@ def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity():
         == item["id"]
         for item in result["experiments"]
     )
+    scheduled = run_recipe_experiment_schedule(
+        RecipeCandidateStore(tmp_path),
+        [{**baseline_input, "baseline": True}],
+        authorized_experiment_ids={expected}, max_experiments=1,
+        is_installed_and_admitted=lambda *_: True,
+        runner=lambda *_: {"outcome": {"status": "unit_test"}},
+        verify_receipts=lambda *_: None,
+    )
+    assert scheduled["results"][0]["experiment_id"] == expected
+    assert scheduled["results"][0]["status"] == "unverified_attempt"
+    assert RecipeCandidateStore(tmp_path).find_experiment(expected)["status"] == "unverified_attempt"
 
 
 def test_only_supported_options_are_proposed_and_none_are_authorized():
