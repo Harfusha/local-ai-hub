@@ -45,6 +45,18 @@ def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str,
         raise ValueError(f"cannot read Nomic run manifest: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("schema") != "nomic_v2_moe_training_manifest.v1":
         raise ValueError("run manifest must target Nomic v2 MoE contrastive training")
+    manifest_body = {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    try:
+        canonical_manifest = json.dumps(
+            manifest_body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Nomic run manifest is not canonical JSON") from exc
+    manifest_seal = manifest.get("manifest_sha256")
+    if not isinstance(manifest_seal, str) or not _SHA256.fullmatch(manifest_seal):
+        raise ValueError("Nomic run manifest needs an exact internal SHA-256 seal")
+    if hashlib.sha256(canonical_manifest).hexdigest() != manifest_seal:
+        raise ValueError("Nomic run manifest seal is invalid")
     if manifest.get("base_model") != _MODEL_ID:
         raise ValueError("trainer only accepts the exact Nomic Embed Text v2 MoE base")
     revision = manifest.get("base_model_revision")

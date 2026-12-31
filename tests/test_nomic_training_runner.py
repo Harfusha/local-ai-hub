@@ -7,7 +7,7 @@ import pytest
 
 from tools.model_training.nomic_training_runner import _evaluate_triplets, make_local_nomic_trainer
 from tools.model_training.orchestrator_adapters import NOMIC_TRAINING_TASK, register_nomic_contrastive_trainer
-from tools.model_training.train_nomic_v2_moe import build_training_manifest, validate_disjoint_partitions
+from tools.model_training.train_nomic_v2_moe import _seal_manifest, build_training_manifest, validate_disjoint_partitions
 
 
 def _dataset(tmp_path):
@@ -28,8 +28,8 @@ def _dataset(tmp_path):
             "query_group_id": f"query-family-{split}",
             "positive_source_sha256": hashlib.sha256(positive.encode()).hexdigest(),
             "negative_source_sha256": hashlib.sha256(negative.encode()).hexdigest(),
-            "label_source": "human_reviewed",
-            "label_reference": f"review-{split}",
+            "label_source": "synthetic_verified",
+            "label_reference": f"fixture-{split}",
         })
     dataset_path = tmp_path / "approved-triplets.jsonl"
     payload = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in rows).encode()
@@ -42,12 +42,13 @@ def _dataset(tmp_path):
         "counts": validation["counts"],
         "disjoint_checks_passed": True,
     }
+    manifest = _seal_manifest(manifest)
     manifest_path = tmp_path / "nomic-run.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     return manifest_path, dataset_path
 
 
-def test_local_trainer_requires_exact_local_snapshot_and_never_downloads(tmp_path):
+def test_local_trainer_rejects_downloads_and_synthetic_rows_before_output(tmp_path):
     store = tmp_path / "models"
     snapshots = store / "huggingface" / "hub" / "models--nomic-ai--nomic-embed-text-v2-moe" / "snapshots"
     output = store / "local-ai-hub" / "trained" / "nomic"
@@ -56,9 +57,23 @@ def test_local_trainer_requires_exact_local_snapshot_and_never_downloads(tmp_pat
 
     with pytest.raises(ValueError, match="refuses all model downloads"):
         train(manifest, dataset_path=dataset, allow_model_download=True)
-    with pytest.raises(FileNotFoundError, match="pinned local Nomic snapshot unavailable"):
+    with pytest.raises(ValueError, match="synthetic fixtures cannot enter real Nomic training"):
         train(manifest, dataset_path=dataset, allow_model_download=False)
     assert not output.exists()
+
+
+def test_local_trainer_rejects_manifest_changes_outside_its_seal(tmp_path):
+    store = tmp_path / "models"
+    manifest, dataset = _dataset(tmp_path)
+    value = json.loads(manifest.read_text(encoding="utf-8"))
+    value["hyperparameters"]["epochs"] = 2
+    manifest.write_text(json.dumps(value), encoding="utf-8")
+    train = make_local_nomic_trainer(
+        snapshot_root=store / "snapshots", output_root=store / "trained", model_store_root=store,
+    )
+
+    with pytest.raises(ValueError, match="manifest seal is invalid"):
+        train(manifest, dataset_path=dataset, allow_model_download=False)
 
 
 def test_local_trainer_blocks_cuda_without_owner_admission(tmp_path):
