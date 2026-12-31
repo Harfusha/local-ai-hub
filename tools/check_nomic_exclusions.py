@@ -69,6 +69,8 @@ def _text_screen(corpus, roster, history_sha, raw, expected_sha):
                     raise ValueError("invalid historical text coverage")
                 pool.update(hashes)
 
+    known = sources | wires
+
     def digest(text):
         return hashlib.sha256(normalized_nomic_input(text).encode("utf-8")).hexdigest()
 
@@ -79,7 +81,7 @@ def _text_screen(corpus, roster, history_sha, raw, expected_sha):
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("missing draft text")
             wire = nomic_wire_content(text, query=query)
-            if digest(text) in sources or digest(wire) in wires:
+            if digest(text) in known or digest(wire) in known:
                 count += 1
         return count
 
@@ -88,8 +90,93 @@ def _text_screen(corpus, roster, history_sha, raw, expected_sha):
             "query_text_hits": hits(corpus["cases"], True)}
 
 
+def _training_screen(corpus, index, documents, queries, manifest_raw, expected_sha, triplets):
+    """Check a pinned pipeline export in memory. Never emit examples or labels."""
+    from local_ai_hub.nomic_managed_preset import normalized_nomic_input, nomic_wire_content
+    from tools.model_training.nomic_training_runner import _training_triplet
+    from tools.model_training.train_nomic_v2_moe import _seal_manifest, validate_disjoint_partitions
+
+    def sha(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    def normalized(text):
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("missing text")
+        return sha(normalized_nomic_input(text).encode())
+
+    if sha(manifest_raw) != _digest(expected_sha):
+        raise ValueError("training manifest pin mismatch")
+    manifest = json.loads(manifest_raw.decode(), object_pairs_hook=_unique)
+    run = manifest["dataset_input"]
+    if (manifest["schema"] != "nomic_v2_moe_training_manifest.v1"
+            or manifest["manifest_sha256"] != _seal_manifest(manifest)["manifest_sha256"]
+            or manifest["base_model"] != "nomic-ai/nomic-embed-text-v2-moe"
+            or not re.fullmatch("[0-9a-f]{40}", manifest["base_model_revision"])
+            or manifest["task_prefixes"] != {"query": "search_query: ", "document": "search_document: "}
+            or run["sha256"] != sha(triplets) or type(run["row_count"]) is not int):
+        raise ValueError("training export identity mismatch")
+    _digest(manifest["approved_pipeline_sha256"])
+    label = {"operator-reviewed-local": "human_reviewed", "synthetic-fixture": "synthetic_verified"}[
+        manifest["data_class"]]
+    rows = [json.loads(line, object_pairs_hook=_unique) for line in triplets.decode().split("\n") if line.strip()]
+    if len(rows) != run["row_count"]:
+        raise ValueError("training row count mismatch")
+    validation = validate_disjoint_partitions(rows)
+    splits = validation.pop("rows_by_split")
+    if json.dumps(validation, sort_keys=True) != json.dumps(manifest["dataset_validation"], sort_keys=True):
+        raise ValueError("training partition mismatch")
+
+    repositories, sources, groups, texts = set(), set(), set(), set()
+    for row in rows:
+        repo = _digest(row["group_id"])
+        if (row["label_source"] != label or row["negative_group_id"] != repo
+                or row["query_group_id"] != repo):
+            raise ValueError("unbound repository group")
+        repositories.add(repo)
+        groups.add(sha(repo.encode()))
+        for role in ("positive", "negative"):
+            source = _digest(row[role + "_source_sha256"])
+            if source != sha(row[role].encode()):
+                raise ValueError("unbound training source")
+            sources.add(source)
+        texts.update(normalized(row[key]) for key in ("query", "positive", "negative"))
+    for split in splits.values():
+        for row in split:
+            # Include both validated triplets and the trainer's actual inputs.
+            texts.update(normalized(row[key]) for key in ("query", "positive", "negative"))
+            texts.update(normalized(value) for value in _training_triplet(row).values())
+
+    def text_hits(items, query):
+        count = 0
+        for item in items:
+            text = item["text"]
+            wire = nomic_wire_content(text, query=query)
+            count += normalized(text) in texts or normalized(wire) in texts
+        return count
+
+    doc_repos = _identities(corpus["documents"], "document_id", index["repository_sha256_by_document"])
+    query_repos = _identities(corpus["cases"], "case_id", index["repository_sha256_by_case"])
+    for items, key, mapping in ((corpus["cases"], "case_id", index["repository_sha256_by_case"]),
+                                (corpus["documents"], "document_id", index["repository_sha256_by_document"])):
+        for item in items:
+            if "repository_sha256" in item and _digest(item["repository_sha256"]) != mapping[item[key]]:
+                raise ValueError("inconsistent repository identity")
+    hits = {
+        "document_sources": sum(value in sources for value in documents),
+        "query_groups": sum(value in groups for value in queries),
+        "document_repositories": sum(value in repositories for value in doc_repos),
+        "query_repositories": sum(value in repositories for value in query_repos),
+        "document_texts": text_hits(corpus["documents"], False),
+        "query_texts": text_hits(corpus["cases"], True),
+    }
+    return {"training_manifest_sha256": expected_sha, "training_triplets_sha256": run["sha256"],
+            "training_counts": validation["counts"], "training_hits": hits,
+            "training_synthetic": manifest["data_class"] == "synthetic-fixture"}
+
+
 def screen(dataset, identities, history, expected_history_sha256, *, text_history=None,
-           expected_text_history_sha256=None):
+           expected_text_history_sha256=None, training_manifest=None,
+           expected_training_manifest_sha256=None, training_triplets=None):
     """Screen pinned historical identities and optional normalized inputs offline."""
     history_sha = hashlib.sha256(history).hexdigest()
     if history_sha != _digest(expected_history_sha256):
@@ -103,6 +190,16 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
         raise ValueError("identity contract mismatch")
     documents = _identities(corpus["documents"], "document_id", index["source_sha256_by_document"])
     queries = _identities(corpus["cases"], "case_id", index["query_group_sha256_by_case"])
+    for case in corpus["cases"]:
+        if "query_group_id" in case:
+            group = case["query_group_id"]
+            if (not isinstance(group, str) or not group.strip()
+                    or hashlib.sha256(group.encode()).hexdigest() != index["query_group_sha256_by_case"][case["case_id"]]):
+                raise ValueError("inconsistent query group")
+    for doc in corpus["documents"]:
+        if ("source_sha256" in doc
+                and _digest(doc["source_sha256"]) != index["source_sha256_by_document"][doc["document_id"]]):
+            raise ValueError("inconsistent source identity")
     sources = _hashes(roster["challenge512"]["sources"])
     groups = set()
     for split in roster["splits"].values():
@@ -121,6 +218,12 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
     if text_history is not None:
         checks = _text_screen(corpus, roster, history_sha, text_history, expected_text_history_sha256)
         overlap |= bool(checks["document_text_hits"] or checks["query_text_hits"])
+    training = (training_manifest, expected_training_manifest_sha256, training_triplets)
+    if any(value is not None for value in training):
+        if any(value is None for value in training):
+            raise ValueError("training manifest, pin and triplets required together")
+        checks.update(_training_screen(corpus, index, documents, queries, *training))
+        overlap |= any(checks["training_hits"].values())
     return {
         "status": "overlap" if overlap else "inconclusive",
         "dataset_sha256": dataset_sha, "history_sha256": history_sha,
@@ -148,12 +251,18 @@ def main(argv=None):
     parser.add_argument("--history-sha256", required=True)
     parser.add_argument("--text-history", type=Path)
     parser.add_argument("--text-history-sha256")
+    parser.add_argument("--training-manifest", type=Path)
+    parser.add_argument("--training-manifest-sha256")
+    parser.add_argument("--training-triplets", type=Path)
     args = parser.parse_args(argv)
     try:
         report = screen(
             _read(args.dataset), _read(args.identities), _read(args.history), args.history_sha256,
             text_history=_read(args.text_history) if args.text_history is not None else None,
             expected_text_history_sha256=args.text_history_sha256,
+            training_manifest=_read(args.training_manifest) if args.training_manifest is not None else None,
+            expected_training_manifest_sha256=args.training_manifest_sha256,
+            training_triplets=_read(args.training_triplets) if args.training_triplets is not None else None,
         )
     except ImportError:
         print(json.dumps({"status": "hub_unavailable", "independence_verified": False, "activation_allowed": False}))

@@ -56,6 +56,8 @@ def _text_history_fixture(tmp_path, kind):
         sets["train"]["documents"] = role("foo strasse", "unrelated wire")
     if kind == "wire":
         sets["challenge512"]["cases"] = role("unrelated source", "search_query: bar strasse")
+    if kind == "wire_as_source":
+        sets["holdout"]["documents"] = role("search_query: bar strasse", "unrelated wire")
     if kind == "cross_role":
         sets["validation"]["cases"] = role("foo strasse", "unrelated wire")
     text_history = {
@@ -96,6 +98,84 @@ def _text_history_fixture(tmp_path, kind):
     return args
 
 
+@pytest.mark.parametrize("kind,code,hit", [
+    ("clean", 3, None), ("source", 1, "document_sources"), ("group", 1, "query_groups"),
+    ("repo", 1, "document_repositories"), ("case_repo", 1, "query_repositories"),
+    ("query_as_doc", 1, "document_texts"), ("negative_as_query", 1, "query_texts"),
+    ("wire", 1, "document_texts"), ("wrong_prefix", 2, None),
+    ("bad_repo", 2, None), ("bad_source", 2, None),
+    ("bad_pin", 2, None), ("broken_seal", 2, None), ("bad_data", 2, None),
+    ("missing_map", 2, None), ("no_triplets", 2, None), ("bad_group", 2, None),
+])
+def test_screen_pinned_training_export(tmp_path, capsys, kind, code, hit):
+    from tests.test_pipeline_nomic_export import fixture_manifest
+    from tools.model_training.pipeline_nomic_export import write_nomic_run
+
+    args = _text_history_fixture(tmp_path, "none")
+    directory = tmp_path / "run"
+    write_nomic_run(fixture_manifest(tmp_path), directory, base_model_revision="a" * 40, synthetic_fixture=True)
+    manifest = directory / "run-manifest.json"
+    data = directory / "triplets.jsonl"
+    rows = {r["split"]: r for r in map(json.loads, data.read_bytes().splitlines())}
+    train, dev, held = (rows[name] for name in ("train", "validation", "holdout"))
+    draft = json.loads((tmp_path / "dataset").read_bytes())
+    index = json.loads((tmp_path / "identities").read_bytes())
+    index["repository_sha256_by_document"] = {"doc-private": "8" * 64}
+    index["repository_sha256_by_case"] = {"case-private": "9" * 64}
+    if kind == "repo":
+        index["repository_sha256_by_document"]["doc-private"] = train["group_id"]
+    elif kind == "case_repo":
+        index["repository_sha256_by_case"]["case-private"] = held["group_id"]
+    elif kind == "group":
+        index["query_group_sha256_by_case"]["case-private"] = hashlib.sha256(dev["query_group_id"].encode()).hexdigest()
+    elif kind == "source":
+        index["source_sha256_by_document"]["doc-private"] = held["negative_source_sha256"]
+    elif kind == "query_as_doc":
+        draft["documents"][0]["text"] = "  " + train["query"].upper() + "  "
+    elif kind == "negative_as_query":
+        draft["cases"][0]["text"] = dev["negative"]
+    elif kind == "wire":
+        draft["documents"][0]["text"] = "search_document: " + held["positive"]
+    elif kind == "wrong_prefix":
+        draft["documents"][0]["text"] = "search_query: " + held["query"]
+    elif kind == "bad_data":
+        data.write_bytes(data.read_bytes() + b"\n")
+    elif kind == "broken_seal":
+        obj = json.loads(manifest.read_bytes())
+        obj["base_model_revision"] = "b" * 40
+        manifest.write_bytes(json.dumps(obj).encode())
+    elif kind == "missing_map":
+        del index["repository_sha256_by_case"]
+    elif kind == "bad_group":
+        draft["cases"][0]["query_group_id"] = "inconsistent"
+    elif kind == "bad_repo":
+        draft["documents"][0]["repository_sha256"] = train["group_id"]
+    elif kind == "bad_source":
+        draft["documents"][0]["source_sha256"] = held["positive_source_sha256"]
+    raw = json.dumps(draft).encode()
+    (tmp_path / "dataset").write_bytes(raw)
+    index["dataset_sha256"] = hashlib.sha256(raw).hexdigest()
+    (tmp_path / "identities").write_bytes(json.dumps(index).encode())
+    pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    args.extend(["--training-manifest", str(manifest), "--training-manifest-sha256",
+                 "0" * 64 if kind == "bad_pin" else pin])
+    if kind != "no_triplets":
+        args.extend(["--training-triplets", str(data)])
+    capsys.readouterr()
+    assert main(args) == code
+    output = capsys.readouterr().out
+    assert "private" not in output and train["query"] not in output and dev["negative"] not in output
+    report = json.loads(output)
+    assert report["independence_verified"] is report["activation_allowed"] is False
+    if code == 2:
+        assert report["status"] == "invalid_input"
+    else:
+        assert report["training_synthetic"] is True
+        assert report["training_counts"] == {"train": 1, "validation": 1, "holdout": 1}
+        assert report["training_manifest_sha256"] == pin
+        assert {k for k, count in report["training_hits"].items() if count} == ({hit} if hit else set())
+
+
 def test_text_history_never_silently_downgrades(tmp_path, capsys):
     args = _text_history_fixture(tmp_path, "none")
     script = Path(__file__).resolve().parents[1] / "tools" / "check_nomic_exclusions.py"
@@ -114,7 +194,7 @@ def test_text_history_never_silently_downgrades(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("kind,code,document_hits,query_hits", [
-    ("source", 1, 1, 0), ("wire", 1, 0, 1), ("cross_role", 1, 1, 0), ("none", 3, 0, 0),
+    ("source", 1, 1, 0), ("wire", 1, 0, 1), ("wire_as_source", 1, 0, 1), ("cross_role", 1, 1, 0), ("none", 3, 0, 0),
     ("missing_pin", 2, None, None), ("pin", 2, None, None),
     ("origin", 2, None, None), ("prior", 2, None, None),
     ("rows", 2, None, None), ("duplicate", 2, None, None),

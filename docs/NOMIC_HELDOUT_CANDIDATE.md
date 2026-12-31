@@ -193,6 +193,33 @@ supplement, `normalized_text_checked` stays false. If the requested text
 check cannot import the Hub package, the command returns `hub_unavailable`
 with exit code 2. Run it in the installed Hub environment.
 
+### Screen a sealed pipeline export
+
+From the checkout, run the same check as `python -m tools.check_nomic_exclusions`
+and add all three options for one pipeline export. Repeat for each run.
+
+```text
+--training-manifest <run-manifest.json> --training-manifest-sha256 <trusted-file-sha256> --training-triplets <triplets.jsonl>
+```
+
+Use the file digest from the export receipt. The internal manifest seal is
+checked separately. Supply draft text plus `repository_sha256_by_document`
+and `repository_sha256_by_case` in the identity file. Each map must cover
+its respective IDs exactly, using the original repository digests from
+capture. If the draft contains explicit query groups, source digests or
+repository digests, keep them consistent with the separate mappings.
+The per-file input bound is 3,000,000 bytes.
+
+The check validates the sealed export, exact JSONL bytes, row counts and
+split separation before comparing repository, query group, positive and
+negative source identities and normalized text across all three splits.
+It checks both validated inputs and the trainer's rendered inputs.
+`training_hits` reports counts by kind. A row can match multiple kinds.
+`training_synthetic` identifies fixture runs. Keep the existing historical
+checks and verify source revisions separately. The model revision in the
+manifest identifies model weights. It cannot establish source provenance.
+The tool does not run training, load weights or authorize a cutover.
+
 ## Evidence readiness
 
 No eligible independently reviewed Nomic holdout dataset is present. The
