@@ -615,6 +615,10 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         assert prep.request_project_inventory(str(root))
         _, phases = finish()
         assert removed and phases.count("inventory") >= 2
+        assert phases[phases.index("inventory", 1) - 1] == "deterministic"
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='transient.py'",
+                               (str(root),)).fetchone() is None
         with closing(prep._connect()) as con:
             assert con.execute("SELECT 1 FROM file_refs WHERE root=? AND path='transient.py'", (str(root),)).fetchone() is None
     finally:

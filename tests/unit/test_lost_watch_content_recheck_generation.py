@@ -85,8 +85,15 @@ def test_hash_read_failure_keeps_pending_refs(tmp_path, monkeypatch, error):
 
         with monkeypatch.context() as patch:
             patch.setattr(prep.repo_tools, "_hash_file_only", fail_hash)
-            with pytest.raises(_RetryablePreprocessingError):
-                prep._step_hash(_row(prep, root))
+            if error is FileNotFoundError:
+                assert prep._step_hash(_row(prep, root)) is False
+                queued = _row(prep, root)
+                assert (queued["phase"], queued["status"]) == ("inventory", "queued")
+                assert queued["last_error"] == "source_path_missing"
+                assert not queued["retry_after"]
+            else:
+                with pytest.raises(_RetryablePreprocessingError):
+                    prep._step_hash(_row(prep, root))
         assert all(ref["needs_hash"] == 1 for ref in _refs(prep, root).values())
         if error is FileNotFoundError:
             row = _row(prep, root)

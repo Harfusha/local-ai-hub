@@ -9,6 +9,12 @@ from .preprocess_state import PreprocessState
 from .business_search_revision import delete_superseded_business_pages
 
 
+_SNAPSHOT_GUARD = (
+    "root=? AND registered_at=? AND workspace=? AND generation=? AND phase=? "
+    "AND inventory_completed_generation=?"
+)
+
+
 class PreprocessPhaseMixin(PreprocessState):
     def _invalidate_stale_source_refs(self, root: str, stale_paths: list[str],
                                       pending_hashes: dict[str, str]) -> list[str]:
@@ -54,6 +60,31 @@ class PreprocessPhaseMixin(PreprocessState):
 
         return accepted
 
+    def _requeue_missing_source(self, project_identity: tuple[Any, ...]) -> bool:
+        """Abort an unpublishable snapshot only for the same registration and phase."""
+        from . import preprocess as services_module
+        root = str(project_identity[0])
+
+        def reconcile_missing(con: sqlite3.Connection) -> bool:
+            changed = con.execute(
+                "UPDATE projects SET inventory_request_generation=inventory_request_generation+1,"
+                "phase='inventory',status='queued',retry_after=0,next_check_at=0,"
+                "last_error='source_path_missing',updated_at=? WHERE "
+                + _SNAPSHOT_GUARD + " AND paused=0",
+                (services_module.time.time(), *project_identity),
+            ).rowcount == 1
+            if changed:
+                con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
+            return changed
+
+        if self._write_retry(reconcile_missing, actor_priority=0):
+            with self._dirty_lock:
+                self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
+            self._invalidate_status_cache()
+            self._wake_all()
+            return True
+        return False
+
     def _step_hash(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
@@ -81,10 +112,7 @@ class PreprocessPhaseMixin(PreprocessState):
                 or project["inventory_completed_generation"] <= 0
                 and project["inventory_request_generation"] > project["inventory_completed_generation"]):
             return False
-        project_guard = (
-            "root=? AND registered_at=? AND workspace=? AND generation=? AND phase=? "
-            "AND inventory_completed_generation=?"
-        )
+        project_guard = _SNAPSHOT_GUARD
         project_identity = (root, project["registered_at"], project["workspace"],
                             project["project_generation"], project["project_phase"],
                             project["inventory_completed_generation"])
@@ -184,26 +212,7 @@ class PreprocessPhaseMixin(PreprocessState):
             pending, hashed_results = map(list, zip(*pairs, strict=True))
         except services_module._RetryablePreprocessingError as exc:
             if isinstance(exc.__cause__, FileNotFoundError):
-                # A rename or deletion changes inventory membership. Requeue a
-                # full inventory immediately, only for this exact registration
-                # and generation. Never delay it with the hash I/O cooldown.
-                def reconcile_missing(con: sqlite3.Connection) -> bool:
-                    changed = con.execute(
-                        "UPDATE projects SET inventory_request_generation=inventory_request_generation+1,"
-                        "phase='inventory',status='queued',retry_after=0,next_check_at=0,"
-                        "last_error='source_path_missing',updated_at=? WHERE "
-                        + project_guard + " AND paused=0",
-                        (services_module.time.time(), *project_identity),
-                    ).rowcount == 1
-                    if changed:
-                        con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
-                    return changed
-
-                if self._write_retry(reconcile_missing, actor_priority=0):
-                    with self._dirty_lock:
-                        self._watch_revisions[root] = self._watch_revisions.get(root, 0) + 1
-                    self._invalidate_status_cache()
-                    self._wake_all()
+                self._requeue_missing_source(project_identity)
                 return False
             raise
         now = services_module.time.time()
@@ -648,8 +657,13 @@ class PreprocessPhaseMixin(PreprocessState):
                     missing = True
                 except OSError:
                     pass
-            if missing and self.request_project_inventory(root):
-                return True
+            if missing:
+                # A normal inventory request waits for publication, which cannot
+                # finish with a missing batch member. Fence the phase switch.
+                return self._requeue_missing_source((
+                    root, row["registered_at"], row["workspace"], row["generation"],
+                    "deterministic", row["inventory_completed_generation"],
+                ))
             retry_at = services_module.time.time() + 60.0
             self._set_project(root, phase="deterministic", status="queued",
                               last_error="deterministic_batch_incomplete",
