@@ -348,34 +348,123 @@ class ModelPipelineStore:
             db.execute("DELETE FROM examples WHERE record_id=?", (record_id,))
             return True
 
-    def _managed_dataset_exports(self) -> list[dict[str, Any]]:
-        """List default pipeline manifests without following links or exposing content."""
+    @contextmanager
+    def _hold_managed_dataset_directory(
+        self, expected_identity: tuple[int, int] | None = None,
+    ):
+        """Pin the managed directory identity and prevent parent replacement during reset."""
         directory = self.path.parent / "datasets"
-        is_junction = getattr(directory, "is_junction", None)
-        if directory.is_symlink() or (callable(is_junction) and is_junction()):
-            raise ValueError("managed dataset directory cannot be a symlink or junction")
-        if not directory.exists():
-            return []
-        if not directory.is_dir():
-            raise ValueError("managed dataset path must be a directory")
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class ByHandleFileInformation(ctypes.Structure):
+                _fields_ = [
+                    ("attributes", wintypes.DWORD),
+                    ("creation_time", wintypes.FILETIME),
+                    ("last_access_time", wintypes.FILETIME),
+                    ("last_write_time", wintypes.FILETIME),
+                    ("volume_serial", wintypes.DWORD),
+                    ("size_high", wintypes.DWORD),
+                    ("size_low", wintypes.DWORD),
+                    ("link_count", wintypes.DWORD),
+                    ("file_index_high", wintypes.DWORD),
+                    ("file_index_low", wintypes.DWORD),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            ]
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.GetFileInformationByHandle.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(ByHandleFileInformation),
+            ]
+            kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.CreateFileW(
+                str(directory), 0x0080, 0x00000001 | 0x00000002, None, 3,
+                0x02000000 | 0x00200000, None,
+            )
+            handle_value = handle if isinstance(handle, int) else handle.value
+            if handle_value == ctypes.c_void_p(-1).value:
+                error = ctypes.get_last_error()
+                if error in (2, 3):
+                    yield None, None
+                    return
+                raise OSError(error, "cannot pin managed dataset directory")
+            try:
+                info = ByHandleFileInformation()
+                if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                    raise OSError(ctypes.get_last_error(), "cannot identify managed dataset directory")
+                attributes = int(info.attributes)
+                if attributes & 0x00000400:
+                    raise ValueError("managed dataset directory cannot be a symlink or junction")
+                if not attributes & 0x00000010:
+                    raise ValueError("managed dataset path must be a directory")
+                file_index = (int(info.file_index_high) << 32) | int(info.file_index_low)
+                identity = (int(info.volume_serial), file_index)
+                if expected_identity is not None and identity != expected_identity:
+                    raise ValueError("managed dataset directory changed during reset")
+                # No FILE_SHARE_DELETE: this handle prevents replacing or renaming
+                # the checked directory until all child deletions finish.
+                yield identity, handle
+            finally:
+                kernel32.CloseHandle(handle)
+            return
+
+        if not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+            raise RuntimeError("cannot safely pin managed dataset directory on this platform")
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        try:
+            descriptor = os.open(directory, flags)
+        except FileNotFoundError:
+            yield None, None
+            return
+        try:
+            info = os.fstat(descriptor)
+            if (info.st_mode & 0o170000) != 0o040000:
+                raise ValueError("managed dataset path must be a directory")
+            identity = (int(info.st_dev), int(info.st_ino))
+            if expected_identity is not None and identity != expected_identity:
+                raise ValueError("managed dataset directory changed during reset")
+            yield identity, descriptor
+        finally:
+            os.close(descriptor)
+
+    def _managed_dataset_exports(self) -> tuple[tuple[int, int] | None, list[dict[str, Any]]]:
+        """List default pipeline manifests under a pinned directory identity."""
+        directory = self.path.parent / "datasets"
         result: list[dict[str, Any]] = []
         pattern = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}-[0-9a-f]{64}\.json\Z")
-        for path in sorted(directory.iterdir(), key=lambda item: item.name):
-            if not pattern.fullmatch(path.name):
-                continue
-            is_junction = getattr(path, "is_junction", None)
-            if path.is_symlink() or (callable(is_junction) and is_junction()):
-                raise ValueError("managed dataset export cannot be a symlink or junction")
-            if not path.is_file():
-                raise ValueError("managed dataset export must be a regular file")
-            digest = hashlib.sha256()
-            size = 0
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    size += len(chunk)
-                    digest.update(chunk)
-            result.append({"name": path.name, "size_bytes": size, "sha256": digest.hexdigest()})
-        return result
+        with self._hold_managed_dataset_directory() as (identity, handle):
+            if identity is None:
+                return None, result
+            if os.name == "nt":
+                names = [path.name for path in directory.iterdir()]
+            else:
+                names = [entry.name for entry in os.scandir(handle)]
+            for name in sorted(names):
+                if not pattern.fullmatch(name):
+                    continue
+                path = directory / name
+                is_junction = getattr(path, "is_junction", None)
+                if path.is_symlink() or (callable(is_junction) and is_junction()):
+                    raise ValueError("managed dataset export cannot be a symlink or junction")
+                if not path.is_file():
+                    raise ValueError("managed dataset export must be a regular file")
+                digest = hashlib.sha256()
+                size = 0
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        size += len(chunk)
+                        digest.update(chunk)
+                result.append({"name": name, "size_bytes": size, "sha256": digest.hexdigest()})
+        return identity, result
 
     def _capture_reset_snapshot(self, db: sqlite3.Connection) -> dict[str, Any]:
         """Fingerprint all example, teacher, and managed dataset rows without exposing payloads."""
@@ -413,8 +502,11 @@ class ModelPipelineStore:
                 digest.update(encoded)
                 count += 1
             counts[table] = count
-        dataset_files = self._managed_dataset_exports()
+        dataset_directory_identity, dataset_files = self._managed_dataset_exports()
         digest.update(b"managed_dataset_exports\0")
+        encoded_identity = _json(dataset_directory_identity).encode("utf-8")
+        digest.update(len(encoded_identity).to_bytes(8, "big"))
+        digest.update(encoded_identity)
         for item in dataset_files:
             encoded = _json(item).encode("utf-8")
             digest.update(len(encoded).to_bytes(8, "big"))
@@ -426,13 +518,15 @@ class ModelPipelineStore:
             "active_teacher_jobs": active_teacher_jobs,
             "open_training_jobs": open_training_jobs,
             "plan_fingerprint": digest.hexdigest(),
+            "_dataset_directory_identity": dataset_directory_identity,
         }
 
     def capture_reset_plan(self) -> dict[str, Any]:
         """Preview exact shared capture rows eligible for an explicitly confirmed reset."""
         with self._connect() as db:
             db.execute("BEGIN")
-            return self._capture_reset_snapshot(db)
+            plan = self._capture_reset_snapshot(db)
+            return {key: value for key, value in plan.items() if not key.startswith("_")}
 
     def reset_captured_data(self, expected_fingerprint: str, *, deletion_authorized: bool) -> dict[str, Any]:
         """Atomically clear examples and teacher rows bound to the reviewed preview."""
@@ -451,30 +545,37 @@ class ModelPipelineStore:
             if plan["plan_fingerprint"] != expected_fingerprint:
                 raise ValueError("capture reset plan changed; preview again")
             dataset_files = plan["dataset_files"]
-            for item in dataset_files:
-                path = self.path.parent / "datasets" / item["name"]
-                is_junction = getattr(path, "is_junction", None)
-                if path.is_symlink() or (callable(is_junction) and is_junction()):
-                    raise ValueError("managed dataset export changed during reset")
-                digest = hashlib.sha256()
-                size = 0
-                with path.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        size += len(chunk)
-                        digest.update(chunk)
-                if size != item["size_bytes"] or digest.hexdigest() != item["sha256"]:
-                    raise ValueError("managed dataset export changed during reset")
+            directory_identity = plan["_dataset_directory_identity"]
             removed_exports = 0
-            for item in dataset_files:
-                path = self.path.parent / "datasets" / item["name"]
-                try:
-                    path.unlink()
-                    removed_exports += 1
-                except OSError as exc:
-                    raise RuntimeError(
-                        f"capture reset removed {removed_exports} of {len(dataset_files)} managed exports; "
-                        "capture rows remain for a fresh preview"
-                    ) from exc
+            if dataset_files:
+                with self._hold_managed_dataset_directory(directory_identity) as (current_identity, handle):
+                    if current_identity != directory_identity or handle is None:
+                        raise ValueError("managed dataset directory changed during reset")
+                    for item in dataset_files:
+                        path = self.path.parent / "datasets" / item["name"]
+                        is_junction = getattr(path, "is_junction", None)
+                        if path.is_symlink() or (callable(is_junction) and is_junction()):
+                            raise ValueError("managed dataset export changed during reset")
+                        digest = hashlib.sha256()
+                        size = 0
+                        with path.open("rb") as stream:
+                            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                size += len(chunk)
+                                digest.update(chunk)
+                        if size != item["size_bytes"] or digest.hexdigest() != item["sha256"]:
+                            raise ValueError("managed dataset export changed during reset")
+                    for item in dataset_files:
+                        try:
+                            if os.name == "nt":
+                                (self.path.parent / "datasets" / item["name"]).unlink()
+                            else:
+                                os.unlink(item["name"], dir_fd=handle)
+                            removed_exports += 1
+                        except OSError as exc:
+                            raise RuntimeError(
+                                f"capture reset removed {removed_exports} of {len(dataset_files)} managed exports; "
+                                "capture rows remain for a fresh preview"
+                            ) from exc
             deleted = {}
             for table in ("teacher_queue_events", "teacher_queue", "example_events", "examples"):
                 deleted[table] = db.execute(f"DELETE FROM {table}").rowcount

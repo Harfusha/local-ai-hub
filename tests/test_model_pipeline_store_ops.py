@@ -166,3 +166,96 @@ def test_capture_reset_plan_binds_managed_export_bytes(tmp_path):
         store.reset_captured_data(plan["plan_fingerprint"], deletion_authorized=True)
     assert export.is_file()
     assert store.get_record(inserted["record_id"], retrieval_authorized=True) is not None
+
+
+def test_capture_reset_rejects_managed_dataset_parent_swap_before_unlink(tmp_path, monkeypatch):
+    import os
+
+    def create_directory_link(link, target):
+        if os.name != "nt":
+            link.symlink_to(target, target_is_directory=True)
+            return
+
+        import ctypes
+        import struct
+        from ctypes import wintypes
+
+        link.mkdir()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.DeviceIoControl.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+            wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        ]
+        kernel32.DeviceIoControl.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.CreateFileW(
+            str(link), 0x40000000, 0, None, 3, 0x02000000 | 0x00200000, None,
+        )
+        handle_value = handle if isinstance(handle, int) else handle.value
+        if handle_value == ctypes.c_void_p(-1).value:
+            raise OSError(ctypes.get_last_error(), "cannot open junction target")
+        try:
+            substitute = "\\??\\" + str(target.resolve())
+            printed = str(target.resolve())
+            substitute_bytes = substitute.encode("utf-16le")
+            printed_bytes = printed.encode("utf-16le")
+            path_buffer = substitute_bytes + b"\x00\x00" + printed_bytes + b"\x00\x00"
+            reparse = struct.pack(
+                "<IHHHHHH", 0xA0000003, 8 + len(path_buffer), 0,
+                0, len(substitute_bytes), len(substitute_bytes) + 2, len(printed_bytes),
+            ) + path_buffer
+            data = ctypes.create_string_buffer(reparse)
+            returned = wintypes.DWORD()
+            if not kernel32.DeviceIoControl(
+                handle, 0x000900A4, data, len(reparse), None, 0,
+                ctypes.byref(returned), None,
+            ):
+                raise OSError(ctypes.get_last_error(), "cannot create test junction")
+        finally:
+            kernel32.CloseHandle(handle)
+
+    store = ModelPipelineStore(tmp_path / "model_training" / "pipeline.sqlite")
+    inserted = store.record(_sample(12), capture_authorized=True)
+    dataset_dir = tmp_path / "model_training" / "datasets"
+    dataset_dir.mkdir()
+    export_name = "context_budget-" + "c" * 64 + ".json"
+    (dataset_dir / export_name).write_text('{"label":"managed"}', encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_export = outside / export_name
+    outside_export.write_text('{"label":"managed"}', encoding="utf-8")
+    plan = store.capture_reset_plan()
+
+    original_scan = store._managed_dataset_exports
+    displaced = dataset_dir.with_name("datasets-before-swap")
+
+    def scan_then_swap_parent():
+        identity, files = original_scan()
+        dataset_dir.rename(displaced)
+        try:
+            create_directory_link(dataset_dir, outside)
+        except OSError as exc:
+            if dataset_dir.exists():
+                dataset_dir.rmdir()
+            displaced.rename(dataset_dir)
+            pytest.skip(f"directory links are unavailable: {exc}")
+        return identity, files
+
+    monkeypatch.setattr(store, "_managed_dataset_exports", scan_then_swap_parent)
+    try:
+        with pytest.raises(ValueError, match="directory"):
+            store.reset_captured_data(plan["plan_fingerprint"], deletion_authorized=True)
+        assert outside_export.read_text(encoding="utf-8") == '{"label":"managed"}'
+        assert (displaced / export_name).is_file()
+        assert store.get_record(inserted["record_id"], retrieval_authorized=True) is not None
+    finally:
+        is_junction = getattr(dataset_dir, "is_junction", None)
+        if dataset_dir.is_symlink() or (callable(is_junction) and is_junction()):
+            dataset_dir.rmdir() if os.name == "nt" else dataset_dir.unlink()
+        if displaced.exists():
+            displaced.rename(dataset_dir)
