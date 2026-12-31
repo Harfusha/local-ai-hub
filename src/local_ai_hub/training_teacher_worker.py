@@ -142,11 +142,18 @@ class TeacherQueueWorker:
                 },
             }
         elif task == "preprocessing":
-            label = {"type": "object", "additionalProperties": True}
+            from .teacher_file_card_contract import file_card_schema_for_contract
+
+            label = file_card_schema_for_contract(input_value.get("contract_version")) or {
+                "type": "object", "additionalProperties": True,
+            }
         else:
             raise ValueError("unsupported teacher task")
         return {
             "type": "object",
+            "description": "For file-card contracts, ideal_output is the JSON encoding of label. "
+                           "Give each card claim a matching field/value evidence item with an exact source quote. "
+                           "Include offset evidence for every card evidence quote.",
             "required": ["ideal_output", "label", "reason", "confidence", "evidence"],
             "additionalProperties": False,
             "properties": {

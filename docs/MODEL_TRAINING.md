@@ -48,6 +48,13 @@ inspection, use `--decision primary|secondary|reject`,
 are rejected. An invalid independent review cannot approve a label.
 The approved event retains the exact chosen proposal and review receipt.
 
+Versioned `file-card:<analyzer-version>` proposals use the current file-card
+generation schema. The teacher must return identical JSON in `ideal_output`
+and `label`, with source quotes and exact offsets for every claim. Unknown
+versions, missing evidence, invalid flow references and extra host-owned
+fields are rejected. Source matching proves quotation provenance; a human
+still checks whether the quoted source supports the claim.
+
 ## Fine-tuning default and selection rule
 
 New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. For supported training tasks, keep existing full checkpoints and reports as comparison artifacts; do not overwrite them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.

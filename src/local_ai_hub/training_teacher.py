@@ -163,6 +163,12 @@ def validate_teacher_proposal(proposal: Mapping[str, Any], *, source_text: str |
             errors.append("source_text must equal the supplied preprocessing source")
         if not isinstance(label, dict):
             errors.append("preprocessing label must be a structured object")
+        if preprocess_input is not None and isinstance(preprocess_input["contract_version"], str):
+            from .teacher_file_card_contract import validate_file_card_proposal
+
+            errors.extend(validate_file_card_proposal(
+                preprocess_input["contract_version"], top["ideal_output"], label, top["evidence"], source_text,
+            ))
     else:
         errors.append("task must be decision, embedding, or preprocessing")
 
