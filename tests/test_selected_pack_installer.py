@@ -240,7 +240,10 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     assert candidates[0]["experiment_options"]
     assert all(option["requires_approval"] is True and option["expected_gain"] == 0
                for option in candidates[0]["experiment_options"])
-    assert all(row["experiment_options"] == [] for row in candidates[1:])
+    assert candidates[1]["experiment_options"] == []
+    assert candidates[2]["experiment_options"]
+    assert all(option["requires_approval"] is True and option["expected_gain"] == 0
+               for option in candidates[2]["experiment_options"])
     assert candidates[0]["qualification_baseline_priority"] < candidates[1]["qualification_baseline_priority"]
     assert candidates[0]["model_identity"]["sha256"] == candidates[0]["recipe"]["model_sha256"]
     assert candidates[0]["runtime_identity"]["version"] == candidates[0]["backend_id"].split(":")[1]

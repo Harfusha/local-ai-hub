@@ -203,6 +203,7 @@ def _http_model_ids(url: str, timeout: float) -> set[str] | None:
 _SUPPORTED_LLAMA_SERVER_PROFILES = frozenset({
     "nomic-cuda-batch64-t2",
     "nomic-notebook-cpu-batch8-t4",
+    "gemma-cpu-short-4k",
     "qwen-cuda-short-q4-dflash2-n7",
 })
 
@@ -310,6 +311,12 @@ class SelectedStockLlamaServerCommandFactory:
             if type(projector) is not str:
                 raise ManagedStockSmokeError("managed_stock_smoke_projector_missing")
             _append_flag(argv, supported, "--mmproj", projector)
+
+        if profile_id == "gemma-cpu-short-4k":
+            if (runtime.get("accelerator") != "cpu" or route.get("gpu_layers") != 0
+                    or route.get("reasoning") != "off" or route.get("context_shift") is not False):
+                raise ManagedStockSmokeError("managed_stock_smoke_cpu_profile_invalid")
+            _append_flag(argv, supported, "--reasoning", "off")
 
         if profile_id == "qwen-cuda-short-q4-dflash2-n7":
             from .preprocessing_speculative_presets import (
