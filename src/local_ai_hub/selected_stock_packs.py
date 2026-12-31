@@ -30,6 +30,7 @@ SCHEMA = "hub-selected-stock-local-pack/1"
 RUNTIME_REVISION = "30b3543c9438d7a05f3e085a2e232e2b071ad974"
 NOMIC = NOMIC_V2_MOE_MODEL
 QWEN = "qwen3.5:4b-q4_K_M"
+QWEN_VISION = "qwen3.5:9b-nvfp4-vision"
 GEMMA = "gemma4:e2b-it-qat-q4_0"
 # Exact hashed files from the tested b13584 CUDA, stock CPU-on-SYCL-binary
 # and OpenVINO Arc closures respectively. CPU's additional 23 utility/extras
@@ -194,6 +195,13 @@ def _artifact(filename: str, size: int, sha: str, kind: str,
 def _artifacts(model: str) -> list[dict[str, Any]]:
     if model == NOMIC:
         return [_artifact(NOMIC_Q5_FILENAME, 370828256, NOMIC_Q5_SHA256, "model")]
+    if model == QWEN_VISION:
+        return [
+            _artifact("Qwen3.5-9B-NVFP4.gguf", 8462014912,
+                      "11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db", "model"),
+            _artifact("Qwen3.5-9B.mmproj.gguf", 921705024,
+                      "1da0e186a2b9fc9bb27915d49cbe9c2a347ce597062db3951880eaec95174e3d", "projector"),
+        ]
     named = short_speculation_parameters(model)
     if model == QWEN:
         return [
@@ -234,7 +242,36 @@ def _nomic_settings(cuda: bool) -> dict[str, Any]:
 
 def _profile(profile_id: str) -> dict[str, Any]:
     """The ID selects one exact local recipe; no silent substitute or fallback."""
-    if profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12"):
+    if profile_id == "qwen-vision-nvfp4-b13584-cuda":
+        model, accel = QWEN_VISION, "cuda"
+        artifacts = _artifacts(model)
+        route = {
+            "model_filename": artifacts[0]["filename"], "model_sha256": artifacts[0]["sha256"],
+            "mmproj_filename": artifacts[1]["filename"], "mmproj_sha256": artifacts[1]["sha256"],
+            "context_length": 8192, "parallel": 1, "threads": 4, "threads_batch": 4,
+            "batch_size": 128, "ubatch_size": 32, "gpu_layers": 99, "fit": "off",
+            "cache_type_k": "q4_0", "cache_type_v": "q4_0", "flash_attention": "on",
+            "image_min_tokens": 1024, "load_mode": "mmap",
+        }
+        execution = {
+            "native_device": "CUDA0", "managed_alias": "high-qwen35-nvfp4-vision",
+            "managed_url": "http://127.0.0.1:12438", "load_on_startup": False,
+            "models_max": 1, "fallback_to_ollama": False, "allow_cpu_fallback": False,
+            "input_modality": "text+image", "output_limit_policy": "consumer-specific bounded request",
+            "relative_visual_estimates_are_calibrated_geometry": False,
+            "historical_commit": "cad091d8bf3338b9d45f2e4116c2b42a19b59223",
+            "historical_evidence_files": {
+                "source.json": "4085bf35247b361d6ab772e8d1f8ab482b6306956f368e388bb27f551d8e0408",
+                "result.json": "5d15aef04ee3a8ce097713be12aaee3fc5a7ce1362609b08f66409b94a9b74e6",
+            },
+            "historical_quality": {"http_200": "7/7", "visual_fields": "18/19",
+                                   "known_case": "plate-top height expected 68 mm, actual 88 mm"},
+        }
+        receipt = None
+        evidence = "managed_red_cold_warm_and_5_visual_cases_partial_not_qualified"
+        role, scope, status = "vision", "specialist_visual_tasks", "candidate_partial_quality_gap"
+        archive = None
+    elif profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12"):
         cuda = profile_id == "nomic-cuda-batch64-t2"
         model, accel = NOMIC, "cuda" if cuda else "cpu"
         route = _nomic_settings(cuda)
