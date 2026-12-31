@@ -201,6 +201,39 @@ def test_cli_planning_reads_persisted_attempt_suppression_ids(tmp_path: Path, mo
     }
 
 
+def test_cli_discovery_binds_generated_schedule_to_portable_store(tmp_path: Path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_schedule_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    request = {
+        "hardware": {"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16}},
+        "role": "embedding",
+        "benchmark_suite": {
+            "suite_id": "embed-v1", "data_sha256": "c" * 64, "seed": 7,
+            "methodology": {"id": "quality-latency-v1"}, "max_experiments": 2,
+        },
+        "candidates": [{
+            "id": "recipe-cpu", "model_id": "approved/model@r1", "backend_id": "cpu@v1",
+            "qualification_status": "candidate", "roles": ["embedding"], "requires": ["avx2"],
+            "capability_predicates": {"requires": ["avx2"]},
+            "model_identity": {"id": "approved/model", "revision": "r1", "sha256": "a" * 64},
+            "runtime_identity": {"id": "cpu", "version": "v1", "closure_sha256": "b" * 64},
+            "recipe": {"threads": 4}, "experiment_options": [
+                {"id": "threads-8", "parameters": {"threads": 8}, "expected_gain": 0.1},
+            ],
+        }],
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
+
+    result = cli._read_input("-", state_dir=str(tmp_path))
+
+    planned = result["experiment_schedule_plan"]
+    assert planned["execution"]["performed"] is False
+    assert [row["baseline"] for row in planned["results"]] == [True, False]
+    assert [row["parameters"] for row in planned["results"]] == [{"threads": 4}, {"threads": 8}]
+
+
 def test_cli_requires_explicit_state_directory_for_listing():
     result = _run("--list-candidates")
 

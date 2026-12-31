@@ -70,6 +70,15 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
     )
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+    from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
+
+    store = RecipeCandidateStore(Path(state_dir)) if state_dir is not None else None
+    result["experiment_schedule_plan"] = plan_recipe_discovery_experiments(
+        store,
+        result,
+        max_experiments=value.get("max_experiments", result["benchmark"]["max_experiments"]),
+    )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,
