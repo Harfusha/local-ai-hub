@@ -254,3 +254,138 @@ def plan_recipe_experiment_schedule(
         ],
         "results": rows,
     }
+
+
+def plan_recipe_discovery_experiments(
+    store: RecipeCandidateStore | None,
+    discovery_plan: Mapping[str, Any],
+    *,
+    max_experiments: int,
+) -> dict[str, Any]:
+    """Bind generated discovery rows to exact scheduler identities without running them.
+
+    Rows lacking a canonical scheduler_input stay visible as identity blockers.
+    The baseline must remain first. Store lookup suppresses only verified results.
+    """
+    if not isinstance(discovery_plan, Mapping):
+        raise RecipeExperimentScheduleError("recipe_discovery_plan_required")
+    if type(max_experiments) is not int or not 1 <= max_experiments <= 128:
+        raise RecipeExperimentScheduleError("recipe_experiment_budget_invalid")
+    benchmark = discovery_plan.get("benchmark")
+    schedule = benchmark.get("schedule", []) if isinstance(benchmark, Mapping) else []
+    if not isinstance(schedule, Sequence) or isinstance(schedule, (str, bytes)):
+        raise RecipeExperimentScheduleError("recipe_discovery_schedule_invalid")
+
+    complete: list[dict[str, Any]] = []
+    incomplete: dict[int, dict[str, Any]] = {}
+    seen_ids: set[str] = set()
+    for index, item in enumerate(schedule):
+        if not isinstance(item, Mapping):
+            raise RecipeExperimentScheduleError("recipe_discovery_schedule_item_invalid")
+        baseline = item.get("kind") == "baseline"
+        if baseline is not (index == 0):
+            raise RecipeExperimentScheduleError("recipe_discovery_baseline_order_invalid")
+        scheduler_input = item.get("scheduler_input")
+        candidate = scheduler_input.get("candidate") if isinstance(scheduler_input, Mapping) else None
+        spec = scheduler_input.get("spec") if isinstance(scheduler_input, Mapping) else None
+        experiment_id = item.get("experiment_id")
+        if not isinstance(candidate, Mapping) or not isinstance(spec, Mapping):
+            incomplete[index] = {
+                "experiment_id": experiment_id,
+                "candidate_id": item.get("candidate_id"),
+                "baseline": baseline,
+                "status": "identity_incomplete",
+                "identity_type": item.get("experiment_identity_type"),
+            }
+            continue
+        if not isinstance(experiment_id, str) or _SHA256.fullmatch(experiment_id) is None:
+            raise RecipeExperimentScheduleError("recipe_discovery_experiment_identity_invalid")
+        if experiment_id in seen_ids:
+            raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
+        seen_ids.add(experiment_id)
+        complete.append({"candidate": candidate, "spec": spec, "baseline": baseline})
+
+    if schedule and (0 in incomplete or not complete):
+        rows = [incomplete.get(index, {
+            "experiment_id": item.get("experiment_id"),
+            "candidate_id": item.get("candidate_id"),
+            "baseline": item.get("kind") == "baseline",
+            "status": "not_planned",
+        }) for index, item in enumerate(schedule)]
+        return {
+            "schema": "hub-recipe-experiment-plan/1",
+            "execution": {"performed": False, "install_performed": False, "activation_performed": False},
+            "authorization_required": False,
+            "execution_blockers": [
+                "exact_baseline_scheduler_input_missing",
+                "recipe_bound_task_execution_api_missing",
+                "installed_artifact_admission_unavailable",
+                "authenticated_runtime_closure_receipt_missing",
+                "cleanup_receipt_missing",
+            ],
+            "results": rows,
+        }
+
+    if store is None:
+        return {
+            "schema": "hub-recipe-experiment-plan/1",
+            "execution": {"performed": False, "install_performed": False, "activation_performed": False},
+            "authorization_required": False,
+            "execution_blockers": [
+                "candidate_store_unavailable",
+                "recipe_bound_task_execution_api_missing",
+                "installed_artifact_admission_unavailable",
+                "authenticated_runtime_closure_receipt_missing",
+                "cleanup_receipt_missing",
+            ],
+            "results": [
+                {
+                    "experiment_id": item.get("experiment_id"),
+                    "candidate_id": item.get("candidate_id"),
+                    "baseline": item.get("kind") == "baseline",
+                    "status": "candidate_store_unavailable",
+                }
+                for item in schedule if isinstance(item, Mapping)
+            ],
+        }
+
+    if not complete:
+        return {
+            "schema": "hub-recipe-experiment-plan/1",
+            "execution": {"performed": False, "install_performed": False, "activation_performed": False},
+            "authorization_required": False,
+            "execution_blockers": ["baseline_experiment_missing"],
+            "results": [],
+        }
+
+    planned = plan_recipe_experiment_schedule(store, complete, max_experiments=max_experiments)
+    by_id = {row["experiment_id"]: row for row in planned["results"]}
+    results: list[dict[str, Any]] = []
+    for index, item in enumerate(schedule):
+        if index in incomplete:
+            results.append(incomplete[index])
+            continue
+        planned_row = by_id.get(item["experiment_id"])
+        if planned_row is None:
+            results.append({
+                "experiment_id": item["experiment_id"],
+                "candidate_id": item.get("candidate_id"),
+                "baseline": item.get("kind") == "baseline",
+                "status": "identity_missing_from_scheduler",
+            })
+            continue
+        results.append({
+            **planned_row,
+            "kind": item.get("kind"),
+            "parameters": deepcopy(item.get("parameters")),
+            "candidate_qualification_status": item.get("candidate_qualification_status"),
+            "requires_approval": item.get("requires_approval", False),
+            "expected_gain": item.get("expected_gain"),
+        })
+    planned["results"] = results
+    if incomplete:
+        planned["authorization_required"] = False
+        planned["execution_blockers"] = [
+            *planned["execution_blockers"], "one_or_more_experiment_identities_incomplete",
+        ]
+    return planned

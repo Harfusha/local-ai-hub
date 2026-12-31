@@ -7,7 +7,7 @@ import sys
 from types import SimpleNamespace
 
 from local_ai_hub import http_server, mcp_server, mcp_tools_recipe_candidates, state_paths
-from local_ai_hub.http_routes_post import build_recipe_experiment_response
+from local_ai_hub.http_routes_post import build_recipe_discovery_response, build_recipe_experiment_response
 from local_ai_hub.operation_contracts import operation_actions
 from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
 
@@ -69,6 +69,52 @@ def test_mcp_experiment_plan_is_registered_and_read_only(monkeypatch, tmp_path):
     assert result["success"] is True
     assert result["schedule"]["execution"]["performed"] is False
     assert result["schedule"]["results"][0]["status"] == "awaiting_explicit_authorization"
+
+
+def test_discovery_plan_auto_binds_baseline_and_options_to_store_schedule(monkeypatch, tmp_path):
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda *_args, **_kwargs: tmp_path)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"server": {}}), raising=False)
+    candidate = {
+        "id": "recipe-candidate",
+        "model_id": "approved/model@rev1",
+        "backend_id": "native-cpu@build1",
+        "qualification_status": "candidate",
+        "roles": ["embedding"],
+        "requires": ["avx2"],
+        "capability_predicates": {"requires": ["avx2"]},
+        "model_identity": {"id": "approved/model", "revision": "rev1", "sha256": "a" * 64},
+        "runtime_identity": {"id": "native-cpu", "version": "build1", "closure_sha256": "b" * 64},
+        "runtime_supported_parameters": ["threads"],
+        "recipe": {"threads": 4},
+        "experiment_options": [
+            {"id": "threads-8", "parameters": {"threads": 8}, "expected_gain": 0.1},
+        ],
+    }
+    request = {
+        "role": "embedding",
+        "hardware": {"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16}},
+        "candidates": [candidate],
+        "benchmark_suite": {
+            "suite_id": "embed-heldout-v1",
+            "data_sha256": "c" * 64,
+            "seed": 7,
+            "methodology": {"id": "embedding-quality-v1"},
+            "max_experiments": 2,
+        },
+    }
+
+    result = build_recipe_discovery_response(request)
+
+    planned = result["experiment_schedule_plan"]
+    assert planned["execution"]["performed"] is False
+    assert [row["baseline"] for row in planned["results"]] == [True, False]
+    assert [row["status"] for row in planned["results"]] == [
+        "awaiting_explicit_authorization", "awaiting_explicit_authorization",
+    ]
+    assert [row["parameters"] for row in planned["results"]] == [
+        {"threads": 4}, {"threads": 8},
+    ]
+    assert all(len(row["experiment_id"]) == 64 for row in planned["results"])
 
 
 def test_cli_experiment_plan_reads_stdin_and_never_executes(tmp_path):

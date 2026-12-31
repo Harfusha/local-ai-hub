@@ -125,6 +125,22 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
                 for candidate in candidates
             ],
         }
+    from .recipe_experiment_scheduler import plan_recipe_discovery_experiments
+    from .recipe_candidate_store import RecipeCandidateStore
+
+    app = services_module.APP
+    config = getattr(app, "config", None) if app is not None else None
+    store = None
+    if isinstance(config, dict):
+        from .state_paths import configured_state_dir
+        store = RecipeCandidateStore(configured_state_dir(config, create=False))
+    schedule_limit = payload.get("max_experiments")
+    if schedule_limit is None:
+        suite = payload.get("benchmark_suite")
+        schedule_limit = suite.get("max_experiments", 8) if isinstance(suite, dict) else 8
+    result["experiment_schedule_plan"] = plan_recipe_discovery_experiments(
+        store, result, max_experiments=schedule_limit,
+    )
     result["hardware_evidence"] = {
         "source": "local_detection" if detected_hardware is not None else "caller_supplied",
         "verified_physical_device": False,

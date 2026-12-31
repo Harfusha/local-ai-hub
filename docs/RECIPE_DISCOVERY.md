@@ -30,6 +30,8 @@ Requests may include `attempted_experiment_ids` to suppress proposals already tr
 
 The result uses schema `hub-recipe-discovery-plan/1`. It reports compatible and rejected candidates with reasons, nearest rejected candidates, a non-activating fallback candidate with unverified qualification provenance, experiment proposals, benchmark requirements, Pareto fronts for comparable verified measurements, and evidence gaps. Every proposal has `execution_authorized: false`.
 
+HTTP discovery also returns `experiment_schedule_plan`, a read-only binding of the generated baseline-first schedule to the candidate store. It checks canonical experiment identities and suppresses only trusted verified results. The response does not execute experiments or grant authorization; missing candidate-store state or exact identity data remains visible as a blocker.
+
 When no qualified baseline exists, candidates that satisfy the requested role and every reported hard hardware/resource requirement can still receive a baseline-first qualification schedule. They remain rejected for selection and fallback; unknown or unsupported hard capabilities and resource shortfalls keep their experiments out of the proposal list. This schedule is advisory and never grants execution approval.
 
 Unqualified baseline proposals honor an explicit portable `qualification_baseline_priority` from the catalog, then preferred-capability matches, then stable candidate ID. It does not change qualified-candidate selection.
