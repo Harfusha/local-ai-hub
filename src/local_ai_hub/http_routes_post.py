@@ -150,9 +150,6 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
             trust_config = effective_config.get("recipe_discovery", {})
             keys = trust_config.get("trusted_public_keys", []) if isinstance(trust_config, dict) else []
             trusted_keys = tuple(key for key in keys if isinstance(key, str)) if isinstance(keys, list) else ()
-            candidates = owned_qualified_stock_candidates(
-                configured_state_dir(effective_config, create=False), candidates, trusted_public_keys=trusted_keys,
-            )
     hardware = payload.get("hardware")
     detected_hardware = None
     if hardware is None:
@@ -161,6 +158,12 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         hardware = detected_hardware
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")
+    if payload.get("candidate_catalog") == "selected_stock_models" and isinstance(effective_config, dict):
+        candidates = owned_qualified_stock_candidates(
+            configured_state_dir(effective_config, create=False), candidates, trusted_public_keys=trusted_keys,
+            hardware=hardware,
+            preferred_version=(payload.get("qualified_recipe_version") if payload.get("role") != "preprocessing" else None),
+        )
     if payload.get("candidate_catalog") == "selected_stock_models" and payload.get("role") == "preprocessing":
         if isinstance(effective_config, dict):
             from .recipe_preprocessing_publication import qualified_preprocessing_candidates

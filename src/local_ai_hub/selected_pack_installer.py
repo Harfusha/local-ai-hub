@@ -579,7 +579,8 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
     """Project approved-model recipes into existing recipe-discovery contract."""
     profile_ids_by_role = {
         "embedding": ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"),
-        "preprocessing": ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k"),
+        "preprocessing": ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
+                          "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k"),
         "vision": ("qwen-vision-nvfp4-b13584-cuda",),
     }
     profile_ids = profile_ids_by_role.get(role)

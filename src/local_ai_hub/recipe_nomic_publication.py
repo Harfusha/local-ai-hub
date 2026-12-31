@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from statistics import median
 import threading
 from collections import OrderedDict
@@ -45,6 +46,7 @@ def _signed_qualification_measurement(record: dict) -> dict | None:
 
 def owned_qualified_stock_candidates(
     state_dir: Path, candidates: list[dict], *, trusted_public_keys: tuple[str, ...] = (),
+    hardware: dict | None = None, preferred_version: str | None = None,
 ) -> list[dict]:
     """Overlay exact stock recipes only after verifying a trusted signature."""
     from .recipe_qualification_signatures import bundled_signed_recipes, verify_recipe_record
@@ -62,16 +64,32 @@ def owned_qualified_stock_candidates(
         ):
             owned.append(row)
             local_versions.add(row["version"])
+    from .recipe_discovery import _qualified_portable_failures
+
+    if preferred_version is not None and (type(preferred_version) is not str or re.fullmatch(r"[a-f0-9]{64}", preferred_version) is None):
+        raise ValueError("recipe_qualified_version_invalid")
     result = []
+    selected = False
     for candidate in candidates:
         matches = [row for row in owned if row["candidate_id"] == candidate["id"]
                    and row["role"] in candidate.get("roles", ())
                    and row["model_identity"] == candidate.get("model_identity")
                    and row["runtime_identity"] == candidate.get("runtime_identity")
                    and row["capability_predicates"] == candidate.get("capability_predicates")
-                   and row["recipe"] == candidate.get("recipe")]
-        if matches:
-            row = max(matches, key=lambda item: item["version"])
+                   and row["recipe"] == candidate.get("recipe")
+                   and (preferred_version is None or row["version"] == preferred_version)]
+        if hardware is not None:
+            matches = [row for row in matches if not _qualified_portable_failures(
+                {**candidate, "qualified_portable_requirements": row["qualification_review"]["portable_requirements"]},
+                hardware) and _signed_qualification_measurement(row) is not None]
+        measurements = [(row, _signed_qualification_measurement(row)) for row in matches]
+        if hardware is not None and len({m["comparison_key"] for _, m in measurements}) > 1:
+            measurements = []
+        if measurements:
+            row, _ = min(measurements, key=lambda pair: (
+                -(pair[1] or {}).get("quality_score", 0), (pair[1] or {}).get("duration_ms", float("inf")),
+                pair[0]["version"]))
+            selected = True
             candidate = {**candidate, "qualification_status": "qualified",
                          "qualified_portable_requirements": row["qualification_review"].get("portable_requirements"),
                          "qualification_evidence": row["version"], "activation_authorized": False}
@@ -79,6 +97,8 @@ def owned_qualified_stock_candidates(
             if measurement is not None:
                 candidate["qualified_measurement"] = measurement
         result.append(candidate)
+    if preferred_version is not None and not selected:
+        raise ValueError("recipe_qualified_version_incompatible_or_unavailable")
     return result
 
 

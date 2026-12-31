@@ -65,7 +65,7 @@ class StockPackTests(unittest.TestCase):
         self.assertEqual(cuda["artifacts"][0]["repository"], "nomic-ai/nomic-embed-text-v2-moe-GGUF")
         self.assertEqual(cuda["artifacts"][0]["revision"], "ffbcf4c99e5d617dda10ec8c0e9f75754b0cbb80")
         self.assertEqual(short["artifacts"], long["artifacts"])
-        self.assertIsNone(short["artifacts"][1]["revision"])
+        self.assertEqual(short["artifacts"][1]["revision"], "5253639948c42e6aeae90ed58914635125b26ff4")
         self.assertEqual(arc["artifacts"], arc16["artifacts"])
         self.assertEqual([len(x["runtime_files"]) for x in (cuda, cpu, arc, gemma_cpu)], [27, 51, 58, 51])
         self.assertEqual([sum(r[1] for r in x["runtime_files"]) for x in (cuda, cpu, arc, gemma_cpu)],

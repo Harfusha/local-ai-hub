@@ -26,7 +26,7 @@ def plan_qualified_stock_installation(
             or not isinstance(actual_capabilities, (list, tuple))):
         raise PortablePackError("qualified_install_inventory_invalid")
     candidates = owned_qualified_stock_candidates(
-        state_dir, selected_stock_recipe_candidates(role), trusted_public_keys=trusted_public_keys,
+        state_dir, selected_stock_recipe_candidates(role), trusted_public_keys=trusted_public_keys, hardware=hardware,
     )
     if role == "preprocessing":
         from .recipe_preprocessing_publication import qualified_preprocessing_candidates
