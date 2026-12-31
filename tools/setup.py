@@ -4027,6 +4027,35 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
         if preimage is not None:
             blocks = [preimage[:-len(MARKER_END)].rstrip("\r\n")]
         servers_to_write = {"local-ai": servers["local-ai"]} if "local-ai" not in before_servers else {}
+    elif disable_bundled_hub_mcp and any(name != "local-ai" for name in set(existing_servers) | set(servers)):
+        # Migrate only the canonical owned local-ai transport sections.
+        # Regenerating the whole marker can drop unrelated managed MCPs.
+        if preimage is None or "local-ai" not in existing_servers:
+            raise ValueError("Codex split route requires a canonical owned local-ai stanza")
+        retained: list[str] = []
+        removed: set[str] = set()
+        for section in re.split(r"(?m)(?=^\[)", preimage[:-len(MARKER_END)]):
+            lines = section.splitlines()
+            header = lines[0] if lines else ""
+            if header not in {"[mcp_servers.local-ai]", "[mcp_servers.local-ai.env]"}:
+                retained.append(section)
+                continue
+            if header in removed or any(
+                "#" in line or not re.fullmatch(r"[A-Za-z0-9_-]+ = [^\r\n]+", line)
+                for line in lines[1:] if line.strip()
+            ):
+                raise ValueError("Ambiguous owned Codex local-ai stanza; configuration preserved")
+            removed.add(header)
+        retained_block = "".join(retained)
+        try:
+            retained_servers = tomllib.loads(retained_block).get("mcp_servers", {})
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError("Ambiguous owned Codex local-ai stanza; configuration preserved") from exc
+        if ("[mcp_servers.local-ai]" not in removed
+                or retained_servers != {name: entry for name, entry in existing_servers.items() if name != "local-ai"}):
+            raise ValueError("Ambiguous owned Codex local-ai stanza; configuration preserved")
+        blocks = [retained_block]
+        servers_to_write = {"local-ai": servers["local-ai"]}
     for name, entry in servers_to_write.items():
         entry = preserve_isolated_hub_args(name, existing_servers.get(name), entry)
         # Never overwrite an explicitly user-managed block.

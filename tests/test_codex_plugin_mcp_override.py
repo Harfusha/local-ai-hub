@@ -263,6 +263,59 @@ def test_unrelated_managed_mcp_policy_is_not_dropped_by_split(tmp_path, monkeypa
     assert calls["refresh"] == calls["retire"] == []
 
 
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+@pytest.mark.parametrize("unrelated_first", [False, True])
+def test_owned_stdio_upgrade_preserves_unrelated_managed_mcp_bytes(tmp_path, monkeypatch, line_ending, unrelated_first):
+    home = tmp_path / "profile"
+    local = ('[mcp_servers.local-ai]\ncommand = "old-python"\n'
+             'args = ["-m", "local_ai_hub.mcp_server"]\n'
+             'enabled = true\nrequired = false\nstartup_timeout_sec = 91\n'
+             'default_tools_approval_mode = "prompt"\n\n'
+             '[mcp_servers.local-ai.env]\nLOCAL_AI_AGENT = "codex"\n\n')
+    unrelated = ('[mcp_servers.serena]\ncommand = "existing-serena"\n'
+                 'args = ["fixture"]\ndefault_tools_approval_mode = "prompt"\n\n')
+    body = ('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n'
+            + setup.MARKER_BEGIN + '\n'
+            + (unrelated + local if unrelated_first else local + unrelated)
+            + setup.MARKER_END + '\n').replace("\n", line_ending)
+    path = _config(home, body)
+    calls, run = _fixture(tmp_path, monkeypatch, [home])
+
+    assert run() == []
+    after = path.read_bytes()
+    assert unrelated.replace("\n", line_ending).encode("utf-8") in after
+    parsed = tomllib.loads(after.decode("utf-8"))
+    before = tomllib.loads(body)
+    assert parsed["mcp_servers"]["serena"] == before["mcp_servers"]["serena"]
+    assert parsed["mcp_servers"]["local-ai"]["url"] == URL
+    assert parsed["mcp_servers"]["local-ai"]["startup_timeout_sec"] == 91
+    assert "command" not in parsed["mcp_servers"]["local-ai"]
+    assert "env" not in parsed["mcp_servers"]["local-ai"]
+    assert parsed["plugins"][PLUGIN]["mcp_servers"]["local-ai"] == {"enabled": False}
+    assert run() == []
+    assert path.read_bytes() == after
+    assert calls["refresh"] == calls["retire"] == []
+
+
+@pytest.mark.parametrize("local", [
+    '[mcp_servers."local-ai"]\ncommand = "old-python"\n',
+    '[mcp_servers.local-ai]\ncommand = "old-python"\n# edited transport note\n',
+    '[mcp_servers.local-ai]\ncommand = "old-python"\nargs = [\n  "fixture",\n]\n',
+    '[mcp_servers.local-ai]\ncommand = "old-python"\n[mcp_servers.local-ai.tools.example]\napproval_mode = "prompt"\n',
+])
+def test_ambiguous_owned_stdio_upgrade_preserves_entire_config(tmp_path, monkeypatch, local):
+    home = tmp_path / "profile"
+    body = ('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n'
+            + setup.MARKER_BEGIN + '\n' + local
+            + '[mcp_servers.serena]\ncommand = "existing-serena"\n'
+            + setup.MARKER_END + '\n')
+    path = _config(home, body)
+    calls, run = _fixture(tmp_path, monkeypatch, [home])
+    assert run()
+    assert path.read_bytes() == body.encode("utf-8")
+    assert calls["refresh"] == calls["retire"] == []
+
+
 def test_owned_block_refusal_preserves_config_after_split_preflight(tmp_path, monkeypatch):
     home = tmp_path / "profile"
     body = ('[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n'
