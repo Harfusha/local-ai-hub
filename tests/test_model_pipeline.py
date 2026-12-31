@@ -141,7 +141,7 @@ def test_durable_teacher_queue_recovers_expired_worker_and_waits_for_human_revie
         "input": {"request": sample["input"]["request"],
                   "options": sample["allowed_options"],
                   "contract_version": sample["contract_version"]},
-        "raw_output": {"selected": "fast"},
+        "raw_output": None,
         "ideal_output": {"selected": "fast"},
         "label": {"selected": "fast", "abstain": False},
         "reason": "Fixture teacher selected legal option from captured contract.",

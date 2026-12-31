@@ -138,25 +138,29 @@ def test_worker_uses_privacy_preserving_typed_features_for_decision_capture(tmp_
     ]
 
 
-def test_direct_submission_cannot_replace_typed_decision_input(tmp_path) -> None:
+@pytest.mark.parametrize("changed", ["input", "raw_output"])
+def test_direct_submission_cannot_replace_captured_decision_data(tmp_path, changed) -> None:
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     record = store.record({
         "task_types": ["routing"], "role": "routing",
         "input": {"features": {"text_length": 17}},
         "allowed_options": ["fast_code", "reasoning"],
         "contract_version": "laya-decision-v1", "group_id": "fixture",
+        "result": {"raw_output": "original synthetic output"},
         "provenance": {"source": "synthetic-fixture"},
     }, capture_authorized=True)
     queued = store.enqueue_teacher(record["record_id"], "decision", capture_authorized=True)
     claim = store.claim_teacher_job(queued["queue_id"], "fixture-worker")
     sample = store.get_record(record["record_id"], retrieval_authorized=True)["sample"]
     inputs = TeacherQueueWorker._captured_input("decision", sample)
-    inputs["request"] = "Unrelated synthetic request"
+    if changed == "input":
+        inputs["request"] = "Unrelated synthetic request"
     worker = _worker(store, lambda *_: {})
     proposal = worker._bind_identity({
         "ideal_output": "fast_code", "label": {"selected": "fast_code", "abstain": False},
         "reason": "Synthetic fixture", "confidence": 0.9, "evidence": [],
-    }, record_id=record["record_id"], task="decision", input_value=inputs, raw_output=None)
+    }, record_id=record["record_id"], task="decision", input_value=inputs,
+       raw_output="forged synthetic output" if changed == "raw_output" else "original synthetic output")
     result = store.submit_teacher_response(queued["queue_id"], "fixture-worker", claim["revision"], proposal)
     assert result["status"] == "abstained"
 

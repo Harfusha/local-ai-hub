@@ -657,6 +657,8 @@ class ModelPipelineStore:
         else:
             if candidate.get("input") != expected_input:
                 mismatches.append("proposal input does not match captured input")
+        if candidate.get("raw_output") != TeacherQueueWorker._raw_output(record["sample"]):
+            mismatches.append("proposal raw_output does not match captured output")
         if mismatches:
             validation = TeacherValidation("abstained", candidate, (*validation.errors, *mismatches))
             result = TeacherRepairResult(validation, result.attempts)
