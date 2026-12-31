@@ -191,3 +191,31 @@ def test_scheduler_admits_separate_reviewer_and_deduplicates(tmp_path, monkeypat
     finally:
         for _, _, job in calls:
             job.done.set()
+
+
+def test_review_recovers_expired_lease_after_store_reopen(tmp_path):
+    import sqlite3
+    import time
+
+    store, qid, _, generate = fixture(tmp_path)
+    handle = prepare_review(store, qid, "secondary", "r2")
+    db = sqlite3.connect(store.path)
+    try:
+        db.execute(
+            """UPDATE teacher_reviews SET status='running', revision=revision+1,
+               lease_expires=? WHERE queue_id=? AND reviewer_model=?
+               AND reviewer_revision=? AND primary_sha256=?""",
+            (time.time() - 1, qid, handle["model"], handle["model_revision"],
+             handle["primary_sha256"]),
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    reopened = ModelPipelineStore(store.path)
+    assert review_status(reopened, qid)[0]["status"] == "running"
+    receipt = run_review(reopened, handle, generate)
+
+    assert receipt["status"] == "agreement"
+    assert review_status(reopened, qid)[0]["status"] == "agreement"
+    assert run_review(reopened, handle, lambda *_: pytest.fail("completed review reran")) == receipt
