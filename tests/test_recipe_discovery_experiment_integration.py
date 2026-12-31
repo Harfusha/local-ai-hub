@@ -23,4 +23,3 @@ def test_http_discovery_loads_candidate_evidence_and_verified_experiment_ids(mon
 
     assert experiment_ids == [candidate_id, verified_id]
     assert loaded is True
-
