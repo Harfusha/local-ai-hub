@@ -170,8 +170,11 @@ def _source_role(path):
 
 
 def retrieval_metrics(report, relevant, sources, *, k=5, expected_symbols=None, intent=None):
-    if type(k) is not int or k < 1 or not isinstance(relevant, (list, tuple, set, frozenset)) or not relevant:
+    if (type(k) is not int or k < 1 or not isinstance(relevant, (list, tuple, set, frozenset))
+            or not relevant or any(not isinstance(path, str) or not path for path in relevant)):
         raise ValueError("positive k and explicit relevant paths are required")
+    # Path relevance counts unique files, just as the hit set does.
+    relevant = frozenset(relevant)
     if intent is None and expected_symbols is None:
         intent = "any"
     if type(intent) is not str or intent not in {"any", "production", "test"}:
