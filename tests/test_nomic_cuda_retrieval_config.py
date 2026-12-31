@@ -112,6 +112,41 @@ def cpu_config():
     return config
 
 
+def test_cpu_store_preserves_legacy_and_binds_the_portable_space(tmp_path):
+    from local_ai_hub.embeddings import EmbeddingModel
+    from local_ai_hub.nomic_retrieval_config import nomic_cpu_index_filename
+
+    cfg = cpu_config()
+    del cfg["nomic_retrieval"]
+    cfg["server"]["state_dir"] = str(tmp_path)
+    legacy = tmp_path / "rag.sqlite3"
+    legacy.write_bytes(b"untouched legacy index")
+    store = rag_storage.RAGStorageMixin(cfg)
+    fp = store.index_fingerprint
+    assert store.db_path == tmp_path / nomic_cpu_index_filename(fp)
+    assert store.db_path.is_file() and store._nomic_namespace_selected
+    assert legacy.read_bytes() == b"untouched legacy index"
+    model = SimpleNamespace(config=cfg, model_name=NOMIC_V2_MOE_MODEL)
+    assert EmbeddingModel.embedding_space_id(model) == nomic_cpu_retrieval_space_id(cfg)
+    cfg["nomic_cpu_retrieval"]["host_fingerprint"] = "e" * 64
+    assert rag_storage.rag_index_fingerprint(cfg) == fp
+    for field in ("runtime_fingerprint", "cpu_capabilities_sha256"):
+        changed = deepcopy(cfg)
+        changed["nomic_cpu_retrieval"][field] = "f" * 64
+        assert rag_storage.rag_index_fingerprint(changed) != fp
+    del cfg["nomic_cpu_retrieval"]
+    with pytest.raises(RuntimeError, match="namespace changed"):
+        store._connect()
+
+
+def test_conflicting_declarations_fail_before_storage(tmp_path):
+    cfg = cpu_config()
+    cfg["server"]["state_dir"] = str(tmp_path / "unused")
+    with pytest.raises(ValueError, match="cannot both be enabled"):
+        rag_storage.RAGStorageMixin(cfg)
+    assert not list(tmp_path.iterdir())
+
+
 def test_cpu_profile_has_separate_namespace_and_measured_cpu_only_settings():
     config = cpu_config()
     projected = nomic_cpu_owner_config(config)

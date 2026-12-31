@@ -7,7 +7,7 @@ from typing import Any
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_retrieval_config import (
-    nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
+    declared_nomic_device, nomic_cpu_retrieval_declared, nomic_cpu_retrieval_space_id,
     nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id,
     nomic_cuda_runtime_fingerprint,
     parse_nomic_cpu_runtime_receipt,
@@ -29,7 +29,7 @@ def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
     if operation not in {"query", "document"}:
         return None
     try:
-        if nomic_cpu_retrieval_declared(config):
+        if declared_nomic_device(config) == "cpu":
             return qualified_nomic_cpu_retrieval_route(config, operation=operation, language=language)
     except (AttributeError, KeyError, TypeError, ValueError):
         return None

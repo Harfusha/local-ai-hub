@@ -28,7 +28,11 @@ RAGStore = None
 
 
 def rag_index_fingerprint(config: dict[str, Any]) -> str:
-    from .nomic_retrieval_config import nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id
+    from .nomic_retrieval_config import (
+        declared_nomic_device, nomic_cpu_retrieval_space_id, nomic_cuda_retrieval_space_id,
+    )
+
+    device = declared_nomic_device(config)
 
     model_cfg = config.get("models", {})
     cpu_cfg = config.get("cpu_retrieval", {})
@@ -48,7 +52,9 @@ def rag_index_fingerprint(config: dict[str, Any]) -> str:
         "chunk_chars": rag_cfg.get("chunk_chars", 4500),
         "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
         **({"nomic_cuda_retrieval_space": nomic_cuda_retrieval_space_id(config)}
-           if nomic_cuda_retrieval_declared(config) else {}),
+           if device == "cuda:0" else {}),
+        **({"nomic_cpu_retrieval_space": nomic_cpu_retrieval_space_id(config)}
+           if device == "cpu" else {}),
     })
 
 
@@ -77,16 +83,20 @@ class RAGStorageMixin:
     def __init__(self, config: dict[str, Any], services: Any = None):
         self.config = config
         self.services = services
-        from .nomic_retrieval_config import nomic_cuda_index_filename, nomic_cuda_retrieval_declared
+        from .nomic_retrieval_config import (
+            declared_nomic_device, nomic_cpu_index_filename, nomic_cuda_index_filename,
+        )
 
         state_dir = Path(config["server"]["state_dir"])
-        nomic = nomic_cuda_retrieval_declared(config)
+        device = declared_nomic_device(config)
+        nomic = device is not None
         self._nomic_namespace_selected = nomic
         if nomic:
             if getattr(self, "_storage_variant_identity", None) is not None:
-                raise RuntimeError("Nomic CUDA RAG cannot select a different structural embedding variant")
+                raise RuntimeError("Nomic RAG cannot select a different structural embedding variant")
             self.index_fingerprint = rag_index_fingerprint(config)
-            self.db_path = state_dir / nomic_cuda_index_filename(self.index_fingerprint)
+            filename = nomic_cpu_index_filename if device == "cpu" else nomic_cuda_index_filename
+            self.db_path = state_dir / filename(self.index_fingerprint)
             _require_nomic_index_leaves_ordinary(self.db_path)
         state_dir.mkdir(parents=True, exist_ok=True)
         if not nomic:
@@ -116,7 +126,7 @@ class RAGStorageMixin:
         self.index_fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
         if self.index_fingerprint_mismatch:
             if nomic:
-                raise RuntimeError("Nomic CUDA RAG namespace fingerprint differs; retained index unchanged")
+                raise RuntimeError("Nomic RAG namespace fingerprint differs; retained index unchanged")
             self.index_reset = True
             logging.getLogger(__name__).warning(
                 "RAG index fingerprint differs; continuing with per-workspace embedding-space checks and lexical fallback"
@@ -248,13 +258,13 @@ class RAGStorageMixin:
             return self._workspace_locks[ws_key]
 
     def _connect(self, *, wal: bool = True) -> sqlite3.Connection:
-        from .nomic_retrieval_config import nomic_cuda_retrieval_declared
+        from .nomic_retrieval_config import declared_nomic_device
 
         # A physical namespace is selected once at construction. An in-place
         # model/config switch must never turn a retained BGE store into Nomic
         # or attach a legacy fallback to the selected Nomic database.
         try:
-            declared = nomic_cuda_retrieval_declared(getattr(self, "config", {}))
+            declared = declared_nomic_device(getattr(self, "config", {})) is not None
             selected = getattr(self, "_nomic_namespace_selected", False)
             if declared != selected or (selected and rag_index_fingerprint(self.config) != self.index_fingerprint):
                 raise ValueError("namespace configuration changed")

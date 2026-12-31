@@ -161,6 +161,15 @@ def nomic_cuda_retrieval_declared(config: dict[str, Any]) -> bool:
     return section["enabled"]
 
 
+def declared_nomic_device(config: dict[str, Any]) -> str | None:
+    """Select one explicit namespace, independently of runtime availability."""
+    cuda = nomic_cuda_retrieval_declared(config)
+    cpu = nomic_cpu_retrieval_declared(config)
+    if cuda and cpu:
+        raise ValueError("Nomic CPU and CUDA retrieval cannot both be enabled")
+    return "cpu" if cpu else "cuda:0" if cuda else None
+
+
 def nomic_cpu_retrieval_declared(config: dict[str, Any]) -> bool:
     """Explicit, separate CPU declaration; never a CUDA fallback selector."""
     if "nomic_cpu_retrieval" not in config:

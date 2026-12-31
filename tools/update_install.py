@@ -273,8 +273,8 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
     verify_generated_assets()
     previous_identity = read_install_identity(install)
     active_config = load_config(config_source, probe_hardware=False)
-    from local_ai_hub.nomic_retrieval_config import nomic_cuda_retrieval_declared
-    if nomic_cuda_retrieval_declared(active_config):
+    from local_ai_hub.nomic_retrieval_config import declared_nomic_device
+    if declared_nomic_device(active_config):
         raise ValueError("Automatic update cannot preserve a selected Nomic index; use setup --preserve-current-state")
     backup_enabled = bool(active_config.get("setup", {}).get("backup_existing_configs", True))
     venv = install / ".venv"
@@ -359,7 +359,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
                 raise InstallIdentityError("state is owned by a different installation")
             state_owner_snapshot = prior_owner
             state_ownership_validated = True
-            if nomic_cuda_retrieval_declared(load_config(install / "config.toml", probe_hardware=False)):
+            if declared_nomic_device(load_config(install / "config.toml", probe_hardware=False)):
                 raise ValueError("Nomic index selected during update; use setup --preserve-current-state")
 
             def migrate_project(staged_state: Path) -> None:

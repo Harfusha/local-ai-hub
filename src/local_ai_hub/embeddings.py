@@ -983,8 +983,13 @@ class EmbeddingModel:
 
     def embedding_space_id(self, identity: str | None = None, *, dimension: int | None = None) -> str:
         if identity is None and dimension in (None, 256) and is_nomic_v2_moe_model(self.model_name):
-            from .nomic_retrieval_config import nomic_cuda_retrieval_declared, nomic_cuda_retrieval_space_id
-            if nomic_cuda_retrieval_declared(self.config):
+            from .nomic_retrieval_config import (
+                declared_nomic_device, nomic_cpu_retrieval_space_id, nomic_cuda_retrieval_space_id,
+            )
+            device = declared_nomic_device(self.config)
+            if device == "cpu":
+                return nomic_cpu_retrieval_space_id(self.config)
+            if device == "cuda:0":
                 # Declared namespace, not evidence that a native model is loaded.
                 # Actual retrieval returns this identity only after owner/terminal proof.
                 return nomic_cuda_retrieval_space_id(self.config)

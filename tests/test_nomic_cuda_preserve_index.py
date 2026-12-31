@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools import embedding_reset as reset
-from local_ai_hub.nomic_retrieval_config import nomic_cuda_index_filename
+from local_ai_hub.nomic_retrieval_config import nomic_cpu_index_filename, nomic_cuda_index_filename
 
 LEGACY = "b" * 64
 NOMIC = "a" * 64
@@ -90,6 +90,79 @@ def test_legacy_only_reset_keeps_existing_behavior(tmp_path):
         assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (legacy_next,)
     with closing(sqlite3.connect(tmp_path / "cache.sqlite")) as con:
         assert con.execute("SELECT namespace FROM cache_entries").fetchall() == [("commands",)]
+
+
+def cpu_declaration():
+    return {"nomic_cpu_retrieval": {
+        "enabled": True, "model_dir": r"C:\AI\synthetic", "url": "http://127.0.0.1:19001",
+        "runtime_fingerprint": "d" * 64, "cpu_capabilities_sha256": "e" * 64,
+    }}
+
+
+@pytest.mark.parametrize("dual", [False, True], ids=["cpu", "dual"])
+def test_cpu_namespace_blocks_destructive_setup_and_update(monkeypatch, tmp_path, dual):
+    from tools import setup, update_install
+    from local_ai_hub import generated_assets
+
+    cfg = cpu_declaration()
+    if dual:
+        cfg.update(explicit_declaration())
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("destructive setup/update work started")
+    monkeypatch.setattr(setup, "run_state_migrations", forbidden)
+    expected_error = "cannot both be enabled" if dual else "preserve-current-state"
+    with pytest.raises(ValueError, match=expected_error):
+        setup.migrate_release_state(tmp_path, config=cfg)
+    monkeypatch.setattr(setup, "install_phase", lambda *_: None)
+    monkeypatch.setattr(setup, "log", lambda *_: None)
+    monkeypatch.setattr(setup, "venv_python", forbidden)
+    args = SimpleNamespace(skip_companion_skills=True, preserve_current_state=False, full_reinstall=True)
+    assert setup.install_managed_runtime(args, tmp_path / "config.toml", cfg, tmp_path, {}) == 1
+    args.preserve_current_state = True
+    assert setup.install_managed_runtime(args, tmp_path / "config.toml", cfg, tmp_path, {}) == 1
+    monkeypatch.setattr(generated_assets, "validate_payload_replacement", lambda *a, **k: None)
+    monkeypatch.setattr(update_install, "read_install_identity", lambda *_: object())
+    monkeypatch.setattr(update_install, "load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr(update_install, "venv_python", forbidden)
+    recovery = tmp_path / "recovery"
+    with pytest.raises(ValueError, match=expected_error):
+        update_install._activate_prepared(
+            tmp_path, tmp_path, tmp_path / "state", tmp_path / "candidate.whl", tmp_path,
+            "8.2.2", "8.2.1", 8, recovery, tmp_path / "config.toml")
+    assert not recovery.exists()
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_cpu_namespace_blocks_legacy_reset(tmp_path, suffix):
+    _make_state(tmp_path, selected=False)
+    (tmp_path / (nomic_cpu_index_filename(NOMIC) + suffix)).write_bytes(b"synthetic retained namespace")
+    before = _file_digests(tmp_path)
+    with pytest.raises(RuntimeError, match="retained Nomic"):
+        reset.apply_embedding_reset(tmp_path, index_fingerprint=NOMIC, create_backup=False)
+    assert _file_digests(tmp_path) == before
+
+
+def test_setup_preserves_exact_cpu_namespace_not_cuda_lookalike(monkeypatch, tmp_path):
+    from tools import setup
+
+    _make_state(tmp_path, selected=False)
+    _db(tmp_path / nomic_cpu_index_filename(NOMIC), NOMIC)
+    with closing(sqlite3.connect(tmp_path / "agent_state.sqlite")) as con:
+        con.execute("CREATE TABLE synthetic(id INTEGER)")
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path)
+    monkeypatch.setattr(setup, "inspect_state_migration_path", lambda _: {
+        "status": "current", "version": setup._state_migrations_module.CURRENT_STATE_VERSION})
+    monkeypatch.setattr(setup, "rag_index_fingerprint", lambda _: NOMIC)
+    before = _file_digests(tmp_path)
+    receipt = setup._verify_preservable_current_state(tmp_path, cpu_declaration())
+    assert receipt["embedding_reset"] == "already_applied"
+    assert _file_digests(tmp_path) == before
+    (tmp_path / nomic_cpu_index_filename(NOMIC)).rename(tmp_path / nomic_cuda_index_filename(NOMIC))
+    before = _file_digests(tmp_path)
+    with pytest.raises(ValueError):
+        setup._verify_preservable_current_state(tmp_path, cpu_declaration())
+    assert _file_digests(tmp_path) == before
 
 
 def explicit_declaration():

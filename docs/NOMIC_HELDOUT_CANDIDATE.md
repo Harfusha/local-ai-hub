@@ -81,6 +81,14 @@ candidate owner.
 
 ## Checking the separate Nomic index
 
+Enable only one of `[nomic_cpu_retrieval]` and `[nomic_retrieval]`.
+CPU indexes use `rag-nomic-q5-d256-cpu-<fingerprint>.sqlite3`. CUDA indexes
+use `rag-nomic-q5-d256-<fingerprint>.sqlite3`. CPU capabilities and the
+runtime fingerprint affect the CPU namespace. The audit host ID does not.
+Keep `rag.sqlite3` for rollback. For an existing installation with a selected
+Nomic route, use setup with `--preserve-current-state` after verifying both
+databases. Automatic updates and full reinstalls refuse this configuration.
+
 With both databases quiescent, call
 `tools.nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy_config, candidate_config)`
 for the proposed CPU or CUDA namespace. This read-only check compares persisted

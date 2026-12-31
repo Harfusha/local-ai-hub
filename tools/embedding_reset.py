@@ -457,17 +457,20 @@ def _reset_marker_present(state_dir: Path, index_fingerprint: str) -> bool:
     return bool(marker and fingerprint == (index_fingerprint,))
 
 
-def verify_nomic_preserved_indexes(state_dir: Path, index_fingerprint: str) -> None:
+def verify_nomic_preserved_indexes(state_dir: Path, index_fingerprint: str, *, device: str = "cuda:0") -> None:
     """Read only prior v8 and selected Nomic metadata; not retrieval readiness.
 
     The old index keeps its original fingerprint. A new Nomic fingerprint
     must never be written into the old BGE database just to pass setup.
     """
-    from local_ai_hub.nomic_retrieval_config import nomic_cuda_index_filename
+    from local_ai_hub.nomic_retrieval_config import nomic_cpu_index_filename, nomic_cuda_index_filename
     from local_ai_hub.rag_storage import _require_nomic_index_leaves_ordinary
 
     old = state_dir / "rag.sqlite3"
-    selected = state_dir / nomic_cuda_index_filename(index_fingerprint)
+    if device not in ("cpu", "cuda:0"):
+        raise ValueError("Unsupported Nomic index device")
+    filename = nomic_cpu_index_filename if device == "cpu" else nomic_cuda_index_filename
+    selected = state_dir / filename(index_fingerprint)
     for path in (old, selected):
         _require_nomic_index_leaves_ordinary(path)
         if not path.is_file():
@@ -513,7 +516,7 @@ def apply_embedding_reset(
                 raise RuntimeError("RAG database is missing its index fingerprint; updater left state unchanged")
     if _reset_marker_present(state, index_fingerprint):
         return {"status": "already_applied", "backup": None}
-    if any(re.fullmatch(r"rag-nomic-q5-d256-[a-f0-9]{64}\.sqlite3(?:-wal|-shm|-journal)?",
+    if any(re.fullmatch(r"rag-nomic-q5-d256-(?:cpu-)?[a-f0-9]{64}\.sqlite3(?:-wal|-shm|-journal)?",
                         child.name.casefold()) for child in state.iterdir()):
         raise RuntimeError("legacy embedding reset refuses a retained Nomic index namespace; use preserve-current-state")
     databases = _embedding_databases(state)

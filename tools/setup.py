@@ -871,13 +871,13 @@ def _verify_preservable_current_state(state_dir: Path, config: dict[str, Any]) -
     reset_status = "not_required"
     if version_parts(version) >= (8, 0, 0):
         from tools.embedding_reset import _reset_marker_present, verify_nomic_preserved_indexes
-        from local_ai_hub.nomic_retrieval_config import nomic_cuda_retrieval_declared
+        from local_ai_hub.nomic_retrieval_config import declared_nomic_device
 
         rag = state_dir / "rag.sqlite3"
         _state_migrations_module._reject_link_components(rag)
         fingerprint = rag_index_fingerprint(config)
-        if nomic_cuda_retrieval_declared(config):
-            verify_nomic_preserved_indexes(state_dir, fingerprint)
+        if device := declared_nomic_device(config):
+            verify_nomic_preserved_indexes(state_dir, fingerprint, device=device)
         elif not rag.is_file() or not _reset_marker_present(state_dir, fingerprint):
             raise ValueError("preserving state requires the current embedding reset marker and matching fingerprint")
         reset_status = "already_applied"
@@ -893,9 +893,9 @@ def migrate_release_state(
     backup_parent: Path | None = None,
 ) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
-    from local_ai_hub.nomic_retrieval_config import nomic_cuda_retrieval_declared
-    if nomic_cuda_retrieval_declared(config):
-        raise ValueError("Nomic CUDA retrieval requires --preserve-current-state; legacy embedding reset is forbidden")
+    from local_ai_hub.nomic_retrieval_config import declared_nomic_device
+    if declared_nomic_device(config):
+        raise ValueError("Nomic retrieval requires --preserve-current-state; legacy embedding reset is forbidden")
     if create_backup is None:
         create_backup = bool(config.get("setup", {}).get("backup_existing_configs", True))
     project_migration: dict[str, Any] | None = None
@@ -6907,9 +6907,15 @@ def install_managed_runtime(
 
     # The legacy v8 state conversion cannot use the selected Nomic fingerprint.
     # Require the existing verified preservation path before even a reinstall/stop.
-    from local_ai_hub.nomic_retrieval_config import nomic_cuda_retrieval_declared
-    if nomic_cuda_retrieval_declared(cfg) and getattr(args, "preserve_current_state", False) is not True:
-        log("Nomic CUDA retrieval requires --preserve-current-state; legacy embedding reset is forbidden")
+    from local_ai_hub.nomic_retrieval_config import declared_nomic_device
+    try:
+        device = declared_nomic_device(cfg)
+    except ValueError as exc:
+        log(str(exc))
+        return 1
+    if device and (getattr(args, "preserve_current_state", False) is not True
+                   or getattr(args, "full_reinstall", False)):
+        log("Nomic retrieval requires --preserve-current-state; legacy embedding reset is forbidden")
         return 1
 
     # Stop a currently managed instance if this exact install already exists. This is
