@@ -17,6 +17,54 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 
+_REPORT_STATUSES = frozenset({
+    "completed", "completed_with_manual_steps", "failed", "requires_manual_migration",
+    "interrupted", "missing_report",
+})
+_COMPONENT_STATUSES = frozenset({
+    "installed", "configured", "ready", "provisioned_on_demand", "not_selected",
+    "not_needed", "not_installed", "failed", "failed_or_partial", "failed_or_missing",
+    "partial", "unavailable", "dependencies_unavailable", "not_configured",
+})
+_REPORT_COMPONENTS = frozenset({
+    "token_economy", "local_nlp", "openvino", "laya_runtime", "ast_index",
+    "performance", "profiling", "managed_llama_cpp", "service", "agent_config",
+})
+_FAILURE_STAGES = frozenset({
+    "setup", "interrupted", "full_reinstall", "preflight", "apply", "candidate_activation",
+    "core_runtime", "service_stop", "install_payload", "codex_superpowers",
+    "gemini_superpowers", "embedding_reset_cleanup", "install_ownership",
+})
+
+
+def safe_setup_report_summary(source: Path | bytes) -> dict[str, Any]:
+    """Expose only fixed status codes, never report paths, errors or manual actions."""
+    try:
+        report = json.loads(source if isinstance(source, bytes) else source.read_bytes())
+    except (OSError, ValueError, UnicodeError):
+        return {"report": "unavailable"}
+    if not isinstance(report, dict):
+        return {"report": "invalid"}
+    summary: dict[str, Any] = {}
+    status = report.get("status")
+    if isinstance(status, str) and status in _REPORT_STATUSES:
+        summary["status"] = status
+    for group in ("failure", "migration"):
+        detail = report.get(group)
+        stage = detail.get("stage") if isinstance(detail, dict) else None
+        if isinstance(stage, str) and stage in _FAILURE_STAGES:
+            summary[group + "_stage"] = stage
+    installed = report.get("installed")
+    if isinstance(installed, dict):
+        components = {key: installed[key] for key in sorted(_REPORT_COMPONENTS)
+                      if isinstance(installed.get(key), str) and installed[key] in _COMPONENT_STATUSES}
+        if components:
+            summary["components"] = components
+    desktop = report.get("desktop")
+    if isinstance(desktop, dict) and isinstance(desktop.get("status"), str) and desktop["status"] in _COMPONENT_STATUSES:
+        summary["desktop"] = desktop["status"]
+    return summary or {"report": "no_allowlisted_codes"}
+
 
 def service_source_evidence(revision: str, checkout_service: Path, installed_service: Path) -> dict[str, Any]:
     """Return bounded content identity for source-versus-installed acceptance evidence."""
@@ -58,7 +106,7 @@ async def probe_agent(profile: Path) -> None:
     if not payload:
         payload = json.loads(result.content[0].text)
     if result.isError or not isinstance(payload, dict) or payload.get("hub_online") is not True:
-        raise RuntimeError(f"The installed MCP profile did not reach the running Hub: {payload!r}")
+        raise RuntimeError("The installed MCP profile did not reach the running Hub.")
 
 
 def bridge(action: str, work: Path, request: dict[str, Any], revision: str) -> dict[str, Any]:
@@ -66,6 +114,17 @@ def bridge(action: str, work: Path, request: dict[str, Any], revision: str) -> d
     response_path = work / "response.json"
     request_path.write_text(json.dumps(request), encoding="utf-8")
     response_path.unlink(missing_ok=True)
+    # An unchanged report may belong to a prior successful install during repair.
+    report_path = work / "Local AI Hub" / "setup-report.json"
+    def snapshot() -> bytes | None:
+        try:
+            return report_path.read_bytes()
+        except FileNotFoundError:
+            return b""
+        except OSError:
+            return None
+
+    previous_report = snapshot() if action == "install" else None
     result = subprocess.run(
         [sys.executable, "-I", str(ROOT / "tools" / "windows_setup.py"),
          action, str(request_path), str(response_path), "--revision", revision],
@@ -73,7 +132,17 @@ def bridge(action: str, work: Path, request: dict[str, Any], revision: str) -> d
     )
     response = json.loads(response_path.read_text(encoding="utf-8")) if response_path.exists() else {}
     if result.returncode or response.get("error"):
-        raise RuntimeError(f"Setup {action} failed ({result.returncode}): {response!r}")
+        details: dict[str, Any] = {}
+        if action == "install":
+            ready = response.get("ready")
+            if type(ready) is bool:
+                details["ready"] = ready
+            current_report = snapshot()
+            if previous_report is not None and current_report is not None and current_report != previous_report:
+                details["setup"] = safe_setup_report_summary(current_report)
+            else:
+                details["setup"] = {"report": "no_fresh_report"}
+        raise RuntimeError(f"Setup {action} failed ({result.returncode}): {json.dumps(details, sort_keys=True)}")
     return response
 
 
@@ -139,12 +208,15 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
                 raise RuntimeError("Installation review lost the custom MCP destination.")
             result = bridge("install", work, {**request, "review_id": plan["review_id"]}, revision)
             if result.get("ready") is not True or not result.get("report"):
-                raise RuntimeError(f"The installed Hub did not pass readiness: {result!r}")
+                summary = safe_setup_report_summary(install / "setup-report.json")
+                raise RuntimeError(f"The installed Hub did not pass readiness: {json.dumps(summary, sort_keys=True)}")
             if result.get("needs_repair") is not False:
-                raise RuntimeError(f"The installer reported components requiring repair: {result!r}")
+                summary = safe_setup_report_summary(install / "setup-report.json")
+                raise RuntimeError(f"The installer reported components requiring repair: {json.dumps(summary, sort_keys=True)}")
             report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
             if report.get("needs_repair") is not False:
-                raise RuntimeError(f"The persisted setup report requires repair: {report!r}")
+                summary = safe_setup_report_summary(install / "setup-report.json")
+                raise RuntimeError(f"The persisted setup report requires repair: {json.dumps(summary, sort_keys=True)}")
             if (
                 result.get("desktop", {}).get("status") != "not_selected"
                 or report.get("desktop", {}).get("status") != "not_selected"
@@ -154,7 +226,8 @@ def exercise(revision: str, work: Path) -> dict[str, Any]:
             if desktop_disabled.is_symlink() or not desktop_disabled.is_file():
                 raise RuntimeError("The headless preference was not saved as a regular disabled marker.")
             if report.get("installed", {}).get("agent_config") != "configured":
-                raise RuntimeError(f"Agent setup did not complete: {report.get('manual_actions')!r}")
+                summary = safe_setup_report_summary(install / "setup-report.json")
+                raise RuntimeError(f"Agent setup did not complete: {json.dumps(summary, sort_keys=True)}")
             updated = json.loads(profile.read_text(encoding="utf-8"))["servers"]
             if updated.get("operator-entry") != agent_config["servers"]["operator-entry"] or "local-ai" not in updated:
                 raise RuntimeError("The installer did not preserve the existing portable MCP profile.")

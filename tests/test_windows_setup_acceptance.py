@@ -64,6 +64,71 @@ def simulated_acceptance(tmp_path, monkeypatch, mutate=lambda *_args: None):
     )
 
 
+@pytest.mark.parametrize("fresh", [True, False], ids=["fresh-report", "stale-report"])
+def test_failed_bridge_reports_only_fresh_allowlisted_codes(tmp_path, monkeypatch, fresh):
+    install = tmp_path / "Local AI Hub"
+    install.mkdir()
+    report_path = install / "setup-report.json"
+    secret = "private path and credential"
+    previous = {"status": "completed", "installed": {"service": "installed"}, "secret": secret}
+    report_path.write_text(json.dumps(previous), encoding="utf-8")
+
+    def run(_command, **_kwargs):
+        if fresh:
+            report_path.write_text(json.dumps({
+                "status": "failed", "failure": {"stage": "core_runtime", "error": secret},
+                "installed": {"service": "failed"}, "manual_actions": [secret],
+            }), encoding="utf-8")
+        (tmp_path / "response.json").write_text(json.dumps({
+            "ready": False, "error": secret, "report": secret, "manual_actions": [secret],
+        }), encoding="utf-8")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(acceptance.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=r"Setup install failed \(1\)") as error:
+        acceptance.bridge("install", tmp_path, {}, "a" * 40)
+    message = str(error.value)
+    assert '"ready": false' in message
+    assert secret not in message and str(tmp_path) not in message
+    if fresh:
+        assert '"failure_stage": "core_runtime"' in message
+        assert '"service": "failed"' in message
+    else:
+        assert '"report": "no_fresh_report"' in message
+        assert "installed" not in message
+
+
+@pytest.mark.parametrize("attempt", [0, 1], ids=["fresh", "repair"])
+def test_failed_readiness_reports_only_allowlisted_codes(tmp_path, monkeypatch, attempt):
+    secret = r"C:\\Users\\private\\secret-token"
+    def mutate(current, result, report, marker):
+        if current == attempt:
+            result.update(ready=False, secret=secret)
+            report.update(status="failed", failure={"stage": "core_runtime", "error": secret},
+                          installed={"service": "failed", "agent_config": secret, secret: "failed"},
+                          manual_actions=[secret], install_dir=secret)
+    simulation = simulated_acceptance(tmp_path, monkeypatch, mutate)
+    with pytest.raises(RuntimeError, match="did not pass readiness") as error:
+        simulation.invoke()
+    message = str(error.value)
+    assert '"status": "failed"' in message
+    assert '"failure_stage": "core_runtime"' in message
+    assert '"service": "failed"' in message
+    assert secret not in message and "secret-token" not in message
+    assert simulation.attempts == list(range(attempt + 1))
+    assert len(simulation.probes) == attempt
+
+
+def test_safe_report_summary_ignores_unknown_and_malformed_values(tmp_path):
+    report = tmp_path / "report"
+    assert acceptance.safe_setup_report_summary(report) == {"report": "unavailable"}
+    report.write_text(json.dumps({"status": "private", "failure": {"stage": "private"},
+                                  "installed": {"service": "private"}, "desktop": {"status": "private"}}))
+    assert acceptance.safe_setup_report_summary(report) == {"report": "no_allowlisted_codes"}
+    report.write_text("invalid json with secret")
+    assert acceptance.safe_setup_report_summary(report) == {"report": "unavailable"}
+
+
 def test_complete_headless_installation_and_repair_are_accepted(tmp_path, monkeypatch):
     simulation = simulated_acceptance(tmp_path, monkeypatch)
 

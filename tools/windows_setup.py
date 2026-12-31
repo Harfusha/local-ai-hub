@@ -541,17 +541,29 @@ def _service_ready(port: int, install_dir: Path) -> bool:
 
         identity = read_install_identity(install_dir)
         expected_source = package_source_fingerprint(identity.install_root / "src" / "local_ai_hub")
+    except (OSError, ValueError):
+        print("Hub readiness failed: local_identity_unavailable", file=sys.stderr)
+        return False
+
+    # Report only fixed categories. A listener can return arbitrary private data.
+    try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{port}/ready", timeout=5) as response:
             payload = json.load(response)
-            return (
-                response.status == 200 and isinstance(payload, dict)
-                and payload.get("ready") is True and payload.get("version") == __version__
-                and payload.get("install_id") == identity.install_id
-                and payload.get("runtime_source_sha256") == expected_source
-            )
+            if response.status != 200 or not isinstance(payload, dict) or payload.get("ready") is not True:
+                reason = "not_ready"
+            elif payload.get("version") != __version__:
+                reason = "version_mismatch"
+            elif payload.get("install_id") != identity.install_id:
+                reason = "installation_mismatch"
+            elif payload.get("runtime_source_sha256") != expected_source:
+                reason = "runtime_source_mismatch"
+            else:
+                return True
     except (OSError, ValueError):
-        return False
+        reason = "response_unavailable"
+    print(f"Hub readiness failed: {reason}", file=sys.stderr)
+    return False
 
 
 def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any]:

@@ -667,6 +667,36 @@ def _ready_probe_install(tmp_path):
     return install_dir, package, package_source_fingerprint(package)
 
 
+def test_ready_probe_reports_post_start_defaults_drift_without_disclosing_identity(tmp_path, monkeypatch, capsys):
+    import io
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+    from tools import setup
+
+    install, package, _ = _ready_probe_install(tmp_path)
+    monkeypatch.setattr(setup, "SOURCE_ROOT", install)
+    (install / "defaults.toml").write_bytes(b'[models]\nembedding = "canonical"\n')
+    (package / "defaults.toml").write_bytes(b'[models]\nembedding = "stale"\n')
+    running_source = package_source_fingerprint(package)
+
+    def open_ready(*args, **kwargs):
+        response = io.BytesIO(json.dumps({
+            "ready": True, "version": windows_setup.__version__, "install_id": "expected-install",
+            "runtime_source_sha256": running_source, "note": "private-response",
+        }).encode())
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(windows_setup.urllib.request, "build_opener",
+                        lambda *_: argparse.Namespace(open=open_ready))
+    assert windows_setup._service_ready(11435, install) is True
+    assert setup.sync_packaged_defaults(install) is True
+    assert windows_setup._service_ready(11435, install) is False
+    assert capsys.readouterr().err.strip() == "Hub readiness failed: runtime_source_mismatch"
+    running_source = package_source_fingerprint(package)
+    assert setup.sync_packaged_defaults(install) is False
+    assert windows_setup._service_ready(11435, install) is True
+
+
 @pytest.mark.parametrize("changes, status, expected", [
     ({}, 200, True),
     ({"version": "old-version"}, 200, False),
