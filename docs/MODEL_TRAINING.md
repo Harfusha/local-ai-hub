@@ -55,6 +55,21 @@ versions, missing evidence, invalid flow references and extra host-owned
 fields are rejected. Source matching proves quotation provenance; a human
 still checks whether the quoted source supports the claim.
 
+## Export reviewed Nomic retrieval observations
+
+`python -m tools.model_training.pipeline_nomic_export` accepts
+`--approved-manifest`, `--output-dir` and an exact
+`--base-model-revision`. It validates the pipeline seal, repository grouping,
+human-selected labels and cross-split leakage, then writes immutable
+`triplets.jsonl` and `run-manifest.json`. Use these with the shared Nomic
+job adapter and its separate resource admission. Export never starts training.
+
+The current capture contract groups all documents and queries by repository.
+Triplets use only reviewed positive and negative IDs. The exporter does not
+claim a negative is hard without a separate hardness judgment. Synthetic
+acceptance requires `--synthetic-fixture`; the real trainer rejects those rows.
+At least three independent repository groups are needed for the splits.
+
 ## Fine-tuning default and selection rule
 
 New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. For supported training tasks, keep existing full checkpoints and reports as comparison artifacts; do not overwrite them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.

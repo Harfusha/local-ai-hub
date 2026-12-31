@@ -11,7 +11,7 @@ from .model_pipeline import (
 
 
 def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:
-    if task_type != "preprocessing":
+    if task_type not in ("preprocessing", "embedding"):
         raise ValueError("unsupported pipeline manifest task")
     if (not isinstance(manifest, Mapping) or type(manifest.get("schema_version")) is not int
             or manifest["schema_version"] != 1 or manifest.get("task_type") != task_type):
@@ -32,7 +32,15 @@ def validate_pipeline_manifest(manifest: Mapping, *, task_type: str) -> None:
         split = example["split"]
         rid, group = example.get("record_id"), example.get("group_id")
         sample = example.get("sample")
-        source = sample.get("input", {}).get("source") if isinstance(sample, Mapping) and isinstance(sample.get("input"), Mapping) else None
+        inputs = sample.get("input") if isinstance(sample, Mapping) else None
+        source = inputs.get("source") if isinstance(inputs, Mapping) else None
+        if task_type == "embedding" and isinstance(inputs, Mapping):
+            query, texts = inputs.get("query"), inputs.get("candidate_texts")
+            if (not isinstance(query, str) or not query.strip() or not isinstance(texts, list)
+                    or not 2 <= len(texts) <= 16
+                    or any(not isinstance(text, str) or not text.strip() for text in texts)):
+                raise ValueError("embedding example needs query and candidate texts")
+            source = json.dumps([query, *texts], ensure_ascii=False, separators=(",", ":"))
         if any(type(value) is not str or not value.strip() for value in (rid, group, source)):
             raise ValueError("pipeline example needs record, group and source")
         if rid in ids:

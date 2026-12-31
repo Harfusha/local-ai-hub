@@ -1,0 +1,83 @@
+import hashlib
+import json
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.teacher_adjudication import adjudicate_review
+from local_ai_hub.teacher_review_queue import prepare_review, review_status, run_review
+from local_ai_hub.training_teacher_worker import TeacherQueueWorker
+from tools.model_training.nomic_training_runner import _load_inputs
+from tools.model_training.pipeline_nomic_export import export_nomic_triplets, write_nomic_run
+
+
+def fixture_manifest(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    cases = [
+        ("Find arithmetic addition", "def add(a,b): return a+b", "class Garden: flowers = []"),
+        ("Find invoice payment status", "SELECT paid FROM invoices", "def render_tree(node): pass"),
+        ("Find network retry backoff", "delay = min(60, 2 ** attempt)", "struct Pixel { int red; }"),
+    ]
+    for index, (query, positive, negative) in enumerate(cases):
+        group = hashlib.sha256(f"fixture-repo-{index}".encode()).hexdigest()
+        sample = {"task_types": ["embedding"], "contract_version": "nomic-retrieval-observation-v1",
+                  "group_id": group, "provenance": {"source": "synthetic-fixture", "repository_sha256": group},
+                  "input": {"query": query, "candidate_ids": ["p", "n"], "candidate_texts": [positive, negative]}}
+        record = store.record(sample, capture_authorized=True)
+        queue = store.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
+
+        def generate(_task, _prompt):
+            return {"ideal_output": "p > n", "label": {"positive_ids": ["p"], "negative_ids": ["n"]},
+                    "reason": "Synthetic relevance judgment.", "confidence": .9, "evidence": []}
+
+        worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="primary",
+                                    model_revision="r1", admit=lambda _: True)
+        assert worker.run_one(queue["queue_id"])["status"] == "verified"
+        handle = prepare_review(store, queue["queue_id"], "secondary", "r2")
+        assert run_review(store, handle, generate)["status"] == "agreement"
+        revision = review_status(store, queue["queue_id"])[0]["revision"]
+        adjudicate_review(store, queue["queue_id"], "secondary", "r2", handle["primary_sha256"],
+                          expected_revision=revision, decision="primary", reviewer="fixture-human",
+                          reason="Synthetic fixture checked.", human_confirmed=True)
+    return store.build_manifest(task_type="embedding")
+
+
+def test_synthetic_export_is_sealed_and_cannot_be_mistaken_for_real_data(tmp_path):
+    manifest = fixture_manifest(tmp_path)
+    with pytest.raises(ValueError, match="authorized source"):
+        export_nomic_triplets(manifest)
+    rows = export_nomic_triplets(manifest, synthetic_fixture=True)
+    assert len(rows) == 3 and {row["label_source"] for row in rows} == {"synthetic_verified"}
+    assert all(row["hard_negative"] is False for row in rows)
+    receipt = write_nomic_run(manifest, tmp_path / "export", base_model_revision="a" * 40, synthetic_fixture=True)
+    run, splits, _ = _load_inputs(tmp_path / "export" / "run-manifest.json", tmp_path / "export" / "triplets.jsonl")
+    assert receipt["rows"] == 3 and run["data_class"] == "synthetic-fixture"
+    assert all(len(splits[key]) == 1 for key in ("train", "validation", "holdout"))
+
+    from local_ai_hub.training_orchestrator import TrainingOrchestrator
+    from tools.model_training.orchestrator_adapters import enqueue_nomic_contrastive, register_nomic_contrastive_trainer
+
+    orchestrator = TrainingOrchestrator(ModelPipelineStore(tmp_path / "jobs.sqlite3"))
+    calls = []
+
+    def fixture_train(path, *, dataset_path, allow_model_download):
+        calls.append((path, dataset_path, allow_model_download))
+        return {"task_type": "embedding_nomic_contrastive", "synthetic_fixture": True}
+
+    register_nomic_contrastive_trainer(orchestrator, train=fixture_train)
+    run_path, data_path = tmp_path / "export" / "run-manifest.json", tmp_path / "export" / "triplets.jsonl"
+    enqueue_nomic_contrastive(orchestrator, "fixture-job", run_path, dataset_path=data_path)
+    result = orchestrator.run("fixture-job", admit=lambda _: True)
+    assert result["state"] == "complete" and calls == [(run_path, data_path, False)]
+    from tools.model_training.nomic_training_runner import make_local_nomic_trainer
+
+    trainer = make_local_nomic_trainer(model_store_root=tmp_path / "models",
+                                      snapshot_root=tmp_path / "models" / "snapshots",
+                                      output_root=tmp_path / "models" / "output")
+    with pytest.raises(ValueError, match="synthetic fixtures cannot enter real"):
+        trainer(run_path, dataset_path=data_path)
+    assert write_nomic_run(manifest, tmp_path / "export", base_model_revision="a" * 40,
+                           synthetic_fixture=True) == receipt
+    manifest["examples"][0]["group_id"] = "changed"
+    with pytest.raises(ValueError, match="seal mismatch"):
+        export_nomic_triplets(manifest, synthetic_fixture=True)
