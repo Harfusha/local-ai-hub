@@ -41,6 +41,7 @@ class Qwen9BVisionStockPackTests(unittest.TestCase):
         self.assertEqual(profile["route_settings"]["cache_type_k"], "q4_0")
         self.assertEqual(profile["route_settings"]["cache_type_v"], "q4_0")
         self.assertEqual(profile["route_settings"]["flash_attention"], "on")
+        self.assertEqual(profile["route_settings"]["reasoning"], "off")
         self.assertEqual(profile["route_settings"]["gpu_layers"], 99)
         self.assertEqual(profile["route_settings"]["image_min_tokens"], 1024)
         self.assertEqual(profile["execution"]["native_device"], "CUDA0")
