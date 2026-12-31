@@ -1,5 +1,7 @@
 # Recipe discovery
 
+Optimization rows depend on their own candidate's baseline experiment. Until a trusted native baseline receipt passes the configured quality floor, the row has `status: baseline_required` and no `scheduler_input`. The proposed parameters remain visible. Rebuild the plan with the verified receipt to make the optimization available for separate approval. Completed or attempted baselines do not consume a new execution slot.
+
 Recipe discovery returns a deterministic qualification plan when supplied hardware and approved candidate records have no adequate qualified route. It does not install weights, run benchmarks, activate a recipe, or treat synthetic hardware as physical evidence.
 
 When the selected stock catalog has no qualified path, `discovery_next_steps` ranks

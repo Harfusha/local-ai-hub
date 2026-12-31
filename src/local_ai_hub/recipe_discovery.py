@@ -620,12 +620,17 @@ def build_recipe_discovery_plan(
         if len(selected) != 1:
             raise ValueError("recipe_discovery_candidate_schedule_missing")
         schedule_candidates = selected + [entry for entry in schedule_candidates if entry[0]["id"] != schedule_candidate_id]
-    for schedule_candidate, _ in schedule_candidates[:max_experiments]:
+    baseline_slots = 0
+    for schedule_candidate, _ in schedule_candidates:
         recipe = schedule_candidate.get("recipe", {})
         baseline_option = {"id": "baseline", "parameters": dict(recipe), "requires": []}
         current_id, identity_type, scheduler_input = _scheduled_experiment_identity(
             schedule_candidate, baseline_option, role=role, benchmark_suite=benchmark_suite,
         )
+        if current_id not in completed_experiment_ids:
+            if baseline_slots >= max_experiments:
+                continue
+            baseline_slots += 1
         if baseline_id is None:
             baseline_id = current_id
         rows = [{
@@ -644,21 +649,31 @@ def build_recipe_discovery_plan(
         }]
         schedules_by_id[schedule_candidate["id"]] = rows
         candidate_schedules.append({"candidate_id": schedule_candidate["id"], "schedule": rows})
-    remaining = max_experiments - len(candidate_schedules)
+    remaining = max_experiments - baseline_slots
     for item in experiments:
         if remaining <= 0:
             break
         rows = schedules_by_id.get(item["candidate_id"])
         if rows is None:
             continue
+        baseline_experiment = rows[0]["experiment_id"]
+        baseline_measurement = next((measurement for measurement in valid_measurements
+                                     if measurement["experiment_id"] == baseline_experiment
+                                     and measurement["candidate_id"] == item["candidate_id"]), None)
+        baseline_ready = baseline_measurement is not None
+        if (baseline_ready and type(quality_floor) in (int, float) and math.isfinite(quality_floor)
+                and 0 <= quality_floor <= 1 and baseline_measurement["quality_score"] < quality_floor):
+            baseline_ready = False
         rows.append({
             "experiment_id": item["id"],
             "candidate_id": item["candidate_id"],
             "kind": "optimization",
+            "depends_on_experiment_id": baseline_experiment,
+            "status": "planned" if baseline_ready else "baseline_required",
             "parameters": item["parameters"],
             "candidate_qualification_status": item["candidate_qualification_status"],
             "experiment_identity_type": item["experiment_identity_type"],
-            "scheduler_input": item["scheduler_input"],
+            "scheduler_input": item["scheduler_input"] if baseline_ready else None,
             "requires_approval": item["requires_approval"],
             "expected_gain": item["expected_gain"],
             "execution_authorized": False,

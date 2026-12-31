@@ -316,6 +316,7 @@ def plan_recipe_discovery_experiments(
 
     complete: list[dict[str, Any]] = []
     incomplete: dict[int, dict[str, Any]] = {}
+    deferred: dict[int, dict[str, Any]] = {}
     seen_ids: set[str] = set()
     for index, item in enumerate(schedule):
         if not isinstance(item, Mapping):
@@ -323,6 +324,14 @@ def plan_recipe_discovery_experiments(
         baseline = item.get("kind") == "baseline"
         if baseline is not (index == 0):
             raise RecipeExperimentScheduleError("recipe_discovery_baseline_order_invalid")
+        if not baseline and item.get("status") == "baseline_required":
+            if (item.get("kind") != "optimization" or item.get("depends_on_experiment_id") != schedule[0].get("experiment_id")
+                    or item.get("candidate_id") != schedule[0].get("candidate_id")):
+                raise RecipeExperimentScheduleError("recipe_discovery_baseline_dependency_invalid")
+            deferred[index] = {"experiment_id": item.get("experiment_id"), "candidate_id": item.get("candidate_id"),
+                               "baseline": False, "status": "baseline_required",
+                               "depends_on_experiment_id": item.get("depends_on_experiment_id")}
+            continue
         scheduler_input = item.get("scheduler_input")
         candidate = scheduler_input.get("candidate") if isinstance(scheduler_input, Mapping) else None
         spec = scheduler_input.get("spec") if isinstance(scheduler_input, Mapping) else None
@@ -344,12 +353,12 @@ def plan_recipe_discovery_experiments(
         complete.append({"candidate": candidate, "spec": spec, "baseline": baseline})
 
     if schedule and (0 in incomplete or not complete):
-        rows = [incomplete.get(index, {
+        rows = [deferred.get(index, incomplete.get(index, {
             "experiment_id": item.get("experiment_id"),
             "candidate_id": item.get("candidate_id"),
             "baseline": item.get("kind") == "baseline",
             "status": "not_planned",
-        }) for index, item in enumerate(schedule)]
+        })) for index, item in enumerate(schedule)]
         return {
             "schema": "hub-recipe-experiment-plan/1",
             "execution": {"performed": False, "install_performed": False, "activation_performed": False},
@@ -400,6 +409,9 @@ def plan_recipe_discovery_experiments(
     by_id = {row["experiment_id"]: row for row in planned["results"]}
     results: list[dict[str, Any]] = []
     for index, item in enumerate(schedule):
+        if index in deferred:
+            results.append(deferred[index])
+            continue
         if index in incomplete:
             results.append(incomplete[index])
             continue
