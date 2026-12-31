@@ -37,11 +37,41 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
         if not candidates:
             raise ValueError(f"{prefix} has no verified teacher correction")
         candidate = candidates[-1]
+        approvals = [event for event in events if isinstance(event, Mapping) and event.get("stage") == "approved"]
+        approval = approvals[-1]
+        if not all(isinstance(approval.get(key), str) and approval[key].strip()
+                   for key in ("reviewer", "reason", "label")):
+            raise ValueError(f"{prefix} lacks an explicit human review")
+        try:
+            approved_label = json.loads(approval["label"])
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"{prefix} approved label must be structured JSON") from exc
         sample = example.get("sample")
         input_value = sample.get("input") if isinstance(sample, Mapping) else None
         source_text = input_value.get("source") if isinstance(input_value, Mapping) else None
         if not isinstance(source_text, str) or not source_text:
             raise ValueError(f"{prefix} has no exact source text")
+        chosen = approval.get("approved_proposal")
+        if chosen is not None:
+            from local_ai_hub.teacher_independent_review import _digest
+            from local_ai_hub.training_teacher import validate_teacher_proposal
+
+            receipt = approval.get("review_receipt")
+            decision = approval.get("decision")
+            hashes = receipt.get("proposal_sha256") if isinstance(receipt, Mapping) else None
+            if (approval.get("human_approved") is not True or decision not in ("primary", "secondary")
+                    or not isinstance(hashes, list) or len(hashes) != 2 or not isinstance(chosen, Mapping)
+                    or receipt.get("status") not in ("agreement", "disagreement")
+                    or _digest(dict(chosen)) != hashes[0 if decision == "primary" else 1]
+                    or chosen.get("example_id") != example.get("record_id")
+                    or chosen.get("task") != "preprocessing"
+                    or not validate_teacher_proposal(chosen, source_text=source_text).verified):
+                raise ValueError(f"{prefix} approved proposal is not bound to verified review")
+            candidate = {**chosen, "validator_version": candidate.get("validator_version")}
+        if candidate.get("label") != approved_label:
+            raise ValueError(f"{prefix} approved label differs from selected proposal")
+        if isinstance(candidate.get("input"), Mapping) and candidate["input"].get("source") != source_text:
+            raise ValueError(f"{prefix} approved input differs from captured source")
         ideal_output = candidate.get("ideal_output")
         teacher = candidate.get("teacher")
         evidence = candidate.get("evidence")
@@ -52,6 +82,13 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
             raise ValueError(f"{prefix} lacks teacher identity or grounding evidence")
         if type(confidence) not in {int, float} or not 0 <= confidence <= 1:
             raise ValueError(f"{prefix} has invalid teacher confidence")
+        from local_ai_hub.teacher_file_card_contract import validate_file_card_proposal
+
+        contract = sample.get("contract_version", input_value.get("contract_version"))
+        if isinstance(contract, str) and validate_file_card_proposal(
+            contract, ideal_output, candidate.get("label"), evidence, source_text
+        ):
+            raise ValueError(f"{prefix} approved file card fails its source contract")
         digest = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
         model_id = teacher.get("model_id", teacher.get("model"))
         revision = teacher.get("revision")
@@ -73,7 +110,20 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
         if not isinstance(provenance, Mapping) or not provenance:
             raise ValueError(f"{prefix} has no source provenance")
         contract_version = sample.get("contract_version", input_value.get("contract_version"))
-        model_version = sample.get("model_version")
+        model_version = sample.get("model_version", provenance.get("model_version"))
+        if ("model_version" in sample and "model_version" in provenance
+                and sample["model_version"] != provenance["model_version"]):
+            raise ValueError(f"{prefix} conflicting model versions")
+        provenance = dict(provenance)
+        original_hash = provenance.get("source_sha256")
+        if original_hash is not None and original_hash != digest:
+            if (provenance.get("source") != "preprocess_file_card" or not isinstance(original_hash, str)
+                    or len(original_hash) != 64 or any(c not in "0123456789abcdef" for c in original_hash)):
+                raise ValueError(f"{prefix} source provenance hash differs from captured text")
+            # File-card capture hashes original bytes, then normalizes UTF-8 newlines.
+            provenance["original_source_sha256"] = original_hash
+            provenance["source_sha256"] = digest
+            provenance["source_normalization"] = "utf8_newlines_lf_v1"
         if not isinstance(contract_version, str) or not contract_version.strip():
             raise ValueError(f"{prefix} has no contract version")
         if not isinstance(model_version, str) or not model_version.strip():
@@ -102,6 +152,11 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
             "label_provenance": {
                 "status": "teacher_verified",
                 "confidence": confidence,
+                "human_review": {
+                    "reviewer": approval["reviewer"], "reason": approval["reason"],
+                    "decision": approval.get("decision", "legacy_approved"),
+                    "review_receipt": approval.get("review_receipt"),
+                },
                 "teacher": {
                     "model_id": model_id,
                     "revision": revision,

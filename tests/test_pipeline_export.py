@@ -29,10 +29,33 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
                 "confidence": 0.94,
                 "evidence": [{"start": 0, "end": len(source), "quote": source}],
                 "ideal_output": '{"name":"card"}',
+                "label": {"name": "card"},
             },
-            {"stage": "approved", "reviewer": "fixture-reviewer"},
+            {"stage": "approved", "reviewer": "fixture-reviewer", "reason": "Source checked.",
+             "label": '{"name":"card"}'},
         ],
     }
+
+
+def test_file_card_capture_provenance_preserves_original_byte_hash():
+    import hashlib
+
+    examples = []
+    for split in ("train", "dev", "test"):
+        source = f"class {split}:\n    pass\n"
+        example = _example("rec-" + split, split, source)
+        sample = example["sample"]
+        del sample["model_version"]
+        raw_hash = hashlib.sha256(source.replace("\n", "\r\n").encode()).hexdigest()
+        sample["provenance"] = {"source": "preprocess_file_card", "source_sha256": raw_hash,
+                                "model_version": "local-preprocessor-r1"}
+        examples.append(example)
+    rows = export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": examples})
+    row = rows["train"][0]
+    assert row["model_version"] == "local-preprocessor-r1"
+    assert row["provenance"]["original_source_sha256"] != row["source_sha256"]
+    assert row["provenance"]["source_sha256"] == row["source_sha256"]
+    assert row["provenance"]["source_normalization"] == "utf8_newlines_lf_v1"
 
 
 def test_export_preserves_three_group_splits_and_passes_sft_validation(tmp_path) -> None:

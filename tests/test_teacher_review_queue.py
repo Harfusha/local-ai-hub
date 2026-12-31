@@ -10,14 +10,14 @@ from local_ai_hub.teacher_review_service import schedule_teacher_review
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 
 
-def fixture(tmp_path):
+def fixture(tmp_path, suffix=""):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
-    source = "class Alpha: source defines Alpha."
+    source = "class Alpha: source defines Alpha." + suffix
     record = store.record({
         "input": {"source": source}, "result": {"raw_output": "private original"},
         "contract_version": "card-v1", "model_version": "base",
         "provenance": {"source": "fixture", "source_sha256": hashlib.sha256(source.encode()).hexdigest()},
-        "group_id": "fixture-alpha", "task_types": ["preprocessing"],
+        "group_id": "fixture-alpha" + suffix, "task_types": ["preprocessing"],
     }, capture_authorized=True)
     queue = store.enqueue_teacher(record["record_id"], "preprocessing", capture_authorized=True)
 
@@ -80,6 +80,7 @@ def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
     def disagree(task, prompt):
         proposal = generate(task, prompt)
         proposal["label"] = {"name": "Other"}
+        proposal["ideal_output"] = '{"name":"Other"}'
         return proposal
 
     assert run_review(store, handle, disagree)["status"] == "disagreement"
@@ -99,6 +100,26 @@ def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
     event = record["events"][-1]
     assert event["stage"] == "approved"
     assert event["approved_proposal"]["label"] == {"name": "Other"}
+    from tools.model_training.pipeline_export import export_preprocessing_sft_rows
+
+    example = {"record_id": rid, "group_id": record["group_id"], "split": "train",
+               "sample": record["sample"], "events": record["events"]}
+    examples = [example]
+    for split in ("dev", "test"):
+        other_store, other_qid, other_rid, other_generate = fixture(tmp_path / split, split)
+        other_handle = prepare_review(other_store, other_qid, "secondary", "r2")
+        run_review(other_store, other_handle, other_generate)
+        revision = review_status(other_store, other_qid)[0]["revision"]
+        adjudicate_review(other_store, other_qid, "secondary", "r2", other_handle["primary_sha256"],
+                          expected_revision=revision, decision="primary", reviewer="fixture-human",
+                          reason="Source checked.", human_confirmed=True)
+        other_record = other_store.get_record(other_rid, retrieval_authorized=True)
+        examples.append({"record_id": other_rid, "group_id": other_record["group_id"], "split": split,
+                         "sample": other_record["sample"], "events": other_record["events"]})
+    exported = export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": examples})
+    row = exported["train"][0]
+    assert row["messages"][-1]["content"] == '{"name":"Other"}'
+    assert row["label_provenance"]["teacher"]["model_id"] == "secondary"
     with pytest.raises(ValueError):
         adjudicate_review(store, *key, **kwargs, human_confirmed=True)
 
