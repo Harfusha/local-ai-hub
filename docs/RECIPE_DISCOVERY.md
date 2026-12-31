@@ -2,6 +2,15 @@
 
 Recipe discovery returns a deterministic qualification plan when supplied hardware and approved candidate records have no adequate qualified route. It does not install weights, run benchmarks, activate a recipe, or treat synthetic hardware as physical evidence.
 
+When the selected stock catalog has no qualified path, `discovery_next_steps` ranks
+hardware-compatible candidates, lists exclusion reasons and links the upstream
+runtime documentation. Artifact sizes are not peak RAM or VRAM estimates.
+The optional `local_model_paths` object maps candidate IDs to absolute GGUF
+paths under `C:/AI/models`. For CPU candidates the planner may inspect bounded
+GGUF metadata to estimate RAM and FP16 KV cache. Matching filename and size
+do not authenticate weights. The estimate explicitly leaves identity unverified.
+No weights are loaded, downloaded or hashed by this inspection.
+
 ## Interfaces
 
 - CLI planning: `python tools/recipe_discovery.py --input request.json`

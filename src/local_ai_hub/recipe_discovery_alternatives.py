@@ -6,6 +6,8 @@ proof. This planner does not acquire artifacts or authorize execution.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
+import time
 from typing import Any
 
 
@@ -15,8 +17,51 @@ _LLAMA_DOCS = (
 )
 
 
+def _estimate_local_cpu(candidate: Mapping[str, Any], raw_path: str, model_root: Path, deadline: float) -> dict:
+    """Inspect an explicitly named local GGUF header without loading or hashing weights.
+
+    Size and filename do not authenticate the model. Estimates remain advisory
+    until the installation owner verifies the pinned digest and actual placement.
+    """
+    unavailable = {"status": "unavailable", "identity_verified": False}
+    if not str(candidate.get("backend_id", "")).endswith(":cpu") or time.monotonic() >= deadline:
+        return unavailable
+    recipe = candidate.get("recipe", {})
+    if not isinstance(recipe, Mapping):
+        return unavailable
+    context, slots = recipe.get("context_length"), recipe.get("parallel", 1)
+    if type(context) is not int or type(slots) is not int:
+        return unavailable
+    artifacts = candidate.get("artifact_provenance", [])
+    matches = [item for item in artifacts if isinstance(item, Mapping)
+               and item.get("kind") == "model" and item.get("filename") == recipe.get("model_filename")]
+    if len(matches) != 1 or matches[0].get("sha256") != recipe.get("model_sha256"):
+        return unavailable
+    try:
+        path = Path(raw_path)
+        if (not path.is_absolute() or not model_root.is_absolute() or not path.is_relative_to(model_root)
+                or model_root.resolve(strict=True) != model_root or path.resolve(strict=True) != path
+                or path.name != matches[0].get("filename") or path.suffix.casefold() != ".gguf"):
+            return unavailable
+        before = path.stat()
+        if before.st_size != matches[0].get("size_bytes"):
+            return unavailable
+        from .backend_execution_identity import inspect_gguf_cpu_memory
+
+        estimate = inspect_gguf_cpu_memory(path, context, slots=slots, deadline=deadline)
+        after = path.stat()
+        if (estimate is None or path.resolve(strict=True) != path
+                or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            return unavailable
+        return {"status": "gguf_header_estimate", "identity_verified": False, "estimate": estimate}
+    except (OSError, ValueError, RuntimeError):
+        return unavailable
+
+
 def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict], *,
-                                preferred_model_ids: tuple[str, ...] = ()) -> dict:
+                                preferred_model_ids: tuple[str, ...] = (),
+                                local_model_paths: Mapping[str, str] | None = None) -> dict:
     """Rank declared alternatives only after the qualified path is exhausted."""
     if plan.get("baseline") is not None:
         return {"status": "qualified_path_available", "alternatives": [], "execution_authorized": False}
@@ -50,6 +95,18 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             "next_actions": ["verify_runtime_and_device_capabilities", "estimate_peak_memory",
                              "obtain_artifact_and_execution_approval", "measure_repeated_baseline"],
         })
+    if local_model_paths is not None:
+        if (not isinstance(local_model_paths, Mapping) or len(local_model_paths) > 16
+                or any(type(k) is not str or type(v) is not str for k, v in local_model_paths.items())):
+            raise ValueError("recipe_local_model_paths_invalid")
+        deadline = time.monotonic() + 2.0
+        by_id = {candidate["id"]: candidate for candidate in candidates}
+        for row in alternatives:
+            path = local_model_paths.get(row["candidate_id"])
+            if path is not None:
+                row["resource_estimate"]["local_cpu_metadata"] = _estimate_local_cpu(
+                    by_id[row["candidate_id"]], path, Path("C:/AI/models"), deadline,
+                )
     alternatives.sort(key=lambda row: (not row["reuses_preferred_model"],
                                         row["resource_estimate"]["artifact_bytes"] is None,
                                         row["resource_estimate"]["artifact_bytes"] or 0,

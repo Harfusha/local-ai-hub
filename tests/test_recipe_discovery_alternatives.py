@@ -42,3 +42,34 @@ def test_real_catalog_can_propose_cpu_qualification():
     result = plan_discovery_alternatives(plan, candidates)
     assert result["status"] == "qualification_required"
     assert [row["candidate_id"] for row in result["alternatives"]] == ["nomic-notebook-cpu-batch8-t4"]
+
+
+def test_local_header_estimate_requires_canonical_matching_cpu_artifact(tmp_path, monkeypatch):
+    import time
+    from local_ai_hub import backend_execution_identity
+    from local_ai_hub.recipe_discovery_alternatives import _estimate_local_cpu
+
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"fixture")
+    candidate = {"backend_id": "llama_cpp:rev:cpu",
+                 "recipe": {"model_filename": model.name, "model_sha256": "a" * 64,
+                            "context_length": 512, "parallel": 2},
+                 "artifact_provenance": [{"kind": "model", "filename": model.name,
+                                          "sha256": "a" * 64, "size_bytes": 7}]}
+    calls = []
+
+    def inspect(path, context, *, slots, deadline):
+        calls.append((path, context, slots))
+        return {"required_memory_bytes": 1234}
+
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", inspect)
+    deadline = time.monotonic() + 2
+    result = _estimate_local_cpu(candidate, str(model), tmp_path, deadline)
+    assert result == {"status": "gguf_header_estimate", "identity_verified": False,
+                      "estimate": {"required_memory_bytes": 1234}}
+    assert calls == [(model, 512, 2)]
+    assert _estimate_local_cpu(candidate, str(model), tmp_path / "other", deadline)["status"] == "unavailable"
+    assert _estimate_local_cpu({**candidate, "backend_id": "llama_cpp:rev:cuda"},
+                               str(model), tmp_path, deadline)["status"] == "unavailable"
+    model.write_bytes(b"changed size")
+    assert _estimate_local_cpu(candidate, str(model), tmp_path, deadline)["status"] == "unavailable"

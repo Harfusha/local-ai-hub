@@ -115,7 +115,9 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     if payload.get("candidate_catalog") == "selected_stock_models":
         from .recipe_discovery_alternatives import plan_discovery_alternatives
 
-        result["discovery_next_steps"] = plan_discovery_alternatives(result, candidates)
+        result["discovery_next_steps"] = plan_discovery_alternatives(
+            result, candidates, local_model_paths=payload.get("local_model_paths"),
+        )
         # These declarations come only from the built-in content-pinned catalog,
         # not from a caller's candidate or qualification claim.
         result["catalog_sources"] = {
