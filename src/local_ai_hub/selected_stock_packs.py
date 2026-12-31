@@ -9,7 +9,7 @@ rather than inventing a public release identity.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 from typing import Any, Mapping
