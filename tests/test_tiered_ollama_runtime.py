@@ -188,6 +188,18 @@ def test_tiered_runtime_fails_closed_when_managed_vision_identity_is_missing_or_
     assert broken._managed_vision_identity(model, require_explicit_load=True) is None
 
 
+def test_tiered_vision_identity_rejects_changed_owner(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    class ChangingRuntime(FakeRuntime):
+        def _managed_vision_identity(self, model, *, require_explicit_load=False):
+            tiered.fast = FakeRuntime()
+            return (model, "old-generation")
+
+    tiered = TieredOllamaRuntime(_config(tmp_path), fast_runtime=ChangingRuntime(), smart_runtime=FakeRuntime())
+    assert tiered._managed_vision_identity("qwen3.5:9b-nvfp4-vision") is None
+
+
 class AttemptTelemetryRuntime(FakeRuntime):
     _supports_http_attempt_telemetry = True
 

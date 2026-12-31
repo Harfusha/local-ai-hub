@@ -158,6 +158,8 @@ class TieredOllamaRuntime:
             identity = verify(model, require_explicit_load=require_explicit_load)
         except Exception:
             return None
+        if self._runtime_for_model(model)[1] is not owner:
+            return None
         return identity if identity else None
 
     def managed_vision_preflight(self, model: str, candidate: dict[str, Any], **kwargs: Any) -> dict[str, Any] | None:
