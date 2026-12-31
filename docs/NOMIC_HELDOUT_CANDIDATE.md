@@ -110,3 +110,23 @@ been exercised against a real held-out dataset or the installed Hub. NTB CPU
 needs a separate observer and receipt contract for its CPU owner; do not pass
 its manifest through the CUDA pin or route it through repeated one-request
 probes.
+
+## CPU observer contract status
+
+The source defines a portable capability fingerprint under
+`nomic_cpu_profile_capabilities.v1`, computed from measured `arch`, sorted
+`isa_features`, `logical_cores`, `physical_ram_bytes`, the exact CPU runtime
+manifest SHA-256, and the Nomic Q5 model SHA-256. Host fingerprint remains an
+audit identity and is excluded from capability matching. The proposed terminal
+receipt schema is `nomic_cpu_heldout_terminal.v1`; it carries the measured
+capability snapshot and digest, runtime and owner identity, timing, 80-160
+ordered request rows, pre-close retained process and Job peaks, and positive
+cleanup receipt. It never contains request text or vectors.
+
+This receipt builder is not yet wired to `run_nomic_heldout_candidate`, which
+still rejects CPU before owner admission. `nomic_cpu_heldout_runner.v1` names
+the proposed runner contract; it is not evidence that a CPU runner exists or
+has run. Current hardware detection does not provide ISA features, so CPU
+candidate admission must remain closed until the NTB owner supplies a measured
+capability snapshot and the CPU runner is integrated and tested. No actual
+NTB receipt, held-out dataset evaluation, or shadow index coverage is claimed.

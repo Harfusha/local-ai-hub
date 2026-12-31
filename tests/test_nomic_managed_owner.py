@@ -1189,5 +1189,81 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
         self.assertTrue(result["terminal"])
         self.assertFalse(result.get("outcome_unknown", False))
 
+    def test_cpu_capability_fingerprint_binds_arch_isa_ram_and_runtime_not_host_id(self):
+        from local_ai_hub.nomic_candidate_measurements import (
+            NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, nomic_cpu_capability_fingerprint,
+        )
+        snapshot = {
+            "arch": "amd64", "isa_features": ["avx2", "fma", "bmi2"],
+            "logical_cores": 16, "physical_ram_bytes": 32 * (1024 ** 3),
+            "runtime_manifest_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+            "model_sha256": "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471",
+        }
+        first = nomic_cpu_capability_fingerprint(snapshot, host_fingerprint="a" * 64)
+        second = nomic_cpu_capability_fingerprint(snapshot, host_fingerprint="b" * 64)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, nomic_cpu_capability_fingerprint(
+            {**snapshot, "isa_features": ["avx2", "fma"]}))
+        with self.assertRaisesRegex(ValueError, "cpu_capability_profile_mismatch"):
+            nomic_cpu_capability_fingerprint({**snapshot, "arch": "arm64"})
+        with self.assertRaisesRegex(ValueError, "cpu_capability_profile_mismatch"):
+            nomic_cpu_capability_fingerprint({**snapshot, "physical_ram_bytes": 16 * (1024 ** 3)})
+        with self.assertRaisesRegex(ValueError, "cpu_capability_profile_mismatch"):
+            nomic_cpu_capability_fingerprint({**snapshot, "runtime_manifest_sha256": "0" * 64})
+
+    def test_cpu_heldout_terminal_receipt_binds_retained_measurement_and_cleanup(self):
+        from local_ai_hub.nomic_candidate_measurements import (
+            NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, cpu_heldout_owner_identity, cpu_heldout_terminal_receipt,
+            nomic_cpu_capability_fingerprint,
+        )
+        caps = {"arch": "amd64", "isa_features": ["avx2", "fma", "bmi2"],
+                "logical_cores": 16, "physical_ram_bytes": 32 * (1024 ** 3),
+                "runtime_manifest_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                "model_sha256": "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"}
+        runtime = {"schema": "hub-nomic-cpu-runtime-receipt/1", "receipt_id": "runtime-1",
+                   "model_digest": caps["model_sha256"], "engine_sha256": "1" * 64,
+                   "build": "b1384000", "loaded_modules": [], "runtime_closure_sha256": "2" * 64,
+                   "runtime_manifest_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                   "runtime_fingerprint": "3" * 64, "host_fingerprint": "4" * 64,
+                   "owner_pid": 42, "process_generation": "5" * 32,
+                   "launch_receipt_id": "launch-1", "capacity_lease_receipt_id": "lease-1",
+                   "cleanup_receipt_id": "cleanup-1", "backend": "llama_cpp", "device": "cpu",
+                   "cleanup_confirmed": True}
+        owner_sha = cpu_heldout_owner_identity(runtime, (42, 123.0))
+        rows = []
+        for role in ("query", "document"):
+            for language in ("cs", "en"):
+                for index in range(20):
+                    start = (len(rows) + 1) * 2_000_000
+                    rows.append({"request_id": f"{len(rows) + 1:064x}", "role": role,
+                                 "language": language, "input_sha256": f"{len(rows) + 101:064x}",
+                                 "started_ns": start, "completed_ns": start + 1_000_000,
+                                 "latency_ms": 1.0, "owner_identity_sha256": owner_sha,
+                                 "result_verified": True})
+        measured_at = "2026-12-31T12:00:00+00:00"
+        receipt = cpu_heldout_terminal_receipt(
+            run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+            process_identity=(42, 123.0), cpu_capabilities=caps,
+            cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+            measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+            now="2026-12-31T12:01:00+00:00", request_rows=rows,
+            preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+            cold_started_ns=0, ready_ns=1, terminal_ns=200_000_000)
+        self.assertEqual(receipt["schema"], "nomic_cpu_heldout_terminal.v1")
+        self.assertEqual(receipt["host_fingerprint"], "4" * 64)
+        self.assertEqual(receipt["request_count"], 80)
+        self.assertTrue(receipt["cleanup_confirmed"])
+        self.assertEqual(receipt["cleanup_receipt_id"], "cleanup-1")
+        self.assertFalse(receipt["activation_allowed"])
+        with self.assertRaisesRegex(ValueError, "cpu_heldout_freshness_invalid"):
+            cpu_heldout_terminal_receipt(
+                run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+                process_identity=(42, 123.0), cpu_capabilities=caps,
+                cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+                measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+                now="2026-12-31T12:11:00+00:00", request_rows=rows,
+                preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+                cold_started_ns=0, ready_ns=1, terminal_ns=200_000_000)
+
 if __name__ == "__main__":
     unittest.main()

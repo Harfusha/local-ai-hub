@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
@@ -22,7 +22,12 @@ from .model_capability_matrix import EMBEDDING_RETRIEVAL_PURPOSES
 
 # Existing exact stock CUDA reference roster, not a loaded-module observation.
 RUNTIME_ROSTER_SHA = "edd94067afd63cc66a514c60c33b8d815b4f41f70e7eb96f7482d892bc966d96"
+# Exact NTB native CPU runtime roster from the verified profile package. This
+# is a device-specific pin, not a generic CPU compatibility declaration.
+NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA = "15c4a82d3a06d061d77de3d47bceaf0c038cfc7c090cfb83635122431be18cc6"
+NOMIC_CPU_HELDOUT_RUNNER_VERSION = "nomic_cpu_heldout_runner.v1"
 PEAK_BASIS = "retained_windows_job_peak_memory_used_bytes"
+CPU_PEAK_RSS_BASIS = "retained_process_peak_working_set_bytes"
 _OWNER_KEYS = ("model", "model_digest", "engine_sha256", "build_info", "device", "alias",
                "gpu_identity", "native_process_identity", "reservation_generation")
 _OWNER_RECEIPT_KEYS = {*_OWNER_KEYS, "embedding_execution_protocol", "embedding_input_protocol",
@@ -69,6 +74,36 @@ def _positive_int(value: Any) -> bool:
 
 def _id(value: Any) -> bool:
     return type(value) is str and bool(re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", value))
+
+
+def nomic_cpu_capability_fingerprint(snapshot: Any, *, host_fingerprint: Any = None) -> str:
+    """Fingerprint portable measured CPU capabilities, excluding host identity."""
+    _need(type(snapshot) is dict and set(snapshot) == {
+        "arch", "isa_features", "logical_cores", "physical_ram_bytes",
+        "runtime_manifest_sha256", "model_sha256",
+    }, "cpu_capability_evidence_invalid")
+    _need(host_fingerprint is None or _hex(host_fingerprint), "cpu_capability_host_identity_invalid")
+    arch = snapshot.get("arch")
+    features = snapshot.get("isa_features")
+    logical_cores = snapshot.get("logical_cores")
+    physical_ram = snapshot.get("physical_ram_bytes")
+    _need(type(arch) is str and arch.casefold() == "amd64"
+          and type(features) is list and bool(features)
+          and all(type(item) is str and re.fullmatch(r"[a-z0-9_.-]{1,32}", item.casefold())
+                  for item in features)
+          and len({item.casefold() for item in features}) == len(features)
+          and _positive_int(logical_cores) and logical_cores >= 4
+          and _positive_int(physical_ram) and physical_ram >= 32 * (1024 ** 3)
+          and snapshot.get("runtime_manifest_sha256") == NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+          and snapshot.get("model_sha256") == NOMIC_Q5_SHA256,
+          "cpu_capability_profile_mismatch")
+    return canonical_digest({
+        "schema": "nomic_cpu_profile_capabilities.v1", "arch": arch.casefold(),
+        "isa_features": sorted(item.casefold() for item in features),
+        "logical_cores": logical_cores, "physical_ram_bytes": physical_ram,
+        "runtime_manifest_sha256": snapshot["runtime_manifest_sha256"],
+        "model_sha256": snapshot["model_sha256"],
+    })
 
 
 def _ns(value: Any) -> bool:
@@ -307,3 +342,122 @@ def aggregate_candidate_measurements(packets: list[dict[str, Any]], *, languages
     return {"schema": "nomic_candidate_measurement_review.v1", "candidate_only": True,
             "qualification_receipt_issued": False, "activation_allowed": False, **common,
             "groups": reports, "independent_review_required": True}
+
+
+def cpu_heldout_owner_identity(runtime_receipt: Any, process_identity: Any) -> str:
+    """Bind one held-out batch to the exact observed CPU process/runtime."""
+    _need(type(runtime_receipt) is dict
+          and runtime_receipt.get("schema") == "hub-nomic-cpu-runtime-receipt/1"
+          and runtime_receipt.get("model_digest") == NOMIC_Q5_SHA256
+          and runtime_receipt.get("backend") == "llama_cpp"
+          and runtime_receipt.get("device") == "cpu"
+          and runtime_receipt.get("runtime_manifest_sha256") == NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+          and _hex(runtime_receipt.get("runtime_fingerprint"))
+          and _hex(runtime_receipt.get("host_fingerprint"))
+          and _hex(runtime_receipt.get("engine_sha256"))
+          and _hex(runtime_receipt.get("process_generation"), 32)
+          and _id(runtime_receipt.get("launch_receipt_id"))
+          and _id(runtime_receipt.get("capacity_lease_receipt_id")),
+          "cpu_heldout_runtime_receipt_invalid")
+    _need(type(process_identity) is tuple and len(process_identity) == 2
+          and _positive_int(process_identity[0])
+          and type(process_identity[1]) in (int, float)
+          and math.isfinite(process_identity[1]) and process_identity[1] > 0
+          and runtime_receipt.get("owner_pid") == process_identity[0],
+          "cpu_heldout_process_identity_invalid")
+    return canonical_digest({
+        "backend": "llama_cpp", "device": "cpu", "model_digest": NOMIC_Q5_SHA256,
+        "engine_sha256": runtime_receipt["engine_sha256"],
+        "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
+        "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
+        "host_fingerprint": runtime_receipt["host_fingerprint"],
+        "owner_pid": process_identity[0], "process_created": process_identity[1],
+        "process_generation": runtime_receipt["process_generation"],
+        "launch_receipt_id": runtime_receipt["launch_receipt_id"],
+        "capacity_lease_receipt_id": runtime_receipt["capacity_lease_receipt_id"],
+    })
+
+
+def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
+                                 runtime_receipt: Any, process_identity: Any,
+                                 cpu_capabilities: Any, cpu_capabilities_sha256: Any,
+                                 measured_at: Any, valid_until: Any, now: Any,
+                                 request_rows: Any, preclose_peak_rss_bytes: Any,
+                                 retained_job_peak_bytes: Any,
+                                 cold_started_ns: Any, ready_ns: Any,
+                                 terminal_ns: Any) -> dict[str, Any]:
+    """Create a non-qualifying terminal receipt after exact CPU owner cleanup."""
+    _need(_id(run_id) and _hex(dataset_sha256), "cpu_heldout_run_invalid")
+    owner_sha = cpu_heldout_owner_identity(runtime_receipt, process_identity)
+    expected_capabilities_sha = nomic_cpu_capability_fingerprint(
+        cpu_capabilities, host_fingerprint=runtime_receipt.get("host_fingerprint"))
+    _need(cpu_capabilities_sha256 == expected_capabilities_sha,
+          "cpu_heldout_capability_binding_invalid")
+    measured_time, expiry, observed_now = _time(measured_at), _time(valid_until), _time(now)
+    _need(measured_time <= observed_now < expiry <= measured_time + timedelta(hours=24),
+          "cpu_heldout_freshness_invalid")
+    _need(runtime_receipt.get("cleanup_confirmed") is True
+          and _id(runtime_receipt.get("receipt_id"))
+          and _id(runtime_receipt.get("cleanup_receipt_id")),
+          "cpu_heldout_cleanup_receipt_invalid")
+    _need(type(request_rows) is list and 80 <= len(request_rows) <= 160,
+          "cpu_heldout_request_receipts_invalid")
+    seen: set[str] = set()
+    counts = {(role, lang): 0 for role in ("query", "document") for lang in ("cs", "en")}
+    clean_requests = []
+    previous_completed_ns = None
+    for row in request_rows:
+        _need(type(row) is dict and set(row) == {
+            "request_id", "role", "language", "input_sha256", "started_ns",
+            "completed_ns", "latency_ms", "owner_identity_sha256", "result_verified"
+        } and _hex(row.get("request_id")) and row["request_id"] not in seen
+          and (row.get("role"), row.get("language")) in counts
+          and _hex(row.get("input_sha256")) and _ns(row.get("started_ns"))
+          and _ns(row.get("completed_ns")) and row["completed_ns"] >= row["started_ns"]
+          and type(row.get("latency_ms")) is float and math.isfinite(row["latency_ms"])
+          and abs(row["latency_ms"] - (row["completed_ns"] - row["started_ns"]) / 1e6) <= 0.001
+          and (previous_completed_ns is None or row["started_ns"] >= previous_completed_ns)
+          and row["latency_ms"] >= 0 and row.get("owner_identity_sha256") == owner_sha
+          and row.get("result_verified") is True,
+          "cpu_heldout_request_receipt_invalid")
+        _need(row["completed_ns"] <= terminal_ns, "cpu_heldout_request_after_terminal")
+        seen.add(row["request_id"])
+        previous_completed_ns = row["completed_ns"]
+        counts[(row["role"], row["language"])] += 1
+        clean_requests.append(dict(row))
+    _need(all(count >= 20 for count in counts.values()), "cpu_heldout_request_coverage_invalid")
+    _need(_positive_int(preclose_peak_rss_bytes)
+          and _positive_int(retained_job_peak_bytes)
+          and _ns(cold_started_ns) and _ns(ready_ns) and _ns(terminal_ns)
+          and cold_started_ns <= ready_ns <= terminal_ns,
+          "cpu_heldout_peak_or_timing_invalid")
+    evidence = {
+        "schema": "nomic_cpu_heldout_terminal.v1", "runner_version": NOMIC_CPU_HELDOUT_RUNNER_VERSION,
+        "run_id": run_id, "dataset_sha256": dataset_sha256,
+        "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cpu",
+        "cpu_capabilities": dict(cpu_capabilities),
+        "cpu_capabilities_sha256": expected_capabilities_sha,
+        "measured_at": measured_time.isoformat(), "valid_until": expiry.isoformat(),
+        "host_fingerprint": runtime_receipt["host_fingerprint"],
+        "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
+        "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
+        "owner_identity_sha256": owner_sha, "cpu_runtime_receipt": dict(runtime_receipt),
+        "cold_started_ns": cold_started_ns, "ready_ns": ready_ns, "terminal_ns": terminal_ns,
+        "preclose_peak_rss_bytes": preclose_peak_rss_bytes,
+        "preclose_peak_rss_basis": CPU_PEAK_RSS_BASIS,
+        "retained_job_peak_bytes": retained_job_peak_bytes,
+        "retained_job_peak_basis": PEAK_BASIS, "requests": clean_requests,
+        "request_plan_sha256": canonical_digest([
+            {key: row[key] for key in ("request_id", "role", "language", "input_sha256")}
+            for row in clean_requests]),
+        "request_results_sha256": canonical_digest([
+            {key: row[key] for key in ("request_id", "completed_ns", "latency_ms", "result_verified")}
+            for row in clean_requests]),
+        "request_count": len(clean_requests),
+        "cleanup_receipt_id": runtime_receipt["cleanup_receipt_id"],
+        "cleanup_confirmed": True, "candidate_only": True,
+        "production_authorized": False, "qualification_receipt_issued": False,
+        "activation_allowed": False, "fallback": False,
+    }
+    evidence["terminal_sha256"] = canonical_digest(evidence)
+    return evidence

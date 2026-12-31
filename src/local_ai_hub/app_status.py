@@ -180,7 +180,10 @@ class AppStatusMixin:
             return {"storage_status": "unavailable", "error_type": type(exc).__name__}
         if (not isinstance(summary, dict) or type(summary.get("example_count")) is not int
                 or summary["example_count"] < 0 or not isinstance(summary.get("by_stage"), dict)
-                or not isinstance(summary.get("by_task_type"), dict)):
+                or not isinstance(summary.get("by_task_type"), dict)
+                or type(summary.get("training_job_count")) is not int
+                or summary["training_job_count"] < 0
+                or not isinstance(summary.get("training_jobs_by_status"), dict)):
             return {"storage_status": "unavailable", "error_type": "invalid_summary"}
         return {"storage_status": "available", **summary}
 

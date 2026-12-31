@@ -22,6 +22,9 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
         "teacher_queue_count": 0,
         "teacher_queue_by_status": {"queued": 0, "running": 0, "paused": 0,
                                     "verified": 0, "abstained": 0, "cancelled": 0},
+        "training_job_count": 0,
+        "training_jobs_by_status": {"cancelled": 0, "complete": 0, "failed": 0,
+                                     "paused": 0, "queued": 0, "running": 0},
     }
 
 
@@ -38,6 +41,14 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
     }, capture_authorized=True)
     store.transition(row["record_id"], "normalized", {"normalizer": "v1"})
     store.enqueue_teacher(row["record_id"], "decision", capture_authorized=True)
+    store.save_job("job-queued", {"task": "decision_model"}, "a" * 64, "queued")
+    store.save_job("job-complete", {"task": "embedding_nomic_contrastive"}, "b" * 64, "queued")
+    revision = store.save_job(
+        "job-complete", {"task": "embedding_nomic_contrastive"}, "b" * 64, "running", expected_revision=1,
+    )
+    store.save_job(
+        "job-complete", {"task": "embedding_nomic_contrastive"}, "b" * 64, "complete", expected_revision=revision,
+    )
     app = AppStatusMixin()
     app.model_pipeline = store
 
@@ -50,6 +61,9 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
         "teacher_queue_count": 1,
         "teacher_queue_by_status": {"queued": 1, "running": 0, "paused": 0,
                                     "verified": 0, "abstained": 0, "cancelled": 0},
+        "training_job_count": 2,
+        "training_jobs_by_status": {"cancelled": 0, "complete": 1, "failed": 0,
+                                     "paused": 0, "queued": 1, "running": 0},
     }
     assert "sample" not in result
 
