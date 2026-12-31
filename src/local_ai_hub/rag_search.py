@@ -395,26 +395,31 @@ class RAGSearchMixin(RAGIndexMixin):
             lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known())
         )
         query_space = None if lexical_only or embedding_disabled else self._embedding_space_id()
+
+        def shadow_pending(con: sqlite3.Connection, generation: int, publication: str | None) -> bool:
+            return getattr(self, "_nomic_namespace_selected", False) and (
+                generation < 1 or publication is None or con.execute(
+                    "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
+                ).fetchone() is None
+            )
+
+        def pending_result(*, started: bool) -> dict[str, Any]:
+            if _search_limit_reached(deadline, cancel_event):
+                return finish(route_wait_failure())
+            return finish({
+                "success": False, "workspace": workspace, "results": [],
+                "degraded": True, "fully_indexed": False, "index_state": "pending",
+                "fallback": "nomic_shadow_index_not_ready",
+                "error_code": "nomic_shadow_index_not_ready",
+                "reindex_required": True, **({} if started else {"operation_not_started": True}),
+            })
+
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             generation = self._workspace_index_generation(con, workspace)
             publication = self._workspace_publication(con, workspace, generation)
-            # Declaring Nomic chooses a different physical database. An empty
-            # or unpublished candidate is not a successful migrated workspace.
-            if getattr(self, "_nomic_namespace_selected", False) and (
-                generation < 1 or publication is None or con.execute(
-                    "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
-                ).fetchone() is None
-            ):
-                if _search_limit_reached(deadline, cancel_event):
-                    return finish(route_wait_failure())
-                return finish({
-                    "success": False, "workspace": workspace, "results": [],
-                    "degraded": True, "fully_indexed": False, "index_state": "pending",
-                    "fallback": "nomic_shadow_index_not_ready",
-                    "error_code": "nomic_shadow_index_not_ready",
-                    "reindex_required": True, "operation_not_started": True,
-                })
+            if shadow_pending(con, generation, publication):
+                return pending_result(started=False)
             stored_chunker_version = self._stored_workspace_chunker_version(con, workspace)
             revision = self._revision_from_connection(
                 con, workspace, generation, time.monotonic(), publication,
@@ -557,6 +562,10 @@ class RAGSearchMixin(RAGIndexMixin):
                                 if row is not None:
                                     source_stats[rel] = tuple(row)
                     break
+                # A replacement publication can be empty or incomplete even
+                # when the original snapshot was searchable.
+                if shadow_pending(con, latest_generation, latest_publication):
+                    return pending_result(started=True)
                 revision = self._revision_from_connection(
                     con, workspace, latest_generation, time.monotonic(), latest_publication,
                 )

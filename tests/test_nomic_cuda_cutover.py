@@ -437,6 +437,40 @@ def test_nomic_pending_search_holds_before_cache_and_native_dispatch():
     assert out["cancelled"] is True and out["error_code"] == "cancelled"
 
 
+@pytest.mark.parametrize("published,has_chunks", [(True, False), (False, True), (False, False), (True, True)])
+def test_nomic_search_retries_only_published_nonempty_replacement(published, has_chunks):
+    class ChangingProbe(_Probe):
+        calls = 0
+
+        def _stored_workspace_chunker_version(self, *_a):
+            return RAG_CHUNKER_VERSION
+
+        def _workspace_chunker_index_is_current(self, *_a):
+            return True
+
+        def _revision_from_connection(self, *_a):
+            return str(self.generation)
+
+        def _search_uncached(self, *_a, **_kw):
+            self.calls += 1
+            self.generation = 2
+            self.publication = "b" * 32 if published else None
+            self.chunks = has_chunks
+            return {"success": True, "results": [{"path": "old.py" if self.calls == 1 else "new.py"}]}
+
+    probe = ChangingProbe(nomic=True, generation=1, publication="a" * 32, chunks=True)
+    result = probe.search("synthetic", workspace=WORKSPACE)
+    if published and has_chunks:
+        assert result["success"] is True and result["results"] == [{"path": "new.py"}]
+        assert probe.calls == result["retrieval_execution"]["computations"] == 2
+        return
+    assert result["success"] is False and result["results"] == []
+    assert result["error_code"] == "nomic_shadow_index_not_ready"
+    assert result["fully_indexed"] is False and result["reindex_required"] is True
+    assert "operation_not_started" not in result
+    assert probe.calls == result["retrieval_execution"]["computations"] == 1
+
+
 def test_legacy_and_published_nomic_keep_ordinary_search_path():
     for nomic, generation, publication, chunks in ((False, 0, None, False), (True, 1, "a" * 32, True)):
         try:
