@@ -336,6 +336,39 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
     }
 
 
+def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed: int) -> tuple[float, dict[str, Any]]:
+    """Select regularization on training groups only. Never inspect dev or test."""
+    if any(row["split"] != "train" for row in rows):
+        raise ValueError("grouped selection accepts training rows only")
+    labelled = [row for row in rows if row["label"] is not None]
+    groups = sorted({row["group_id"] for row in labelled},
+                    key=lambda group: (_sha256(_canonical([seed, group])), group))
+    default = 1e-4
+    if len(groups) < 3:
+        return default, {"status": "unavailable", "reason": "fewer_than_three_labelled_groups"}
+    folds = {group: index % 3 for index, group in enumerate(groups)}
+    partitions = []
+    for fold in range(3):
+        fit = [row for row in labelled if folds[row["group_id"]] != fold]
+        held = [row for row in labelled if folds[row["group_id"]] == fold]
+        if not held or len({row["label"] for row in fit}) < 2:
+            return default, {"status": "unavailable", "reason": "fold_missing_training_classes"}
+        partitions.append((fit, held))
+    candidates = []
+    for l2 in (default, 1e-2):
+        loss = count = 0
+        for fold, (fit, held) in enumerate(partitions):
+            bias, weights = _fit(fit, options, seed=seed + fold, epochs=80, l2=l2)
+            for row in held:
+                probs = _predict(row["features"], bias, weights, options, 1.0)
+                loss -= math.log(max(1e-12, probs[row["label"]]))
+                count += 1
+        candidates.append({"l2": l2, "mean_log_loss": loss / count})
+    selected = min(candidates, key=lambda candidate: (candidate["mean_log_loss"], candidate["l2"]))["l2"]
+    return selected, {"status": "selected", "folds": 3, "groups": len(groups),
+                      "epochs_per_fold": 80, "candidates": candidates, "selected_l2": selected}
+
+
 def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(role, str) or not role.strip():
         raise ValueError("role must be non-empty")
@@ -343,7 +376,8 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
         raise ValueError("seed must be a non-negative integer")
     rows, options, dataset_sha = _validated_rows(manifest, role)
     splits = {name: [row for row in rows if row["split"] == name] for name in _SPLITS}
-    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed)
+    l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
+    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
     temperature, min_probability, dev = _dev_thresholds(splits["dev"], bias, weights, options)
     # Test data is touched only here, after every train/dev parameter is fixed.
     test = _metrics(splits["test"], bias, weights, options, temperature, min_probability, dev["min_margin"])
@@ -355,7 +389,8 @@ def train_manifest(manifest: Mapping[str, Any], *, role: str, seed: int = 17) ->
     report = {
         "schema_version": 1, "role": role, "dataset_manifest_sha256": dataset_sha,
         "recipe": {"algorithm": "sparse-multinomial-logistic-sgd", "epochs": 400,
-                   "learning_rate": 0.15, "l2": 1e-4, "class_weighting": "inverse_frequency"},
+                   "learning_rate": 0.15, "l2": l2, "class_weighting": "inverse_frequency"},
+        "grouped_validation": grouped_validation,
         "seed": seed, "split_counts": {key: len(value) for key, value in splits.items()},
         "group_counts": {key: len({row["group_id"] for row in value}) for key, value in splits.items()},
         "dev_tuning": {"temperature": temperature, **dev}, "test": test,
