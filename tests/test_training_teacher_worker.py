@@ -99,6 +99,41 @@ def test_worker_denial_does_not_claim_or_call_teacher(tmp_path) -> None:
     assert queued["status"] == "queued"
 
 
+def test_worker_uses_privacy_preserving_typed_features_for_decision_capture(tmp_path) -> None:
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    captured = store.record({
+        "task_types": ["routing"],
+        "role": "routing",
+        "input": {"features": {"text_length": 17, "has_code": True},
+                  "baseline": {"selected": "fast_code"}},
+        "allowed_options": ["fast_code", "reasoning"],
+        "contract_version": "laya-decision-v1",
+        "model_version": "deterministic-baseline",
+        "group_id": "fixture-repository:fixture-task",
+        "provenance": {"source": "typed_decision_runtime"},
+        "result": {"status": "success", "suggestion": "fast_code"},
+    }, capture_authorized=True)
+    queued = store.enqueue_teacher(captured["record_id"], "decision", capture_authorized=True)
+    observed = []
+
+    def generate(task, payload):
+        observed.append(payload["input"]["request"])
+        return {
+            "ideal_output": "fast_code",
+            "label": {"selected": "fast_code", "abstain": False},
+            "reason": "Typed features indicate short code-related routing request.",
+            "confidence": 0.88,
+            "evidence": [],
+        }
+
+    result = _worker(store, generate).run_one(queued["queue_id"])
+
+    assert result["status"] == "verified"
+    assert len(observed) == 1
+    assert '"features"' in observed[0] and '"role": "routing"' in observed[0]
+    assert "baseline" not in observed[0]
+
+
 def test_ollama_adapter_uses_existing_chat_client_and_rejects_non_json_safely() -> None:
     class Client:
         def __init__(self):

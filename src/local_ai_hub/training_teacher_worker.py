@@ -91,7 +91,15 @@ class TeacherQueueWorker:
         if not isinstance(contract, str) or not contract.strip():
             contract = captured.get("contract_version")
         if task == "decision":
-            return {"request": captured.get("request"), "options": sample.get("allowed_options"),
+            request = captured.get("request")
+            if not isinstance(request, str) or not request.strip():
+                features = captured.get("features")
+                role = sample.get("role")
+                if not isinstance(features, Mapping) or not isinstance(role, str) or not role.strip():
+                    raise ValueError("decision capture needs request text or typed role and features")
+                request = json.dumps({"role": role, "features": dict(features)},
+                                     ensure_ascii=False, sort_keys=True)
+            return {"request": request, "options": sample.get("allowed_options"),
                     "contract_version": contract}
         if task == "embedding":
             return {"query": captured.get("query"), "candidate_ids": captured.get("candidate_ids"),
