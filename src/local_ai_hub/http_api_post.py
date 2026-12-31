@@ -13,6 +13,44 @@ from .http_route_registry import (
 
 
 class HttpPostHelpersMixin:
+    def _handle_post_model_training_control(self, payload: Any) -> None:
+        if (not isinstance(payload, dict)
+                or set(payload) != {"job_id", "operation", "expected_revision"}
+                or not isinstance(payload.get("job_id"), str)
+                or not payload["job_id"].strip()
+                or payload.get("operation") not in {"pause", "resume", "cancel"}
+                or type(payload.get("expected_revision")) is not int
+                or payload["expected_revision"] < 1):
+            self._send(400, {"success": False, "error": "provide exactly job_id, operation, and positive expected_revision",
+                             "terminal": True, "retryable": False}); return
+        store = getattr(services_module.APP, "model_pipeline", None)
+        request_control = getattr(store, "request_job_control", None)
+        if not callable(request_control):
+            self._send(503, {"success": False, "error": "shared model pipeline store is unavailable",
+                             "terminal": False, "retryable": True}); return
+        try:
+            result = request_control(
+                payload["job_id"], payload["operation"],
+                expected_revision=payload["expected_revision"],
+            )
+        except KeyError:
+            self._send(404, {"success": False, "error": "training job not found",
+                             "terminal": True, "retryable": False}); return
+        except (TypeError, ValueError) as exc:
+            self._send(409, {"success": False, "error": str(exc),
+                             "terminal": True, "retryable": False}); return
+        self._send(200, {
+            "success": True,
+            "job": {
+                "job_id": result.get("job_id"),
+                "state": result.get("state"),
+                "revision": result.get("revision"),
+                "control_request": result.get("control_request"),
+                "reused": result.get("reused") is True,
+                "requested_operation": payload["operation"],
+            },
+        })
+
     def _handle_post_model_training_teacher_queue(self, payload: Any) -> None:
         if isinstance(payload, dict) and payload.get("action") == "control":
             if set(payload) != {"action", "queue_id", "operation", "expected_revision", "confirm"}:

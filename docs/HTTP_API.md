@@ -661,3 +661,7 @@ reviewed slate, not the entire repository.
 ### Scoped stored-vector coverage
 
 POST /api/preprocess with {"action":"status","root":"<absolute project root>","include_vector_coverage":true} to measure stored vector and empty-vector chunk counts for the selected project workspace. Ordinary status does not scan vector payloads. The result reports rag_vector_coverage_state and nullable rag_vector_chunks / rag_empty_vector_chunks. Stored vector presence does not establish model identity or successful live retrieval.
+
+### Training job controls
+
+`POST /api/model-training/control` accepts exactly `{ "job_id": "<id>", "operation": "pause|resume|cancel", "expected_revision": <positive integer> }`. Pause or cancel changes a queued job immediately. A request for a running job is persisted with the current state still `running`; the worker must observe it and return before the job becomes `paused` or `cancelled`. Resume requeues a paused or failed job and does not start a trainer. The response exposes only job ID, state, revision, request and replay status; it never includes checkpoints. Invalid payloads return 400, missing jobs 404, and stale revisions or invalid transitions 409. This control route is available for existing jobs in Gaming mode and does not dispatch model work.

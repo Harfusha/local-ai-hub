@@ -503,6 +503,7 @@ HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/work-orders",
     "/api/recovery-journal",
     "/api/speculative-lint",
+    "/api/model-training/control",
     "/api/generate_tests", "/api/review/diff",
 })
 
@@ -741,6 +742,13 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
     if path == "/api/model-training/teacher/queue":
         # Queue inventory contains metadata only and never invokes the teacher.
         return "gaming_read" if str((payload or {}).get("action", "")).strip().lower() == "list" else "blocked"
+    if path == "/api/model-training/control":
+        data = payload or {}
+        return "existing_job" if (
+            isinstance(data, Mapping)
+            and set(data) == {"job_id", "operation", "expected_revision"}
+            and data.get("operation") in {"pause", "resume", "cancel"}
+        ) else "blocked"
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:
