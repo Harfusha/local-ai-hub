@@ -87,9 +87,12 @@ def _git_revision() -> str | None:
         return None
 
 
-def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool = False) -> dict[str, Any]:
+def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool = False,
+                        resume_from: Path | str | None = None) -> dict[str, Any]:
     config = load_run_manifest(manifest_path)
     if config.get("backend") == "laya":
+        if resume_from is not None:
+            raise ValueError("epoch resume is not supported by this backend")
         from .laya_backend import train_laya_from_config
 
         return train_laya_from_config(config, allow_model_download=allow_model_download)
@@ -104,9 +107,17 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         raise ValueError("training.quantization must be 4bit")
     if runtime["device"] != "cuda":
         raise ValueError("4bit QLoRA requires CUDA")
-    output_dir = Path(config["output_dir"])
+    epoch_checkpoints = training.get("epoch_checkpoints", False)
+    if type(epoch_checkpoints) is not bool or (epoch_checkpoints and config["task_type"] != "preprocessing_sft"):
+        raise ValueError("epoch_checkpoints requires a preprocessing_sft boolean option")
+    if resume_from is not None and not epoch_checkpoints:
+        raise ValueError("resume requires training.epoch_checkpoints")
+    output_dir = Path(config["output_dir"]).absolute()
+    if epoch_checkpoints and output_dir.resolve() != output_dir:
+        raise ValueError("checkpoint output directory must not be linked")
     if output_dir.exists() and any(output_dir.iterdir()):
-        raise ValueError(f"output directory is not empty: {output_dir}")
+        if resume_from is None or any(p.name != ".checkpoints" for p in output_dir.iterdir()):
+            raise ValueError(f"output directory is not empty: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -117,9 +128,20 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     except ImportError as exc:
         raise RuntimeError("training needs torch, transformers, peft, and accelerate") from exc
 
+    if epoch_checkpoints:
+        seed = int(training.get("seed", 20261110))
+        random.seed(seed)
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
     quantization_format = "nf4"
 
     base_model = str(config["base_model"])
+    base_digest = None
+    if epoch_checkpoints:
+        from .epoch_checkpoint import base_snapshot_digest
+        if allow_model_download:
+            raise ValueError("checkpointing requires a local base snapshot")
+        base_digest = base_snapshot_digest(Path(base_model))
     is_local = Path(base_model).exists()
     if not is_local and not allow_model_download:
         raise ValueError("base model is not a local path; pass --allow-model-download to fetch it")
@@ -232,7 +254,28 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     pad_id = int(tokenizer.pad_token_id)
     run_started = time.time()
     epoch_metrics: list[dict[str, Any]] = []
-    for epoch in range(epochs):
+    start_epoch = 0
+    if epoch_checkpoints:
+        from .epoch_checkpoint import load_lora_adapter, restore_epoch_checkpoint, save_epoch_checkpoint
+        checkpoint_identity = {
+            "manifest_sha256": _file_sha256(Path(config["_manifest_path"])),
+            "train_sha256": _file_sha256(Path(config["train_file"])),
+            "evaluation_sha256": _file_sha256(Path(config["evaluation_file"])),
+            "base_snapshot_sha256": base_digest, "optimizer": optimizer_type,
+            "torch": str(torch.__version__), "transformers": str(transformers.__version__),
+            "peft": str(__import__("peft").__version__),
+            "trainer_sha256": _file_sha256(Path(__file__)),
+            "checkpoint_code_sha256": _file_sha256(Path(__file__).with_name("epoch_checkpoint.py")),
+            "device": torch.cuda.get_device_name(0), "precision": str(dtype_name),
+        }
+        if resume_from is not None:
+            start_epoch, epoch_metrics = restore_epoch_checkpoint(
+                directory=Path(resume_from), root=output_dir / ".checkpoints", identity=checkpoint_identity,
+                model=model, optimizer=optimizer, scaler=scaler, torch=torch, load_adapter=load_lora_adapter,
+            )
+            if start_epoch > epochs:
+                raise ValueError("checkpoint epoch exceeds requested training length")
+    for epoch in range(start_epoch, epochs):
         indices = list(range(len(encoded)))
         random.Random(seed + epoch).shuffle(indices)
         # Sequence Length Bucketing: group similar length sequences into buckets of 32 to minimize padding waste & memory spikes
@@ -296,9 +339,16 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
                 pending = 0
         summary = {"epoch": epoch + 1, "mean_loss": round(loss_total / max(1, loss_count), 6)}
         epoch_metrics.append(summary)
-        model.save_pretrained(output_dir, safe_serialization=True)
+        if epoch_checkpoints:
+            save_epoch_checkpoint(root=output_dir / ".checkpoints", epoch=epoch + 1,
+                                  identity=checkpoint_identity, model=model, optimizer=optimizer,
+                                  scaler=scaler, torch=torch, metrics=epoch_metrics)
+        else:
+            model.save_pretrained(output_dir, safe_serialization=True)
         print(json.dumps(summary), flush=True)
 
+    if epoch_checkpoints:
+        model.save_pretrained(output_dir, safe_serialization=True)
     tokenizer.save_pretrained(output_dir)
     try:
         gpu = torch.cuda.get_device_name(0) if runtime["device"] == "cuda" else None
