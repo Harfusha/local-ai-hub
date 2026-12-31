@@ -292,6 +292,74 @@ def test_watcher_cannot_clear_damaged_size_gap_deadline(inventory_project, monke
     assert pre._project_row(key)["retry_after"] == "broken"
 
 
+@pytest.mark.parametrize("changed", [True, False])
+@pytest.mark.parametrize("watch", ["disabled", "uncovered", "attached"])
+def test_restart_reconciles_parked_size_gap_once(tmp_path, monkeypatch, changed, watch):
+    import time
+
+    root = tmp_path / "project"
+    root.mkdir()
+    key = str(root)
+    source = root / "orders.py"
+    source.write_bytes(b"x = 1")
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False, "fs_watcher_enabled": watch != "disabled",
+                          "require_project_markers": False, "reject_temp_projects": False},
+        "security": {"allowed_roots": [str(tmp_path)]},
+    }
+
+    def open_worker():
+        tools = RepositoryTools(config)
+        tools.max_file_bytes = 8
+        pre = ProjectPreprocessor(config, None, SimpleNamespace(workspace_id=str),
+                                  SimpleNamespace(background_allowed=lambda: True), None, tools)
+        pre.enabled = True
+        pre._background_work_allowed = lambda: True
+        pre._yield = lambda: False
+        return pre
+
+    pre = open_worker()
+    try:
+        assert pre.register(key)["success"]
+        assert step(pre, root)
+        assert pre._step_hash(dict(pre._project_row(key)))
+        pre._set_project(key, phase="inventory", status="queued")
+        source.write_bytes(b"x = 123456789")
+        assert not step(pre, root)
+        parked = pre._project_row(key)
+        assert parked["last_error"] == "inventory_incomplete:oversized_file"
+        assert not parked["retry_after"] and pre._next_cpu_project() is None
+    finally:
+        pre.close()
+
+    if changed:
+        source.write_bytes(b"x = 2")
+    pre = open_worker()
+    try:
+        if watch != "disabled":
+            pending = pre._project_row(key)
+            assert pending["retry_after"] == pending["next_check_at"] > time.time()
+            assert pre._next_cpu_project() is None
+            if watch == "attached":
+                assert pre.request_project_inventory(key, content_recheck=True)
+            else:
+                monkeypatch.setattr(time, "time", lambda: pending["retry_after"] + 1)
+        ready = pre._next_cpu_project()
+        assert ready is not None and ready["root"] == key and ready["phase"] == "inventory"
+        assert ready["inventory_request_generation"] > parked["inventory_request_generation"]
+        assert ready["inventory_content_recheck_generation"] == ready["inventory_request_generation"]
+        assert pre._step(dict(ready)) is changed
+        assert refs(pre, root) == {"orders.py"}
+        if changed:
+            assert pre._project_row(key)["phase"] == "hash"
+        else:
+            assert pre._project_row(key)["status"] == "waiting"
+            assert pre._next_cpu_project() is None
+    finally:
+        pre.close()
+
+
 def test_new_oversized_file_keeps_project_incomplete(inventory_project):
     root, pre, tools = inventory_project
     for name in ("a.py", "b.py", "c.py"):

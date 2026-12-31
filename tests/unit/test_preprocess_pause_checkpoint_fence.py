@@ -185,5 +185,6 @@ def test_optional_index_recovery_leaves_paused_projects_alone(tmp_path):
     worker._requeue_available_external_indexes()
     with closing(connect()) as con:
         rows = [tuple(row) for row in con.execute("SELECT root,phase,status FROM projects ORDER BY root")]
-    assert rows == [("active", "serena", "waiting"), ("other", "serena", "waiting"), ("paused", "complete", "paused")]
+    assert rows == [("active", "serena_optional", "waiting"), ("other", "serena_optional", "waiting"),
+                    ("paused", "complete", "paused")]
     assert checked == ["serena"]

@@ -658,6 +658,22 @@ class PreprocessStorageMixin(PreprocessState):
                                          ('project_cleanup_pending','checkpoint_outcome_unknown')""",
                                 (services_module.time.time(), root),
                             )
+                # A parked size exclusion may have been corrected offline.
+                # Give watcher attachment its normal opportunity to reconcile
+                # first. Unwatched roots still get one content check per start.
+                now = services_module.time.time()
+                retry = now + 300.0 if self.cfg.get("fs_watcher_enabled", True) is True else 0.0
+                con.execute(
+                    """UPDATE projects SET
+                           status=CASE WHEN ?=0 THEN 'queued' ELSE 'waiting' END,
+                           inventory_content_recheck_generation=inventory_request_generation+1,
+                           inventory_request_generation=inventory_request_generation+1,
+                           retry_after=?,next_check_at=?,updated_at=?
+                       WHERE paused=0 AND phase='inventory' AND status='waiting'
+                         AND retry_after=0 AND next_check_at=0
+                         AND last_error='inventory_incomplete:oversized_file'""",
+                    (retry, retry, retry, now),
+                )
                 # A running checkpoint at process startup may have committed
                 # work before its acknowledgement was lost. Require inspection
                 # and explicit resume rather than replaying that checkpoint.
