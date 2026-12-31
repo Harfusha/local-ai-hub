@@ -45,11 +45,18 @@ class HttpPostHelpersMixin:
             self._send(400, {
                 "success": False, "error": "JSON object required", "terminal": True, "retryable": False,
             }); return
-        queue_id = payload.get("queue_id")
+        if ("queue_id" in payload) == ("queue_ids" in payload):
+            self._send(400, {
+                "success": False, "error": "provide exactly one of queue_id or queue_ids",
+                "terminal": True, "retryable": False,
+            }); return
         try:
-            from .training_teacher_service import schedule_teacher_queue_item
+            from .training_teacher_service import schedule_teacher_queue_batch, schedule_teacher_queue_item
 
-            result = schedule_teacher_queue_item(services_module.APP, queue_id)
+            if "queue_ids" in payload:
+                result = schedule_teacher_queue_batch(services_module.APP, payload["queue_ids"])
+            else:
+                result = schedule_teacher_queue_item(services_module.APP, payload["queue_id"])
         except PermissionError as exc:
             self._send(403, {
                 "success": False, "error": str(exc), "terminal": True, "retryable": False,
@@ -66,7 +73,7 @@ class HttpPostHelpersMixin:
             self._send(503, {
                 "success": False, "error": str(exc), "terminal": False, "retryable": True,
             }); return
-        self._send(202, result); return
+        self._send(202 if result.get("success") else 409, result); return
 
     def _handle_post_ollama_show(self, payload: Any) -> None:
         model = payload.get("model", payload.get("name")) if isinstance(payload, dict) else None

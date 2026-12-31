@@ -461,6 +461,10 @@ Consult the [route registry](../src/local_ai_hub/http_route_registry.py), [serve
 
 `POST /api/model-training/teacher/run` accepts `{queue_id}` and returns HTTP
 202 after placing that exact durable teacher-queue item in the Hub scheduler.
+Alternatively, supply `{queue_ids:[...]}` with 1–16 distinct exact IDs. The
+response reports each scheduling outcome and the scheduled count. A live
+scheduler handle is reused for repeated requests in the same host process.
+HTTP 409 means no batch item could be scheduled. Scheduling never approves data.
 The teacher must be explicitly enabled in
 `training_capture.teacher` with a pinned model and revision; request payloads
 cannot select or download a model. Dispatch uses low background priority and

@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import Mapping
 from typing import Any
 
 from .training_teacher_worker import OllamaTeacherGenerator, TeacherQueueWorker
+
+# Scheduler jobs remain queued before the persistent worker claims them.
+# Reuse their live handles to avoid duplicate admission requests in this host.
+_scheduled_lock = threading.Lock()
+_scheduled: dict[tuple[int, str], tuple[Any, Any]] = {}
+
+
+def _enqueue_once(scheduler: Any, store: Any, queue_id: str, model_id: str, execute: Any) -> Any:
+    key = (id(store), queue_id)
+    with _scheduled_lock:
+        for old_key, (_, job) in list(_scheduled.items()):
+            if job.done.is_set():
+                del _scheduled[old_key]
+        if key in _scheduled:
+            return _scheduled[key][1]
+        if len(_scheduled) >= 1024:
+            raise RuntimeError("teacher scheduler tracking capacity reached")
+        job = scheduler.enqueue(model_id, source="model_training_teacher", execute=execute,
+                                priority=0, background=True)
+        if callable(getattr(getattr(job, "done", None), "is_set", None)):
+            _scheduled[key] = (scheduler, job)
+        return job
 
 
 def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
@@ -65,10 +88,7 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
         )
         return worker.run_one(queue_id)
 
-    job = scheduler.enqueue(
-        model_id, source="model_training_teacher", execute=execute,
-        priority=0, background=True,
-    )
+    job = _enqueue_once(scheduler, store, queue_id, model_id, execute)
     return {
         "success": True,
         "status": "scheduled",
@@ -76,3 +96,26 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
         "scheduler_job_id": getattr(job, "id", None),
         "background": True,
     }
+
+
+def schedule_teacher_queue_batch(app: Any, queue_ids: list[str]) -> dict[str, Any]:
+    """Schedule an explicit bounded set through the same per-item admission path."""
+    if (type(queue_ids) is not list or not 1 <= len(queue_ids) <= 16
+            or any(type(item) is not str or len(item) != 32
+                   or any(char not in "0123456789abcdef" for char in item) for item in queue_ids)
+            or len(set(queue_ids)) != len(queue_ids)):
+        raise ValueError("queue_ids must contain 1 through 16 distinct exact queue identifiers")
+    results = []
+    for queue_id in queue_ids:
+        try:
+            results.append(schedule_teacher_queue_item(app, queue_id))
+        except PermissionError:
+            raise
+        except KeyError:
+            results.append({"success": False, "queue_id": queue_id, "status": "not_found"})
+        except ValueError:
+            results.append({"success": False, "queue_id": queue_id, "status": "unavailable"})
+        except RuntimeError:
+            results.append({"success": False, "queue_id": queue_id, "status": "scheduler_unavailable"})
+    count = sum(item["success"] for item in results)
+    return {"success": count > 0, "scheduled_count": count, "results": results, "background": True}
