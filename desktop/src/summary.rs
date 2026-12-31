@@ -96,6 +96,25 @@ mod training_pipeline_status_ui_tests {
     }
 
     #[test]
+    fn artifact_status_is_independent_of_pipeline_storage() {
+        let snapshot = json!({
+            "decision_artifacts": {"status": "available", "revision": 3, "roles": {
+                "context_budget": {"status": "unverified", "contract_version": "v1", "artifact_sha256": "abc"}
+            }}
+        });
+        let rendered = labels(&snapshot, Locale::English);
+        for expected in [
+            "Pinned Decision artifacts",
+            "Revision: 3",
+            "context_budget · Not verified · v1 · SHA-256 abc",
+            "File integrity does not establish runtime execution.",
+            "Pipeline status unavailable; counts are not verified.",
+        ] {
+            assert!(rendered.iter().any(|label| label == expected), "missing {expected:?} in {rendered:?}");
+        }
+    }
+
+    #[test]
     fn unavailable_pipeline_status_does_not_render_zero_counts() {
         let rendered = labels(&json!({}), Locale::English);
         assert!(rendered.iter().any(|label| label == "Pipeline status unavailable; counts are not verified."));
@@ -3525,6 +3544,30 @@ fn render_training_pipeline(ui: &mut egui::Ui, snapshot: &Value, locale: crate::
         "Examples · teacher queue · training jobs"
     };
     section_card(ui, locale, title, caption, |ui| {
+        let artifacts = &snapshot["decision_artifacts"];
+        ui.small(if czech { "Připnuté Decision artefakty" } else { "Pinned Decision artifacts" });
+        if artifacts["status"] == "available" {
+            if let Some(revision) = artifacts["revision"].as_u64() {
+                ui.label(format!("{}: {revision}", if czech { "Revize" } else { "Revision" }));
+            }
+            if let Some(roles) = artifacts["roles"].as_object() {
+                if roles.is_empty() {
+                    ui.label(if czech { "Žádné aktivované artefakty." } else { "No activated artifacts." });
+                }
+                for (role, record) in roles {
+                    let integrity = match record["status"].as_str() {
+                        Some("files_verified") => if czech { "Soubory ověřeny" } else { "Files verified" },
+                        _ => if czech { "Neověřeno" } else { "Not verified" },
+                    };
+                    let digest = record["artifact_sha256"].as_str().unwrap_or("?");
+                    let contract = record["contract_version"].as_str().unwrap_or("?");
+                    ui.add(egui::Label::new(format!("{role} · {integrity} · {contract} · SHA-256 {digest}")).wrap());
+                }
+            }
+            ui.small(if czech { "Integrita souborů neprokazuje běh inference." } else { "File integrity does not establish runtime execution." });
+        } else {
+            ui.label(if czech { "Stav artefaktů není ověřený." } else { "Artifact status not verified." });
+        }
         if pipeline["storage_status"] != "available" {
             ui.label(if czech {
                 "Stav pipeline není dostupný; počty nejsou ověřené."
