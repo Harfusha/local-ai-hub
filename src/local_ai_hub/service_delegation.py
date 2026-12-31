@@ -418,7 +418,7 @@ class ServiceDelegationMixin:
         routing = self.config.get("routing", {})
         fast_plain_opted_in = bool(isinstance(routing, dict) and routing.get("fast_plain_text_model"))
         route_decision = {} if fast_plain_opted_in else None
-        laya_model_route = None if laya_checked else self._request_laya_model_route(
+        laya_model_route = None if laya_checked or route.get("model_tier") == "max" or route.get("fallback_used") is True else self._request_laya_model_route(
             args, route, task, context, project_settings=project_settings, cancel_event=cancel_event,
             **({"decision_receipt": route_decision} if route_decision is not None else {}),
         )

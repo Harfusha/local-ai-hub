@@ -61,11 +61,11 @@ from local_ai_hub.operation_contracts import (
 
 def _model_capability_guidance(cfg: dict[str, Any]) -> str:
     from .router import ModelRouter
+    from .model_tiers import MODEL_GUIDANCE_ROLE_KEYS
 
     router = ModelRouter(cfg)
     roles_by_model: dict[str, list[str]] = {}
-    for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "opencode",
-                 "draft_code", "context_relevance_model", "compression_fallback", "vision"):
+    for role in MODEL_GUIDANCE_ROLE_KEYS:
         model = router.model_for_role(role)
         if model:
             roles_by_model.setdefault(model, []).append(role)

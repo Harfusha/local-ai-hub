@@ -385,6 +385,9 @@ def validate_config(data: dict[str, Any]) -> None:
     primary = models.get("primary", "")
     if not isinstance(primary, str) or primary != primary.strip() or "\x00" in primary:
         raise ConfigError("models.primary must be a trimmed model identifier or an empty string")
+    from .model_tiers import max_tier_config_error
+    if tier_error := max_tier_config_error(data):
+        raise ConfigError(tier_error)
     if not isinstance(models.get("allow_hf_downloads", False), bool):
         raise ConfigError("models.allow_hf_downloads must be boolean")
     profile = str(hardware.get("profile", "auto") or "auto").lower()

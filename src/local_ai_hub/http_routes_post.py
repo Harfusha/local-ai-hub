@@ -441,7 +441,8 @@ class HTTPPostRoutesMixin:
             root_bound_at = services_module.time.time()
         configured = app.config.get("models", {}) if isinstance(app.config, dict) else {}
         from .model_retirement import is_retired_model_on_host
-        role_keys = {"primary", "opencode", "general", "fast_code", "heavy_code", "reasoning", "background_code"}
+        from .model_tiers import OPEN_CODE_MODEL_ROLE_KEYS
+        role_keys = OPEN_CODE_MODEL_ROLE_KEYS
         configured_models = {
             value.strip() for key, value in configured.items()
             if key in role_keys and isinstance(value, str) and value.strip() and not is_retired_model_on_host(value)

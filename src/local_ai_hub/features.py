@@ -139,7 +139,8 @@ class FeatureSet:
         self.basalt: bool = bool(basalt_routes)
         self.task_tool_available: bool = bool(feat.get("tasks", True))
         self.task_tools_enabled: bool = self.task_tool_available and feat.get("local_models", True) is True
-        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "opencode")
+        from .model_tiers import FOREGROUND_TEXT_ROLE_KEYS
+        text_roles = FOREGROUND_TEXT_ROLE_KEYS
         def valid_model(value: Any) -> bool:
             return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
 

@@ -831,6 +831,8 @@ class ModelExecutionPolicy:
         # An explicit choice can equal the host default. Keep the project
         # prompt in that case, but do not select a different profile model.
         profile_name = "" if preserve_model else str(setting("model_profile") or "").strip().lower()
+        if str(role or "").strip().lower() == "max":
+            return model, clean
         role_key = {
             "background": "background_code",
             "background_code": "background_code",

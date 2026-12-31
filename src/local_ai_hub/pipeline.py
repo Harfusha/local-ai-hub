@@ -258,6 +258,9 @@ class LocalAgentPipeline:
     ) -> str:
         """Use the configured worker role, including the reasoning route for heavy analysis."""
         route_dict = route if isinstance(route, dict) else {}
+        if route_dict.get("model_tier") == "max" or route_dict.get("fallback_used") is True:
+            selected = route_dict.get("model")
+            return selected if isinstance(selected, str) and selected.strip() else ""
         strategy = LocalAgentPipeline._select_worker_strategy(route_dict, mode, risk_score, direct_smart_risk_score, generic_model)
         if strategy == "smart":
             if route_dict.get("laya_model_route") == "smart":

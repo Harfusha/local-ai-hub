@@ -4,6 +4,7 @@ import math
 from typing import Any, TypeGuard
 
 from .model_retirement import is_retired_model_on_host
+from .model_tiers import MAX_MODEL_ID, MODEL_OVERRIDE_ROLE_KEYS, max_model_route_ready, qualified_max_fallback
 
 
 def benchmark_models(config: dict[str, Any]) -> list[str]:
@@ -81,6 +82,10 @@ def review_diff_complexity(
 
 def foreground_route_role(route: dict[str, Any]) -> str:
     """Resolve the selected role independently of reasoning depth."""
+    if route.get("model_tier") == "max":
+        return "max"
+    if route.get("fallback_used") is True:
+        return "heavy_code"
     task_type = route.get("task_type", "general")
     advisory_role = route.get("advisory_execution_role")
     if isinstance(advisory_role, str) and advisory_role in {"fast_code", "heavy_code", "reasoning", "general"}:
@@ -129,6 +134,11 @@ class ModelRouter:
                     and "\x00" not in model and not is_retired_model_on_host(model))
 
         model = self.models.get(clean_role)
+        if model == MAX_MODEL_ID and not max_model_route_ready(self.config):
+            return ""
+        if clean_role == "max":
+            return model if valid(model) and model == MAX_MODEL_ID \
+                and max_model_route_ready(self.config) else ""
         if valid(model):
             return model
         if clean_role in {"fast_code", "heavy_code", "reasoning", "general", "opencode"}:
@@ -194,6 +204,43 @@ class ModelRouter:
                 model = self.model_for_role("heavy_code")
         else:
             model = self.model_for_role("general")
+        model_tier = "heavy" if heavy else "fast"
+        model_tier_reason = "Existing fast/heavy role routing; Max tier disabled by default."
+        fallback_used = False
+        heavy_thresholds = (
+            _safe_int(self.routing.get("heavy_min_score"), 5),
+            _safe_int(self.routing.get("review_heavy_min_score"), 5),
+        )
+        max_min_score = _safe_int(self.routing.get("max_min_score"), max(heavy_thresholds) + 1)
+        if self.routing.get("max_tier_enabled") is True and score >= max_min_score:
+            max_model = self.model_for_role("max")
+            if max_model:
+                model = max_model
+                model_tier = "max"
+                model_tier_reason = (
+                    f"Max selected: score {score} meets configured threshold {max_min_score}; "
+                    "exact qualified Magnitude identity and quality receipt are present."
+                )
+            else:
+                fallback_model = self.model_for_role("heavy_code")
+                fallback_evidence = qualified_max_fallback(fallback_model)
+                if fallback_evidence:
+                    model = fallback_model
+                    model_tier = "heavy"
+                    fallback_used = True
+                    model_tier_reason = f"Max route unavailable; qualified Heavy fallback selected. {fallback_evidence}."
+                else:
+                    model = ""
+                    model_tier = "max"
+                    model_tier_reason = (
+                        "Max route unavailable and no qualified Heavy fallback is configured; "
+                        "request was not routed to an unqualified model."
+                    )
+        elif self.routing.get("max_tier_enabled") is True:
+            model_tier_reason = (
+                f"Max tier enabled but score {score} is below configured threshold {max_min_score}; "
+                f"selected {model_tier} role."
+            )
         # Role resolution already falls back to primary when the role is
         # unconfigured. Preserve an explicit role choice from the effective
         # configuration; task depth only changes execution strategy.
@@ -207,6 +254,9 @@ class ModelRouter:
             ),
             "complexity": "heavy" if heavy else "fast",
             "model": model,
+            "model_tier": model_tier,
+            "model_tier_reason": model_tier_reason,
+            "fallback_used": fallback_used,
             "semantic_required": semantic_request,
             "requested_complexity": c_type,
         }
@@ -218,9 +268,10 @@ class ModelRouter:
             return route_dict
         configured = {
             role: model
-            for role in ("primary", "background_code", "draft_code", "fast_code", "heavy_code", "reasoning", "general", "opencode")
+            for role in MODEL_OVERRIDE_ROLE_KEYS
             if isinstance(model := self.models.get(role), str) and model and model == model.strip()
             and "\x00" not in model and not is_retired_model_on_host(model)
+            and (model != MAX_MODEL_ID or max_model_route_ready(self.config))
         }
         if requested not in configured.values():
             raise ValueError("model override must match a configured text model")
@@ -229,4 +280,7 @@ class ModelRouter:
         result["original_model"] = route_dict.get("model")
         result["model"] = requested
         result["model_override"] = True
+        if requested == MAX_MODEL_ID:
+            result["model_tier"] = "max"
+            result["model_tier_reason"] = "Explicit OpenCode model selection; Max identity and qualification receipt matched."
         return result
