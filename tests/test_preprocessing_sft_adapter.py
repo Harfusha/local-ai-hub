@@ -140,11 +140,28 @@ def test_run_and_matrix_manifests_accept_preprocessing_sft_without_training(tmp_
 
 def test_preprocessing_sft_rejects_other_model_architectures() -> None:
     qwen = type("QwenClass", (), {})
+    gemma = type("GemmaClass", (), {})
     auto = type("AutoClass", (), {})
-    module = SimpleNamespace(Qwen3_5ForConditionalGeneration=qwen, AutoModelForCausalLM=auto)
+    module = SimpleNamespace(
+        Qwen3_5ForConditionalGeneration=qwen,
+        Gemma4ForConditionalGeneration=gemma,
+        AutoModelForCausalLM=auto,
+    )
 
     assert _model_class_for_architectures(
         module, ["Qwen3_5ForConditionalGeneration"], task_type="preprocessing_sft",
     ) is qwen
-    with pytest.raises(ValueError, match="only Qwen3.5"):
+    assert _model_class_for_architectures(
+        module, ["Gemma4ForConditionalGeneration"], task_type="preprocessing_sft",
+    ) is gemma
+    with pytest.raises(ValueError, match="selected Qwen3.5 and Gemma 4"):
         _model_class_for_architectures(module, ["Gemma4ForCausalLM"], task_type="preprocessing_sft")
+
+
+def test_preprocessing_sft_fails_when_exact_gemma_class_is_unavailable() -> None:
+    with pytest.raises(RuntimeError, match="Gemma4ForConditionalGeneration"):
+        _model_class_for_architectures(
+            SimpleNamespace(AutoModelForCausalLM=object),
+            ["Gemma4ForConditionalGeneration"],
+            task_type="preprocessing_sft",
+        )
