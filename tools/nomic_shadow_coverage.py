@@ -59,6 +59,12 @@ def _require_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, sql: st
         raise ValueError("Nomic shadow source ownership differs from retained index")
 
 
+def _matches_declared_namespace(route: Any, *, language: str, space: str, device: str) -> bool:
+    return (type(route) is dict and route.get("operation") == "document"
+            and route.get("language") == language and route.get("backend") == "llama_cpp"
+            and route.get("device") == device and route.get("embedding_space_id") == space)
+
+
 def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                         legacy_fingerprint: str, candidate_fingerprint: str,
                         space: str, document_route: Callable[[str], dict[str, Any] | None]) -> dict[str, Any]:
@@ -187,6 +193,13 @@ def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config
         if not path.is_file() or any(path.with_name(path.name + suffix).exists()
                                     for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("Nomic shadow coverage requires both existing quiescent databases")
+    expected_device = "cpu" if candidate_cpu else "cuda:0"
+
+    def qualified_document_route(language: str) -> dict[str, Any] | None:
+        route = qualified_nomic_retrieval_route(candidate_config, operation="document", language=language)
+        return route if _matches_declared_namespace(
+            route, language=language, space=space, device=expected_device) else None
+
     with closing(_connect(paths[0], read_only=True)) as old, closing(_connect(paths[1], read_only=True)) as new:
         for con in (old, new):
             con.execute("PRAGMA query_only=ON")
@@ -194,6 +207,5 @@ def verify_nomic_shadow_coverage(legacy_config: dict[str, Any], candidate_config
         return _verify_connections(
             old, new, legacy_fingerprint=legacy_fingerprint,
             candidate_fingerprint=candidate_fingerprint, space=space,
-            document_route=lambda language: qualified_nomic_retrieval_route(
-                candidate_config, operation="document", language=language),
+            document_route=qualified_document_route,
         )
