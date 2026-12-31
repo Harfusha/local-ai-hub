@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import io
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +76,26 @@ def test_cli_keeps_json_stdin_discovery_behavior():
     output = json.loads(result.stdout)
     assert output["baseline"] is None
     assert output["execution"]["performed"] is False
+
+
+def test_cli_auto_detects_hardware_when_json_omits_it(monkeypatch):
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_under_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "candidates": [], "role": "embedding"
+    })))
+    snapshot = {
+        "capabilities": {"cpu": True}, "available_resources": {"ram_mib": 2048},
+        "static_inventory": {}, "sample_provenance": {}, "unknowns": [],
+    }
+
+    result = cli._read_input("-", hardware_detector=lambda: snapshot)
+
+    assert result["hardware_evidence"]["source"] == "local_detection"
+    assert result["hardware_evidence"]["snapshot"] == snapshot
+    assert result["execution"]["performed"] is False
 
 
 def test_cli_lists_empty_store_without_activation(tmp_path: Path):

@@ -59,7 +59,7 @@ def _proxy_result_status(result: Any) -> int:
 
 
 def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
-    """Use trusted selected-model catalog through existing discovery API."""
+    """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
         raise ValueError("recipe discovery payload must be an object")
     candidates = payload.get("candidates")
@@ -68,12 +68,26 @@ def build_recipe_discovery_response(payload: Any) -> dict[str, Any]:
             raise ValueError("candidate_catalog must be selected_stock_models and cannot be combined with caller candidates")
         from .selected_pack_installer import selected_stock_recipe_candidates
         candidates = selected_stock_recipe_candidates(payload.get("role"))
-    return build_recipe_discovery_plan(
-        hardware=payload.get("hardware"), candidates=candidates,
+    hardware = payload.get("hardware")
+    detected_hardware = None
+    if hardware is None:
+        from .recipe_discovery_hardware import detect_recipe_discovery_hardware
+        detected_hardware = detect_recipe_discovery_hardware()
+        hardware = detected_hardware
+    if not isinstance(hardware, dict):
+        raise ValueError("hardware must be an object when supplied")
+    result = build_recipe_discovery_plan(
+        hardware=hardware, candidates=candidates,
         role=payload.get("role"), measurements=payload.get("measurements", ()),
         benchmark_suite=payload.get("benchmark_suite"),
         priority=payload.get("priority", ("quality", "speed", "energy")),
     )
+    result["hardware_evidence"] = {
+        "source": "local_detection" if detected_hardware is not None else "caller_supplied",
+        "verified_physical_device": False,
+        "snapshot": detected_hardware,
+    }
+    return result
 
 
 def _post_needs_recovery_claim(path: str, payload: Any) -> bool:

@@ -27,3 +27,26 @@ def test_selected_model_catalog_rejects_ambiguous_caller_candidates():
             "hardware": {"capabilities": []},
             "role": "embedding",
         })
+
+
+def test_http_planner_detects_local_hardware_when_not_supplied(monkeypatch):
+    from local_ai_hub import recipe_discovery_hardware
+
+    snapshot = {
+        "capabilities": {"cpu": True},
+        "available_resources": {"ram_mib": 4096},
+        "static_inventory": {"cpu": {"name": "fixture"}},
+        "sample_provenance": {"static_inventory": {"source": "fixture"}},
+        "unknowns": ["cpu.isa: unknown"],
+    }
+    monkeypatch.setattr(
+        recipe_discovery_hardware, "detect_recipe_discovery_hardware", lambda: snapshot
+    )
+
+    result = build_recipe_discovery_response({"candidates": [], "role": "embedding"})
+
+    assert result["hardware_evidence"] == {
+        "source": "local_detection", "verified_physical_device": False, "snapshot": snapshot
+    }
+    assert result["hardware"]["static_capabilities"] == ["cpu"]
+    assert result["execution"]["performed"] is False

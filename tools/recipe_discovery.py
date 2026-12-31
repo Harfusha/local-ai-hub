@@ -14,7 +14,7 @@ if __name__ == "__main__":
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
-def _read_input(path: str) -> dict[str, Any]:
+def _read_input(path: str, *, hardware_detector=None) -> dict[str, Any]:
     try:
         raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         value = json.loads(raw)
@@ -22,7 +22,15 @@ def _read_input(path: str) -> dict[str, Any]:
         raise ValueError(f"cannot read JSON input: {exc}") from exc
     if not isinstance(value, dict):
         raise ValueError("input must be a JSON object")
-    if not isinstance(value.get("hardware"), dict):
+    hardware = value.get("hardware")
+    detected_hardware = None
+    if hardware is None:
+        if hardware_detector is None:
+            from local_ai_hub.recipe_discovery_hardware import detect_recipe_discovery_hardware
+            hardware_detector = detect_recipe_discovery_hardware
+        detected_hardware = hardware_detector()
+        hardware = detected_hardware
+    elif not isinstance(hardware, dict):
         raise ValueError("hardware must be a JSON object")
     candidates = value.get("candidates")
     if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
@@ -39,14 +47,20 @@ def _read_input(path: str) -> dict[str, Any]:
     priority = value.get("priority", ["quality", "speed", "energy"])
     if not isinstance(priority, list) or not all(isinstance(item, str) for item in priority):
         raise ValueError("priority must be a list of strings")
-    return build_recipe_discovery_plan(
-        hardware=value["hardware"],
+    result = build_recipe_discovery_plan(
+        hardware=hardware,
         candidates=candidates,
         role=role.strip(),
         measurements=measurements,
         benchmark_suite=benchmark_suite,
         priority=priority,
     )
+    result["hardware_evidence"] = {
+        "source": "local_detection" if detected_hardware is not None else "caller_supplied",
+        "verified_physical_device": False,
+        "snapshot": detected_hardware,
+    }
+    return result
 
 
 def _list_candidates(state_dir: str) -> dict[str, Any]:

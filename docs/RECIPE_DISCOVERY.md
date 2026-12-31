@@ -9,7 +9,9 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 - HTTP planning: authenticated `POST /api/recipe-discovery` with a JSON request body
 - HTTP read-only listing: authenticated `GET /api/recipe-candidates` (no query parameters)
 
-Both accept `hardware`, `candidates`, and `role`, with optional `measurements`, `benchmark_suite`, and `priority`. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
+Both accept `candidates` and `role`, with optional `hardware`, `measurements`, `benchmark_suite`, and `priority`. If `hardware` is omitted, the CLI and HTTP route use the local bounded hardware adapter. Supplying `hardware` keeps deterministic simulation/replay available. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
+
+Automatic detection separates static inventory from sampled availability and includes source/freshness metadata in `hardware_evidence.snapshot`. Only backend hints explicitly returned by the existing Hub inventory provider become capability flags. CPU ISA, supported operations and precision remain unknown because the inventory provider does not establish them. RAM and dedicated free VRAM are reported in MiB; VRAM is included only for a valid live, non-integrated, non-shared sample for one selected GPU. No physical placement is proven by this snapshot.
 
 The result uses schema `hub-recipe-discovery-plan/1`. It reports compatible and rejected candidates with reasons, nearest rejected candidates, a non-activating fallback candidate with unverified qualification provenance, experiment proposals, benchmark requirements, Pareto fronts for comparable verified measurements, and evidence gaps. Every proposal has `execution_authorized: false`.
 
@@ -19,4 +21,4 @@ HTTP and CLI planning inputs are untrusted. Submitted measurements and their cla
 
 ## Evidence boundary
 
-The planner still uses caller-supplied hardware and candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only; there is no integrated qualification runner, receipt verifier, or candidate publisher. The store records a trusted-caller evidence assertion but does not authenticate its author. Live hardware discovery, experiment scheduling/execution, physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.
+The planner uses caller-supplied hardware or the local host snapshot and caller-supplied candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only; there is no integrated qualification runner, receipt verifier, or candidate publisher. The store records a trusted-caller evidence assertion but does not authenticate its author. Experiment scheduling/execution, physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.

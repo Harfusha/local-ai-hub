@@ -1,0 +1,149 @@
+"""Bounded host-hardware snapshot for Recipe Discovery."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+import math
+from typing import Any
+
+_BACKENDS = frozenset({"cpu", "cuda", "rocm", "metal", "openvino"})
+_SENSITIVE_KEYS = frozenset({"uuid", "serial", "serial_number", "serialnumber"})
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(k): _clean(v) for k, v in value.items()
+                if str(k).strip().lower() not in _SENSITIVE_KEYS}
+    if isinstance(value, (list, tuple)):
+        return [_clean(item) for item in value]
+    return deepcopy(value)
+
+
+def _number(value: Any) -> int | float | None:
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def _reported_backends(inventory: Mapping[str, Any]) -> list[str]:
+    found: set[str] = set()
+    for key in ("gpus", "npus", "openvino_devices"):
+        devices = inventory.get(key)
+        if not isinstance(devices, list):
+            continue
+        for device in devices:
+            if isinstance(device, Mapping):
+                backend = device.get("backend")
+                if isinstance(backend, str) and backend.strip().lower() in _BACKENDS:
+                    found.add(backend.strip().lower())
+    return sorted(found)
+
+
+def detect_recipe_discovery_hardware(
+    *,
+    hardware_detector: Callable[..., Any] | None = None,
+    memory_sampler: Callable[[], Any] | None = None,
+    gpu_telemetry_sampler: Callable[[], Any] | None = None,
+) -> dict[str, Any]:
+    """Return planner capabilities/resources, inventory, provenance, unknowns.
+
+    Only existing Hub providers are called. Inject providers for deterministic
+    tests. No runtime probing, activation, or benchmark execution occurs here.
+    """
+    if hardware_detector is None:
+        from .hardware import detect_hardware
+        hardware_detector = detect_hardware
+    if memory_sampler is None:
+        from .hardware import available_memory_mb
+        memory_sampler = available_memory_mb
+    if gpu_telemetry_sampler is None:
+        from .gpu_monitor import get_gpu_telemetry
+        gpu_telemetry_sampler = get_gpu_telemetry
+
+    unknowns = [
+        "cpu.isa: not exposed by hardware inventory provider",
+        "device.supported_operations: not established by hardware inventory",
+        "device.supported_precisions: not established by hardware inventory",
+    ]
+    try:
+        detected = hardware_detector("auto", include_openvino=False)
+    except Exception as exc:
+        detected, detection_error = None, type(exc).__name__
+    else:
+        detection_error = None
+    inventory = detected if isinstance(detected, Mapping) else {}
+
+    backends = _reported_backends(inventory)
+    capabilities = {
+        "cpu": isinstance(inventory.get("cpu"), Mapping),
+        # Explicit provider reports only; not proof runtime is installed or usable.
+        "reported_accelerator_backends": backends,
+        **{backend: True for backend in backends},
+    }
+    if not capabilities["cpu"]:
+        unknowns.append("cpu.present: provider did not return CPU inventory")
+
+    resources: dict[str, int] = {}
+    try:
+        ram_mb = _number(memory_sampler())
+    except Exception as exc:
+        ram_mb, ram_error = None, type(exc).__name__
+    else:
+        ram_error = None
+    if ram_mb is None:
+        unknowns.append("available_resources.ram_mib: current sample unavailable")
+    else:
+        resources["ram_mib"] = int(ram_mb)
+
+    try:
+        sampled = gpu_telemetry_sampler()
+    except Exception as exc:
+        sampled, telemetry_error = None, type(exc).__name__
+    else:
+        telemetry_error = None
+    telemetry = sampled if isinstance(sampled, Mapping) else {}
+    live = telemetry.get("live_metrics") is True
+    integrated = telemetry.get("integrated") is True
+    shared = telemetry.get("shared_memory") is True
+    free_mb = _number(telemetry.get("vram_available_mb"))
+    if live and telemetry.get("telemetry_stale") is not True and not integrated and not shared and free_mb is not None:
+        # Telemetry identifies one selected GPU. Never sum device readings.
+        resources["vram_mib"] = int(free_mb)
+    else:
+        unknowns.append("available_resources.vram_mib: no valid live dedicated-memory sample for selected GPU")
+
+    if detection_error:
+        unknowns.append(f"static_inventory: detector failed ({detection_error})")
+    if ram_error:
+        unknowns.append(f"available_resources.ram_mib: sampler failed ({ram_error})")
+    return {
+        "capabilities": capabilities,
+        "available_resources": resources,
+        "static_inventory": _clean(inventory),
+        "sample_provenance": {
+            "static_inventory": {
+                "source": "local_ai_hub.hardware.detect_hardware",
+                "may_be_cached": True,
+                "sample_timestamp": None,
+                "error": detection_error,
+            },
+            "ram": {
+                "source": "local_ai_hub.hardware.available_memory_mb",
+                "short_lived_cached_sample": True,
+                "sample_age_seconds": None,
+                "error": ram_error,
+            },
+            "gpu_telemetry": {
+                "source": "local_ai_hub.gpu_monitor.get_gpu_telemetry",
+                "available": telemetry.get("available"),
+                "live_metrics": live,
+                "integrated": integrated,
+                "shared_memory": shared,
+                "telemetry_stale": telemetry.get("telemetry_stale"),
+                "timestamp": telemetry.get("timestamp"),
+                "error": telemetry.get("telemetry_error") or telemetry_error,
+                "reason": telemetry.get("reason"),
+                "selected_gpu_only": True,
+            },
+        },
+        "unknowns": unknowns,
+    }
