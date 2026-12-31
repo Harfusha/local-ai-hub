@@ -1,0 +1,113 @@
+import base64
+import hashlib
+import json
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from local_ai_hub import recipe_cpu_preprocessing_owner as native
+from local_ai_hub import recipe_preprocessing_campaign as campaign
+from local_ai_hub.recipe_preprocessing_benchmark import METHOD
+from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+@pytest.fixture
+def inputs(tmp_path, monkeypatch):
+    candidate = next(c for c in selected_stock_recipe_candidates("preprocessing")
+                     if c["id"] == "gemma-cpu-short-4k")
+    cases = [{"id": "case1", "language": "cs", "source": "Alpha", "phase": "cold",
+              "messages": [{"role": "user", "content": "Alpha"}], "expected": {"name": "Alpha"},
+              "evidence": [{"start": 0, "end": 5, "quote": "Alpha", "field": "name"}]}]
+    schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+    spec = {"role": "preprocessing", "workload": {"suite_id": "grounded-fixture",
+            "data_sha256": digest({"cases": cases, "output_schema": schema})},
+            "seed": 7, "methodology": {"id": METHOD}, "config": candidate["recipe"]}
+    arms = {"baseline": {"candidate": candidate, "spec": spec},
+            "candidate": {"candidate": candidate, "spec": {**spec, "config": {"threads": 2}}}}
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(campaign, "_key", lambda *_args, **_kwargs: key)
+    monkeypatch.setattr(campaign, "_observed_portable_requirements", lambda _hardware: {
+        "os": "windows", "architecture": "amd64", "isa_features": ["avx2"],
+        "minimum_logical_cores": 4, "minimum_physical_ram_bytes": 8 * 1024 ** 3,
+    })
+
+    class FakeOwner:
+        def __init__(self):
+            self.active = None
+            self.calls = []
+
+        def admit(self, candidate, spec, experiment_id):
+            self.active = experiment_id
+            return True
+
+        def current(self, experiment_id):
+            return self.active == experiment_id
+
+        def execute(self, prompt, arm, experiment_id):
+            self.calls.append(arm)
+            spec = arms[arm]["spec"]
+            return {"identity": {"artifact_sha256": candidate["model_identity"]["sha256"],
+                    "runtime_sha256": candidate["runtime_identity"]["closure_sha256"],
+                    "hardware_sha256": "a" * 64, "generation_sha256": digest(spec["config"])},
+                    "input_sha256": digest(prompt), "text": '{"name":"Alpha"}', "complete": True,
+                    "elapsed_ms": 10 if arm == "baseline" else 8, "output_tokens": 2,
+                    "ram_bytes": 100, "vram_bytes": 0, "ttft_ms": 2}
+
+        def close(self):
+            self.active = None
+            return True
+
+    monkeypatch.setattr(native, "CpuPreprocessingOwner", FakeOwner)
+    return tmp_path, FakeOwner(), arms, {"cases": cases, "output_schema": schema,
+                                       "hardware_sha256": "a" * 64, "repetitions": 3}
+
+
+def test_signed_campaign_review_publish_and_replay(inputs):
+    state, owner, arms, args = inputs
+    identity = campaign.preprocessing_campaign_identity(arms, **args)
+    with pytest.raises(ValueError, match="authorization_required"):
+        campaign.run_preprocessing_campaign(state, owner, arms, authorized_campaign_id="wrong", **args)
+    result = campaign.run_preprocessing_campaign(state, owner, arms, authorized_campaign_id=identity, **args)
+    assert len(result["receipt_sha256"]) == 3
+    assert owner.calls == ["baseline", "candidate"] * 3
+    thresholds = {"minimum_quality_score": 0.9, "maximum_quality_regression": 0.01,
+                  "minimum_repeats": 3, "maximum_completion_time_ms": 11,
+                  "maximum_duration_cv": 0.05, "minimum_speedup_ratio": 1.1}
+    report = campaign.review_preprocessing_campaign(state, arms, thresholds=thresholds, **args)
+    assert report["decision"]["promotion_ready"] is True
+    with pytest.raises(ValueError, match="review_authorization_required"):
+        campaign.publish_preprocessing_campaign(state, arms, thresholds=thresholds,
+                                                authorized_review_sha256="wrong", **args)
+    published = campaign.publish_preprocessing_campaign(state, arms, thresholds=thresholds,
+                                                        authorized_review_sha256=report["review_sha256"], **args)
+    assert published["publication"]["candidate"]["recipe"]["threads"] == 2
+    from local_ai_hub.recipe_qualification_signatures import export_signed_recipe, validate_signed_recipe_bundle
+    from cryptography.hazmat.primitives import serialization
+    bundle = export_signed_recipe(state, published["publication"]["candidate"]["version"])
+    from local_ai_hub.recipe_qualification_signatures import _key as signing_key
+    public = base64.b64encode(signing_key(state, create=False).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    assert validate_signed_recipe_bundle(bundle, trusted_public_keys=(public,))["recipe"]["threads"] == 2
+    with pytest.raises(ValueError, match="already_claimed"):
+        campaign.run_preprocessing_campaign(state, owner, arms, authorized_campaign_id=identity, **args)
+    assert len(owner.calls) == 6
+
+
+def test_tampering_and_partial_campaign_fail_closed(inputs):
+    state, owner, arms, args = inputs
+    identity = campaign.preprocessing_campaign_identity(arms, **args)
+    campaign.run_preprocessing_campaign(state, owner, arms, authorized_campaign_id=identity, **args)
+    receipt = state / "recipe-preprocessing-campaigns" / identity / "1.json"
+    envelope = json.loads(receipt.read_bytes())
+    envelope["body"]["measurements"]["candidate"]["quality_score"] = 0.5
+    receipt.write_bytes(campaign._raw(envelope))
+    with pytest.raises(ValueError, match="verification_failed"):
+        campaign._campaign_evidence(state, arms, **args)
+    receipt.unlink()
+    with pytest.raises(ValueError, match="missing_or_invalid"):
+        campaign._campaign_evidence(state, arms, **args)

@@ -60,7 +60,8 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         return _hold("recipe_cpu_local_operator_required", 403)
     required = {"action", "confirm", "run_id", "valid_until", "comparison_id", "hardware_sha256",
                 "memory_limit_mib", "arms", "cases", "output_schema", "stage_receipt_b64", "stage_receipt_sha256"}
-    if (type(payload) is not dict or set(payload) != required
+    campaign_fields = {"campaign_id", "repetitions"}
+    if (type(payload) is not dict or set(payload) not in (required, required | campaign_fields)
             or payload.get("action") != "evaluate_cpu_preprocessing_recipes" or payload.get("confirm") is not True):
         return _hold("recipe_cpu_explicit_confirmation_required", 400)
     run_id = payload["run_id"]
@@ -111,6 +112,11 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
         comparison = preprocessing_comparison_identity(arms, **inputs)
         if comparison != payload["comparison_id"]:
             return _hold("recipe_cpu_comparison_mismatch", 400)
+        if "campaign_id" in payload:
+            from .recipe_preprocessing_campaign import preprocessing_campaign_identity
+            campaign = preprocessing_campaign_identity(arms, repetitions=payload["repetitions"], **inputs)
+            if campaign != payload["campaign_id"]:
+                return _hold("recipe_cpu_campaign_mismatch", 400)
         app = services.APP
         if app is None:
             return _hold("recipe_cpu_owner_unavailable")
@@ -169,9 +175,16 @@ def handle_cpu_preprocessing_request(handler: Any, payload: Any) -> dict:
                 authority_current=current,
             )
             dispatched = True
-            result = run_recorded_preprocessing_comparison(
-                state, owner, arms, **inputs, authorized_comparison_id=comparison,
-            )
+            if "campaign_id" in payload:
+                from .recipe_preprocessing_campaign import run_preprocessing_campaign
+                result = run_preprocessing_campaign(
+                    state, owner, arms, **inputs, repetitions=payload["repetitions"],
+                    authorized_campaign_id=payload["campaign_id"],
+                )
+            else:
+                result = run_recorded_preprocessing_comparison(
+                    state, owner, arms, **inputs, authorized_comparison_id=comparison,
+                )
             return {"success": result.get("status") == "observed_unreviewed",
                     "comparison": result, "activation_authorized": False}
         return services._invoke_cancellable_request(services._ACTIVE_DELEGATES, run, {}, connection=handler.connection)

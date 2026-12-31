@@ -172,15 +172,24 @@ def validate_signed_recipe_bundle(bundle: dict, *, trusted_public_keys: tuple[st
     if (not _verify_envelope(record, envelope, set(trusted_public_keys))
             or record.get("schema_version") != 1 or record.get("qualification_status") != "qualified"
             or not isinstance(record.get("candidate_id"), str) or not record["candidate_id"]
-            or not isinstance(review, dict) or review.get("status") != "eligible_for_review"
-            or review.get("activation_authorized") is not False
+            or not isinstance(review, dict) or review.get("activation_authorized") is not False
             or review.get("review_sha256") != hashlib.sha256(_canonical(
                 {k: v for k, v in review.items() if k != "review_sha256"})).hexdigest()):
         raise ValueError("recipe_signed_bundle_untrusted")
     evidence = record.get("benchmark_evidence")
-    if (not isinstance(evidence, list) or not evidence
-            or sorted(row.get("receipt_sha256", "") for row in evidence if isinstance(row, dict))
-            != review.get("observation_sha256")):
+    if not isinstance(evidence, list) or not evidence or any(not isinstance(row, dict) for row in evidence):
+        raise ValueError("recipe_signed_bundle_evidence_invalid")
+    receipts = sorted(row.get("receipt_sha256", "") for row in evidence)
+    if review.get("schema") == "hub-nomic-recipe-review/1":
+        valid = review.get("status") == "eligible_for_review" and receipts == review.get("observation_sha256")
+    elif review.get("schema") == "hub-recipe-qualification-review/1":
+        from .recipe_qualification_gate import valid_portable_requirements
+        valid = (review.get("status") == "promotion_ready" and receipts == review.get("candidate_receipt_sha256")
+                 and all(row.get("experiment_id") == review.get("candidate_experiment_id") for row in evidence)
+                 and valid_portable_requirements(review.get("portable_requirements")))
+    else:
+        valid = False
+    if not valid:
         raise ValueError("recipe_signed_bundle_evidence_invalid")
     return record
 

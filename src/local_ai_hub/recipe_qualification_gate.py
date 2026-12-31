@@ -210,6 +210,22 @@ def evaluate_recipe_qualification(
     }
 
 
+def valid_portable_requirements(value: Any) -> bool:
+    if not isinstance(value, Mapping) or set(value) != {
+        "os", "architecture", "isa_features", "minimum_logical_cores", "minimum_physical_ram_bytes",
+    }:
+        return False
+    flags = value["isa_features"]
+    return (type(value["os"]) is str and type(value["architecture"]) is str
+            and value["os"] in {"windows", "linux", "darwin"} and value["architecture"] in {"amd64", "arm64"}
+            and isinstance(flags, list) and 0 < len(flags) <= 256
+            and all(type(flag) is str and 0 < len(flag) <= 64 and flag.isascii()
+                    and flag == flag.casefold() and all(ch.isalnum() or ch in "._-" for ch in flag) for flag in flags)
+            and flags == sorted(set(flags))
+            and all(type(value[key]) is int and value[key] > 0
+                    for key in ("minimum_logical_cores", "minimum_physical_ram_bytes")))
+
+
 def qualify_and_publish_recipe_candidate(
     store: Any,
     candidate: Mapping[str, Any],
@@ -219,6 +235,7 @@ def qualify_and_publish_recipe_candidate(
     baseline_evidence: Any,
     candidate_evidence: Any,
     thresholds: Mapping[str, Any],
+    portable_requirements: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Publish versioned candidate only from trusted evidence that passes quality gates.
 
@@ -277,6 +294,7 @@ def qualify_and_publish_recipe_candidate(
     review = {
         "schema": "hub-recipe-qualification-review/1", "status": "promotion_ready",
         "activation_authorized": False, "baseline_experiment_id": baseline_id,
+        "workload_sha256": hashlib.sha256(_identity(candidate_spec).encode()).hexdigest(),
         "candidate_experiment_id": candidate_id, "baseline_receipt_sha256": receipt_hashes[0],
         "candidate_receipt_sha256": receipt_hashes[1],
         "thresholds": {key: thresholds[key] for key in (
@@ -285,6 +303,10 @@ def qualify_and_publish_recipe_candidate(
             "required_metrics", "maximum_metrics", "minimum_metrics",
         ) if key in thresholds},
     }
+    if portable_requirements is not None:
+        if not valid_portable_requirements(portable_requirements):
+            raise ValueError("recipe_qualification_portable_requirements_invalid")
+        review["portable_requirements"] = dict(portable_requirements)
     review["review_sha256"] = hashlib.sha256(_canonical(review).encode()).hexdigest()
     published = store.publish(qualified, candidate_evidence, qualification_review=review)
     return {
