@@ -49,6 +49,36 @@ def _pinned_tool(value: dict) -> Path:
     return path
 
 
+def _converter_source_digest(entry: Path) -> str:
+    """Fingerprint the local llama.cpp Python converter source trees."""
+    entry = _regular_path(entry)
+    if entry.name != "convert_hf_to_gguf.py" or not entry.is_file():
+        raise ValueError("expected local convert_hf_to_gguf.py")
+    root = entry.parent
+    files = [entry]
+    for directory, required in ((root / "conversion", "bert.py"),
+                                (root / "gguf-py" / "gguf", "__init__.py")):
+        _regular_path(directory, root)
+        if not (directory / required).is_file():
+            raise ValueError("converter source tree missing")
+        for parent, dirs, names in os.walk(directory, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for name in dirs:
+                _regular_path(Path(parent) / name, root)
+            for name in sorted(names):
+                if name.endswith((".pyc", ".pyo")):
+                    continue
+                path = _regular_path(Path(parent) / name, root)
+                if not path.is_file():
+                    raise ValueError("invalid converter source file")
+                files.append(path)
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda p: p.relative_to(root).as_posix()):
+        name = path.relative_to(root).as_posix().encode("utf-8")
+        digest.update(struct.pack("<Q", len(name)) + name + bytes.fromhex(_sha(path)))
+    return digest.hexdigest()
+
+
 def _gguf_metadata(path: Path, architecture: str, file_type: int) -> None:
     """Read bounded GGUF v2/v3 metadata; tensor validity still needs runtime qualification."""
     wanted = {"general.architecture", "general.file_type", "general.alignment",
@@ -137,14 +167,18 @@ def convert_nomic_q5(*, model_store: Path, checkpoint: Path, output: Path, tools
     output = _regular_path(output, root)
     if output.exists() or output == checkpoint or checkpoint in output.parents:
         raise ValueError("conversion output must be a new separate directory")
-    if set(tools) != {"python", "converter", "quantizer", "architecture"}:
+    if set(tools) != {"python", "converter", "quantizer", "architecture", "converter_source_sha256"}:
         raise ValueError("exact conversion toolchain required")
     architecture = tools["architecture"]
-    if not isinstance(architecture, str) or not re.fullmatch(r"[a-z0-9_-]{1,64}", architecture):
-        raise ValueError("explicit GGUF architecture required")
+    if architecture != "nomic-bert-moe":
+        raise ValueError("Nomic MoE GGUF architecture required")
+    if not _SHA.fullmatch(str(tools["converter_source_sha256"])):
+        raise ValueError("converter source SHA-256 required")
     python, converter, quantizer = (_pinned_tool(tools[key]) for key in ("python", "converter", "quantizer"))
     if len({python, converter, quantizer}) != 3:
         raise ValueError("conversion tools must be distinct")
+    if _converter_source_digest(converter) != tools["converter_source_sha256"]:
+        raise ValueError("converter source identity changed")
     receipt_path = _regular_path(checkpoint.parent / "training_receipt.json", root)
     if receipt_path.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("training receipt exceeds size limit")
@@ -164,25 +198,31 @@ def convert_nomic_q5(*, model_store: Path, checkpoint: Path, output: Path, tools
     _regular_path(partial, root)
     partial.mkdir(parents=True, exist_ok=False)
     f16, q5 = partial / "model-f16.gguf", partial / "model-Q5_K_M.gguf"
-    env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CUDA_VISIBLE_DEVICES="")
+    env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CUDA_VISIBLE_DEVICES="",
+               PYTHONNOUSERSITE="1", PYTHONPYCACHEPREFIX=str(partial / ".unused-pycache"),
+               PYTHONPATH=str(converter.parent / "gguf-py"))
     for command in ([str(python), str(converter), str(checkpoint), "--outfile", str(f16), "--outtype", "f16"],
                     [str(quantizer), str(f16), str(q5), "Q5_K_M"]):
         if not admit():
             raise PermissionError("CPU conversion admission was withdrawn")
         for key in ("python", "converter", "quantizer"):
             _pinned_tool(tools[key])
+        if _converter_source_digest(converter) != tools["converter_source_sha256"]:
+            raise ValueError("converter source identity changed")
         run(command, check=True, timeout=3600, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         target = f16 if command[0] == str(python) else q5
         _regular_path(target, root)
         _gguf_metadata(target, architecture, 1 if target == f16 else 17)
+    if _converter_source_digest(converter) != tools["converter_source_sha256"]:
+        raise ValueError("converter source identity changed")
     artifact = verify_gguf_artifact(q5)
     if _tree_fingerprint(checkpoint)[0] != digest:
         raise ValueError("checkpoint changed during conversion")
     result = {"schema": "nomic-q5-conversion-v1", "checkpoint_tree_sha256": digest,
               "training_receipt_sha256": _sha(receipt_path),
               "toolchain": {**{key: tools[key]["sha256"] for key in ("python", "converter", "quantizer")},
-                            "architecture": architecture},
+                            "architecture": architecture, "converter_source_sha256": tools["converter_source_sha256"]},
               "artifact_sha256": artifact["sha256"], "quantization": "Q5_K_M",
               "embedding_dimension": 768, "deployment_dimension": 256,
               "qualification": "not_assessed", "activated": False}
@@ -195,11 +235,19 @@ def convert_nomic_q5(*, model_store: Path, checkpoint: Path, output: Path, tools
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--toolchain", type=Path, required=True)
+    parser.add_argument("--fingerprint-converter", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--toolchain", type=Path)
     parser.add_argument("--confirm-cpu-conversion", action="store_true")
     args = parser.parse_args(argv)
+    if args.fingerprint_converter:
+        if any((args.checkpoint, args.output, args.toolchain, args.confirm_cpu_conversion)):
+            parser.error("fingerprinting cannot be combined with conversion")
+        print(_converter_source_digest(args.fingerprint_converter))
+        return
+    if not all((args.checkpoint, args.output, args.toolchain)):
+        parser.error("checkpoint, output and toolchain required")
     if not args.confirm_cpu_conversion:
         parser.error("explicit CPU conversion confirmation required")
     tools = json.loads(args.toolchain.read_text(encoding="utf-8"))
