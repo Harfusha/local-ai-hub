@@ -66,7 +66,12 @@ async function managedContext() {
   const repositoryRoot = path.resolve(workspaceRoot, "../..")
   let directory = workspaceRoot
   const commands = new Map()
+  const events = []
   const ctx = {
+    rpc: { register: async channel => {
+      assert.equal(channel.id, "local-ai-hub.goal")
+      return { events: { emit: async (name, payload) => events.push({ name, payload }) } }
+    } },
     options: { server, workspaceRoot, repositoryRoot },
     session: { get: async () => ({ location: { directory } }) },
     client: { session: { interrupt: async () => ({ interrupted: true }) } },
@@ -77,18 +82,19 @@ async function managedContext() {
       await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }))
     })() },
   }
-  return { ctx, commands, repositoryRoot, moveSession: value => { directory = value } }
+  return { ctx, commands, events, repositoryRoot, moveSession: value => { directory = value } }
 }
 
 test("managed goal setup uses the canonical named pipe and exact workspace binding", async t => {
   const calls = stubNativePipe(t)
-  const { ctx, commands, repositoryRoot, moveSession } = await managedContext()
+  const { ctx, commands, events, repositoryRoot, moveSession } = await managedContext()
   const stop = await goalPlugin.setup(ctx)
   t.after(stop)
 
   const sessionID = "ses-managed-goal-status"
   const status = () => commands.get("goal").execute({ sessionID, prompt: { text: "/goal status" } })
-  await assert.rejects(status, /Goal status: \{"status":"NO_GOAL"\}/)
+  await status()
+  assert.deepEqual(events, [{ name: "status", payload: { sessionID, status: "NO_GOAL" } }])
 
   assert.equal(calls.find(call => call.method === "initialize").params.protocolVersion, "2025-03-26")
   assert.equal(calls.some(call => call.method === "tools/list"), true)
@@ -103,6 +109,7 @@ test("managed goal setup uses the canonical named pipe and exact workspace bindi
 
   moveSession(repositoryRoot)
   await assert.rejects(status, /session directory does not match the managed workspace/)
+  assert.equal(events.length, 1)
   assert.equal(calls.filter(call => call.method === "tools/call").length, 1)
 })
 
