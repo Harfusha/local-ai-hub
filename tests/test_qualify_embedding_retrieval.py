@@ -67,6 +67,44 @@ def test_evaluator_digest_binds_shared_ranker_source(tmp_path: Path, monkeypatch
     assert qualification._evaluator_digest() != original
 
 
+def test_shared_retrieval_metrics_validate_case_set_and_group_by_language():
+    cases = [
+        {"case_id": "q-en", "language": "en", "relevant_document_ids": ["a"]},
+        {"case_id": "q-cs", "language": "cs", "relevant_document_ids": ["b"]},
+    ]
+    ranked = {"q-en": ["a", "b"], "q-cs": ["b", "a"]}
+    assert qualification._retrieval_metrics(cases, ranked, full_relevance=True) == {
+        "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
+    }
+    assert set(qualification._metrics_by_language(cases, ranked, full_relevance=True)) == {"cs", "en"}
+    for malformed in [
+        {"q-en": ["b"], "q-cs": ["b", "a"]},
+        {"q-en": ["a", "a"], "q-cs": ["b", "a"]},
+        {"q-en": ["a", "b"]},
+    ]:
+        with pytest.raises(ValueError):
+            qualification._retrieval_metrics(cases, malformed, full_relevance=True)
+
+
+def test_shared_vector_evaluator_scores_document_and_query_vectors():
+    from local_ai_hub.embedding_retrieval_eval import evaluate_retrieval_vectors
+
+    documents = [{"document_id": "a"}, {"document_id": "b"}]
+    cases = [
+        {"case_id": "q1", "language": "en", "relevant_document_ids": ["a"]},
+        {"case_id": "q2", "language": "cs", "relevant_document_ids": ["b"]},
+    ]
+    evaluated = evaluate_retrieval_vectors(
+        documents, [[1.0, 0.0], [0.0, 1.0]], cases,
+        {"q1": [1.0, 0.0], "q2": [0.0, 1.0]},
+    )
+    assert evaluated["ranked_document_ids"] == {"q1": ["a", "b"], "q2": ["b", "a"]}
+    assert evaluated["retrieval_judgment_scope"] == "full_relevance"
+    assert evaluated["retrieval_metrics"]["ndcg_at_10"] == 1.0
+    with pytest.raises(ValueError, match="query vector identity"):
+        evaluate_retrieval_vectors(documents, [[1.0, 0.0], [0.0, 1.0]], cases, {"q1": [1.0, 0.0]})
+
+
 def test_dataset_case_limit_accepts_117_and_rejects_above_128():
     dataset = _dataset()
     dataset["cases"] = [

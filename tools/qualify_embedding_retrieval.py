@@ -50,7 +50,11 @@ from pathlib import Path
 from typing import Any
 
 from local_ai_hub.cache import stable_hash
-from local_ai_hub.embedding_retrieval_eval import rank_embedding_vectors
+from local_ai_hub.embedding_retrieval_eval import (
+    evaluate_retrieval_vectors, rank_embedding_vectors,
+    retrieval_metrics as _shared_retrieval_metrics,
+    retrieval_metrics_by_language as _shared_retrieval_metrics_by_language,
+)
 
 if __package__:
     from .model_training.embedding_training_dataset import full_candidate_judgments
@@ -778,28 +782,11 @@ def _full_relevance_judgments(dataset: dict[str, Any]) -> bool:
 
 
 def _retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *, full_relevance: bool) -> dict[str, float]:
-    prefix = "" if full_relevance else "known_"
-    sums = {prefix + name: 0.0 for name in ("recall_at_5", "recall_at_10", "mrr")}
-    if full_relevance:
-        sums["ndcg_at_10"] = 0.0
-    for case in cases:
-        relevant = set(case["relevant_document_ids"])
-        ranks = {item: index for index, item in enumerate(ranked[case["case_id"]], 1)}
-        hits = sorted(ranks[item] for item in relevant if item in ranks)
-        sums[prefix + "recall_at_5"] += sum(rank <= 5 for rank in hits) / len(relevant)
-        sums[prefix + "recall_at_10"] += sum(rank <= 10 for rank in hits) / len(relevant)
-        sums[prefix + "mrr"] += 1 / hits[0] if hits else 0.0
-        if full_relevance:
-            dcg = sum(1 / math.log2(rank + 1) for rank in hits if rank <= 10)
-            ideal = sum(1 / math.log2(rank + 1) for rank in range(1, min(len(relevant), 10) + 1))
-            sums["ndcg_at_10"] += dcg / ideal if ideal else 0.0
-    return {name: value / len(cases) for name, value in sums.items()}
+    return _shared_retrieval_metrics(cases, ranked, full_relevance=full_relevance)
 
 
 def _metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *, full_relevance: bool) -> dict[str, dict[str, float]]:
-    languages = sorted({case["language"] for case in cases})
-    return {language: _retrieval_metrics([case for case in cases if case["language"] == language], ranked, full_relevance=full_relevance)
-            for language in languages}
+    return _shared_retrieval_metrics_by_language(cases, ranked, full_relevance=full_relevance)
 
 
 def _case_counts(cases: list[dict[str, Any]]) -> dict[str, int]:
@@ -1328,6 +1315,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 doc_vectors.extend(vectors)
             document_latency_ms = (time.perf_counter() - started) * 1000
             ranked: dict[str, list[str]] = {}
+            query_vectors: dict[str, list[float]] = {}
             no_match: dict[str, dict[str, Any]] = {}
             file_paths = {row["document_id"]: row["path"] for row in docs} if scope == "file" else {}
             query_latencies: list[float] = []
@@ -1345,6 +1333,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                         or result.get("degraded") is True or result.get("embedding_space_id") != space_id):
                     raise ValueError(f"query embedding lacks exact runtime snapshot digest or CPU route for {case['case_id']}")
                 scored = rank_embedding_vectors(result.get("embeddings", [None])[0], docs, doc_vectors)
+                query_vectors[case["case_id"]] = result["embeddings"][0]
                 ranked[case["case_id"]] = [doc_id for _, doc_id in scored]
                 query_latencies.append((time.perf_counter() - started) * 1000)
                 if scope == "file" and case["negative"]:
@@ -1378,7 +1367,16 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                     positive_case_count_by_query_language=_case_counts([row for row in cases if not row["negative"]]),
                     no_match_case_count=len(no_match),
                 )
-            metrics, language_metrics = _dataset_metrics(dataset, ranked)
+            if scope == "file":
+                metrics, language_metrics = _dataset_metrics(dataset, ranked)
+            else:
+                evaluated = evaluate_retrieval_vectors(
+                    docs, doc_vectors, cases, query_vectors,
+                    full_relevance=_full_relevance_judgments(dataset))
+                if evaluated["ranked_document_ids"] != ranked:
+                    raise ValueError("shared vector evaluator disagrees with measured rankings")
+                metrics = evaluated["retrieval_metrics"]
+                language_metrics = evaluated["retrieval_metrics_by_query_language"]
             dataset_role = dataset.get("dataset_role", "holdout")
             return {
                 "schema": "embedding_retrieval_candidate_report.v1",
