@@ -11,11 +11,18 @@ import pytest
 from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_retrieval_config import (
+    NOMIC_CPU_PROFILE,
+    NOMIC_CPU_RECEIPT_SCHEMA,
     nomic_cuda_index_filename,
     nomic_cuda_owner_config,
     nomic_cuda_retrieval_declared,
     nomic_cuda_retrieval_space_id,
     nomic_cuda_runtime_fingerprint,
+    nomic_cpu_owner_config,
+    nomic_cpu_retrieval_space_id,
+    nomic_cpu_runtime_fingerprint,
+    parse_nomic_cpu_runtime_receipt,
+    _digest,
 )
 from local_ai_hub import rag_storage
 
@@ -90,6 +97,70 @@ def test_exact_space_stable_across_transport_not_profiles():
     assert rag_storage.rag_index_fingerprint(disabled) == rag_storage.rag_index_fingerprint(absent)
     with pytest.raises(ValueError):
         nomic_cuda_retrieval_space_id(absent)
+
+
+def cpu_config():
+    config = configured_nomic()
+    config["models"].update(embedding_device="cpu")
+    config["nomic_cpu_retrieval"] = {
+        "enabled": True, "model_dir": r"C:\AI\synthetic-models",
+        "url": "http://127.0.0.1:19005", "runtime_fingerprint": "a" * 64,
+        "host_fingerprint": "b" * 64,
+    }
+    return config
+
+
+def test_cpu_profile_has_separate_namespace_and_measured_cpu_only_settings():
+    config = cpu_config()
+    projected = nomic_cpu_owner_config(config)
+    entry = projected["llama_cpp"]["models"][NOMIC_V2_MOE_MODEL]
+    assert projected["llama_cpp"]["backend"] == "cpu"
+    assert (entry["context_length"], entry["parallel"], entry["batch_size"], entry["ubatch_size"],
+            entry["threads"], entry["threads_batch"], entry["gpu_layers"]) == (512, 1, 512, 512, 4, 4, 0)
+    assert "flash_attention" not in entry
+    cpu_space = nomic_cpu_retrieval_space_id(config)
+    config["nomic_cpu_retrieval"]["host_fingerprint"] = "c" * 64
+    assert nomic_cpu_retrieval_space_id(config) != cpu_space
+    with pytest.raises(ValueError):
+        nomic_cuda_owner_config(config)
+
+
+def _cpu_runtime_receipt():
+    modules = [{"filename": "llama-server.exe", "sha256": "1" * 64}]
+    closure = _digest(modules)
+    manifest = "2" * 64
+    engine, build = "3" * 64, "b1384000"
+    return {
+        "schema": NOMIC_CPU_RECEIPT_SCHEMA, "receipt_id": "runtime-receipt-1",
+        "model_digest": NOMIC_Q5_SHA256, "engine_sha256": engine, "build": build,
+        "loaded_modules": modules, "runtime_closure_sha256": closure,
+        "runtime_manifest_sha256": manifest,
+        "runtime_fingerprint": nomic_cpu_runtime_fingerprint(engine, build, closure, manifest),
+        "host_fingerprint": "4" * 64, "owner_pid": 1234,
+        "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
+        "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
+        "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
+        "dimension": 256, "normalized": True,
+        "input_protocol": nomic_input_protocol_id(256),
+        "owner_started": True, "cleanup_confirmed": True,
+    }
+
+
+def test_cpu_runtime_receipt_requires_complete_runtime_owner_generation_and_cleanup():
+    raw = _cpu_runtime_receipt()
+    parsed = parse_nomic_cpu_runtime_receipt(raw)
+    assert parsed.process_generation == raw["process_generation"]
+    assert parsed.runtime_manifest_sha256 == raw["runtime_manifest_sha256"]
+    for key in ("runtime_manifest_sha256", "owner_pid", "process_generation", "launch_receipt_id",
+                "capacity_lease_receipt_id", "cleanup_receipt_id"):
+        invalid = deepcopy(raw)
+        del invalid[key]
+        with pytest.raises(ValueError):
+            parse_nomic_cpu_runtime_receipt(invalid)
+    invalid = deepcopy(raw)
+    invalid["cleanup_confirmed"] = False
+    with pytest.raises(ValueError):
+        parse_nomic_cpu_runtime_receipt(invalid)
 
 
 @pytest.mark.parametrize("section,key,value", [

@@ -562,6 +562,28 @@ def test_exact_loaded_cuda_reconciles_then_eviction_and_context_change_cannot_re
     assert instance._stop_and_release_gpu()
 
 
+def test_qwen_dflash_keeps_joint_cold_bound_until_pair_allocation_is_observed(tmp_path, monkeypatch):
+    instance = worker(tmp_path)
+    joint_bound = 9260479224
+    instance._shared_capacity_lease = {**LEASE, "requested_bytes": joint_bound}
+    instance.runtime = SimpleNamespace(llama_cpp=Mock())
+    instance.scheduler.reconcile_preprocessing_gpu_capacity = Mock()
+    instance._bg_config["llama_cpp"] = {"parallel": 1, "models": {
+        MODEL: {"spec_type": "draft-dflash2",
+                "spec_draft_model_filename": "qwen3.5-4b-dflash2-Q4_K_M.gguf",
+                "spec_draft_model_sha256": "1f9d639423cf61dc38ced018e6ba37c9549859ef4832240304c506e2a4653636",
+                "context_length": 65536}}}
+    measured = Mock(return_value=4073255168)
+    monkeypatch.setattr("local_ai_hub.llama_cpp.measured_cuda_resident_bytes", measured)
+
+    instance._reconcile_cuda_residency(MODEL, {"name": MODEL})
+
+    measured.assert_not_called()
+    instance.runtime.llama_cpp.pin_preprocessing_residency.assert_not_called()
+    instance.scheduler.reconcile_preprocessing_gpu_capacity.assert_not_called()
+    assert instance._shared_capacity_lease["requested_bytes"] == joint_bound
+
+
 def test_only_owned_isolated_cuda_router_with_capability_disables_autoload(tmp_path):
     from pathlib import Path
     from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime

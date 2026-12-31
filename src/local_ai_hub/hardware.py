@@ -915,6 +915,29 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         for role in ("general", "heavy_code", "reasoning", "draft_code", "opencode", "background_code"):
             models[role] = primary
     result["models"] = models
+    from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
+    from .nomic_managed_preset import NOMIC_Q5_SHA256
+    nvidia_embedding = (
+        profile_name in {"high", "max"}
+        and detected.get("platform") == "win32"
+        and str(detected.get("arch", "")).casefold() == "amd64"
+        and len(nvidia) == 1
+        and isinstance(nvidia[0].get("name"), str)
+        and bool(nvidia[0]["name"].strip())
+    )
+    models.update({
+        "embedding": NOMIC_V2_MOE_MODEL,
+        "embedding_revision": "",
+        "embedding_sha256": NOMIC_Q5_SHA256,
+        "embedding_digest": NOMIC_Q5_SHA256,
+        "embedding_backend": "llama_cpp",
+        "embedding_device": "cuda:0" if nvidia_embedding else "cpu",
+        "embedding_dimension": 256,
+        "embedding_normalized": True,
+        "embedding_input_protocol": nomic_input_protocol_id(256),
+        "allow_hf_downloads": False,
+    })
+    result["models"] = models
     result["features"]["vision"] = bool(models["vision"])
     # Do not keep named legacy subagent models in the provisioning list.
     result["ollama_subagents"] = _deep_merge_dict(
@@ -988,14 +1011,10 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     has_integrated = any(bool(gpu.get("integrated")) for gpu in gpus)
     has_npu = bool(detected.get("npus"))
     # Auxiliary role device policies must not replace the pinned trained model
-    # artifacts. Auto routes try a usable NPU then iGPU (then other fallbacks).
-    # A model incompatible with an available NPU must still be able to run on
-    # the iGPU; explicit user/runtime overrides remain authoritative.
+    # artifacts. Nomic has explicit CPU/CUDA profiles and never inherits an
+    # automatic NPU/iGPU route; explicit overrides are validated at admission.
     if has_npu or has_integrated:
         result = _deep_merge_dict(result, {
-            "models": {
-                "embedding_backend": "auto", "embedding_device": "auto",
-            },
             "openvino": {"enabled": True},
         })
     fp4_routes = detected.get("fp4_model_routes")

@@ -11,9 +11,134 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+import hashlib
 
 from local_ai_hub import nomic_managed_owner as m
 from local_ai_hub.nomic_managed_preset import NomicManagedPreset
+
+
+def test_cpu_capacity_lease_is_scheduler_fenced_and_cleanup_gated():
+    class Scheduler:
+        def __init__(self):
+            self.live = {}
+            self.releases = []
+        def acquire_background_cpu(self, owner, required_memory_bytes, *, cpu_threads, allow_during_foreground):
+            lease_id = "a" * 32
+            self.live[lease_id] = (owner, required_memory_bytes, cpu_threads)
+            return {"state": "accepted", "lease_id": lease_id}
+        def background_cpu_lease_current(self, lease_id, owner, required_memory_bytes, cpu_threads):
+            return self.live.get(lease_id) == (owner, required_memory_bytes, cpu_threads)
+        def release_background_cpu(self, lease_id, owner):
+            self.releases.append((lease_id, owner))
+            self.live.pop(lease_id, None)
+            return True
+    scheduler = Scheduler()
+    lease = m.NomicCpuCapacityLease.acquire(
+        scheduler, owner="nomic-cpu-test", required_memory_bytes=700_000_000, cpu_threads=4)
+    assert lease is not None and lease.current()
+    assert lease.release(cleanup_confirmed=False) is False
+    assert scheduler.releases == [] and lease.current()
+    assert lease.release(cleanup_confirmed=True) is True
+    assert scheduler.releases == [("a" * 32, "nomic-cpu-test")]
+    assert lease.current() is False
+
+
+def test_cpu_owner_mock_launch_uses_cpu_lease_then_drains_before_release(monkeypatch):
+    class Scheduler:
+        def __init__(self):
+            self.live = {"a" * 32: ("nomic-cpu-test", 700_000_000, 4)}
+            self.events = []
+        def background_cpu_lease_current(self, lease_id, owner, required, threads):
+            return self.live.get(lease_id) == (owner, required, threads)
+        def release_background_cpu(self, lease_id, owner):
+            self.events.append("capacity-release")
+            self.live.pop(lease_id, None)
+            return True
+    scheduler = Scheduler()
+    lease = m.NomicCpuCapacityLease(scheduler, "a" * 32, "nomic-cpu-test", 700_000_000,
+                                    4, "a" * 32, threading.Event())
+    o = owner()
+    o.cpu_selected = True
+    o.cuda_selected = False
+    o.lease = lease
+    o.runtime_observation = {"runtime_fingerprint": "9" * 64, "engine_sha256": "8" * 64}
+    o.config = {"nomic_cpu_retrieval": {"host_fingerprint": "7" * 64}}
+    o._resource_check = lambda **_: {"requested_bytes": 700_000_000, "cpu_threads": 4,
+                                     "runtime_fingerprint": "9" * 64}
+    o._prepare_assets = lambda *a: None
+    o._verify_runner_capabilities = lambda *a: None
+    o._write_launch_receipt = lambda *a: None
+    marker = {"exists": False}
+    def write_marker(_process):
+        o._pid_written = True
+        o._pid_marker_identity = (1, 2, 3, 4, 5, 6)
+        marker["exists"] = True
+    o._write_pid_marker = write_marker
+    o._verify_loaded = lambda *a: {"model_digest": m.NOMIC_Q5_SHA256}
+    o._request = lambda path, *a: {"status": "ok"}
+    o.runtime_dir = SimpleNamespace(exists=lambda: False, is_symlink=lambda: False)
+    o.pid_path = SimpleNamespace(exists=lambda: False, is_symlink=lambda: False)
+    o.log_path = SimpleNamespace(exists=lambda: False, is_symlink=lambda: False,
+                                 open=lambda *a, **k: io.BytesIO())
+    o._same_assets = lambda: True
+    o._capacity_bound = False
+    o._started_once = False
+    o._capacity_lease = None
+    proc = fake_job_process()
+    process_info = {"creation_identity": 91, "executable": str(o.engine_path)}
+    ports = iter([None, None, None, 17])
+    class Marker:
+        def exists(self): return marker["exists"]
+        def is_symlink(self): return False
+        def read_text(self, **_): return str(proc.pid)
+        def unlink(self): marker["exists"] = False
+    o.pid_path = Marker()
+    o._marker_cleaned = False
+    with (patch.object(m, "find_listening_pid", lambda _port: next(ports)),
+          patch.object(m, "popen_managed", lambda *a, **k: proc),
+          patch.object(m, "hidden_run_kwargs", lambda **k: {}),
+          patch.object(m, "process_identity", lambda _pid: process_info),
+          patch.object(o, "_verify_free_port", lambda _port: None),
+          patch.object(m, "Path", lambda _path: SimpleNamespace(resolve=lambda **_: o.engine_path)),
+          patch.object(m, "_ordinary", lambda *a, **k: None),
+          patch.object(m, "model_file_stat_identity", lambda _p: (1, 2, 3, 4, 5, 6)),
+          patch.object(m, "_release_process_job", close_fake_job),
+          patch.object(o, "_drain_original_job", lambda _proc: True)):
+        o.start(time.monotonic() + 10)
+        assert lease.current() and o._managed_device == "cpu"
+        assert o.close() is True
+    assert scheduler.events == ["capacity-release"]
+    assert o.cleanup_event.is_set() and lease.lost.is_set()
+
+
+def test_cpu_runtime_resolver_requires_observed_exact_manifest(tmp_path, monkeypatch):
+    from local_ai_hub.nomic_retrieval_config import _digest, nomic_cpu_runtime_fingerprint
+    root = tmp_path / "runtime" / "llama.cpp-nomic-cpu"
+    root.mkdir(parents=True)
+    engine_bytes, module_bytes = b"synthetic runner", b"synthetic module"
+    (root / "llama-server.exe").write_bytes(engine_bytes)
+    (root / "ggml-cpu.dll").write_bytes(module_bytes)
+    modules = [
+        {"filename": "ggml-cpu.dll", "sha256": hashlib.sha256(module_bytes).hexdigest()},
+        {"filename": "llama-server.exe", "sha256": hashlib.sha256(engine_bytes).hexdigest()},
+    ]
+    closure = _digest(modules)
+    manifest = {"schema": 1, "backend": "llama_cpp", "device": "cpu", "build": "b1384000",
+                "engine": "llama-server.exe", "engine_sha256": modules[1]["sha256"], "modules": modules}
+    import json
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    (root / "runtime-manifest.json").write_bytes(raw)
+    manifest_sha = hashlib.sha256(raw).hexdigest()
+    fingerprint = nomic_cpu_runtime_fingerprint(manifest["engine_sha256"], manifest["build"], closure, manifest_sha)
+    config = {"server": {"state_dir": str(tmp_path)},
+              "_hardware": {"fixture": True},
+              "nomic_cpu_retrieval": {"runtime_fingerprint": fingerprint, "host_fingerprint": "f" * 64}}
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.host_fingerprint", lambda _hardware: "f" * 64)
+    observed = m.observe_nomic_cpu_runtime(config)
+    assert observed is not None
+    assert observed["runtime_fingerprint"] == fingerprint
+    (root / "ggml-cpu.dll").write_bytes(b"changed module")
+    assert m.observe_nomic_cpu_runtime(config) is None
 
 
 class FakeLease:

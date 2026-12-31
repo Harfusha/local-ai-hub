@@ -12,17 +12,29 @@ hashes into another configuration or relying on an old documentation table.
 | Role | Configured repository | Artifact and loading path |
 |---|---|---|
 | Laya decisions | `Harfusha/local-ai-hub-laya-run-expanded` | Pinned local checkpoint, loaded lazily for an eligible typed decision; read-only runtime status does not load it. |
-| Embedding | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | SentenceTransformers model, resolved when the embedding backend loads. |
+| Embedding | `nomic-ai/nomic-embed-text-v2-moe` | Exact local Nomic Embed Text v2 MoE Q5_K_M GGUF, 256 dimensions; the only supported embedding identity. |
 | Reranker | `BAAI/bge-reranker-v2-m3` | Official stock BGE v2 M3 CrossEncoder, resolved when the reranker loads. |
-| Preprocessing, all profiles | `ggml-org/Qwen3.5-4B-GGUF` | `qwen3.5:4b-q4_K_M`, stock GGUF, direct compact source-grounded extraction via isolated native runtime. |
+| Preprocessing, dGPU | `ggml-org/Qwen3.5-4B-GGUF` plus the paired DFlash2 draft | Exact Q4_K_M target and Q4_K_M draft; n7, Q4_0 K/V, short 4k or long 64k profile. |
+| Preprocessing, weak hardware | `ggml-org/gemma-4-E2B-it-qat-GGUF` | Gemma E2B QAT Q4_0; CPU fallback candidate. Arc iGPU promotion remains gated on exact b13840/OpenVINO and 16k acceptance. |
 
-The preprocessing model is not a fine-tuned Hub model and remains separate
-from foreground roles. Laya and embedding retain their own trained checkpoints. The retired Hub reranker was less accurate on matched code candidate lists; stock BGE is the interim default while smaller alternatives are evaluated.
+The preprocessing models remain separate from foreground roles. Nomic is the
+only embedding space; failed or unavailable Nomic must not fall through to a
+different model or index namespace. Older sections below record historical
+evaluations and installations; they do not override these selected model
+identities or prove current activation. Laya and reranker descriptions remain
+separate roles and are outside this three-model runtime selection.
 See [model capabilities](MODEL_CAPABILITIES.md) for hardware-profile defaults,
 provider gates and quality floors. Ollama is disabled by default; a configured
 tag does not enable or start it.
 
 ## Downloads, cache and integrity
+
+The selected local model manifests and runtime receipts are documented in the
+[selected pack runbook](SELECTED_MODEL_PACK_RUNBOOK.md). Prepared local
+manifests are host-bound candidates, not portable release packages. No
+cross-host installer or public distribution is claimed until a versioned
+capability manifest, verified artifact provenance, safe staging, rollback and
+owner qualification exist.
 
 `models.allow_hf_downloads` defaults to `false`; missing Hugging Face weights
 stay cache-only until an operator explicitly enables provisioning. Enabling the

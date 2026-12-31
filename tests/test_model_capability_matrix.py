@@ -217,16 +217,12 @@ def test_host_measurement_requires_latency_budget_and_rejects_over_budget():
     assert choose(eligible)["latency_budget_ms"] == 1800
 
 
-def test_configured_embedding_route_is_independent_from_evaluation_evidence():
+def test_unqualified_embedding_fallback_does_not_select_an_alternate_model():
     import local_ai_hub.model_capability_matrix as matrix
 
     current = matrix.current_embedding_retrieval_route(config(), operation="query", language="en")
-    assert current is not None
-    assert current["model"] == "qwen3-embedding:0.6b"
-    assert current["backend"] == "auto"
-    assert current["device"] == "auto"
-    # Historical evaluator output can remain grey until it has measurements;
-    # it does not gate the configured runtime route above.
+    assert current is None
+    # Historical evaluator output remains grey until paired Nomic evidence is current.
     assert resolve()["capabilities"]["embedding_retrieval"]["state"] == "grey"
 
 

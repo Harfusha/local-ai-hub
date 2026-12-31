@@ -2,6 +2,24 @@
 
 Updated 2026-12-27. This document states the desired hardware profile policy and current measured reference; the [development status](DEVELOPMENT_STATUS.md) tracks work in progress. Operator choices override automatic defaults. CPU-only / integrated defaults are auxiliary + deterministic, not autonomous coding. Underloaded devices may run additional explicitly configured models, but unavailable capabilities must not be advertised.
 
+## Selected three-model runtime profiles (current source direction)
+
+This section supersedes older default recommendations later in this file for
+these three roles. Source configuration and native benchmark evidence do not
+prove Hub activation.
+
+| Role | Selected model | Runtime profile | Current qualification boundary |
+|---|---|---|---|
+| Embedding | Nomic Embed Text v2 MoE Q5_K_M, 256 dimensions | `llama.cpp` CPU on weak/integrated hardware; CUDA0 only on one named Windows AMD64 NVIDIA GPU. NPU and iGPU are not automatic candidates. | CPU measured 24.84 normalized documents/s on the notebook with 24/24 exact vector/rank checks and about 530 MB RSS. CUDA reference about 240 documents/s. Each backend requires its own paired query/document receipts and index namespace; no cross-device index reuse is assumed. |
+| dGPU preprocessing | Qwen3.5 4B Q4_K_M + DFlash2 Q4_K_M | Exact pair, n7, Q4_0 K/V; 4k short profile for balanced/medium and 64k long profile for high/max. | Existing quality and long-context receipts remain valid. Two-slot native smoke passed HTTP and basic outputs, but did not qualify Hub concurrency or production activation. Managed admission remains owner-receipt gated. |
+| Weak-HW preprocessing | Gemma E2B QAT Q4_0 | CPU fallback candidate; Arc iGPU only after exact b13840/OpenVINO 2026.5.1 and 16k acceptance. | Older Arc 4k receipt and warm cache are evidence only. NPU remains disabled after semantic failures. No 16k production qualification is recorded here. |
+
+The requested Gemma policy is NPU during foreground work and qualified iGPU
+when idle or in preprocessing mode. Current source has no Gemma NPU generation
+provider, and neither its NPU quality nor the b13840 16k iGPU gate has passed;
+the policy therefore remains unactivated. Existing active-owner, Gaming,
+memory-admission and fallback checks remain required.
+
 ## Current AdamPC rollout checkpoint (27 December 2026)
 
 This checkpoint supersedes older routing/residency statements below where they differ. It records configured intent and evidence, not an installed release or completed hardware qualification.

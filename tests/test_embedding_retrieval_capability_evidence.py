@@ -169,7 +169,7 @@ def _write_trained_pin_evidence(cfg, state_dir, *, change=None):
     }), encoding="utf-8")
 
 
-def test_existing_trained_bge_pin_routes_without_host_runtime_qualification(tmp_path):
+def test_existing_trained_bge_pin_is_not_selected_for_managed_retrieval(tmp_path):
     cfg = config()
     cfg["server"] = {"state_dir": str(tmp_path)}
     cfg["models"] = _existing_trained_bge_pin()
@@ -177,11 +177,7 @@ def test_existing_trained_bge_pin_routes_without_host_runtime_qualification(tmp_
     for language in ("cs", "en"):
         for operation in ("query", "document"):
             route = current_embedding_retrieval_route(cfg, operation=operation, language=language)
-            assert route is not None
-            assert route["model"] == cfg["models"]["embedding"]
-            assert route["model_digest"] == cfg["models"]["embedding_sha256"]
-            assert route["model_revision"] == cfg["models"]["embedding_revision"]
-            assert route["language"] == language
+            assert route is None
     assert load_execution_manifest(cfg)["capabilities"]["embedding_retrieval"]["state"] == "grey"
 
 
@@ -196,8 +192,7 @@ def test_existing_trained_bge_pin_normalizes_unlabeled_document_language(tmp_pat
     language, route = store._embedding_document_route(None)
 
     assert language == "und"
-    assert route is not None
-    assert route["language"] == "und"
+    assert route is None
 
 
 def test_configured_embedding_route_sanitizes_non_string_optional_settings():
@@ -213,13 +208,7 @@ def test_configured_embedding_route_sanitizes_non_string_optional_settings():
 
     route = current_embedding_retrieval_route(cfg, operation="document", language=True)
 
-    assert route == {
-        "operation": "document",
-        "model": "embed-v1",
-        "backend": "auto",
-        "device": "auto",
-        "language": None,
-    }
+    assert route is None
 
 
 def test_changed_embedding_pin_uses_current_config_without_old_qualification(tmp_path):
@@ -234,9 +223,7 @@ def test_changed_embedding_pin_uses_current_config_without_old_qualification(tmp
         cfg["models"].update(changed_pin)
 
         route = current_embedding_retrieval_route(cfg, operation="query", language="en")
-        assert route is not None
-        assert route["model_revision"] == cfg["models"]["embedding_revision"]
-        assert route["model_digest"] == cfg["models"]["embedding_sha256"]
+        assert route is None
 
 
 def test_current_embedding_route_uses_configured_route_without_evaluation_evidence(tmp_path):
@@ -254,12 +241,7 @@ def test_current_embedding_route_uses_configured_route_without_evaluation_eviden
 
     route = current_embedding_retrieval_route(cfg, operation="query", language="en")
 
-    assert route is not None
-    assert route["model"] == "embed-v1"
-    assert route["backend"] == "auto"
-    assert route["device"] == "auto"
-    assert "receipt_id" not in route
-    assert "model_digest" not in route
+    assert route is None
 
 
 def test_qualified_runtime_evidence_does_not_change_configured_query_and_document_route(tmp_path):
@@ -271,14 +253,7 @@ def test_qualified_runtime_evidence_does_not_change_configured_query_and_documen
     for operation in ("query", "document"):
         route = current_embedding_retrieval_route(cfg, operation=operation, language="en")
 
-        assert route is not None
-        assert route["model"] == cfg["models"]["embedding"]
-        assert route["model_digest"] == cfg["models"]["embedding_sha256"]
-        assert route["backend"] == "auto"
-        assert route["device"] == "auto"
-        assert "runtime_fingerprint" not in route
-        assert "receipt_id" not in route
-        assert route["operation"] == operation
+        assert route is None
 
 
 def test_unrelated_qualification_does_not_block_existing_trained_pin(tmp_path):
@@ -289,8 +264,7 @@ def test_unrelated_qualification_does_not_block_existing_trained_pin(tmp_path):
 
     for operation in ("query", "document"):
         route = current_embedding_retrieval_route(cfg, operation=operation, language="en")
-        assert route is not None
-        assert route["model"] == cfg["models"]["embedding"]
+        assert route is None
 
 
 def test_embedding_runtime_route_does_not_depend_on_host_measurement(tmp_path):
@@ -310,8 +284,7 @@ def test_embedding_runtime_route_does_not_depend_on_host_measurement(tmp_path):
     }), encoding="utf-8")
 
     route = current_embedding_retrieval_route(cfg, operation="query", language="en")
-    assert route is not None
-    assert route["model"] == "embed-v1"
+    assert route is None
 
 
 def test_automatic_embedding_route_ignores_duplicate_qualification_receipts(tmp_path):
@@ -333,5 +306,4 @@ def test_automatic_embedding_route_ignores_duplicate_qualification_receipts(tmp_
     }), encoding="utf-8")
 
     route = current_embedding_retrieval_route(cfg, operation="query", language="en")
-    assert route is not None
-    assert route["model"] == "embed-v1"
+    assert route is None

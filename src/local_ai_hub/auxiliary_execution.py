@@ -161,7 +161,8 @@ def _configured_model(config: Mapping[str, Any], kind: str) -> str:
         _reject_auxiliary("Configured auxiliary model settings are invalid.", "invalid_auxiliary_config")
     if kind != "embedding":
         _reject_auxiliary("Unsupported auxiliary task kind.", "unsupported_auxiliary_task")
-    key, default = "embedding", "qwen3-embedding:0.6b"
+    from .nomic_contract import NOMIC_V2_MOE_MODEL
+    key, default = "embedding", NOMIC_V2_MOE_MODEL
     # An explicitly empty setting disables the route. Only an absent key
     # receives the portable default.
     value = models.get(key, default)

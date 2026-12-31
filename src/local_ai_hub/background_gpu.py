@@ -787,6 +787,13 @@ class IdleGPUWorker:
         config = self._bg_config.get("llama_cpp", {})
         entry = config.get("models", {}).get(model, {})
         router = getattr(self.runtime, "llama_cpp", None)
+        # The server's effective device inventory currently reports the target
+        # allocation only. A speculative draft is part of the same CUDA owner,
+        # so replacing the joint target+draft lease with this partial measurement
+        # would silently weaken admission. Keep the cold joint bound until a
+        # native paired-allocation observer can reconcile both models together.
+        if isinstance(entry, dict) and entry.get("spec_draft_model_filename") is not None:
+            return
         from .llama_cpp import measured_cuda_resident_bytes
         if not lease or not isinstance(entry, dict) or config.get("parallel") != 1 or router is None:
             return
@@ -801,6 +808,61 @@ class IdleGPUWorker:
             self._shared_capacity_lease = updated
         else:
             router.clear_preprocessing_residency()
+
+    def _paired_qwen_owner_start_evidence(self, model: str, started_ns: int) -> dict[str, Any] | None:
+        """Capture exact managed pair, loaded closure, and active cold-bound lease."""
+        if model != "qwen3.5:4b-q4_K_M":
+            return None
+        lease = getattr(self, "_shared_capacity_lease", None)
+        managed = getattr(self.runtime, "llama_cpp_managed", None)
+        if not isinstance(lease, dict) or managed is None:
+            return None
+        scheduler_lease = getattr(self.scheduler, "_shared_preprocessing_gpu_lease", None)
+        if lease != scheduler_lease or lease.get("state") != "admitted":
+            return None
+        try:
+            required = self._cuda_preprocessing_required_bytes(model)
+            if type(required) is not int or lease.get("requested_bytes") != required:
+                return None
+            generation = managed.owned_startup_generation()
+            closure = managed.paired_preprocessing_runtime_closure()
+            target = managed.launched_model_digest(model)
+            draft = managed.verified_preset_draft_digest(model)
+            if (not isinstance(generation, tuple) or len(generation) != 3 or closure is None
+                    or closure.get("process_generation") != generation or target is None or draft is None
+                    or closure.get("runtime_manifest_sha256") is None
+                    or closure.get("loaded_modules_sha256") is None):
+                return None
+            return {"logical": model, "process_generation": generation,
+                    "target_sha256": target, "draft_sha256": draft,
+                    "runtime_manifest_sha256": closure["runtime_manifest_sha256"],
+                    "loaded_modules_sha256": closure["loaded_modules_sha256"],
+                    "lease_owner": lease.get("owner"), "lease_id": lease.get("lease_id"),
+                    "lease_generation": lease.get("generation"),
+                    "lease_requested_bytes": lease["requested_bytes"],
+                    "combined_bound_bytes": required, "combined_bound_kind": "conservative_estimate",
+                    "startup_duration_ns": max(1, time.perf_counter_ns() - started_ns)}
+        except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
+            return None
+
+    def _paired_qwen_owner_prefill(self, response: dict[str, Any], model: str) -> dict[str, Any] | None:
+        """Capture native first-load/prefill counters from a successful managed answer."""
+        if model != "qwen3.5:4b-q4_K_M":
+            return None
+        from .execution_admission import measured_usage
+        tokens = measured_usage(response, "prompt_eval_count")
+        duration = measured_usage(response, "prompt_eval_duration")
+        load = measured_usage(response, "load_duration")
+        if (type(tokens) is not int or tokens <= 0 or type(duration) is not int or duration <= 0
+                or type(load) is not int or load < 0 or response.get("done") is not True):
+            return None
+        def optional_count(key: str) -> int | None:
+            value = response.get(key)
+            return value if type(value) is int and value >= 0 else None
+        return {"first_load_duration_ns": max(1, load), "prefill_token_count": tokens,
+                "prefill_duration_ns": duration,
+                "accepted_draft_tokens": optional_count("spec_draft_n_accepted"),
+                "rejected_draft_tokens": optional_count("spec_draft_n_rejected")}
 
     def _defer_lost_cuda_residency(self) -> None:
         # Never reload under a reconciled resident lease. Natural batch drain
@@ -1184,6 +1246,7 @@ class IdleGPUWorker:
                 self._cancel.clear()
 
             try:
+                paired_qwen_started_ns = time.perf_counter_ns()
                 def reject_unmanaged() -> bool:
                     with self._lock:
                         self._stats["unmanaged_endpoint_rejections"] += 1
@@ -1240,7 +1303,10 @@ class IdleGPUWorker:
                     return False
                 if shared_mode:
                     self._reconcile_cuda_residency(model, row)
+                paired_qwen_start = self._paired_qwen_owner_start_evidence(model, paired_qwen_started_ns)
                 with self._lock:
+                    self._paired_qwen_session_evidence = paired_qwen_start
+                    self._paired_qwen_prefill_evidence = None
                     self._stats["sessions"] += 1
                     self._resident_model = model
                     self._first_card_session = object()
@@ -1711,6 +1777,9 @@ class IdleGPUWorker:
             # The direct probe is not this worker's ordinary managed runtime.
             # Its uncertain Job/marker cannot be cleared by unloading that runtime.
             return False
+        paired_start = getattr(self, "_paired_qwen_session_evidence", None)
+        paired_prefill = getattr(self, "_paired_qwen_prefill_evidence", None)
+        lease_before_stop = dict(getattr(self, "_shared_capacity_lease", {}) or {})
         try:
             stopped = self.runtime.stop_managed_server() is True
         except Exception:
@@ -1722,7 +1791,27 @@ class IdleGPUWorker:
                 return False
             self._resident_model = None
             self._model_details = []
-        return self._release_gpu_reservation()
+        released = self._release_gpu_reservation()
+        if released and isinstance(paired_start, dict) and isinstance(paired_prefill, dict):
+            try:
+                from .paired_preprocessing_resources import owner_qwen_lifecycle_receipt
+                from .process_utils import find_listening_pid
+                managed = getattr(self.runtime, "llama_cpp_managed", None)
+                if managed is not None:
+                    port = managed._port_and_url()[0]
+                    raw = {**paired_start, **paired_prefill,
+                           "cleanup_process_identity": managed.process_identity(),
+                           "cleanup_listener_pid": find_listening_pid(port),
+                           "cleanup_released_lease_id": (lease_before_stop.get("lease_id")
+                               if lease_before_stop and getattr(self.scheduler,
+                                   "_shared_preprocessing_gpu_lease", None) is None else None)}
+                    receipt = owner_qwen_lifecycle_receipt(raw)
+                    self._last_paired_qwen_owner_receipt = receipt
+            except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
+                self._last_paired_qwen_owner_receipt = None
+        self._paired_qwen_session_evidence = None
+        self._paired_qwen_prefill_evidence = None
+        return released
 
     def preempt_foreground(self) -> bool:
         """Synchronously release VRAM for an arriving foreground request."""
@@ -2132,6 +2221,9 @@ class IdleGPUWorker:
                 "error": f"Invalid JSON response: {str(exc)}",
                 **invalid_preprocess_output,
             }
+        paired_qwen_prefill = self._paired_qwen_owner_prefill(response, model)
+        if paired_qwen_prefill is not None:
+            self._paired_qwen_prefill_evidence = paired_qwen_prefill
         return {
             "success": True,
             "model": model,

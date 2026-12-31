@@ -7,7 +7,7 @@ import unittest
 
 from local_ai_hub.paired_preprocessing_resources import (
     SCHEMA, PairedResourceEvidenceError, assess_paired_resource_candidate,
-    expected_paired_resource_identity,
+    expected_paired_resource_identity, owner_qwen_lifecycle_receipt,
 )
 from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
 
@@ -67,6 +67,53 @@ class PairedPreprocessingResourceTests(unittest.TestCase):
         self.assertIs(result.admission_allowed, False)
         self.assertIsNone(result.gpu_required_bytes)
         self.assertIsNone(result.host_required_bytes)
+
+    def test_loaded_module_observer_requires_exact_cuda_manifest_closure(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from local_ai_hub.llama_cpp_runtime import _verify_paired_loaded_modules
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            names = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+                     "ggml.dll", "ggml-base.dll", "ggml-cuda.dll", "cudart64_13.dll",
+                     "cublas64_13.dll", "cublaslt64_13.dll")
+            manifest = []
+            for index, name in enumerate(names):
+                path = root / name
+                path.write_bytes((name + "-synthetic").encode())
+                manifest.append((name, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()))
+            paths = tuple(str(root / name) for name in names)
+            proof = _verify_paired_loaded_modules(paths, root, tuple(manifest))
+            self.assertIsNotNone(proof)
+            self.assertEqual(len(proof["loaded_modules"]), len(names))
+            self.assertEqual(len(proof["loaded_modules_sha256"]), 64)
+            self.assertIsNone(_verify_paired_loaded_modules(paths[:-1], root, tuple(manifest)))
+            changed = list(manifest)
+            changed[-1] = (changed[-1][0], changed[-1][1], "0" * 64)
+            self.assertIsNone(_verify_paired_loaded_modules(paths, root, tuple(changed)))
+
+    def test_owner_lifecycle_receipt_labels_cold_joint_bound_and_stays_non_admitting(self):
+        value = {
+            "logical": QWEN, "process_generation": ("http://127.0.0.1:12441", 1234, 5678),
+            "target_sha256": "a" * 64, "draft_sha256": "b" * 64,
+            "runtime_manifest_sha256": "c" * 64, "loaded_modules_sha256": "d" * 64,
+            "lease_owner": "preprocess-runtime:test", "lease_id": "lease-test",
+            "lease_generation": 7, "lease_requested_bytes": 9_260_479_224,
+            "combined_bound_bytes": 9_260_479_224, "combined_bound_kind": "conservative_estimate",
+            "startup_duration_ns": 10, "first_load_duration_ns": 20,
+            "prefill_token_count": 500, "prefill_duration_ns": 30,
+            "accepted_draft_tokens": None, "rejected_draft_tokens": None,
+            "cleanup_process_identity": None, "cleanup_listener_pid": None,
+            "cleanup_released_lease_id": "lease-test",
+        }
+        receipt = owner_qwen_lifecycle_receipt(value)
+        self.assertTrue(receipt.terminal_cleanup_observed)
+        self.assertEqual(receipt.combined_bound_kind, "conservative_estimate")
+        self.assertIs(receipt.admission_allowed, False)
+        value["combined_bound_kind"] = "observed_allocation"
+        with self.assertRaises(PairedResourceEvidenceError):
+            owner_qwen_lifecycle_receipt(value)
 
     def test_exact_six_named_resource_identities_not_target_only(self):
         for model in (QWEN, GEMMA):

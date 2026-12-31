@@ -396,18 +396,29 @@ class ServiceRepositoryMixin:
                            _embedding_operation == ("query" if query is True else "document" if query is False else None))
         no_dispatch = not texts or not operation_valid or (cancel_event is not None and cancel_event.is_set())
         if not no_dispatch:
-            from .nomic_managed_retrieval import nomic_managed_retrieval_requested, qualified_nomic_retrieval_route
             configured = self.config if _selected_embedder is None else owner.config
-            if nomic_managed_retrieval_requested(configured):
-                if (_selected_embedder is not None or owner is None or owner.config is not configured
-                        or qualified_nomic_retrieval_route(configured,
-                            operation="query" if query is True else "document" if query is False else "",
-                            language=language) is None):
-                    from .nomic_candidate_execution import native_nomic_candidate_required
-                    return native_nomic_candidate_required()
-                return self._run_managed_nomic_retrieval(
-                    texts, query=query, priority=priority, wait_timeout=wait_timeout,
-                    cancel_event=cancel_event, language=language)
+            from .nomic_contract import NOMIC_V2_MOE_MODEL
+            from .nomic_managed_retrieval import qualified_nomic_retrieval_route
+            from .nomic_candidate_execution import native_nomic_candidate_required
+            models = configured.get("models", {}) if isinstance(configured, dict) else {}
+            selected = models.get("embedding", NOMIC_V2_MOE_MODEL) if isinstance(models, dict) else None
+            if not isinstance(selected, str) or not selected.strip() or "\x00" in selected:
+                return {"success": False, "degraded": True, "error_code": "embedding_route_unavailable",
+                        "error": "No valid embedding model is configured.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False}
+            if selected.strip() != NOMIC_V2_MOE_MODEL:
+                return {"success": False, "error_code": "nomic_only_embedding_required",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False}
+            if (_selected_embedder is not None or owner is None or owner.config is not configured
+                    or qualified_nomic_retrieval_route(configured,
+                        operation="query" if query is True else "document" if query is False else "",
+                        language=language) is None):
+                return native_nomic_candidate_required()
+            return self._run_managed_nomic_retrieval(
+                texts, query=query, priority=priority, wait_timeout=wait_timeout,
+                cancel_event=cancel_event, language=language)
         result = (run_route(owner, dispatch, wait_timeout=wait_timeout)
                   if callable(run_route) and not no_dispatch else dispatch())
         if _selected_embedder is not None and texts and isinstance(result, dict) and result.get("success") is True:
@@ -533,7 +544,8 @@ class ServiceRepositoryMixin:
         models = config.get("models", {})
         models = models if isinstance(models, dict) else {}
         backend = models.get("embedding_backend", "sentence-transformers")
-        raw_model = models.get("embedding", "qwen3-embedding:0.6b")
+        from .nomic_contract import NOMIC_V2_MOE_MODEL
+        raw_model = models.get("embedding", NOMIC_V2_MOE_MODEL)
         model = raw_model.strip() if isinstance(raw_model, str) and "\x00" not in raw_model else ""
         if not texts:
             return {"success": True, "model": model, "backend": "ollama", "embeddings": []}

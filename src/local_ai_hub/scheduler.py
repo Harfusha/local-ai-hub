@@ -4416,6 +4416,19 @@ class AffinityScheduler:
             self._cond.notify_all()
             return True
 
+    def background_cpu_lease_current(self, lease_id: str, owner: str, required_memory_bytes: int,
+                                     cpu_threads: int) -> bool:
+        """Verify exact live CPU lease identity for an owned native session."""
+        if (not isinstance(lease_id, str) or not isinstance(owner, str)
+                or type(required_memory_bytes) is not int or type(cpu_threads) is not int):
+            return False
+        with self._cond:
+            lease = self._background_cpu_leases.get(lease_id)
+            return (isinstance(lease, dict) and lease.get("lease_id") == lease_id
+                    and lease.get("owner") == owner
+                    and lease.get("required_memory_bytes") == required_memory_bytes
+                    and lease.get("cpu_threads") == cpu_threads)
+
     def foreground_generation(self) -> int:
         with self._cond:
             return self._foreground_generation

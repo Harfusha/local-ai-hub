@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import PureWindowsPath
 import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,7 +30,111 @@ _ENGINE = "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"
 _BUILD = "30b3543c"
 _PROTOCOL = "llama-cpp-managed-nomic-q5-direct-v1"
 _CONFIG_KEYS = frozenset({"enabled", "model_dir", "url"})
+_CPU_CONFIG_KEYS = frozenset({"enabled", "model_dir", "url", "runtime_fingerprint", "host_fingerprint"})
 _ENDPOINT_KEYS = frozenset({"url", "ollama_url", "cpu_ollama_url", "base_url", "endpoint"})
+NOMIC_CPU_RECEIPT_SCHEMA = "hub-nomic-cpu-runtime-receipt/1"
+NOMIC_CPU_PROFILE = {
+    "backend": "llama_cpp", "device": "cpu", "context": 512, "parallel": 1,
+    "batch": 512, "ubatch": 512, "threads": 4, "threads_batch": 4,
+    "http_batch": 8, "pooling": "mean", "normalize": 2,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class NomicCpuRuntimeReceipt:
+    receipt_id: str
+    model_digest: str
+    engine_sha256: str
+    build: str
+    loaded_modules: tuple[tuple[str, str], ...]
+    runtime_closure_sha256: str
+    runtime_manifest_sha256: str
+    runtime_fingerprint: str
+    host_fingerprint: str
+    owner_pid: int
+    process_generation: str
+    launch_receipt_id: str
+    capacity_lease_receipt_id: str
+    cleanup_receipt_id: str
+
+
+def nomic_cpu_runtime_fingerprint(engine_sha256: str, build: str,
+                                  runtime_closure_sha256: str,
+                                  runtime_manifest_sha256: str) -> str:
+    """Stable CPU identity; caller still needs matching trusted live receipts."""
+    if (type(engine_sha256) is not str or re.fullmatch(r"[0-9a-f]{64}", engine_sha256) is None
+            or type(build) is not str or re.fullmatch(r"[0-9a-f]{8,40}", build) is None
+            or type(runtime_closure_sha256) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", runtime_closure_sha256) is None
+            or type(runtime_manifest_sha256) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", runtime_manifest_sha256) is None):
+        raise ValueError("Nomic CPU runtime identity is incomplete")
+    return _digest({"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+                    "engine_sha256": engine_sha256, "build": build,
+                    "runtime_closure_sha256": runtime_closure_sha256,
+                    "runtime_manifest_sha256": runtime_manifest_sha256,
+                    "profile": NOMIC_CPU_PROFILE, "dimension": 256, "normalized": True,
+                    "input_protocol": nomic_input_protocol_id(256)})
+
+
+def parse_nomic_cpu_runtime_receipt(raw: Any, *, expected_host_fingerprint: str | None = None
+                                    ) -> NomicCpuRuntimeReceipt:
+    """Parse strict live CPU owner evidence; candidate metrics are not receipts."""
+    keys = {"schema", "receipt_id", "model_digest", "engine_sha256", "build", "loaded_modules",
+            "runtime_closure_sha256", "runtime_manifest_sha256", "runtime_fingerprint", "host_fingerprint",
+            "owner_pid", "process_generation", "launch_receipt_id",
+            "capacity_lease_receipt_id", "cleanup_receipt_id", "backend", "device", "profile",
+            "dimension", "normalized", "input_protocol", "owner_started", "cleanup_confirmed"}
+    if type(raw) is not dict or set(raw) != keys:
+        raise ValueError("Nomic CPU runtime receipt schema mismatch")
+    def text(key: str, pattern: str) -> str:
+        value = raw[key]
+        if type(value) is not str or re.fullmatch(pattern, value) is None:
+            raise ValueError("Nomic CPU runtime receipt identity invalid")
+        return value
+    if (raw["schema"] != NOMIC_CPU_RECEIPT_SCHEMA or raw["model_digest"] != NOMIC_Q5_SHA256
+            or raw["backend"] != "llama_cpp" or raw["device"] != "cpu"
+            or raw["profile"] != NOMIC_CPU_PROFILE or raw["dimension"] != 256
+            or raw["normalized"] is not True or raw["input_protocol"] != nomic_input_protocol_id(256)
+            or raw["owner_started"] is not True or raw["cleanup_confirmed"] is not True):
+        raise ValueError("Nomic CPU runtime receipt is not a completed exact-profile run")
+    receipt_id = text("receipt_id", r"[A-Za-z0-9._:-]{1,128}")
+    engine = text("engine_sha256", r"[0-9a-f]{64}")
+    build = text("build", r"[0-9a-f]{8,40}")
+    closure = text("runtime_closure_sha256", r"[0-9a-f]{64}")
+    manifest = text("runtime_manifest_sha256", r"[0-9a-f]{64}")
+    fingerprint = text("runtime_fingerprint", r"[0-9a-f]{64}")
+    host = text("host_fingerprint", r"[0-9a-f]{64}")
+    owner_pid = raw["owner_pid"]
+    if type(owner_pid) is not int or owner_pid < 1:
+        raise ValueError("Nomic CPU owner process identity invalid")
+    generation = text("process_generation", r"[a-f0-9]{32}")
+    launch_receipt = text("launch_receipt_id", r"[A-Za-z0-9._:-]{1,128}")
+    lease_receipt = text("capacity_lease_receipt_id", r"[A-Za-z0-9._:-]{1,128}")
+    cleanup_receipt = text("cleanup_receipt_id", r"[A-Za-z0-9._:-]{1,128}")
+    modules = raw["loaded_modules"]
+    if type(modules) is not list or not 1 <= len(modules) <= 128:
+        raise ValueError("Nomic CPU runtime module closure is unavailable")
+    normalized_modules = []
+    previous = ""
+    for row in modules:
+        if (type(row) is not dict or set(row) != {"filename", "sha256"}
+                or type(row["filename"]) is not str
+                or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", row["filename"]) is None
+                or row["filename"].casefold() <= previous
+                or type(row["sha256"]) is not str or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None):
+            raise ValueError("Nomic CPU runtime module closure is invalid")
+        previous = row["filename"].casefold()
+        normalized_modules.append((row["filename"], row["sha256"]))
+    closure_value = _digest([{"filename": name, "sha256": sha} for name, sha in normalized_modules])
+    if closure_value != closure or nomic_cpu_runtime_fingerprint(engine, build, closure, manifest) != fingerprint:
+        raise ValueError("Nomic CPU runtime fingerprint mismatch")
+    if expected_host_fingerprint is not None and host != expected_host_fingerprint:
+        raise ValueError("Nomic CPU runtime host mismatch")
+    return NomicCpuRuntimeReceipt(receipt_id, NOMIC_Q5_SHA256, engine, build,
+                                  tuple(normalized_modules), closure, manifest, fingerprint,
+                                  host, owner_pid, generation, launch_receipt,
+                                  lease_receipt, cleanup_receipt)
 
 
 def nomic_cuda_retrieval_declared(config: dict[str, Any]) -> bool:
@@ -42,6 +147,23 @@ def nomic_cuda_retrieval_declared(config: dict[str, Any]) -> bool:
         raise ValueError("Invalid [nomic_retrieval] declaration")
     if section["enabled"] and section.keys() != _CONFIG_KEYS:
         raise ValueError("Nomic CUDA retrieval declaration is incomplete")
+    return section["enabled"]
+
+
+def nomic_cpu_retrieval_declared(config: dict[str, Any]) -> bool:
+    """Explicit, separate CPU declaration; never a CUDA fallback selector."""
+    if "nomic_cpu_retrieval" not in config:
+        return False
+    section = config["nomic_cpu_retrieval"]
+    if type(section) is not dict or set(section) - _CPU_CONFIG_KEYS or type(section.get("enabled")) is not bool:
+        raise ValueError("Invalid [nomic_cpu_retrieval] declaration")
+    if section["enabled"] and section.keys() != _CPU_CONFIG_KEYS:
+        raise ValueError("Nomic CPU retrieval declaration is incomplete")
+    if section["enabled"] and (type(section.get("runtime_fingerprint")) is not str
+                                or re.fullmatch(r"[0-9a-f]{64}", section["runtime_fingerprint"]) is None
+                                or type(section.get("host_fingerprint")) is not str
+                                or re.fullmatch(r"[0-9a-f]{64}", section["host_fingerprint"]) is None):
+        raise ValueError("Nomic CPU host or runtime fingerprint is invalid")
     return section["enabled"]
 
 
@@ -150,6 +272,45 @@ def nomic_cuda_owner_config(config: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def nomic_cpu_owner_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Project exact CPU model settings; this is not a receipt or admission."""
+    if not nomic_cpu_retrieval_declared(config):
+        raise ValueError("Nomic CPU retrieval is not declared")
+    section = config["nomic_cpu_retrieval"]
+    model_dir, url = _model_directory(section["model_dir"]), section["url"]
+    port = _local_port(url)
+    if type(port) is not int or url != f"http://127.0.0.1:{port}" or port in _declared_ports(config):
+        raise ValueError("Nomic CPU retrieval URL conflicts with another configured owner")
+    server, models = config.get("server"), config.get("models")
+    if (type(server) is not dict or type(server.get("state_dir")) is not str or not server["state_dir"].strip()
+            or type(models) is not dict or models.get("embedding") != NOMIC_V2_MOE_MODEL
+            or models.get("embedding_backend") != "llama_cpp" or models.get("embedding_device") != "cpu"
+            or models.get("embedding_digest") != NOMIC_Q5_SHA256
+            or models.get("embedding_dimension") != 256 or models.get("embedding_normalized") is not True
+            or models.get("embedding_input_protocol") != nomic_input_protocol_id(256)
+            or models.get("allow_hf_downloads") is not False
+            or models.get("embedding_sha256") not in (None, NOMIC_Q5_SHA256)
+            or models.get("embedding_revision") not in (None, "")):
+        raise ValueError("Nomic CPU retrieval requires exact local Nomic CPU selection")
+    entry = {"embedding": True, "model_filename": NOMIC_Q5_FILENAME, "model_sha256": NOMIC_Q5_SHA256,
+             "model_dir": model_dir, "served_model": NOMIC_V2_MOE_MODEL, "url": url,
+             "context_length": 512, "parallel": 1, "batch_size": 512, "ubatch_size": 512,
+             "fit": "off", "cache_type_k": "f16", "cache_type_v": "f16", "cache_ram": 0,
+             "pooling": "mean", "embd_normalize": 2,
+             "threads": 4, "threads_batch": 4, "gpu_layers": 0, "spec_type": "none"}
+    settings = {"mode": "on", "backend": "cpu", "lazy_load_models": True,
+                "managed_with_ollama": False, "fallback_to_ollama": False,
+                "allow_cpu_fallback": False, "managed_model_logicals": [NOMIC_V2_MOE_MODEL],
+                "managed_model_filename": NOMIC_Q5_FILENAME, "managed_model_sha256": NOMIC_Q5_SHA256,
+                "model_dir": model_dir, "models": {NOMIC_V2_MOE_MODEL: entry}}
+    projected = dict(config)
+    projected["models"] = dict(models)
+    projected["llama_cpp"] = settings
+    for name in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"):
+        projected.pop(name, None)
+    return projected
+
+
 def nomic_cuda_measurement_owner_config(config: dict[str, Any], *, model_dir: str, url: str) -> dict[str, Any]:
     """Private measured-candidate declaration, never an active retrieval switch."""
     preview = dict(config)
@@ -189,6 +350,8 @@ def nomic_cuda_runtime_fingerprint() -> str:
 
 def nomic_cuda_retrieval_space_id(config: dict[str, Any]) -> str:
     """Exact intended vector-space identity; actual qualification remains separate."""
+    if nomic_cpu_retrieval_declared(config):
+        return nomic_cpu_retrieval_space_id(config)
     nomic_cuda_owner_config(config)
     return _digest({
         "model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
@@ -196,6 +359,18 @@ def nomic_cuda_retrieval_space_id(config: dict[str, Any]) -> str:
         "normalized": True, "input_protocol": nomic_input_protocol_id(256),
         "runtime_fingerprint": nomic_cuda_runtime_fingerprint(),
     })
+
+
+def nomic_cpu_retrieval_space_id(config: dict[str, Any]) -> str:
+    """Separate Nomic CPU index identity, bound to runtime and host fingerprints."""
+    nomic_cpu_owner_config(config)
+    section = config["nomic_cpu_retrieval"]
+    return _digest({"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
+                    "backend": "llama_cpp", "device": "cpu", "dimension": 256,
+                    "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+                    "runtime_fingerprint": section["runtime_fingerprint"],
+                    "host_fingerprint": section["host_fingerprint"],
+                    "profile": NOMIC_CPU_PROFILE})
 
 
 def nomic_cuda_index_filename(full_fingerprint: str) -> str:

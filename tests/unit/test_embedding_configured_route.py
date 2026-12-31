@@ -25,6 +25,15 @@ def test_explicit_invalid_embedding_model_never_dispatches(model, tmp_path):
     assert result["operation_not_started"] is True
 
 
-def test_missing_embedding_setting_retains_default():
-    route = current_embedding_retrieval_route({}, operation="document")
-    assert route["model"] == "qwen3-embedding:0.6b"
+def test_missing_embedding_setting_does_not_open_an_unqualified_route():
+    assert current_embedding_retrieval_route({}, operation="document") is None
+
+
+def test_missing_embedding_setting_selects_only_nomic_native_cpu_route():
+    from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
+
+    encoder = EmbeddingModel({})
+
+    assert encoder.model_name == NOMIC_V2_MOE_MODEL
+    assert encoder.backend == "llama_cpp"
+    assert encoder.device == "cpu"

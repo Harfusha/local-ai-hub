@@ -40,6 +40,84 @@ class PairedResourceEvidenceError(ValueError):
     """Fixed diagnostic codes; never include private paths or receipt content."""
 
 
+@dataclass(frozen=True, slots=True)
+class PairedQwenLifecycleReceipt:
+    """In-memory owner observation; conservative bound is not measured allocation."""
+
+    logical: str
+    process_generation: tuple[str, int, int]
+    target_sha256: str
+    draft_sha256: str
+    runtime_manifest_sha256: str
+    loaded_modules_sha256: str
+    lease_owner: str
+    lease_id: str
+    lease_generation: int
+    lease_requested_bytes: int
+    combined_bound_bytes: int
+    combined_bound_kind: str
+    startup_duration_ns: int
+    first_load_duration_ns: int
+    prefill_token_count: int
+    prefill_duration_ns: int
+    accepted_draft_tokens: int | None
+    rejected_draft_tokens: int | None
+    cleanup_process_identity: tuple[int, int] | None
+    cleanup_listener_pid: int | None
+    cleanup_released_lease_id: str | None
+
+    @property
+    def evidence_sha256(self) -> str:
+        return _digest(asdict(self))
+
+    @property
+    def admission_allowed(self) -> bool:
+        # Native paired allocation and draft-load evidence remain unavailable.
+        return False
+
+    @property
+    def terminal_cleanup_observed(self) -> bool:
+        return (self.cleanup_process_identity is None and self.cleanup_listener_pid is None
+                and self.cleanup_released_lease_id == self.lease_id)
+
+
+def owner_qwen_lifecycle_receipt(raw: Any) -> PairedQwenLifecycleReceipt:
+    """Validate owner-collected lifecycle facts. Never promotes them to admission."""
+    keys = set(PairedQwenLifecycleReceipt.__dataclass_fields__)
+    value = _exact(raw, keys, "paired_qwen_owner_receipt_invalid")
+    _check(type(value["logical"]) is str and value["logical"].startswith("qwen3.5:"),
+           "paired_qwen_owner_receipt_invalid")
+    generation = value["process_generation"]
+    _check(type(generation) is tuple and len(generation) == 3 and type(generation[0]) is str
+           and _int(generation[1], 1, 2**31 - 1) and _int(generation[2], 1, 2**63 - 1),
+           "paired_qwen_owner_receipt_invalid")
+    for key in ("target_sha256", "draft_sha256", "runtime_manifest_sha256", "loaded_modules_sha256"):
+        _check(_sha(value[key]), "paired_qwen_owner_receipt_invalid")
+    _check(type(value["lease_owner"]) is str and value["lease_owner"].startswith("preprocess-runtime:")
+           and type(value["lease_id"]) is str and bool(value["lease_id"])
+           and _int(value["lease_generation"], 1, 2**63 - 1), "paired_qwen_owner_receipt_invalid")
+    _check(_int(value["lease_requested_bytes"], 1, 2**63 - 1)
+           and _int(value["combined_bound_bytes"], 1, 2**63 - 1)
+           and value["combined_bound_bytes"] == value["lease_requested_bytes"]
+           and value["combined_bound_kind"] == "conservative_estimate",
+           "paired_qwen_owner_receipt_invalid")
+    for key in ("startup_duration_ns", "first_load_duration_ns", "prefill_token_count", "prefill_duration_ns"):
+        _check(_int(value[key], 1, 2**63 - 1), "paired_qwen_owner_receipt_invalid")
+    for key in ("accepted_draft_tokens", "rejected_draft_tokens"):
+        _check(value[key] is None or _int(value[key], 0, 2**63 - 1),
+               "paired_qwen_owner_receipt_invalid")
+    _check(value["cleanup_process_identity"] is None or (
+           type(value["cleanup_process_identity"]) is tuple and len(value["cleanup_process_identity"]) == 2
+           and _int(value["cleanup_process_identity"][0], 1, 2**31 - 1)
+           and _int(value["cleanup_process_identity"][1], 1, 2**63 - 1)),
+           "paired_qwen_owner_receipt_invalid")
+    _check(value["cleanup_listener_pid"] is None or _int(value["cleanup_listener_pid"], 1, 2**31 - 1),
+           "paired_qwen_owner_receipt_invalid")
+    _check(value["cleanup_released_lease_id"] is None or type(value["cleanup_released_lease_id"]) is str,
+           "paired_qwen_owner_receipt_invalid")
+    return PairedQwenLifecycleReceipt(**value)
+
+
 def _check(condition: bool, code: str) -> None:
     if not condition:
         raise PairedResourceEvidenceError(code)

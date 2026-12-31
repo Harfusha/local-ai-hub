@@ -101,6 +101,7 @@ class AppRuntimeMixin:
         self.background_gpu = IdleGPUWorker(self.config, self.scheduler)
         self.scheduler.set_foreground_preempt_hook(self.background_gpu.preempt_foreground)
         self.embeddings = EmbeddingModel(self.config)
+        self.embeddings._nomic_cpu_scheduler = self.scheduler
         self.embeddings._native_auxiliary_floor = self.scheduler.native_auxiliary_capacity_floor
         self.embeddings._native_auxiliary_reclaim = self.scheduler.prepare_native_auxiliary_capacity
         training_capture_cfg = self.config.get("training_capture", {})

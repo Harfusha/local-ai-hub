@@ -115,6 +115,150 @@ class NomicExclusiveLease:
             return False
 
 
+@dataclass(frozen=True, slots=True)
+class NomicCpuCapacityLease:
+    """Scheduler-owned CPU capacity, released only after owner cleanup proof."""
+    scheduler: Any
+    lease_id: str
+    owner: str
+    required_memory_bytes: int
+    cpu_threads: int
+    generation: str
+    lost: threading.Event
+
+    @classmethod
+    def acquire(cls, scheduler: Any, *, owner: str, required_memory_bytes: int,
+                cpu_threads: int, allow_during_foreground: bool = True) -> "NomicCpuCapacityLease | None":
+        acquire = getattr(scheduler, "acquire_background_cpu", None)
+        if not callable(acquire):
+            return None
+        try:
+            row = acquire(owner, required_memory_bytes, cpu_threads=cpu_threads,
+                          allow_during_foreground=allow_during_foreground)
+        except Exception:
+            return None
+        if (type(row) is not dict or row.get("state") != "accepted"
+                or type(row.get("lease_id")) is not str
+                or re.fullmatch(r"[a-f0-9]{32}", row["lease_id"]) is None):
+            return None
+        lease_id = row["lease_id"]
+        current = getattr(scheduler, "background_cpu_lease_current", None)
+        if not callable(current) or current(lease_id, owner, required_memory_bytes, cpu_threads) is not True:
+            release = getattr(scheduler, "release_background_cpu", None)
+            if callable(release):
+                release(lease_id, owner)
+            return None
+        return cls(scheduler, lease_id, owner, required_memory_bytes, cpu_threads,
+                   lease_id, threading.Event())
+
+    def current(self) -> bool:
+        current = getattr(self.scheduler, "background_cpu_lease_current", None)
+        try:
+            return (not self.lost.is_set() and callable(current)
+                    and current(self.lease_id, self.owner, self.required_memory_bytes,
+                                self.cpu_threads) is True)
+        except Exception:
+            return False
+
+    def release(self, *, cleanup_confirmed: bool) -> bool:
+        if cleanup_confirmed is not True or not self.current():
+            return False
+        release = getattr(self.scheduler, "release_background_cpu", None)
+        try:
+            released = callable(release) and release(self.lease_id, self.owner) is True
+        except Exception:
+            released = False
+        if released:
+            self.lost.set()
+        return released
+
+
+def observe_nomic_cpu_runtime(config: dict[str, Any]) -> dict[str, Any] | None:
+    """Verify installed CPU runtime manifest and every listed file at use time."""
+    try:
+        from .nomic_retrieval_config import _digest, nomic_cpu_runtime_fingerprint
+        server = config.get("server")
+        section = config.get("nomic_cpu_retrieval")
+        if (type(server) is not dict or type(server.get("state_dir")) is not str
+                or type(section) is not dict or type(section.get("runtime_fingerprint")) is not str):
+            return None
+        from .model_capability_matrix import host_fingerprint
+        current_host = host_fingerprint(config.get("_hardware", {}))
+        if (not current_host or current_host != section.get("host_fingerprint")):
+            return None
+        root = Path(server["state_dir"]) / "runtime" / "llama.cpp-nomic-cpu"
+        manifest_path = root / "runtime-manifest.json"
+        _ordinary(root, directory=True)
+        _ordinary(manifest_path)
+        if manifest_path.stat().st_size > 256 * 1024:
+            return None
+        raw_bytes = manifest_path.read_bytes()
+        manifest = json.loads(raw_bytes)
+        expected = {"schema", "backend", "device", "build", "engine", "engine_sha256", "modules"}
+        if (type(manifest) is not dict or set(manifest) != expected or manifest["schema"] != 1
+                or manifest["backend"] != "llama_cpp" or manifest["device"] != "cpu"
+                or type(manifest["build"]) is not str or re.fullmatch(r"[a-f0-9]{8,40}", manifest["build"]) is None
+                or type(manifest["engine"]) is not str or Path(manifest["engine"]).name != manifest["engine"]
+                or manifest["engine"] != "llama-server.exe"
+                or type(manifest["engine_sha256"]) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", manifest["engine_sha256"]) is None
+                or type(manifest["modules"]) is not list or not 1 <= len(manifest["modules"]) <= 128):
+            return None
+        rows, file_stats, previous = [], {}, ""
+        for item in manifest["modules"]:
+            if (type(item) is not dict or set(item) != {"filename", "sha256"}
+                    or type(item["filename"]) is not str
+                    or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", item["filename"]) is None
+                    or item["filename"].casefold() <= previous
+                    or type(item["sha256"]) is not str
+                    or re.fullmatch(r"[a-f0-9]{64}", item["sha256"]) is None):
+                return None
+            previous = item["filename"].casefold()
+            path = root / item["filename"]
+            _ordinary(path)
+            file_stats[item["filename"]] = model_file_stat_identity(path)
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != item["sha256"]:
+                return None
+            rows.append({"filename": item["filename"], "sha256": item["sha256"]})
+        engine = next((row for row in rows if row["filename"] == manifest["engine"]), None)
+        if engine is None or engine["sha256"] != manifest["engine_sha256"]:
+            return None
+        closure = _digest(rows)
+        manifest_sha = hashlib.sha256(raw_bytes).hexdigest()
+        fingerprint = nomic_cpu_runtime_fingerprint(manifest["engine_sha256"], manifest["build"],
+                                                    closure, manifest_sha)
+        if fingerprint != section["runtime_fingerprint"]:
+            return None
+        return {"root": root, "engine_path": root / manifest["engine"],
+                "engine_sha256": manifest["engine_sha256"], "build": manifest["build"],
+                "loaded_modules": rows, "runtime_closure_sha256": closure,
+                "runtime_manifest_sha256": manifest_sha, "runtime_fingerprint": fingerprint,
+                "host_fingerprint": current_host,
+                "manifest_stat": model_file_stat_identity(manifest_path), "file_stats": file_stats}
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def nomic_cpu_runtime_files_current(observation: dict[str, Any]) -> bool:
+    """Cheap per-request stat fence after one complete CPU manifest hash pass."""
+    try:
+        root, expected = observation["root"], observation["file_stats"]
+        manifest_path = root / "runtime-manifest.json"
+        _ordinary(manifest_path)
+        if model_file_stat_identity(manifest_path) != observation["manifest_stat"]:
+            return False
+        return (type(expected) is dict and bool(expected)
+                and all(_ordinary(root / name) is not None
+                        and model_file_stat_identity(root / name) == identity
+                        for name, identity in expected.items()))
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
+        return False
+
+
 class NomicManagedOwner(LlamaCppManagedRuntime):
     """One owned direct CUDA listener with a separate native state namespace.
 
@@ -123,39 +267,51 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
     does not acquire or release a caller's external GPU reservation.
     """
 
-    def __init__(self, config: dict[str, Any], lease: NomicExclusiveLease):
+    def __init__(self, config: dict[str, Any], lease: NomicExclusiveLease | NomicCpuCapacityLease):
         super().__init__(config)
         settings = self.llama_config
         rows = settings.get("models")
         logical = config.get("models", {}).get("embedding")
         entry = rows.get(logical) if isinstance(rows, dict) else None
         self.preset = managed_nomic_preset(logical, entry, settings)
-        if self.preset is None or not self.cuda_selected or any(
+        self.cpu_selected = isinstance(lease, NomicCpuCapacityLease)
+        if self.preset is None or (self.cpu_selected and self.cuda_selected) or (not self.cpu_selected and not self.cuda_selected) or any(
                 role is not None for role in (self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu)):
-            raise NomicOwnerError("Nomic dedicated CUDA route unavailable")
+            raise NomicOwnerError("Nomic dedicated backend route unavailable")
         validate_managed_nomic_space(config, self.preset)
-        hardware = config.get("_hardware", {})
-        devices = hardware.get("gpus") if isinstance(hardware, dict) else None
-        nvidia = [row for row in devices if isinstance(row, dict)
-                  and "nvidia" in str(row.get("vendor", "")).casefold()] if isinstance(devices, list) else []
-        if len(nvidia) != 1 or nvidia[0].get("integrated") is True or nvidia[0].get("shared_memory") is True:
-            raise NomicOwnerError("Nomic CUDA direct owner requires the one verified dedicated NVIDIA device")
-        if (config["models"].get("embedding_device") != "cuda:0"
-                or entry.get("flash_attention") != "on"
-                or any(type(entry.get(key)) is not int or entry[key] != value for key, value in (
-                    ("threads", 2), ("threads_batch", 2), ("gpu_layers", 99)))):
-            raise NomicOwnerError("Nomic CUDA requires the exact measured kernel and thread settings")
-        if (not isinstance(lease, NomicExclusiveLease) or not isinstance(lease.store, ExternalGpuReservationStore)
-                or not isinstance(lease.lost, threading.Event) or Path(lease.store.path) != self.state_dir / "external-gpu-reservation"):
-            raise NomicOwnerError("Nomic requires the exact existing embedding reservation store")
+        if getattr(self, "cpu_selected", False):
+            if (config["models"].get("embedding_device") != "cpu" or settings.get("backend") != "cpu"
+                    or entry.get("gpu_layers") != 0 or entry.get("threads") != 4
+                    or entry.get("threads_batch") != 4 or entry.get("flash_attention") is not None
+                    or not isinstance(lease.scheduler, object) or not lease.current()):
+                raise NomicOwnerError("Nomic CPU requires exact profile and live scheduler capacity")
+            self.runtime_observation = observe_nomic_cpu_runtime(config)
+            if self.runtime_observation is None:
+                raise NomicOwnerError("Nomic CPU runtime manifest or closure unavailable")
+        else:
+            hardware = config.get("_hardware", {})
+            devices = hardware.get("gpus") if isinstance(hardware, dict) else None
+            nvidia = [row for row in devices if isinstance(row, dict)
+                      and "nvidia" in str(row.get("vendor", "")).casefold()] if isinstance(devices, list) else []
+            if len(nvidia) != 1 or nvidia[0].get("integrated") is True or nvidia[0].get("shared_memory") is True:
+                raise NomicOwnerError("Nomic CUDA direct owner requires the one verified dedicated NVIDIA device")
+            if (config["models"].get("embedding_device") != "cuda:0"
+                    or entry.get("flash_attention") != "on"
+                    or any(type(entry.get(key)) is not int or entry[key] != value for key, value in (
+                        ("threads", 2), ("threads_batch", 2), ("gpu_layers", 99)))):
+                raise NomicOwnerError("Nomic CUDA requires the exact measured kernel and thread settings")
+            if (not isinstance(lease, NomicExclusiveLease) or not isinstance(lease.store, ExternalGpuReservationStore)
+                    or not isinstance(lease.lost, threading.Event) or Path(lease.store.path) != self.state_dir / "external-gpu-reservation"):
+                raise NomicOwnerError("Nomic requires the exact existing embedding reservation store")
         self.lease = lease
         self.entry = dict(entry)
-        self.engine_dir = self.runtime_dir
+        self.engine_dir = self.runtime_observation["root"] if self.cpu_selected else self.runtime_dir
         self.runtime_dir = self.runtime_dir.with_name(self.runtime_dir.name + "-embedding")
         self.pid_path = self.runtime_dir / "llama.cpp.embedding.pid"
         self.mode_path = self.runtime_dir / "llama.cpp.embedding-mode"
         self.log_path = self.runtime_dir / "llama.cpp-embedding.log"
-        self.engine_path = self.engine_dir / "bin" / "llama-server.exe"
+        self.engine_path = (self.engine_dir / "llama-server.exe" if self.cpu_selected
+                            else self.engine_dir / "bin" / "llama-server.exe")
         self.model_path = self._route_model_dir(entry) / NOMIC_Q5_FILENAME
         self.cleanup_event = threading.Event()
         self.cleanup_event.set()
@@ -181,6 +337,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         self._marker_cleaned = False
         self._receipt: dict[str, Any] | None = None
         self._candidate_measurement: Any = None
+        self._cpu_cleanup_receipt_id: str | None = None
+        self._cpu_runtime_receipt: dict[str, Any] | None = None
 
     def _active(self, deadline: float, should_stop: Any) -> None:
         if (type(deadline) not in (int, float) or not math.isfinite(deadline) or time.monotonic() >= deadline
@@ -231,6 +389,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         return effective, stop, budget
 
     def _resource_check(self, *, loading: bool) -> dict[str, Any] | None:
+        if getattr(self, "cpu_selected", False):
+            if not isinstance(self.lease, NomicCpuCapacityLease) or not self.lease.current():
+                raise NomicOwnerError("Nomic CPU scheduler capacity lease lost")
+            from .background_gpu import _host_memory_admission
+            needed = self.lease.required_memory_bytes if loading else 0
+            if _host_memory_admission(needed) is not None:
+                raise NomicOwnerError("Nomic CPU host memory admission unavailable")
+            if not nomic_cpu_runtime_files_current(self.runtime_observation):
+                raise NomicOwnerError("Nomic CPU runtime closure changed")
+            return {"requested_bytes": self.lease.required_memory_bytes,
+                    "cpu_threads": self.lease.cpu_threads,
+                    "runtime_fingerprint": self.runtime_observation["runtime_fingerprint"]}
         # Reuse measured dedicated capacity and conservative auxiliary
         # estimates; never claim ordinary shared CUDA authority for Nomic.
         from .background_gpu import _host_memory_admission
@@ -277,12 +447,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         for directory in (self.state_dir, self.engine_dir.parent, self.engine_dir, self.engine_path.parent):
             _ordinary(directory, directory=True)
         _ordinary(self.engine_path)
-        expected = ":".join(spec[1] for spec in CUDA_WINDOWS_X64)
-        marker = self.engine_dir / ".runtime-sha256"
-        if (_ordinary(marker).st_size > 1024 or marker.read_text(encoding="utf-8").strip() != expected):
-            raise NomicOwnerError("Exact existing CUDA runtime is not provisioned")
+        if getattr(self, "cpu_selected", False):
+            observed = observe_nomic_cpu_runtime(self.config)
+            if observed is None or observed != self.runtime_observation:
+                raise NomicOwnerError("Exact Nomic CPU runtime manifest is not provisioned")
+        else:
+            expected = ":".join(spec[1] for spec in CUDA_WINDOWS_X64)
+            marker = self.engine_dir / ".runtime-sha256"
+            if (_ordinary(marker).st_size > 1024 or marker.read_text(encoding="utf-8").strip() != expected):
+                raise NomicOwnerError("Exact existing CUDA runtime is not provisioned")
         self._engine_stat = model_file_stat_identity(self.engine_path)
-        if self._sha256(self.engine_path) != NOMIC_CUDA_ENGINE_SHA256 or model_file_stat_identity(self.engine_path) != self._engine_stat:
+        expected_engine = self.runtime_observation["engine_sha256"] if getattr(self, "cpu_selected", False) else NOMIC_CUDA_ENGINE_SHA256
+        if self._sha256(self.engine_path) != expected_engine or model_file_stat_identity(self.engine_path) != self._engine_stat:
             raise NomicOwnerError("Nomic engine identity mismatch")
         self._active(deadline, should_stop)
         _ordinary(self.model_path)
@@ -299,8 +475,13 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
         options = self._runner_options(self.engine_path)
         managed_nomic_preset(self.preset.logical, self.entry, self.llama_config,
                              supported_options=options, require_capabilities=True)
-        if not {"--model", "--alias", "--host", "--port", "--device", "--n-gpu-layers",
-                "--threads", "--threads-batch", "--api-key", "--no-ui", "--spec-type", "--flash-attn"}.issubset(options):
+        required = {"--model", "--alias", "--host", "--port", "--threads",
+                    "--threads-batch", "--api-key", "--no-ui", "--spec-type"}
+        if getattr(self, "cpu_selected", False):
+            required |= {"--ctx-size", "--parallel", "--batch-size", "--ubatch-size"}
+        else:
+            required |= {"--device", "--n-gpu-layers", "--flash-attn"}
+        if not required.issubset(options):
             raise NomicOwnerError("Nomic direct runner capabilities unavailable")
         self._active(deadline, should_stop)
 
@@ -313,29 +494,37 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             probe.bind(("127.0.0.1", port))
 
     @staticmethod
-    def _launch_environment() -> dict[str, str]:
+    def _launch_environment(*, cpu: bool = False) -> dict[str, str]:
         # Do not let inherited optional model/backend settings change the
         # explicit direct experiment. Device selection is one known CUDA0.
         env = {key: value for key, value in os.environ.items()
                if not key.upper().startswith(("LLAMA_ARG_", "LLAMA_MOE_", "GGML_", "OMP_", "KMP_"))
                and key.upper() not in {"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}}
-        env["CUDA_VISIBLE_DEVICES"] = "0"
+        if not cpu:
+            env["CUDA_VISIBLE_DEVICES"] = "0"
         env["KMP_BLOCKTIME"] = "0"
         return env
 
     def _launch_args(self) -> list[str]:
         if not self._api_key:
             raise NomicOwnerError("Nomic owner key unavailable")
-        return [str(self.engine_path), "--model", str(self.model_path),
+        args = [str(self.engine_path), "--model", str(self.model_path),
                 "--alias", self.preset.alias, "--host", "127.0.0.1",
-                "--port", self.preset.url.rsplit(":", 1)[-1],
-                "--device", "CUDA0", "--n-gpu-layers", "99",
+                "--port", self.preset.url.rsplit(":", 1)[-1]]
+        if not getattr(self, "cpu_selected", False):
+            args += ["--device", "CUDA0", "--n-gpu-layers", "99"]
+        args += [
                 "--ctx-size", "512", "--parallel", "1",
                 "--batch-size", "512", "--ubatch-size", "512",
                 "--embedding", "--pooling", "mean", "--embd-normalize", "2",
                 "--cache-type-k", "f16", "--cache-type-v", "f16", "--cache-ram", "0",
-                "--fit", "off", "--flash-attn", "on", "--threads", "2", "--threads-batch", "2",
-                "--spec-type", "none", "--no-ui", "--api-key", self._api_key]
+                "--fit", "off"]
+        if not getattr(self, "cpu_selected", False):
+            args += ["--flash-attn", "on"]
+        args += ["--threads", "4" if getattr(self, "cpu_selected", False) else "2",
+                 "--threads-batch", "4" if getattr(self, "cpu_selected", False) else "2",
+                 "--spec-type", "none", "--no-ui", "--api-key", self._api_key]
+        return args
 
     def _write_launch_receipt(self, args: list[str]) -> None:
         # A separate exact direct launch declaration, not a foreground preset.
@@ -346,7 +535,9 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             _ordinary(path)
         # Omit the in-memory owner key. No credentials enter the receipt.
         body = json.dumps({"schema": 1, "argv": args[:-2], "model_sha256": NOMIC_Q5_SHA256,
-                           "engine_sha256": NOMIC_CUDA_ENGINE_SHA256}, sort_keys=True)
+                           "engine_sha256": (self.runtime_observation["engine_sha256"] if getattr(self, "cpu_selected", False)
+                                             else NOMIC_CUDA_ENGINE_SHA256),
+                           "process_generation": self.lease.generation}, sort_keys=True)
         from .process_utils import atomic_write_file
         atomic_write_file(path, body)
         self._preset_stat = model_file_stat_identity(path)
@@ -358,20 +549,27 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             return (self._engine_stat is not None and self._model_stat is not None and self._preset_stat is not None
                     and model_file_stat_identity(self.engine_path) == self._engine_stat
                     and model_file_stat_identity(self.model_path) == self._model_stat
-                    and model_file_stat_identity(self.runtime_dir / "direct-launch.json") == self._preset_stat)
+                    and model_file_stat_identity(self.runtime_dir / "direct-launch.json") == self._preset_stat
+                    and (not getattr(self, "cpu_selected", False)
+                         or nomic_cpu_runtime_files_current(self.runtime_observation)))
         except (OSError, ValueError, RuntimeError):
             return False
 
     def _current(self, deadline: float, should_stop: Any) -> None:
         self._active(deadline, should_stop)
         if (not self._capacity_bound or self._owner_identity is None or self.process_identity() != self._owner_identity
-                or not self._same_assets() or self._managed_device != "CUDA0"):
+                or not self._same_assets() or self._managed_device != ("cpu" if getattr(self, "cpu_selected", False) else "CUDA0")):
             raise NomicOwnerError("Nomic native owner or artifact changed")
         self._resource_check(loading=False)
         self._active(deadline, should_stop)
         if self.process_identity() != self._owner_identity or not self._same_assets():
             raise NomicOwnerError("Nomic native owner changed during observation")
         self._active(deadline, should_stop)
+
+    @property
+    def cpu_runtime_receipt(self) -> dict[str, Any] | None:
+        value = self._cpu_runtime_receipt
+        return dict(value) if isinstance(value, dict) and value.get("cleanup_confirmed") is True else None
 
     def _request(self, path: str, payload: dict[str, Any] | None, deadline: float, should_stop: Any) -> dict[str, Any]:
         if path not in {"/health", "/props", "/v1/models", "/tokenize", "/v1/embeddings"}:
@@ -432,7 +630,9 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 or not isinstance(props.get("modalities"), dict)
                 or set(props["modalities"]) != {"vision", "video", "audio"}
                 or any(value is not False for value in props["modalities"].values())
-                or not isinstance(props.get("build_info"), str) or NOMIC_CUDA_BUILD not in props["build_info"]
+                or not isinstance(props.get("build_info"), str)
+                or (self.runtime_observation["build"] not in props["build_info"] if getattr(self, "cpu_selected", False)
+                    else NOMIC_CUDA_BUILD not in props["build_info"])
                 or type(props.get("model_ftype")) is not int or props["model_ftype"] != 17
                 or models.get("object") != "list" or row.get("id") != self.preset.alias or row.get("object") != "model"
                 or not isinstance(meta, dict) or type(meta.get("n_ctx")) is not int or meta["n_ctx"] != 512
@@ -440,6 +640,38 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 or type(meta.get("ftype")) is not int or meta["ftype"] != 17):
             raise NomicOwnerError("Nomic native metadata does not match the direct preset")
         self._current(deadline, should_stop)
+        if getattr(self, "cpu_selected", False):
+            self._cpu_runtime_receipt = {
+                "schema": "hub-nomic-cpu-runtime-receipt/1",
+                "receipt_id": secrets.token_hex(16), "model_digest": NOMIC_Q5_SHA256,
+                "engine_sha256": self.runtime_observation["engine_sha256"],
+                "build": self.runtime_observation["build"],
+                "loaded_modules": self.runtime_observation["loaded_modules"],
+                "runtime_closure_sha256": self.runtime_observation["runtime_closure_sha256"],
+                "runtime_manifest_sha256": self.runtime_observation["runtime_manifest_sha256"],
+                "runtime_fingerprint": self.runtime_observation["runtime_fingerprint"],
+                "host_fingerprint": self.config["nomic_cpu_retrieval"]["host_fingerprint"],
+                "owner_pid": self._owner_identity[0], "process_generation": self.lease.generation,
+                "launch_receipt_id": self._capacity_lease["launch_id"],
+                "capacity_lease_receipt_id": self.lease.lease_id,
+                "cleanup_receipt_id": "pending", "backend": "llama_cpp", "device": "cpu",
+                "profile": {"backend": "llama_cpp", "device": "cpu", "context": 512,
+                            "parallel": 1, "batch": 512, "ubatch": 512,
+                            "threads": 4, "threads_batch": 4, "http_batch": 8,
+                            "pooling": "mean", "normalize": 2},
+                "dimension": 256, "normalized": True,
+                "input_protocol": nomic_input_protocol_id(NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM),
+                "owner_started": True, "cleanup_confirmed": False,
+            }
+            return {"model_digest": NOMIC_Q5_SHA256, "engine_sha256": self.runtime_observation["engine_sha256"],
+                    "build_info": props["build_info"], "model": self.preset.logical,
+                    "alias": self.preset.alias, "device": "cpu",
+                    "native_process_identity": self._owner_identity,
+                    "reservation_generation": self.lease.generation,
+                    "embedding_input_protocol": nomic_input_protocol_id(NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM),
+                    "embedding_dimension": NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM,
+                    "embedding_normalized": True,
+                    "embedding_execution_protocol": NOMIC_OWNED_EXECUTION_PROTOCOL}
         return {"model_digest": NOMIC_Q5_SHA256, "engine_sha256": NOMIC_CUDA_ENGINE_SHA256,
                 "build_info": props["build_info"], "model": self.preset.logical, "alias": self.preset.alias,
                 "device": "CUDA0", "gpu_identity": self._gpu_identity,
@@ -474,6 +706,16 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
 
     def _verify_durable_binding(self, row: dict[str, Any], process: Any) -> None:
         """One exact post-CAS ownership readback before any endpoint dispatch."""
+        if getattr(self, "cpu_selected", False):
+            if (not isinstance(self.lease, NomicCpuCapacityLease) or not self.lease.current()
+                    or row.get("lease_id") != self.lease.lease_id
+                    or row.get("generation") != self.lease.generation
+                    or process.poll() is not None
+                    or getattr(process, "_local_ai_job_handle", None) is not self._owned_job
+                    or process_identity(process.pid) != self._managed_process_identity
+                    or not self._same_assets()):
+                raise NomicOwnerError("Nomic CPU launch binding unavailable")
+            return
         from .nomic_terminal_evidence import _identity, parent_matches_nomic_intent, windows_host_identity
         parent, present, reason, rows, internal = self.lease.store.status_snapshot()
         host = windows_host_identity()
@@ -522,18 +764,24 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 if not isinstance(sample, dict):
                     raise NomicOwnerError("Nomic prelaunch capacity sample missing")
                 launch_id = secrets.token_hex(16)
-                self._capacity_lease = self.lease.store.begin_nomic_capacity_lease(
-                    self.lease.token, self.lease.generation, launch_id=launch_id,
-                    engine=str(self.engine_path), **sample)
-                row = self._capacity_lease
-                if (not validate_nomic_capacity_row(row)
-                        or row["reservation_generation"] != self.lease.generation
-                        or row["nomic_launch_intent"]["parent_owner"] != self.lease.owner
-                        or row["nomic_launch_intent"]["launch_id"] != launch_id
-                        or row["requested_bytes"] != sample["requested_bytes"]
-                        or row["capacity_gpu_identity"] != sample["capacity_gpu_identity"]
-                        or "nomic_launch_binding" in row):
-                    raise NomicOwnerError("Nomic durable prelaunch intent unconfirmed")
+                if getattr(self, "cpu_selected", False):
+                    row = {"lease_id": self.lease.lease_id, "generation": self.lease.generation,
+                           "owner": self.lease.owner, "launch_id": launch_id,
+                           "runtime_fingerprint": self.runtime_observation["runtime_fingerprint"]}
+                    self._capacity_lease = row
+                else:
+                    self._capacity_lease = self.lease.store.begin_nomic_capacity_lease(
+                        self.lease.token, self.lease.generation, launch_id=launch_id,
+                        engine=str(self.engine_path), **sample)
+                    row = self._capacity_lease
+                    if (not validate_nomic_capacity_row(row)
+                            or row["reservation_generation"] != self.lease.generation
+                            or row["nomic_launch_intent"]["parent_owner"] != self.lease.owner
+                            or row["nomic_launch_intent"]["launch_id"] != launch_id
+                            or row["requested_bytes"] != sample["requested_bytes"]
+                            or row["capacity_gpu_identity"] != sample["capacity_gpu_identity"]
+                            or "nomic_launch_binding" in row):
+                        raise NomicOwnerError("Nomic durable prelaunch intent unconfirmed")
                 # Even the bounded existing engine capability probe occurs
                 # after durable intent. Recheck all physical admission inputs
                 # after it; a slow probe or store write cannot authorize load.
@@ -541,7 +789,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 final_sample = self._resource_check(loading=True)
                 if (not isinstance(final_sample, dict)
                         or any(final_sample.get(key) != sample[key] for key in
-                               ("requested_bytes", "total_bytes", "capacity_gpu_identity", "protected_free_bytes"))
+                               (("requested_bytes", "cpu_threads", "runtime_fingerprint") if getattr(self, "cpu_selected", False) else
+                                ("requested_bytes", "total_bytes", "capacity_gpu_identity", "protected_free_bytes")))
                         or not self._same_assets() or find_listening_pid(port) is not None
                         or self.pid_path.exists() or self.pid_path.is_symlink()):
                     raise NomicOwnerError("Nomic final launch identity changed")
@@ -551,16 +800,21 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                     _ordinary(self.log_path)
                 with self.log_path.open("ab") as log:
                     self._active(deadline, should_stop)
-                    launch_env = self._launch_environment()
+                    launch_env = self._launch_environment(cpu=getattr(self, "cpu_selected", False))
                     launch_kwargs = hidden_run_kwargs(new_group=True)
-                    if self.lease.store.authorize_pending_nomic_launch(
+                    if getattr(self, "cpu_selected", False):
+                        if not self.lease.current():
+                            raise NomicOwnerError("Nomic CPU capacity lease lost before launch")
+                    elif self.lease.store.authorize_pending_nomic_launch(
                             self.lease.token, self.lease.generation, row, **final_sample) is not True:
                         raise NomicOwnerError("Nomic final pending launch ownership unconfirmed")
                     # Recheck local cancellation/deadline and the oldest
                     # physical sample after the bounded store observation.
                     if ((should_stop is not None and should_stop()) or self.lease.lost.is_set()
                             or time.monotonic() >= deadline
-                            or not 0 <= time.time() - final_sample["free_sample_timestamp"] <= 5.0):
+                            or (not getattr(self, "cpu_selected", False)
+                                and not 0 <= time.time() - final_sample["free_sample_timestamp"] <= 5.0)
+                            or not self.lease.current()):
                         raise NomicOwnerError("Nomic final launch admission expired or cancelled")
                     try:
                         self._managed_process = popen_managed(
@@ -580,10 +834,13 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                     # surrounding log context can close/fail.
                     self._owned_job = getattr(self._managed_process, "_local_ai_job_handle", None)
                 if (not self._owned_job or self._managed_process.poll() is not None
-                        or self.lease.store.bind_nomic_capacity_launch(
+                        or (not getattr(self, "cpu_selected", False) and self.lease.store.bind_nomic_capacity_launch(
                             self.lease.token, self.lease.generation, row["lease_id"], row["generation"],
-                            self._managed_process) is not True):
+                            self._managed_process) is not True)):
                     raise NomicOwnerError("Nomic durable launch binding unconfirmed")
+                self._managed_process_identity = process_identity(self._managed_process.pid)
+                if not isinstance(self._managed_process_identity, dict):
+                    raise NomicOwnerError("Nomic owned process identity unavailable")
                 self._verify_durable_binding(row, self._managed_process)
                 self._capacity_bound = True
                 self._active(deadline, should_stop)
@@ -598,7 +855,7 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                         if (isinstance(identity, dict) and type(identity.get("creation_identity")) is int
                                 and Path(identity.get("executable", "")).resolve(strict=True) == self.engine_path):
                             self._managed_process_identity = identity
-                            self._managed_device = "CUDA0"
+                            self._managed_device = "cpu" if getattr(self, "cpu_selected", False) else "CUDA0"
                             self._owner_identity = (listener, identity["creation_identity"])
                             # b13584 opens HTTP before loading the model. Only
                             # the exact owned /health loading 503 is retryable;
@@ -780,7 +1037,8 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                     normalized_digest.update(struct.pack(f"<{NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM}f", *row))
                 measurement.capture_wire_vectors(len(vectors), raw_digest.hexdigest(), normalized_digest.hexdigest())
             return {"success": True, **self._receipt, "embeddings": vectors,
-                    "embedding_backend": "llama_cpp", "embedding_device": "cuda:0"}
+                    "embedding_backend": "llama_cpp",
+                    "embedding_device": "cpu" if getattr(self, "cpu_selected", False) else "cuda:0"}
 
     def _drain_original_job(self, process: Any) -> bool:
         """Bounded cleanup on only the continuously retained original Job.
@@ -820,6 +1078,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 # Preserve the witness and keep release unconfirmed.
                 return False
             if process is None:
+                if getattr(self, "cpu_selected", False) and isinstance(self.lease, NomicCpuCapacityLease):
+                    no_process = (self._failed_launch_process is None and not self._pid_written
+                                  and self._owned_job is None
+                                  and find_listening_pid(int(self.preset.url.rsplit(":", 1)[-1])) is None)
+                    if no_process:
+                        self.cleanup_event.set()
+                    released = self.lease.release(cleanup_confirmed=no_process)
+                    if released:
+                        self._capacity_lease = None
+                        self._cpu_cleanup_receipt_id = hashlib.sha256(
+                            f"nomic-cpu-no-process:{self.lease.generation}".encode()).hexdigest()
+                    return released
                 return self.cleanup_event.is_set() and self._capacity_lease is None
             row = self._capacity_lease
             if row is None:
@@ -830,9 +1100,10 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                         return False
                     # A returned Popen whose binding failed is still ours to
                     # drain, but its intent cannot become a terminal receipt.
-                    if (not self._capacity_bound
-                            or self.lease.store.record_nomic_terminal(
-                                self.lease.token, self.lease.generation, row["lease_id"], row["generation"]) is not True):
+                    if not self._capacity_bound:
+                        return False
+                    if not getattr(self, "cpu_selected", False) and self.lease.store.record_nomic_terminal(
+                            self.lease.token, self.lease.generation, row["lease_id"], row["generation"]) is not True:
                         return False
                     self._terminal_process = process
                 elif type(process.poll()) is not int:
@@ -869,7 +1140,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 if (not self._marker_cleaned or not self.lease.current()
                         or self.pid_path.exists() or self.pid_path.is_symlink()):
                     return False
-                if self.lease.store.release_nomic_terminal_capacity(
+                if getattr(self, "cpu_selected", False):
+                    if not isinstance(self.lease, NomicCpuCapacityLease) or not self.lease.release(cleanup_confirmed=True):
+                        return False
+                    self._cpu_cleanup_receipt_id = hashlib.sha256(json.dumps(
+                        {"schema": "nomic-cpu-cleanup-v1", "lease_id": self.lease.lease_id,
+                         "generation": self.lease.generation, "pid": process.pid,
+                         "identity": self._owner_identity, "marker_cleaned": self._marker_cleaned},
+                        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                    if getattr(self, "_cpu_runtime_receipt", None) is not None:
+                        self._cpu_runtime_receipt["cleanup_receipt_id"] = self._cpu_cleanup_receipt_id
+                        self._cpu_runtime_receipt["cleanup_confirmed"] = True
+                elif self.lease.store.release_nomic_terminal_capacity(
                         self.lease.token, self.lease.generation, row["lease_id"], row["generation"]) is not True:
                     return False
             except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):

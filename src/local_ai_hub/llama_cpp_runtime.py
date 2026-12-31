@@ -81,6 +81,99 @@ MANAGED_MODEL_ASSETS = {
     ),
 }
 
+_PAIRED_CUDA_REQUIRED_MODULES = frozenset({
+    "llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+    "ggml.dll", "ggml-base.dll", "ggml-cuda.dll", "cudart64_13.dll",
+    "cublas64_13.dll", "cublaslt64_13.dll",
+})
+
+
+def _windows_loaded_module_paths(process: Any) -> tuple[str, ...] | None:
+    """List loaded module paths from this retained Windows Popen handle."""
+    if os.name != "nt" or process is None or getattr(process, "_handle", None) is None:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        psapi = ctypes.WinDLL("psapi.dll", use_last_error=True)
+        enum = psapi.EnumProcessModulesEx
+        enum.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE), wintypes.DWORD,
+                         ctypes.POINTER(wintypes.DWORD), wintypes.DWORD)
+        enum.restype = wintypes.BOOL
+        namefn = psapi.GetModuleFileNameExW
+        namefn.argtypes = (wintypes.HANDLE, wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD)
+        namefn.restype = wintypes.DWORD
+        handle = wintypes.HANDLE(int(process._handle))
+        modules, needed = (wintypes.HMODULE * 1024)(), wintypes.DWORD()
+        if (not enum(handle, modules, ctypes.sizeof(modules), ctypes.byref(needed), 3)
+                or not 0 < needed.value <= ctypes.sizeof(modules)
+                or needed.value % ctypes.sizeof(wintypes.HMODULE) != 0):
+            return None
+        paths = []
+        for module in modules[:needed.value // ctypes.sizeof(wintypes.HMODULE)]:
+            buffer = ctypes.create_unicode_buffer(32768)
+            count = namefn(handle, module, buffer, len(buffer))
+            if not 0 < count < len(buffer):
+                return None
+            paths.append(buffer.value)
+        return tuple(sorted(set(paths), key=lambda value: os.path.normcase(value)))
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+        return None
+
+
+def _verify_paired_loaded_modules(
+    paths: tuple[str, ...], runtime_bin: Path, manifest_rows: tuple[tuple[str, int, str], ...],
+) -> dict[str, Any] | None:
+    """Verify loaded llama/CUDA modules against the stock manifest roster."""
+    import stat
+
+    try:
+        root = runtime_bin.resolve(strict=True)
+        expected = {name.casefold(): (name, size, digest) for name, size, digest in manifest_rows}
+        if len(expected) != len(manifest_rows) or not root.is_dir() or root.is_symlink():
+            return None
+        loaded: dict[str, str] = {}
+        for raw in paths:
+            if type(raw) is not str or not Path(raw).is_absolute():
+                return None
+            path = Path(raw)
+            name = path.name.casefold()
+            if name not in expected:
+                if name.startswith(("llama-", "llama.", "ggml-", "ggml.", "cublas", "cudart")) and name.endswith((".dll", ".exe")):
+                    return None
+                continue
+            filename, size, expected_sha = expected[name]
+            member = root / filename
+            if (path.is_symlink() or member.is_symlink()
+                    or os.path.normcase(str(path.resolve(strict=True))) != os.path.normcase(str(member.resolve(strict=True)))):
+                return None
+            before = path.stat()
+            if not stat.S_ISREG(before.st_mode) or before.st_size != size:
+                return None
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (
+                        before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
+                    return None
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                after_open = os.fstat(stream.fileno())
+            after = path.stat()
+            if (digest != expected_sha or (after_open.st_dev, after_open.st_ino, after_open.st_size,
+                    after_open.st_mtime_ns) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                    or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+                        before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)):
+                return None
+            loaded[name] = digest
+        if not _PAIRED_CUDA_REQUIRED_MODULES.issubset(loaded):
+            return None
+        payload = {"schema": "hub-paired-loaded-runtime-closure/1",
+                   "runtime_revision": "30b3543c9438d7a05f3e085a2e232e2b071ad974",
+                   "loaded_modules": dict(sorted(loaded.items()))}
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return {**payload, "loaded_modules_sha256": hashlib.sha256(canonical).hexdigest()}
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return None
+
 
 def catalog_pinned_model_entry(logical: str, entry: dict[str, Any]) -> dict[str, Any]:
     """Bind exact catalog files to their digest when the route omits it."""
@@ -291,6 +384,7 @@ class LlamaCppManagedRuntime:
         self._managed_process_identity: dict[str, Any] | None = None
         self._managed_device: str | None = None
         self._vision_preset_proof: dict[str, Any] | None = None
+        self._verified_preset_drafts: dict[str, dict[str, Any]] = {}
         self._retry_after = 0.0
         self._last_error = ""
         self._moe_ram_cache_plan: dict[str, Any] | None = None
@@ -852,6 +946,34 @@ class LlamaCppManagedRuntime:
         digest = snapshot[1].get(model)
         return digest if digest and self.verified_preset_model_digest(model) == digest else None
 
+    def verified_preset_draft_digest(self, model: str) -> str | None:
+        """Return the exact draft artifact verified with this unchanged preset."""
+        proof = getattr(self, "_verified_preset_drafts", {}).get(model)
+        identity = self.process_identity()
+        launched = getattr(self, "_launched_draft_digests", None)
+        if not isinstance(proof, dict):
+            return None
+        if identity is not None and (not isinstance(launched, tuple) or launched[0] != identity
+                or not isinstance(launched[1], dict) or launched[1].get(model) != proof.get("digest")):
+            return None
+        try:
+            from .model_file_identity import model_file_stat_identity
+            entry = self.llama_config.get("models", {}).get(model, {})
+            if not isinstance(entry, dict):
+                return None
+            entry = catalog_pinned_model_entry(model, entry)
+            path = proof["path"]
+            preset = self.runtime_dir / "hub.models.ini"
+            if (not isinstance(entry, dict) or entry.get("spec_draft_model_filename") != path.name
+                    or entry.get("spec_draft_model_sha256") != proof["digest"]
+                    or path.is_symlink() or path.resolve().parent != self._route_model_dir(entry)
+                    or model_file_stat_identity(path) != proof["stat"]
+                    or model_file_stat_identity(preset) != proof["preset_stat"]):
+                return None
+            return str(proof["digest"])
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
     def _configured_routes(self) -> tuple[int, list[tuple[str, str]]]:
         models = self.llama_config.get("models", {})
         selected = managed_model_names(self.llama_config)
@@ -922,6 +1044,7 @@ class LlamaCppManagedRuntime:
         model_dir = self.model_dir.resolve()
         lazy_assets: dict[str, dict[str, Any]] = {}
         verified_models: dict[str, dict[str, Any]] = {}
+        verified_drafts: dict[str, dict[str, Any]] = {}
         verified_asset_stats: dict[Path, tuple[int, ...]] = {}
         vision_assets: dict[str, dict[str, Any]] = {}
         self._vision_preset_proof = None
@@ -1071,6 +1194,11 @@ class LlamaCppManagedRuntime:
             path_value = str(model_path).replace("\\", "/")
             resolved_model_options: dict[str, str] = {}
             draft_model_path = asset_path(entry, "spec_draft_model_filename", "spec_draft_model_sha256")
+            if draft_model_path is not None and draft_model_path in verified_asset_stats:
+                verified_drafts[logical] = {
+                    "path": draft_model_path, "digest": entry["spec_draft_model_sha256"],
+                    "stat": verified_asset_stats[draft_model_path],
+                }
             mmproj_path = asset_path(entry, "mmproj_filename", "mmproj_sha256", vision=vision)
             raw_context = entry.get("context_length", 0) if isinstance(entry, dict) else 0
             try:
@@ -1316,6 +1444,10 @@ class LlamaCppManagedRuntime:
             preset_stat = None
         self._verified_preset_models = (
             {logical: {**proof, "preset_stat": preset_stat} for logical, proof in verified_models.items()}
+            if preset_stat is not None else {}
+        )
+        self._verified_preset_drafts = (
+            {logical: {**proof, "preset_stat": preset_stat} for logical, proof in verified_drafts.items()}
             if preset_stat is not None else {}
         )
         if set(vision_assets) == {"model_filename", "mmproj_filename"}:
@@ -2090,6 +2222,60 @@ class LlamaCppManagedRuntime:
         except (OSError, TypeError, ValueError):
             return None
 
+    def paired_preprocessing_runtime_closure(self) -> dict[str, Any] | None:
+        """Observe exact loaded CUDA module closure of this owned Qwen server."""
+        if self._preprocessing_cuda is None:
+            return None
+        try:
+            from .process_utils import windows_job_contains_process
+            from .selected_stock_packs import _runtime
+
+            with self._lock:
+                process = self._managed_process
+                identity = self.process_identity()
+                generation = self.owned_startup_generation()
+                if (process is None or process.poll() is not None or identity is None
+                        or not isinstance(generation, tuple) or len(generation) != 3
+                        or generation[1:] != identity or not self.preprocessing_explicit_load()
+                        or self.current_device() != "CUDA0"):
+                    return None
+                job = getattr(process, "_local_ai_job_handle", None)
+                if (job is None or windows_job_contains_process(job, process.pid,
+                        self._managed_process_identity) is not True):
+                    return None
+                args = getattr(process, "args", None)
+                if not isinstance(args, (list, tuple)) or not args or type(args[0]) is not str:
+                    return None
+                binary_path = Path(args[0])
+                if binary_path.is_symlink():
+                    return None
+                binary = binary_path.resolve(strict=True)
+                runtime_root = self.runtime_dir.resolve(strict=True)
+                try:
+                    binary.relative_to(runtime_root)
+                except ValueError:
+                    return None
+                descriptor, rows = _runtime("cuda")
+                first_paths = _windows_loaded_module_paths(process)
+                if first_paths is None:
+                    return None
+                closure = _verify_paired_loaded_modules(first_paths, binary.parent, rows)
+                if closure is None:
+                    return None
+                second_paths = _windows_loaded_module_paths(process)
+                if (second_paths != first_paths or process.poll() is not None
+                        or self.process_identity() != identity
+                        or self.owned_startup_generation() != generation
+                        or windows_job_contains_process(job, process.pid,
+                            self._managed_process_identity) is not True):
+                    return None
+                return {"process_generation": generation,
+                        "process_identity": identity,
+                        "runtime_manifest_sha256": descriptor["runtime_artifact_sha256"],
+                        **closure}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return None
+
     def _vision_route_digest(self) -> str:
         from .cache import stable_hash
         route_digest: str = stable_hash({
@@ -2769,6 +2955,10 @@ class LlamaCppManagedRuntime:
                     name: digest for name in getattr(self, "_verified_preset_models", {})
                     if (digest := self.verified_preset_model_digest(name)) is not None
                 }
+                launch_draft_digests = {
+                    name: digest for name in getattr(self, "_verified_preset_drafts", {})
+                    if (digest := self.verified_preset_draft_digest(name)) is not None
+                }
                 self._startup_cleanup_confirmed = False
                 with self.log_path.open("ab") as log_file:
                     try:
@@ -2813,6 +3003,9 @@ class LlamaCppManagedRuntime:
                     if listener_owned and process_identity is not None:
                         self._launched_model_digests = (
                             (proc.pid, process_identity["creation_identity"]), launch_digests
+                        )
+                        self._launched_draft_digests = (
+                            (proc.pid, process_identity["creation_identity"]), launch_draft_digests
                         )
                     if listener_owned and process_identity is not None:
                         self._owned_startup_generation = (url, proc.pid, process_identity["creation_identity"])

@@ -27,6 +27,7 @@ from .embedding_contracts import (
     local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot,
 )
 from .nomic_contract import (
+    NOMIC_V2_MOE_MODEL,
     NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM,
     apply_nomic_prefix,
     is_nomic_v2_moe_model,
@@ -467,10 +468,17 @@ class EmbeddingModel:
         cpu_cfg = cfg.get("cpu_retrieval") if isinstance(cfg.get("cpu_retrieval"), dict) else {}
         cache_cfg = cfg.get("cache") if isinstance(cfg.get("cache"), dict) else {}
 
-        raw_model = models.get("embedding", "qwen3-embedding:0.6b")
+        raw_model = models.get("embedding", NOMIC_V2_MOE_MODEL)
         self.model_name = raw_model.strip() if isinstance(raw_model, str) and "\x00" not in raw_model else ""
         self.device = str(models.get("embedding_device", "cpu")).replace("\x00", "").strip() or "cpu"
         self.backend = str(models.get("embedding_backend", "auto")).replace("\x00", "").strip().lower() or "auto"
+        if is_nomic_v2_moe_model(self.model_name):
+            # Nomic has no automatic cross-backend fallback. A missing route
+            # stays on the exact native model identity and fails closed.
+            if self.backend == "auto":
+                self.backend = "llama_cpp"
+            if self.device == "auto":
+                self.device = "cpu"
         self.active_backend: str | None = None
         self.active_device: str | None = None
         self._st_candidates: list[tuple[str, str]] | None = None
@@ -1218,11 +1226,43 @@ class EmbeddingModel:
                         raise
                     return SentenceTransformer(name, **kw)
 
+            local_digest = None
+            local_source_current = None
+
             def _load_openvino_or_source(name: str, kw: dict[str, Any]) -> tuple[Any, Path | None, bool]:
+                nonlocal local_digest, local_source_current
                 if backend != "openvino":
                     return _load_st(name, kw), None, False
                 if snapshot_pin is not None:
                     return _load_st(str(snapshot_pin.path), kw), None, False
+                source_name = resolved_model_name if name == self.model_name else name
+                source_path = Path(source_name)
+                local_source_unversioned = (
+                    source_path.is_dir()
+                    and self._snapshot_revision_from_path(source_path) is None
+                )
+                if local_source_unversioned:
+                    # The IR cache key must bind the bytes at this path, not
+                    # only its name. Reusing an old export after an in-place
+                    # checkpoint replacement would load vectors from stale IR.
+                    from .model_file_identity import snapshot_digest_for_load
+                    observed = snapshot_digest_for_load(
+                        source_path, check=lambda: check_auxiliary_budget("local embedding identity"),
+                    )
+                    local_digest, local_source_current = observed if observed is not None else (None, None)
+                else:
+                    local_digest = None
+                    local_source_current = None
+                if local_source_unversioned and local_digest is None:
+                    # Unverifiable local trees may still load from source, but
+                    # must not reuse or persist an identity-ambiguous IR cache.
+                    return _load_st(name, kw), None, False
+                if local_source_unversioned and (local_source_current is None or not local_source_current()):
+                    # Source changed after digesting. Retry source-only without
+                    # consulting or publishing an IR under a stale digest.
+                    local_digest = None
+                    local_source_current = None
+                    return _load_st(name, kw), None, False
                 revision = _E5_REVISION if verified_e5 is not None else kw.get("revision")
                 cache_path = _openvino_export_cache_path(
                     self.config,
@@ -1230,7 +1270,8 @@ class EmbeddingModel:
                     revision=revision if isinstance(revision, str) else None,
                     max_seq_length=self.max_seq_length,
                     device=str(device),
-                    **({"verified_source_digest": verified_e5.weight_digest} if verified_e5 is not None else {}),
+                    **({"verified_source_digest": verified_e5.weight_digest} if verified_e5 is not None
+                       else {"verified_source_digest": local_digest} if local_digest is not None else {}),
                 )
                 if _openvino_export_cache_ready(cache_path):
                     local_kwargs = dict(kw)
@@ -1300,20 +1341,6 @@ class EmbeddingModel:
                     _persist_openvino_export(model, export_cache_path)
                 return model
 
-            local_digest = None
-            local_source_current = None
-            local_path = Path(self.model_name)
-            if (snapshot_pin is None and local_path.is_dir()
-                    and self._snapshot_revision_from_path(local_path) is None):
-                # A local directory may have no Hugging Face revision. Identify
-                # actual files once per unchanged tree for persistent vector spaces.
-                from .model_file_identity import snapshot_digest_for_load
-
-                verified = snapshot_digest_for_load(
-                    local_path, check=lambda: check_auxiliary_budget("local embedding identity"),
-                )
-                if verified is not None:
-                    local_digest, local_source_current = verified
             model = load_model(
                 self,
                 uses_cuda=uses_torch_cuda(backend, device),

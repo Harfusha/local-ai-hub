@@ -592,16 +592,16 @@ def test_portable_embedding_inherits_request_cancellation(tmp_path, monkeypatch,
             assert exited.wait(3)
 
 
-@pytest.mark.parametrize("requested,expected", [(None, 0.5), (0.1, 0.1)])
-def test_embedding_service_clamps_scheduler_wait_to_parent_deadline(requested, expected):
+@pytest.mark.parametrize("requested", [None, 0.1])
+def test_embedding_service_rejects_non_nomic_override_without_dispatch(requested):
     from types import SimpleNamespace
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
     from local_ai_hub.service_repository import ServiceRepositoryMixin
 
-    waits = []
+    calls = []
 
     def submit(*args, **kwargs):
-        waits.append(kwargs["wait_timeout"])
+        calls.append((args, kwargs))
         return {"success": True, "embeddings": [[1.0, 0.0]]}
 
     service = ServiceRepositoryMixin()
@@ -609,25 +609,30 @@ def test_embedding_service_clamps_scheduler_wait_to_parent_deadline(requested, e
     service.scheduler = SimpleNamespace(submit=submit)
     with deadline_scope(MonotonicDeadline.from_timeout(0.5)):
         result = service.embed(["text"], wait_timeout=requested)
-    assert result["success"] is True
-    assert len(waits) == 1 and 0 < waits[0] <= expected
+    assert result["success"] is False
+    assert result["error_code"] == "nomic_only_embedding_required"
+    assert result["operation_not_started"] is True and result["request_not_sent"] is True
+    assert calls == []
 
 
-def test_embedding_scheduler_timeout_preserves_unknown_outcome():
+def test_embedding_scheduler_is_not_used_for_non_nomic_override():
     from types import SimpleNamespace
     from local_ai_hub.scheduler import SchedulerTimeoutError
     from local_ai_hub.service_repository import ServiceRepositoryMixin
 
+    calls = []
+
     def submit(*args, **kwargs):
+        calls.append((args, kwargs))
         raise SchedulerTimeoutError(SimpleNamespace(id=42), "running", 0.1)
 
     service = ServiceRepositoryMixin()
     service.config = {"models": {"embedding": "fixture", "embedding_backend": "ollama"}}
     service.scheduler = SimpleNamespace(submit=submit)
     result = service.embed(["text"], wait_timeout=0.1)
-    assert result["success"] is False and result["timed_out"] is True
-    assert result["outcome_unknown"] is True and result["cleanup_unconfirmed"] is True
-    assert not result.get("operation_not_started")
+    assert result["success"] is False and result["error_code"] == "nomic_only_embedding_required"
+    assert result["operation_not_started"] is True and result["request_not_sent"] is True
+    assert calls == []
 
 
 def test_auxiliary_runtime_version_reuses_static_distribution_per_provider(monkeypatch):

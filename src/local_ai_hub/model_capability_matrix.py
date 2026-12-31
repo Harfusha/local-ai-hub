@@ -1247,7 +1247,7 @@ def select_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str,
 def current_embedding_retrieval_route(
     config: Mapping[str, Any], *, operation: str, language: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return the configured embedding route; evaluation receipts are advisory."""
+    """Return only paired, qualified routes for the selected Nomic model."""
     if operation not in {"query", "document"}:
         return None
     features = config.get("features", {})
@@ -1256,41 +1256,17 @@ def current_embedding_retrieval_route(
         return None
     models = config.get("models", {})
     models = models if isinstance(models, Mapping) else {}
-    model_value = models.get("embedding", "qwen3-embedding:0.6b")
+    from .nomic_contract import NOMIC_V2_MOE_MODEL
+    model_value = models.get("embedding", NOMIC_V2_MOE_MODEL)
     model = model_value.strip() if isinstance(model_value, str) else ""
-    if not model or "\0" in model:
+    if model != NOMIC_V2_MOE_MODEL or "\0" in model:
         return None
-    backend_value = models.get("embedding_backend")
-    device_value = models.get("embedding_device")
-    backend = backend_value.strip().casefold() if isinstance(backend_value, str) and backend_value.strip() else "auto"
-    device = device_value.strip().casefold() if isinstance(device_value, str) and device_value.strip() else "auto"
-    from .nomic_candidate_execution import native_nomic_requested
     from .nomic_managed_retrieval import nomic_managed_retrieval_requested, qualified_nomic_retrieval_route
     if nomic_managed_retrieval_requested(config):
         return qualified_nomic_retrieval_route(config, operation=operation, language=language)
-    from .nomic_managed_preset import NOMIC_Q5_SHA256
-    q5_selected = (native_nomic_requested(backend, model)
-                   or models.get("embedding_digest") == NOMIC_Q5_SHA256)
-    if q5_selected:
-        # Q5 requires the explicit Nomic retrieval declaration and paired
-        # query/document qualification handled above. A preset or model digest
-        # alone must never expose it to the legacy RAG namespace.
-        return None
-    language_value = language.strip().casefold() if isinstance(language, str) and language.strip() else None
-    route: dict[str, Any] = {
-        "operation": operation,
-        "model": model,
-        "backend": backend,
-        "device": device,
-        "language": language_value,
-    }
-    digest_value = models.get("embedding_digest") or models.get("embedding_sha256")
-    revision_value = models.get("embedding_revision")
-    if isinstance(digest_value, str) and digest_value.strip():
-        route["model_digest"] = digest_value.strip()
-    if isinstance(revision_value, str) and revision_value.strip():
-        route["model_revision"] = revision_value.strip()
-    return route
+    # A model/backend declaration cannot create an unmanaged route. CPU and
+    # CUDA routes both require the same current paired query/document gate.
+    return None
 
 
 def load_capability_projections(config: Mapping[str, Any], *, evidence: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:

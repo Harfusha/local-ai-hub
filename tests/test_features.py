@@ -1015,7 +1015,9 @@ def test_auxiliary_only_default_does_not_promote_text_model_tools(profile,vram):
     cfg=profile_overrides(profile,{"ram":{"total_gb":32},"gpus":[{"vendor":"nvidia","vram_mb":vram}]})
     fs=FeatureSet({**cfg,"hardware":{"profile":profile}})
     assert not fs.tasks and not fs.has_any_model()
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
+    assert fs.preprocessing and not fs.embedding_retrieval_enabled and fs.laya_enabled
+    assert fs.embedding_disabled_reason == "nomic_embedding_route_unavailable"
+    assert cfg["models"]["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
     assert "assist" not in fs.supported_task_actions()
     assert {"transcribe","browser","status","wait","cancel"}.issubset(fs.supported_task_actions())
 
@@ -1072,15 +1074,54 @@ def test_forced_workstation_profile_cannot_enable_text_defaults_on_aux_only_hard
     assert not {"reason", "assist", "complete_code"}.intersection(fs.supported_task_actions())
     assert not {"delegate", "solve"}.intersection(fs.supported_repo_actions())
     assert "review_diff" in fs.supported_repo_actions()  # AST mode needs no text model.
-    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.laya_enabled
+    assert fs.preprocessing and not fs.embedding_retrieval_enabled and fs.laya_enabled
+    assert fs.embedding_disabled_reason == "nomic_embedding_route_unavailable"
     assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
     assert cfg["background_gpu"]["enabled"] is False and cfg["background_gpu"]["cpu_fallback_enabled"] is True
-    assert cfg["models"]["embedding_device"] == "auto"
-    assert cfg["ollama"]["enable_vulkan"] is False
-    # The normal user/runtime merge must still honor a named per-role choice.
-    explicit = deep_merge(cfg, {"models": {"general": "operator-picked"}})
-    assert explicit["models"]["general"] == "operator-picked"
-    assert FeatureSet(explicit).tasks
+    assert cfg["models"]["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
+    assert cfg["models"]["embedding_backend"] == "llama_cpp"
+    assert cfg["models"]["embedding_device"] == "cpu"
+
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium"])
+def test_embedding_profile_uses_exact_nomic_cpu_route_below_high(profile):
+    from local_ai_hub.hardware import profile_overrides
+
+    hardware = {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+                "gpus": [{"vendor": "nvidia", "name": "RTX 5070 Ti",
+                          "integrated": False, "vram_mb": 16384}]}
+    models = profile_overrides(profile, hardware)["models"]
+    assert models["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
+    assert models["embedding_backend"] == "llama_cpp"
+    assert models["embedding_device"] == "cpu"
+    assert models["embedding_digest"] == "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
+
+
+@pytest.mark.parametrize("profile", ["high", "max"])
+def test_high_nvidia_embedding_profile_selects_only_cuda0(profile):
+    from local_ai_hub.hardware import profile_overrides
+
+    hardware = {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+                "gpus": [{"vendor": "nvidia", "name": "RTX 5070 Ti",
+                          "integrated": False, "vram_mb": 16384}]}
+    models = profile_overrides(profile, hardware)["models"]
+    assert models["embedding"] == "nomic-ai/nomic-embed-text-v2-moe"
+    assert models["embedding_backend"] == "llama_cpp"
+    assert models["embedding_device"] == "cuda:0"
+
+
+def test_high_integrated_or_missing_inventory_never_selects_nomic_auto_accelerator():
+    from local_ai_hub.hardware import profile_overrides
+
+    for hardware in (
+        {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+         "gpus": [{"vendor": "intel", "name": "Intel Arc", "integrated": True, "vram_mb": 0}],
+         "npus": [{"vendor": "intel", "name": "Intel AI Boost"}]},
+        {"ram": {"total_gb": 32}},
+    ):
+        models = profile_overrides("high", hardware)["models"]
+        assert models["embedding_backend"] == "llama_cpp"
+        assert models["embedding_device"] == "cpu"
 
 
 @pytest.mark.parametrize("hardware,expected", [

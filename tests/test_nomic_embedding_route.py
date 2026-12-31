@@ -120,24 +120,16 @@ def test_nomic_route_requires_every_managed_space_field(path):
     assert current_embedding_retrieval_route(config, operation="query") is None
 
 
-def test_bge_route_keeps_existing_selector_contract():
-    route = current_embedding_retrieval_route(
+def test_bge_is_not_an_embedding_fallback():
+    assert current_embedding_retrieval_route(
         {"models": {"embedding": "BAAI/bge-small-en-v1.5"}},
         operation="document",
         language="EN",
-    )
-
-    assert route == {
-        "operation": "document",
-        "model": "BAAI/bge-small-en-v1.5",
-        "backend": "auto",
-        "device": "auto",
-        "language": "en",
-    }
+    ) is None
 
 
-def test_non_q5_nomic_sentence_transformers_route_keeps_existing_contract():
-    route = current_embedding_retrieval_route(
+def test_nomic_cannot_use_unmanaged_sentence_transformers_fallback():
+    assert current_embedding_retrieval_route(
         {
             "models": {
                 "embedding": NOMIC_V2_MOE_MODEL,
@@ -147,15 +139,7 @@ def test_non_q5_nomic_sentence_transformers_route_keeps_existing_contract():
         },
         operation="document",
         language="EN",
-    )
-
-    assert route == {
-        "operation": "document",
-        "model": NOMIC_V2_MOE_MODEL,
-        "backend": "sentence-transformers",
-        "device": "cpu",
-        "language": "en",
-    }
+    ) is None
 
 
 def test_q5_digest_with_auto_backend_fails_closed():

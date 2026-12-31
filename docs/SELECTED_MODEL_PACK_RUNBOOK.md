@@ -1,16 +1,15 @@
 # Selected stock model packs: install and rollback runbook
 
-This runbook covers exactly three selected models. It describes what the
-current local manifests verify and what an operator must still qualify before
-production use. A manifest is a content and recipe record; it is not an
-installer, permission to distribute, route activation, or proof of a working
+This runbook describes local stock-pack profiles and qualification gaps. The
+prepared files in `%LOCALAPPDATA%/Temp/hub-stock-pack-3ea2fa96-20261230-cache-v2-a1`
+contain three manifests. A manifest is a content and recipe record; it is not
+an installer, permission to distribute, route activation, or proof of a working
 runtime.
 
 ## Pack status
 
-The source defines seven local profiles. The prepared files in
-`%LOCALAPPDATA%/Temp/hub-stock-pack-3ea2fa96-20261230-cache-v2-a1` contain only
-these three manifests:
+The selected source profiles cover the three approved models. The prepared files contain only the
+three manifests listed here:
 
 | Profile ID | Model and runtime recipe | Source status |
 | --- | --- | --- |
@@ -18,14 +17,12 @@ these three manifests:
 | `qwen-cuda-short-q4-dflash2-n7` | Qwen3.5 4B Q4_K_M + DFlash2, n7, Q4_0 K/V, 4,096 context, batch 256, ubatch 128 | Local candidate; must use the exact paired target and draft under one owned model directory. |
 | `qwen-cuda-long-q4-dflash2-n7` | Same pair and cache types, 65,536 context, batch/ubatch 512 | Local candidate; same paired-directory and exclusive owner requirements. |
 
-Other source-defined profiles are `nomic-notebook-cpu-t12`,
+Other selected-model source profiles are `nomic-notebook-cpu-t12`,
 `gemma-notebook-arc-ov-4096`, `gemma-notebook-arc-ov-16384`, and
-`gemma-cpu-short-4k`. They are not among the three prepared JSON files above.
-The new Gemma CPU manifest recipe is only a local candidate: it has no native
-receipt and does not qualify the CPU route. Source-level definitions do not
-mean that those profiles are installed or qualified.
+`gemma-cpu-short-4k`. The Gemma CPU manifest recipe has no native receipt.
+Source-level definitions do not mean that profiles are installed or qualified.
 
-All seven source profiles set `production_qualified=false` and
+All selected-model source profiles set `production_qualified=false` and
 `activation_allowed=false`. The manifests set
 `external_distribution_allowed=false`. The current verifier always returns
 `execution_ready=false` and `promotion_allowed=false`. Do not publish these
@@ -42,10 +39,19 @@ into this repository or make another physical copy on the same machine.
 | Nomic Q5_K_M | `C:\AI\models\research\moe-20261222\nomic-embed-text-v2-moe.Q5_K_M.gguf` | 370,828,256 B | `a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471` |
 | Qwen3.5 4B target | `C:\AI\models\local-ai-hub\preprocessing\Qwen3.5-4B-Q4_K_M.gguf` | 3,032,091,584 B | `217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14` |
 | DFlash2 draft | `C:\AI\models\local-ai-hub\preprocessing\qwen3.5-4b-dflash2-Q4_K_M.gguf` | 464,893,600 B | `1f9d639423cf61dc38ced018e6ba37c9549859ef4832240304c506e2a4653636` |
+| Qwen9B Vision NVFP4 | `C:\AI\models\local-ai-hub\trained\preprocessing\llama.cpp\Qwen3.5-9B-NVFP4.gguf` | 8,462,014,912 B | `11708c51bf221d834fc88dda2ff4e86332829b114e85be9dd723892bf71b67db` |
+| Qwen9B Vision projector | `C:\AI\models\local-ai-hub\trained\preprocessing\llama.cpp\Qwen3.5-9B.mmproj.gguf` | 921,705,024 B | `1da0e186a2b9fc9bb27915d49cbe9c2a347ce597062db3951880eaec95174e3d` |
 
 The draft is an NTFS hardlink to the existing research artifact. Keep its
-source link intact. Both Qwen paths must remain in the same model directory
-for the registered paired route.
+source link intact. Both 4B Qwen paths must remain in the same model directory
+for the registered paired route. The Qwen9B profile reuses its existing model
+and projector bytes; do not copy them. Its exact source recipe is
+`qwen-vision-nvfp4-b13584-cuda`: CUDA0, 99 GPU layers, context 8,192,
+parallel 1, batch 128, ubatch 32, Q4_0 K/V, Flash Attention on, mmap, and
+1,024 minimum image tokens. Managed requests use alias
+`high-qwen35-nvfp4-vision` at `http://127.0.0.1:12438`; CPU and Ollama fallback
+are disabled. This pack recipe remains unqualified until the known plate-top
+case passes with valid structured output and stable resource/latency receipts.
 
 The prepared CUDA closure is the exact b13584 runtime revision
 `30b3543c9438d7a05f3e085a2e232e2b071ad974`, under
@@ -119,8 +125,11 @@ signature. Pack/source verification is only one part of runtime qualification.
   is a different backend and explicitly sets
   `cross_device_same_space=false`. It needs its own CPU runtime identity and
   paired current query/document receipts, and it must use a separate index
-  namespace. Never merge its vectors into the CUDA index or an older model's
-  index.
+  namespace. The source now has a scheduler-fenced CPU owner lifecycle,
+  runtime-closure verifier, and the same 512-token certified document
+  chunking contract as CUDA. AdamPC/NTB do not yet have a deployed matching
+  CPU runtime manifest plus paired managed receipts, so this is not active.
+  Never merge its vectors into the CUDA index or an older model's index.
 - The Nomic CUDA reference measurements and notebook CPU measurements are
   candidate evidence, not proof that a managed route or an index cutover is
   active. Promotion requires the owned launch, query/document, vector-space,
@@ -147,10 +156,14 @@ signature. Pack/source verification is only one part of runtime qualification.
   435.2/435.8 ms. Draft acceptance was 1/7 and 0/7. This is one native
   concurrency smoke, not p50/p95, representative quality, managed Hub routing,
   or production activation. Receipt: `C:\AI\benchmarks\qwen-parallel-native-20261231-015136\receipt.json`.
-- The current paired-resource contract has no trusted owner receipt producer
-  for all required startup, preset, loaded-module, and joint-allocation
-  evidence. Keep managed admission closed until that proof is produced and
-  verified by the existing owner path.
+- The source now records target/draft identity in one process generation,
+  exact loaded llama/CUDA modules against the stock manifest, effective preset,
+  startup/prefill, optional draft counters, shared lease bounds, and positive
+  stop/lease-release evidence. This producer records owner observations; it
+  does not grant admission. The public `_acquire_session` gate remains before
+  these hooks, so no managed qualification receipt can be produced through the
+  current route. Keep admission closed until a coordinated authorized window
+  can run the exact profile and the existing owner verifier accepts its proof.
 
 ### Gemma E2B QAT
 
@@ -215,6 +228,19 @@ or let the stage receipt imply activation. Current local Nomic metadata lacks
 publisher/conversion provenance, and Qwen's draft has no source revision in
 the local pack, so neither should be promoted as a public release until that
 provenance is independently resolved.
+
+This local manifest cannot be reused as a portable capability manifest:
+`compose_local_stock_pack` embeds an exact `hardware_fingerprint`, and
+`_read_local` recomposes and byte-compares against that exact host fingerprint.
+Equivalent hardware with a different serial fingerprint is rejected. A
+separate portable schema could be added cleanly beside this local verifier,
+but it must independently pin normalized accelerator capability, driver and
+runtime version/closure, model/draft hashes, route recipe, and platform
+requirements. It must not turn a portable manifest into activation authority:
+the destination host still needs local file verification, current owner/lease
+admission, and native runtime qualification. The existing managed bundle
+reader also binds each preset to an exact fingerprint, so it cannot consume a
+portable manifest without a deliberate new verifier and owner adapter.
 
 For rollback after a future authorized activation:
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import pytest
 
 from local_ai_hub import nomic_candidate_execution as candidate
 from local_ai_hub import nomic_managed_retrieval
@@ -197,6 +198,59 @@ def test_provider_refuses_missing_paired_qualification_before_native_work(monkey
     assert calls == []
 
 
+def test_cpu_qualified_route_never_borrows_cuda_owner_or_reservation(monkeypatch):
+    cpu_route = {**_route(), "device": "cpu", "embedding_space_id": "f" * 64}
+    calls = []
+    config = _config()
+    config["models"]["embedding_device"] = "cpu"
+    monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route",
+                        lambda *a, **k: cpu_route)
+    monkeypatch.setattr(candidate, "_run_owned_nomic", lambda *a, **k: calls.append((a, k)))
+    embedder = SimpleNamespace(config=config, model_name=NOMIC_V2_MOE_MODEL,
+                               backend="llama_cpp", device="cpu")
+    result = nomic_managed_retrieval.run_nomic_managed_retrieval(
+        embedder, ["document text"], query=False, priority=3,
+        wait_timeout_seconds=20.0, cancel_event=None, language="cs")
+    assert result["error_code"] == "nomic_runtime_result_unavailable"
+    assert result["operation_not_started"] is True
+    assert result["production_authorized"] is False
+    assert len(calls) == 1 and calls[0][1]["expected_device"] == "cpu"
+
+
+def test_cpu_document_splitter_preserves_exact_round_trip_and_token_gate():
+    from local_ai_hub.nomic_candidate_execution import _certified_nomic_document_chunks
+    from local_ai_hub.nomic_managed_owner import NomicOwnerError
+    counts = []
+    class Owner:
+        def document_token_count(self, part, *, route):
+            assert route["device"] == "cpu"
+            count = len(part)
+            counts.append(count)
+            return count
+    def splitter(texts, fits, *, require_fit):
+        assert require_fit is True
+        result = []
+        for text in texts:
+            for start in range(0, len(text), 4):
+                part = text[start:start + 4]
+                assert fits(part)
+                result.append(part)
+        return result
+    result = _certified_nomic_document_chunks(
+        Owner(), ["alpha beta"], splitter, {"device": "cpu"}, lambda: False)
+    assert result == [["alph", "a be", "ta"]]
+    assert "".join(result[0]) == "alpha beta"
+    assert counts and max(counts) <= 512
+
+    def oversized_splitter(texts, fits, *, require_fit):
+        part = "x" * 513
+        assert not fits(part)
+        return [part]
+    with pytest.raises(NomicOwnerError):
+        _certified_nomic_document_chunks(
+            Owner(), ["x" * 513], oversized_splitter, {"device": "cpu"}, lambda: False)
+
+
 def test_provider_rejects_all_zero_vectors_even_with_qualification(monkeypatch):
     route = _route()
     monkeypatch.setattr(nomic_managed_retrieval, "qualified_nomic_retrieval_route", lambda *a, **k: route)
@@ -320,7 +374,7 @@ def test_service_embedding_path_fails_closed_for_nomic_auto_backend():
     assert result["fallback"] is False
 
 
-def test_nomic_and_bge_routes_have_disjoint_vector_space_ids():
+def test_unqualified_nomic_and_bge_never_select_a_generic_vector_route():
     config = _config()
     query = current_embedding_retrieval_route(config, operation="query", language="en")
     document = current_embedding_retrieval_route(config, operation="document", language="cs")
@@ -332,14 +386,15 @@ def test_nomic_and_bge_routes_have_disjoint_vector_space_ids():
                    "embedding_backend": "sentence-transformers", "embedding_device": "cpu"},
     }
     bge = current_embedding_retrieval_route(bge_config, operation="document")
-    assert bge is not None
-    assert "embedding_space_id" not in bge
+    assert bge is None
     route = _route()
     actual = {**route, "success": True, "model": NOMIC_V2_MOE_MODEL,
               "backend": "llama_cpp", "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
               "embedding_space_id": route["embedding_space_id"]}
-    assert RAGIndexMixin._document_route_id(route) != RAGIndexMixin._document_route_id(bge)
-    assert RAGIndexMixin._document_vector_identity(route) != RAGIndexMixin._document_vector_identity(bge)
+    assert RAGIndexMixin._document_route_id(route) != RAGIndexMixin._document_route_id(
+        {**route, "model": "BAAI/bge-small-en-v1.5", "model_digest": "b" * 64})
+    assert RAGIndexMixin._document_vector_identity(route) != RAGIndexMixin._document_vector_identity(
+        {**route, "model": "BAAI/bge-small-en-v1.5", "model_digest": "b" * 64})
     assert RAGIndexMixin._embedding_route_matches(route, actual)
     actual["embedding_space_id"] = "f" * 64
     assert not RAGIndexMixin._embedding_route_matches(route, actual)

@@ -66,3 +66,22 @@ def test_openvino_export_cache_path_tracks_runtime_and_model(monkeypatch, tmp_pa
     assert first == same
     assert first != changed
     assert first.parent == tmp_path / "openvino-models"
+
+
+def test_openvino_export_cache_path_tracks_local_source_bytes(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(embeddings, "configured_state_dir", lambda *_args, **_kwargs: tmp_path)
+    monkeypatch.setattr(embeddings.importlib.metadata, "version", lambda _package: "1.0")
+    base = {"revision": None, "max_seq_length": 128, "device": "NPU"}
+
+    first = embeddings._openvino_export_cache_path(
+        {}, "C:/models/local-embed", **base, verified_source_digest="a" * 64,
+    )
+    same = embeddings._openvino_export_cache_path(
+        {}, "C:/models/local-embed", **base, verified_source_digest="a" * 64,
+    )
+    replaced = embeddings._openvino_export_cache_path(
+        {}, "C:/models/local-embed", **base, verified_source_digest="b" * 64,
+    )
+
+    assert first == same
+    assert first != replaced
