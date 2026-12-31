@@ -741,8 +741,11 @@ class RAGSearchMixin(RAGIndexMixin):
             if stale:
                 result["results"] = [item for item in result["results"]
                                      if not isinstance(item, dict) or item.get("path") not in stale]
-                result.update(degraded=True, fully_indexed=False, reindex_required=bool(changed),
-                              index_state="stale" if changed else "unverified")
+                # An unverifiable hit cannot clear an independent rebuild
+                # requirement already established for this publication.
+                rebuild = bool(changed) or result.get("reindex_required") is True
+                result.update(degraded=True, fully_indexed=False, reindex_required=rebuild,
+                              index_state="stale" if rebuild else "unverified")
                 reason = ("source_content_changed" if content_changed else
                           "source_metadata_changed" if changed else "source_verification_unavailable")
                 result.setdefault("stale_reason", reason)

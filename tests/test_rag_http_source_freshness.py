@@ -1,12 +1,15 @@
 """Verify project source freshness through the HTTP search handler."""
 from types import SimpleNamespace
 
+import pytest
+
 from test_http_post_repository_analysis_baseline import _post, public_http_hub
 
 from local_ai_hub.rag import RAGStore
 
 
-def test_missing_source_hash_is_unverified_without_reindex(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stale_chunker", [False, True])
+def test_missing_source_hash_preserves_independent_reindex_requirement(tmp_path, monkeypatch, stale_chunker):
     root = tmp_path / "project"
     root.mkdir()
     (root / "example.py").write_text("uniqueneedle = 10\n", encoding="utf-8")
@@ -21,13 +24,16 @@ def test_missing_source_hash_is_unverified_without_reindex(tmp_path, monkeypatch
     from contextlib import closing
     with closing(store._connect()) as con:
         con.execute("UPDATE files SET source_hash=NULL WHERE workspace=?", ("test",))
+        if stale_chunker:
+            con.execute("UPDATE rag_meta SET value='obsolete' WHERE key=?",
+                        (store._workspace_chunker_version_key("test"),))
         con.commit()
     result = store.search("uniqueneedle", workspace="test", source_root=str(root), lexical_only=True)
     assert result["results"] == []
     assert result["degraded"] and not result["fully_indexed"]
-    assert result["index_state"] == "unverified"
-    assert result["stale_reason"] == "source_verification_unavailable"
-    assert not result["reindex_required"]
+    assert result["reindex_required"] is stale_chunker
+    assert result["index_state"] == ("stale" if stale_chunker else "unverified")
+    assert result["stale_reason"] == ("chunker_version_mismatch" if stale_chunker else "source_verification_unavailable")
 
 
 def test_http_rag_omits_changed_project_hit_without_lexical_retry(public_http_hub, monkeypatch, tmp_path):
