@@ -141,8 +141,30 @@ def test_provider_failure_returns_partial_snapshot_and_explicit_unknowns():
     )
     assert result["capabilities"]["cpu"] is False
     assert result["static_inventory"]["architecture"] is None
+    assert result["static_inventory"]["gpu_count"] is None
+    assert result["static_inventory"]["npu_count"] is None
+    assert any("static_inventory.gpu_count" in item for item in result["unknowns"])
+    assert any("static_inventory.npu_count" in item for item in result["unknowns"])
     assert result["sample_provenance"]["static_inventory"]["error"] == "RuntimeError"
     assert calls == [(("auto",), {"include_openvino": False})]
+
+
+def test_device_counts_distinguish_unknown_from_explicit_empty_inventory():
+    import json
+
+    for detector, expected in (
+        ({}, (None, None)),
+        ({"gpus": [], "npus": []}, (0, 0)),
+        ({"gpus": [], "npus": None}, (0, None)),
+        ({"gpus": {"name": "not a list"}, "npus": [{"vendor": "intel"}]}, (None, 1)),
+        ({"gpus": [None], "npus": []}, (None, 0)),
+        ({"gpus": [{"backend": "cuda"}, {"backend": "rocm"}], "npus": ["invalid"]}, (2, None)),
+    ):
+        result, _ = _providers(detector=detector)
+        snapshot = json.loads(json.dumps(result))["static_inventory"]
+        for key, count in zip(("gpu_count", "npu_count"), expected):
+            assert snapshot[key] == count
+            assert any(f"static_inventory.{key}:" in item for item in result["unknowns"]) is (count is None)
 
 
 def test_static_snapshot_is_portable_and_excludes_device_identifiers():

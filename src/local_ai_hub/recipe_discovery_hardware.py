@@ -27,6 +27,13 @@ def _number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
 
 
+def _reported_device_count(value: Any) -> int | None:
+    """Count reported device rows; missing or malformed inventory is unknown."""
+    if not isinstance(value, list) or any(not isinstance(row, Mapping) for row in value):
+        return None
+    return len(value)
+
+
 def _reported_backends(inventory: Mapping[str, Any]) -> list[str]:
     found: set[str] = set()
     for key in ("gpus", "npus", "openvino_devices"):
@@ -201,10 +208,13 @@ def detect_recipe_discovery_hardware(
         "architecture": architecture,
         "cpu": {"logical_threads": logical_threads, "isa_flags": isa_flags},
         "physical_memory_mib": physical_mib,
-        "gpu_count": len(inventory.get("gpus", [])) if isinstance(inventory.get("gpus"), list) else 0,
-        "npu_count": len(inventory.get("npus", [])) if isinstance(inventory.get("npus"), list) else 0,
+        "gpu_count": _reported_device_count(inventory.get("gpus")),
+        "npu_count": _reported_device_count(inventory.get("npus")),
         "reported_accelerator_backends": backends,
     }
+    for key in ("gpu_count", "npu_count"):
+        if public_inventory[key] is None:
+            unknowns.append(f"static_inventory.{key}: device inventory unavailable or malformed")
     capabilities = {
         "cpu": isinstance(inventory.get("cpu"), Mapping),
         # Explicit provider reports only; not proof runtime is installed or usable.
