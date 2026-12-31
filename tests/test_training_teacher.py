@@ -116,3 +116,28 @@ def test_embedding_labels_require_available_disjoint_candidates() -> None:
     assert validate_teacher_proposal(proposal).verified
     proposal["label"]["negative_ids"] = ["d1"]
     assert not validate_teacher_proposal(proposal).verified
+
+
+def test_embedding_teacher_rejects_empty_or_duplicated_triplet_sides() -> None:
+    proposal = _proposal("embedding")
+    proposal["input"] = {
+        "query": "symbol lookup", "candidate_ids": ["d1", "d2"],
+        "candidate_texts": ["def find(): pass", "README"], "contract_version": "retrieval-v1",
+    }
+    proposal["label"] = {"positive_ids": ["d1"], "negative_ids": []}
+    assert not validate_teacher_proposal(proposal).verified
+    proposal["label"] = {"positive_ids": ["d1", "d1"], "negative_ids": ["d2"]}
+    assert not validate_teacher_proposal(proposal).verified
+    proposal["label"] = {"positive_ids": ["d1"], "negative_ids": ["d2", "d2"]}
+    assert not validate_teacher_proposal(proposal).verified
+
+
+def test_embedding_teacher_rejects_duplicate_candidate_texts() -> None:
+    proposal = _proposal("embedding")
+    proposal["input"] = {
+        "query": "symbol lookup", "candidate_ids": ["d1", "d2"],
+        "candidate_texts": ["def find(): pass", "  DEF FIND():   PASS  "],
+        "contract_version": "retrieval-v1",
+    }
+    proposal["label"] = {"positive_ids": ["d1"], "negative_ids": ["d2"]}
+    assert not validate_teacher_proposal(proposal).verified

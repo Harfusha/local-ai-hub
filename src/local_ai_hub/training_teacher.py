@@ -44,6 +44,10 @@ def _is_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _normalized_text(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
 def _object(value: Any, keys: set[str], path: str, errors: list[str]) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         errors.append(f"{path} must be an object")
@@ -134,12 +138,16 @@ def validate_teacher_proposal(proposal: Mapping[str, Any], *, source_text: str |
                     or len(set(ids)) != len(ids) or not isinstance(texts, list) or len(texts) != len(ids)
                     or any(not _is_text(item) for item in texts)):
                 errors.append("embedding candidates need aligned unique ids and non-empty texts")
+            elif len({_normalized_text(item) for item in texts}) != len(texts):
+                errors.append("embedding candidate texts must be unique after normalization")
         if embedding_label is not None and embedding_input is not None:
             positive, negative = embedding_label["positive_ids"], embedding_label["negative_ids"]
             if (not isinstance(positive, list) or not isinstance(negative, list) or not positive
+                    or not negative
                     or any(not isinstance(item, str) for item in [*positive, *negative])
+                    or len(set(positive)) != len(positive) or len(set(negative)) != len(negative)
                     or set(positive) & set(negative)):
-                errors.append("embedding labels need positives and disjoint string negatives")
+                errors.append("embedding labels need unique positive and negative ids in disjoint non-empty sets")
             elif not set(positive + negative) <= set(embedding_input["candidate_ids"]):
                 errors.append("embedding labels reference unavailable candidates")
     elif task == "preprocessing":
