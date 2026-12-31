@@ -319,6 +319,115 @@ def test_cpu_rechecks_publication_after_cleanup(monkeypatch, split, change):
             assert result["cleanup_confirmed"] and "operation_not_started" not in result
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_managed_route_requires_one_reviewed_dataset_and_distinct_receipts(monkeypatch, device):
+    from local_ai_hub import model_capability_matrix as matrix
+    from local_ai_hub.nomic_managed_retrieval import qualified_nomic_retrieval_route
+
+    cfg = configured_nomic()
+    runtime = nomic_cuda_runtime_fingerprint()
+    extra = {}
+    if device == "cpu":
+        cfg = cpu_config()
+        del cfg["nomic_retrieval"]
+        receipt = _cpu_runtime_receipt()
+        runtime = receipt["runtime_fingerprint"]
+        cfg["nomic_cpu_retrieval"]["runtime_fingerprint"] = runtime
+        extra = {key: receipt[key] for key in (
+            "cpu_capabilities_sha256", "cleanup_receipt_id", "capacity_lease_receipt_id",
+            "owner_pid", "process_generation", "launch_receipt_id", "runtime_manifest_sha256")}
+        extra.update(nomic_cpu_runtime_receipt=receipt, nomic_cpu_runtime_receipt_id=receipt["receipt_id"])
+    cfg["_hardware"] = {"platform": "win32", "os": "Windows", "arch": "AMD64",
+                        "cpu": {"name": "fixture"}, "ram": {"total_gb": 32}}
+    host = receipt["host_fingerprint"] if device == "cpu" else matrix.host_fingerprint(cfg["_hardware"])
+    evidence = {}
+    monkeypatch.setattr(matrix, "load_capability_evidence", lambda _: evidence)
+
+    def prepare(*, mixed=False, duplicate=False):
+        qualifications, hosts = [], []
+        for role, purpose in matrix.EMBEDDING_RETRIEVAL_PURPOSES.items():
+            other = "document" if role == "query" else "query"
+            identity = "same" if duplicate else role
+            common = dict(model=NOMIC_V2_MOE_MODEL, model_digest=NOMIC_Q5_SHA256,
+                          language="cs", backend="llama_cpp", device=device, purpose=purpose,
+                          dataset_hash=("b" if mixed and role == "query" else "a") * 64,
+                          runtime_fingerprint=runtime, valid_until="2099-01-01T00:00:00Z")
+            qualifications.append(dict(common, **extra, receipt_id=identity, passed=True,
+                paired_qualification_id="same" if duplicate else other,
+                evaluation_kind="held_out", operator_reviewed=True, reviewer_id="fixture",
+                artifact_attestation={"artifact_digest": NOMIC_Q5_SHA256,
+                                      "pin_mode": "immutable_digest", "attestation_id": "test"}))
+            hosts.append(dict(common, qualification_receipt_id=identity, host_fingerprint=host,
+                cpu_capabilities_sha256=extra.get("cpu_capabilities_sha256"),
+                measured=True, measurement_kind="live", sample_count=20, load_state="cold",
+                p95_total_ms=1, latency_budget_ms=10, peak_memory_bytes=100, memory_budget_bytes=200))
+        evidence.update(embedding_retrieval_qualifications=qualifications,
+                        embedding_retrieval_host_results=hosts)
+
+    def resolve(role):
+        return qualified_nomic_retrieval_route(cfg, operation=role, language="cs")
+
+    prepare()
+    for role in ("query", "document"):
+        assert resolve(role)["qualification_id"] == role
+        for flag in ("rag", "local_models"):
+            cfg["features"] = {flag: False}
+            assert resolve(role) is None
+            del cfg["features"]
+    from local_ai_hub import nomic_candidate_execution
+    from local_ai_hub.embeddings import EmbeddingModel
+    from local_ai_hub.services import LocalAIServices
+
+    service = object.__new__(LocalAIServices)
+    service.config = cfg
+    service.embeddings = object.__new__(EmbeddingModel)
+    service.embeddings.config = cfg
+    service.embeddings.model_name = NOMIC_V2_MOE_MODEL
+    service.embeddings.backend = "llama_cpp"
+    service.embeddings.device = device
+    service._initialize_embedding_routes()
+    calls = []
+
+    def dispatch(owner, texts, **kwargs):
+        assert owner is service.embeddings and service._embedding_candidate_route_calls == 1
+        assert kwargs["expected_device"] == device and not kwargs["cancel_event"].is_set()
+        calls.append(kwargs["retrieval_route"]["qualification_id"])
+        return {"success": True}
+
+    monkeypatch.setattr(nomic_candidate_execution, "_run_owned_nomic", dispatch)
+
+    def through_service(allowed):
+        calls.clear()
+        from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+        budget = ExecutionBudget({"timeout_seconds": 30.0, "max_model_calls": 0,
+            "max_input_tokens_per_call": 512, "max_input_tokens": 1024, "max_output_tokens": 0,
+            "max_retries": 0, "max_model_switches": 0, "max_auxiliary_calls": 2,
+            "max_auxiliary_input_tokens": 1024})
+        with execution_budget_scope(budget):
+            query = service.embed(["alpha"], query=True, language="cs")
+            chunks = service.prepare_nomic_document_chunks(["alpha"], language="cs", splitter=lambda: None)
+        assert query["success"] is allowed and chunks["success"] is allowed, (query, chunks)
+        assert calls == (["query", "document"] if allowed else [])
+        assert service._embedding_candidate_route_calls == service._embedding_route_calls == 0
+
+    through_service(True)
+    for features in ({"rag": False}, {"local_models": False}, {"rag": 1}, None):
+        cfg["features"] = features
+        through_service(False)
+        del cfg["features"]
+    prepare(mixed=True)
+    through_service(False)
+    prepare(duplicate=True)
+    through_service(False)
+    prepare()
+    evidence["embedding_retrieval_qualifications"][0]["paired_qualification_id"] = "unrelated"
+    through_service(False)
+    prepare()
+    rows = evidence["embedding_retrieval_qualifications"]
+    rows.append(dict(rows[0], language="en"))
+    through_service(False)
+
+
 def test_cpu_runtime_receipt_requires_complete_runtime_owner_generation_and_cleanup():
     raw = _cpu_runtime_receipt()
     parsed = parse_nomic_cpu_runtime_receipt(raw)

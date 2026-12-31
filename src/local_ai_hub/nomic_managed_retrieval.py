@@ -23,6 +23,21 @@ def nomic_managed_retrieval_requested(config: dict[str, Any]) -> bool:
         return True
 
 
+def _reviewed_pair_matches(evidence: dict[str, Any], query_id: str, document_id: str) -> bool:
+    """Bind the two admitted purposes to unambiguous records from one evaluation dataset."""
+    if not query_id or not document_id or query_id == document_id:
+        return False
+    rows = evidence.get("embedding_retrieval_qualifications", ())
+    query = [row for row in rows if isinstance(row, dict) and row.get("receipt_id") == query_id]
+    document = [row for row in rows if isinstance(row, dict) and row.get("receipt_id") == document_id]
+    if len(query) != 1 or len(document) != 1:
+        return False
+    # The matrix has already verified the dataset hash and its host measurement.
+    return (query[0]["dataset_hash"] == document[0]["dataset_hash"]
+            and query[0].get("paired_qualification_id", document_id) == document_id
+            and document[0].get("paired_qualification_id", query_id) == query_id)
+
+
 def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
                                     language: str | None = None) -> dict[str, Any] | None:
     """Reuse the actual reviewed held-out/live host evidence resolver, not a new bool."""
@@ -38,8 +53,8 @@ def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
         if not nomic_cuda_retrieval_declared(config):
             return None
         features = config.get("features", {})
-        if (not isinstance(features, dict) or features.get("rag", True) is False
-                or features.get("local_models", True) is False):
+        if (not isinstance(features, dict) or features.get("rag", True) is not True
+                or features.get("local_models", True) is not True):
             return None
         space = nomic_cuda_retrieval_space_id(config)
         from .model_capability_matrix import (
@@ -63,7 +78,9 @@ def qualified_nomic_retrieval_route(config: dict[str, Any], *, operation: str,
             if len(rows) != 1:
                 return None
             matching[role] = rows[0]
-        if matching["query"]["host_fingerprint"] != matching["document"]["host_fingerprint"]:
+        if (matching["query"]["host_fingerprint"] != matching["document"]["host_fingerprint"]
+                or not _reviewed_pair_matches(evidence, matching["query"]["receipt_id"],
+                                              matching["document"]["receipt_id"])):
             return None
         return {"operation": operation, "language": language, "model": NOMIC_V2_MOE_MODEL,
                 "backend": "llama_cpp", "device": "cuda:0", "model_digest": NOMIC_Q5_SHA256,
@@ -82,7 +99,10 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
         return None
     language = language.strip().casefold() if isinstance(language, str) and language.strip() else "und"
     try:
-        if not nomic_cpu_retrieval_declared(config):
+        features = config.get("features", {})
+        if (not isinstance(features, dict) or features.get("rag", True) is not True
+                or features.get("local_models", True) is not True
+                or not nomic_cpu_retrieval_declared(config) or nomic_cuda_retrieval_declared(config)):
             return None
         from .nomic_retrieval_config import nomic_cpu_owner_config
         nomic_cpu_owner_config(config)
@@ -109,6 +129,8 @@ def qualified_nomic_cpu_retrieval_route(config: dict[str, Any], *, operation: st
         if any(len(by_purpose[purpose]) != 1 for purpose in (qpurpose, dpurpose)):
             return None
         query_row, document_row = by_purpose[qpurpose][0], by_purpose[dpurpose][0]
+        if not _reviewed_pair_matches(evidence, query_row["receipt_id"], document_row["receipt_id"]):
+            return None
         runtime = parse_nomic_cpu_runtime_receipt(query_row.get("nomic_cpu_runtime_receipt"))
         if (document_row.get("nomic_cpu_runtime_receipt") != query_row.get("nomic_cpu_runtime_receipt")
                 or query_row.get("nomic_cpu_runtime_receipt_id") != runtime.receipt_id

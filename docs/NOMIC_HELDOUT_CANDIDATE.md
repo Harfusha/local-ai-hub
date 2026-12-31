@@ -63,6 +63,10 @@ individual requests. The CPU route requires a current scheduler reservation
 and does not change the foreground server backend. Synthetic measurement
 remains CUDA-only.
 
+Ordinary CPU and CUDA retrieval require distinct query and document receipt
+IDs for the same reviewed dataset. Reused IDs, conflicting pair references
+and disabled RAG or local models prevent dispatch to the native owner.
+
 For ordinary CPU retrieval the owner rechecks qualification after cleanup,
 including for document splits. A cancelled request, expired qualification,
 changed runtime or mismatched CPU lease withholds the result. Unconfirmed
