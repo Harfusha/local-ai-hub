@@ -205,7 +205,7 @@ def _metrics(cases: dict[str, dict[str, Any]]) -> dict[str, float | int]:
     total = len(cases)
     accepted = [case for case in cases.values() if not case.get("abstained", False)]
     correct = sum(case["prediction"] == case["expected"] for case in accepted)
-    classes = {case["expected"] for case in cases.values()}
+    classes = sorted({case["expected"] for case in cases.values()})
     f1_values = []
     for category in classes:
         tp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] == category for c in cases.values())

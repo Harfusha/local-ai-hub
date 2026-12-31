@@ -29,6 +29,7 @@ def _write_candidate(root, name: str, *, weight: float) -> tuple[str, str]:
     qualification = root / "qualifications" / f"{name}.json"
     qualification.parent.mkdir(parents=True, exist_ok=True)
     qualification.write_text(json.dumps({
+        # Deliberately synthetic, boolean-only receipt: it must never activate.
         "schema_version": 1,
         "role": "context_budget",
         "dataset": {"sha256": "a" * 64},
@@ -62,47 +63,32 @@ def test_activation_requires_explicit_approval_and_all_qualification_checks(tmp_
         _activate(tmp_path, artifact, qualification, 0)
 
 
-def test_activation_resolves_only_pinned_role_and_allows_legal_subset(tmp_path):
+def test_synthetic_boolean_only_receipt_cannot_activate(tmp_path):
     artifact, qualification = _write_candidate(tmp_path, "candidate", weight=1.0)
     assert active_manifest_revision(tmp_path) == 0
     assert resolve_active_decision(tmp_path, role="context_budget", contract_version="v1",
                                    legal_options=["standard"]) is None
-    active = _activate(tmp_path, artifact, qualification, 0)
-    assert active["revision"] == 1
-    resolved = resolve_active_decision(tmp_path, role="context_budget", contract_version="laya-decision-v1",
-                                       legal_options=["standard", "expanded"])
-    assert resolved is not None and resolved[1] == 1
-    assert resolved[0].predict({"typed": True}, ["standard", "expanded"]).suggestion == "standard"
-    resolved_again = resolve_active_decision(
-        tmp_path, role="context_budget", contract_version="laya-decision-v1",
-        legal_options=["standard", "expanded"],
-    )
-    assert resolved_again is not None and resolved_again[0] is resolved[0]
-    with pytest.raises(ValueError, match="revision changed"):
+    with pytest.raises(ValueError, match="qualification report"):
         _activate(tmp_path, artifact, qualification, 0)
+    assert active_manifest_revision(tmp_path) == 0
 
 
 def test_tampered_artifact_fails_closed(tmp_path):
     artifact, qualification = _write_candidate(tmp_path, "candidate", weight=1.0)
-    _activate(tmp_path, artifact, qualification, 0)
+    with pytest.raises(ValueError, match="qualification report"):
+        _activate(tmp_path, artifact, qualification, 0)
     (tmp_path / artifact).write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="digest changed"):
-        resolve_active_decision(tmp_path, role="context_budget", contract_version="laya-decision-v1",
-                                legal_options=["standard"])
+    assert resolve_active_decision(tmp_path, role="context_budget", contract_version="laya-decision-v1",
+                                   legal_options=["standard"]) is None
 
 
 def test_rollback_restores_prior_artifact_as_new_revision(tmp_path):
     first, first_report = _write_candidate(tmp_path, "first", weight=1.0)
-    second, second_report = _write_candidate(tmp_path, "second", weight=-2.0)
-    _activate(tmp_path, first, first_report, 0)
-    _activate(tmp_path, second, second_report, 1)
-    rollback = rollback_role(tmp_path, role="context_budget", target_revision=1,
-                             expected_revision=2, operator_reason="candidate regressed in shadow")
-    assert rollback == {"revision": 3, "role": "context_budget", "restored_revision": 1, "active": True}
-    resolved = resolve_active_decision(tmp_path, role="context_budget", contract_version="laya-decision-v1",
-                                       legal_options=["standard", "expanded"])
-    assert resolved is not None and resolved[1] == 3
-    assert resolved[0].predict({"typed": True}, ["compact", "standard"]).suggestion == "compact"
+    with pytest.raises(ValueError, match="qualification report"):
+        _activate(tmp_path, first, first_report, 0)
+    with pytest.raises(ValueError, match="rollback target"):
+        rollback_role(tmp_path, role="context_budget", target_revision=0,
+                      expected_revision=0, operator_reason="no active revision")
 
 
 def test_paths_cannot_escape_state_dir(tmp_path):

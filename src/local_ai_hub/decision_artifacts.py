@@ -57,7 +57,7 @@ def activate_candidate(state_dir: str | Path, *, role: str, artifact_path: str |
     if model.role != role or set(model.options) != set(options):
         raise ValueError("artifact role or options do not match registered contract")
     report = _json(qualification, 2 * 1024 * 1024)
-    _qualified(report, role, artifact_sha)
+    _qualified(report, role, artifact_sha, contract_version)
     target = root / _ACTIVE
     target.parent.mkdir(parents=True, exist_ok=True)
     _no_links(root, target.parent)
@@ -109,7 +109,7 @@ def resolve_active_decision(state_dir: str | Path, *, role: str, contract_versio
     if (_digest(artifact) != record["artifact_sha256"] or _digest(qualification) != record["qualification_sha256"]
             or record["qualification_id"] != record["qualification_sha256"]):
         raise ValueError("active decision digest changed")
-    _qualified(_json(qualification, 2 * 1024 * 1024), role, record["artifact_sha256"])
+    _qualified(_json(qualification, 2 * 1024 * 1024), role, record["artifact_sha256"], contract_version)
     model = _cached_model(str(artifact), record["artifact_sha256"])
     if model.role != role or set(model.options) != set(registered):
         raise ValueError("active decision artifact no longer matches registered contract")
@@ -238,18 +238,141 @@ def _json(path: Path, max_bytes: int) -> dict[str, Any]:
     return value
 
 
-def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str) -> None:
-    candidate = report.get("candidate")
+def _valid_qualification_provenance(value: Any) -> bool:
+    if not isinstance(value, Mapping) or value.get("evidence_class") != "operator-reviewed-local":
+        return False
+    hashes = {"training_run_sha256", "candidate_artifact_bundle_sha256",
+              "baseline_report_sha256", "candidate_report_sha256"}
+    if set(value) == hashes | {"trainer", "dataset_manifest_sha256", "evidence_class"}:
+        hashes.add("dataset_manifest_sha256")
+        identity_ok = value["trainer"] == "decision_classical"
+    elif set(value) == hashes | {"base_model", "base_revision", "evidence_class"}:
+        identity_ok = all(isinstance(value[key], str) and value[key].strip()
+                          for key in ("base_model", "base_revision"))
+    else:
+        return False
+    return bool(identity_ok and all(isinstance(value[key], str) and _SHA.fullmatch(value[key]) for key in hashes))
+
+
+def _qualified(report: Mapping[str, Any], role: str, artifact_sha: str, contract_version: str) -> None:
+    """Check a complete content-bound receipt; this is not a signature check.
+
+    A local SHA-256 receipt detects accidental or post-qualification changes. It
+    cannot prove who produced the JSON or that caller-provided measurements are
+    truthful. Missing evidence and receipts explicitly marked synthetic fail
+    closed.
+    """
+    contract = report.get("decision_contract")
+    dataset, baseline, candidate = report.get("dataset"), report.get("baseline"), report.get("candidate")
+    provenance, thresholds, checks = report.get("provenance"), report.get("thresholds"), report.get("checks")
     model = candidate.get("model") if isinstance(candidate, Mapping) else None
-    checks, dataset = report.get("checks"), report.get("dataset")
-    if (report.get("schema_version") != 1 or report.get("role") != role
+    if (set(report) != {"schema", "schema_version", "trust_class", "decision_contract", "dataset",
+                       "baseline", "candidate", "thresholds", "checks", "recommendation", "activation",
+                       "provenance", "qualification_id", "activation_eligible"}
+            or report.get("schema") != "local-ai-hub-decision-qualification"
+            or report.get("schema_version") != 2
+            or report.get("trust_class") != "local-content-bound-not-cryptographically-authenticated"
+            or report.get("activation_eligible") is not True
+            or report.get("role") is not None
             or report.get("recommendation") != "shadow_candidate"
             or report.get("activation") != "not_performed"
-            or not isinstance(checks, Mapping) or not checks or any(value is not True for value in checks.values())
-            or not isinstance(dataset, Mapping) or not isinstance(dataset.get("sha256"), str)
-            or _SHA.fullmatch(dataset["sha256"]) is None
-            or not isinstance(model, Mapping) or model.get("artifact_sha256") != artifact_sha):
-        raise ValueError("qualification report does not verify this artifact")
+            or not isinstance(contract, Mapping)
+            or set(contract) != {"role", "version", "legal_options"}
+            or contract.get("role") != role
+            or contract.get("version") != contract_version
+            or contract.get("legal_options") != list(_registered_options(role))
+            or not isinstance(dataset, Mapping)
+            or set(dataset) != {"sha256", "splits"}
+            or not isinstance(dataset.get("sha256"), str) or _SHA.fullmatch(dataset["sha256"]) is None
+            or not isinstance(dataset.get("splits"), Mapping)
+            or set(dataset["splits"]) != {"train", "dev", "test"}
+            or not isinstance(baseline, Mapping) or set(baseline) != {"model", "metrics", "cases"}
+            or not isinstance(candidate, Mapping) or set(candidate) != {"model", "metrics", "cases"}
+            or not isinstance(model, Mapping) or model.get("artifact_sha256") != artifact_sha
+            or not isinstance(thresholds, Mapping) or not thresholds
+            or not isinstance(checks, Mapping) or set(checks) != set(thresholds)
+            or any(value is not True for value in checks.values())
+            or not _valid_qualification_provenance(provenance)
+            or not _paired_case_receipt(baseline, candidate, dataset)
+            or not _receipt_metrics_match(baseline)
+            or not _receipt_metrics_match(candidate)
+            or not _receipt_checks_match(baseline, candidate, thresholds, checks)
+            or not _valid_qualification_id(report)):
+        raise ValueError("qualification report does not verify this artifact and contract")
+
+
+def _valid_qualification_id(report: Mapping[str, Any]) -> bool:
+    supplied = report.get("qualification_id")
+    if not isinstance(supplied, str) or _SHA.fullmatch(supplied) is None:
+        return False
+    unsigned = {key: value for key, value in report.items() if key != "qualification_id"}
+    encoded = json.dumps(unsigned, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest() == supplied
+
+
+def _paired_case_receipt(baseline: Mapping[str, Any], candidate: Mapping[str, Any], dataset: Mapping[str, Any]) -> bool:
+    left, right = baseline.get("cases"), candidate.get("cases")
+    if not isinstance(left, list) or not isinstance(right, list) or not left or len(left) != len(right):
+        return False
+    if not isinstance(baseline.get("metrics"), Mapping) or not isinstance(candidate.get("metrics"), Mapping):
+        return False
+    ids_left = [item.get("id") for item in left if isinstance(item, Mapping)]
+    ids_right = [item.get("id") for item in right if isinstance(item, Mapping)]
+    test_count = dataset["splits"]["test"].get("row_count") if isinstance(dataset["splits"]["test"], Mapping) else None
+    return (len(ids_left) == len(left) and ids_left == ids_right and len(set(ids_left)) == len(ids_left)
+            and all(a.get("expected") == b.get("expected") for a, b in zip(left, right))
+            and type(test_count) is int and test_count == len(left))
+
+
+def _receipt_metrics_match(result: Mapping[str, Any]) -> bool:
+    cases = result.get("cases")
+    metrics = result.get("metrics")
+    if not isinstance(cases, list) or not isinstance(metrics, Mapping):
+        return False
+    if any(not isinstance(item, Mapping) or not isinstance(item.get("abstained", False), bool)
+           or "expected" not in item or "prediction" not in item for item in cases):
+        return False
+    accepted = [item for item in cases if item.get("abstained", False) is False]
+    total = len(cases)
+    accuracy = sum(item.get("prediction") == item.get("expected") for item in accepted) / len(accepted) if accepted else 0.0
+    false_accepts = sum(item.get("prediction") != item.get("expected") for item in accepted)
+    classes = sorted({item["expected"] for item in cases})
+    f1_values = []
+    for category in classes:
+        tp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] == category for c in cases)
+        fp = sum(not c.get("abstained", False) and c["prediction"] == category and c["expected"] != category for c in cases)
+        fn = sum(c["expected"] == category and (c.get("abstained", False) or c["prediction"] != category) for c in cases)
+        denominator = 2 * tp + fp + fn
+        f1_values.append(2 * tp / denominator if denominator else 0.0)
+    from statistics import mean
+    macro_f1 = mean(f1_values) if f1_values else 0.0
+    from .qualification_metrics import optional_metrics
+    optional = optional_metrics(cases)
+    base_keys = {"cases", "coverage", "accuracy", "false_accepts", "macro_f1"}
+    if set(metrics) - base_keys != set(optional) or any(metrics[key] != value for key, value in optional.items()):
+        return False
+    return (metrics.get("cases") == total and metrics.get("coverage") == len(accepted) / total
+            and metrics.get("accuracy") == accuracy and metrics.get("false_accepts") == false_accepts
+            and metrics.get("macro_f1") == macro_f1)
+
+
+def _receipt_checks_match(baseline: Mapping[str, Any], candidate: Mapping[str, Any],
+                          thresholds: Mapping[str, Any], checks: Mapping[str, Any]) -> bool:
+    for metric, threshold in thresholds.items():
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            return False
+        if metric.endswith("_delta_min"):
+            name = metric.removesuffix("_delta_min")
+            value, base = candidate["metrics"].get(name), baseline["metrics"].get(name)
+            passed = isinstance(value, (int, float)) and isinstance(base, (int, float)) and value - base >= threshold
+        else:
+            value = candidate["metrics"].get(metric)
+            if not isinstance(value, (int, float)):
+                return False
+            passed = value >= threshold if metric in {"coverage", "accuracy", "macro_f1"} else value <= threshold
+        if checks.get(metric) is not passed:
+            return False
+    return True
 
 
 def _validate_record(record: Any) -> None:
