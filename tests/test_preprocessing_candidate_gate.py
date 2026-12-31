@@ -24,7 +24,8 @@ def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
 
         result = run_paired_preprocessing(cases=cases, output_schema={"type": "object"},
             identities=identities, admitted=lambda *_: True, execute=execute, evidence_class=evidence_class)
-        reports.append({**result, "pipeline_manifest_sha256": "c" * 64, "contract_version": "card-v1",
+        reports.append({**result, "holdout_identity_sha256": "f" * 64,
+                        "pipeline_manifest_sha256": "c" * 64, "contract_version": "card-v1",
                         "split_counts": {"train": 2, "dev": 2, "test": 2}})
     draft = {"schema": "dflash2-measurement-v1", "draft_family": "DFlash2",
              "candidate_identity": identities["candidate"], "pipeline_sha256": "c" * 64,
@@ -85,6 +86,11 @@ def test_changed_weights_and_incomplete_phases_fail_closed():
     args["reports"].pop()
     args["report_sha256"].pop()
     with pytest.raises(ValueError, match="cold and warm"):
+        qualify_preprocessing_candidate(**args)
+    args = fixture()
+    args["reports"][0]["holdout_identity_sha256"] = "e" * 64
+    args["report_sha256"][0] = _digest(args["reports"][0])
+    with pytest.raises(ValueError, match="same holdout"):
         qualify_preprocessing_candidate(**args)
     args = fixture()
     args["reports"][0]["cases"]["candidate"][0]["complete"] = False

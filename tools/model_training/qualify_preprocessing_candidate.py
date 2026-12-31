@@ -79,6 +79,7 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             or type(limits["min_cases_per_language_phase"]) is not int):
         raise ValueError("invalid quality limits")
     arms = {"baseline": {}, "candidate": {}}
+    holdout_identity = None
     for report, pin in zip(reports, report_sha256, strict=True):
         if not isinstance(pin, str) or not _SHA.fullmatch(pin) or _digest(report) != pin:
             raise ValueError("paired report digest mismatch")
@@ -89,6 +90,13 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
                 or report.get("evidence_class") not in ("synthetic-fixture", "operator-reviewed-local")
                 or report.get("activation_eligible") is not False):
             raise ValueError("paired report identity mismatch")
+        identity = report.get("holdout_identity_sha256")
+        if not isinstance(identity, str) or not _SHA.fullmatch(identity):
+            raise ValueError("exact holdout identity required")
+        if holdout_identity is None:
+            holdout_identity = identity
+        elif identity != holdout_identity:
+            raise ValueError("paired reports must use the same holdout")
         cases = report.get("cases")
         if not isinstance(cases, dict) or set(cases) != set(arms):
             raise ValueError("paired cases required")
@@ -215,7 +223,8 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
     if draft_receipt is not None:
         reviewed = reviewed and draft_receipt.get("evidence_class") == "operator-reviewed-local"
     return {"schema": "preprocessing-candidate-qualification-v1", "target": target,
-            "pipeline_sha256": pipeline_sha256, "contract_version": contract_version,
+            "pipeline_sha256": pipeline_sha256, "holdout_identity_sha256": holdout_identity,
+            "contract_version": contract_version,
             "schema_sha256": schema_sha256, "export_manifest_sha256": export_manifest_sha256,
             "identities": identities, "report_sha256": report_sha256,
             "metrics": metrics, "by_language_phase": subgroup, "checks": checks, "draft": draft,

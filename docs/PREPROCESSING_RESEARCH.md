@@ -60,7 +60,9 @@ contains language, phase and field-to-source-span evidence. Spans must match
 the approved teacher evidence. Supply the actual resource admission and
 execution callbacks. They receive prompts without expected answers. The report
 binds the manifest, annotations, schema and runtime identities. Use separate
-runs for cold and warm phases. Synthetic evidence cannot be marked
+runs for cold and warm phases. The holdout identity binds prompts, expected
+answers, evidence and schema across both phases. Qualification rejects
+reports with different holdout identities. Synthetic evidence cannot be marked
 operator-reviewed. The report remains unqualified for activation.
 
 ## Candidate qualification

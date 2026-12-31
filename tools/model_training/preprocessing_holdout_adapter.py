@@ -56,6 +56,15 @@ def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, 
                       "expected": expected, "evidence": annotation["evidence"]})
     result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
                                       admitted=admitted, execute=execute, evidence_class=evidence_class)
-    return {**result, "pipeline_manifest_sha256": manifest["sha256"], "contract_version": versions.pop(),
+    # Bind cold and warm runs to the same prompts, answers and evidence.
+    # Phase is deliberately excluded so the same holdout can be measured twice.
+    holdout_identity = _digest({
+        "pipeline_manifest_sha256": manifest["sha256"],
+        "output_schema": output_schema,
+        "cases": sorted(({key: value for key, value in case.items() if key != "phase"}
+                         for case in cases), key=lambda case: case["id"]),
+    })
+    return {**result, "holdout_identity_sha256": holdout_identity,
+            "pipeline_manifest_sha256": manifest["sha256"], "contract_version": versions.pop(),
             "annotation_sha256": _digest(dict(annotations)),
             "split_counts": {name: len(rows) for name, rows in splits.items()}}

@@ -41,6 +41,16 @@ def test_reviewed_holdout_only_sends_prompts_to_admitted_runtime():
     assert result["metrics"]["candidate"]["required_fact_recall"] == 1
     assert result["pipeline_manifest_sha256"] == manifest["sha256"]
     assert result["activation_eligible"] is False
+    annotations["c"]["phase"] = "cold"
+    cold = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
+        output_schema={"type": "object", "required": ["name"]}, identities=identities,
+        admitted=lambda *_: True, execute=execute, evidence_class="synthetic-fixture")
+    assert cold["holdout_identity_sha256"] == result["holdout_identity_sha256"]
+    annotations["c"]["language"] = "cs"
+    changed = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
+        output_schema={"type": "object", "required": ["name"]}, identities=identities,
+        admitted=lambda *_: True, execute=execute, evidence_class="synthetic-fixture")
+    assert changed["holdout_identity_sha256"] != result["holdout_identity_sha256"]
 
 
 def test_holdout_rejects_unbound_annotations_and_synthetic_promotion():
