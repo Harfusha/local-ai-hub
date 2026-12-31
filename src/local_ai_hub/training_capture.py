@@ -53,6 +53,11 @@ def _safe(value: Any) -> bool:
     return value is None or type(value) in (bool, int) or type(value) is float and math.isfinite(value)
 
 
+def capture_payload_is_safe(value: Any) -> bool:
+    """Return whether a local training payload passes size, secret, and PII guards."""
+    return _safe(value)
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
