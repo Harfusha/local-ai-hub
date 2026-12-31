@@ -320,9 +320,34 @@ def test_recent_activity_does_not_permanently_starve_another_project(scheduler, 
     assert instance._next_cpu_project()["root"] == "waiting"
 
 
-def test_serviced_queued_root_loses_recent_request_priority_to_stale_peer(scheduler):
+def test_serviced_requests_release_single_slot_during_continuous_indexing(scheduler, monkeypatch):
     instance, connect = scheduler
-    instance.max_preprocessing_projects = 2
+    instance.max_preprocessing_projects = 1
+    now = [10000.0]
+    monkeypatch.setattr("local_ai_hub.preprocess.time.time", lambda: now[0])
+    add(connect, "active", "queued", 9998, 9999, phase="hash")
+    for phase in ("serena_optional", "diagnostics"):
+        add(connect, phase, "waiting", 9990, 9000, phase=phase)
+
+    dispatched = []
+    for _ in range(16):
+        root = instance._next_cpu_project()["root"]
+        dispatched.append(root)
+        now[0] += 30
+        with closing(connect()) as con:
+            con.execute("UPDATE projects SET updated_at=? WHERE root=?", (now[0], root))
+            if root == "active":
+                # Another request arrived while this step was in flight.
+                con.execute("UPDATE projects SET last_requested_at=? WHERE root='active'", (now[0] - 1,))
+            con.commit()
+    assert dispatched[0] == "active"
+    assert set(dispatched[10:12]) == {"serena_optional", "diagnostics"}
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_serviced_queued_root_loses_recent_request_priority_to_stale_peer(scheduler, slots):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = slots
     add(connect, "stale", "queued", 9000, 9000, phase="files")
     add(connect, "recently-served", "queued", 9999, 9990, phase="files")
 

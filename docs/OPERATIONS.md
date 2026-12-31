@@ -98,6 +98,11 @@ A queued project retains its next phase and any measured progress. Its
 and `external_indexes.serena` for the last reported Serena state. A phase name
 alone cannot confirm that an external indexer is running.
 
+A recent request can move a queued or waiting project ahead of older work.
+Once the project records a later update, that request loses its initial
+priority. Projects waiting at least five minutes can then take the next
+available slot, even when the configured limit is one.
+
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.
 Neither phase can run on the GPU worker. Foreground CPU indexing admission

@@ -342,8 +342,11 @@ class PreprocessControlsMixin(PreprocessState):
                WHERE paused=0 AND phase<>?
                  AND status IN ('queued','running','waiting','error')
                ORDER BY force_refresh DESC,
-                        CASE WHEN status IN ('queued','waiting') AND last_requested_at>=? THEN 0 ELSE 1 END,
-                        CASE WHEN status IN ('queued','waiting') AND last_requested_at>=? THEN last_requested_at END DESC,
+                        -- Match worker priority only until the next progress update.
+                        CASE WHEN status IN ('queued','waiting') AND last_requested_at>=?
+                                  AND last_requested_at>=updated_at THEN 0 ELSE 1 END,
+                        CASE WHEN status IN ('queued','waiting') AND last_requested_at>=?
+                                  AND last_requested_at>=updated_at THEN last_requested_at END DESC,
                         CASE WHEN updated_at<=? THEN 0 ELSE 1 END,
                         CASE WHEN updated_at<=? AND last_requested_at>=? THEN 0 ELSE 1 END,
                         CASE WHEN updated_at<=? AND last_requested_at>=? THEN last_requested_at END DESC,
