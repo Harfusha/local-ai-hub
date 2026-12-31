@@ -8,6 +8,8 @@ import re
 from local_ai_hub.owned_qwen_speculation_measurement import measure_owned_qwen_speculation
 from local_ai_hub.preprocessing_paired_benchmark import _digest
 from .preprocessing_holdout_adapter import prepare_reviewed_preprocessing_holdout, speculation_judgments
+from .export_nomic_q5 import MODEL_STORE
+from .verify_preprocessing_export import verify_preprocessing_export
 from .qualify_qwen_speculation import run_paired_speculation
 
 
@@ -40,7 +42,8 @@ def run_reviewed_qwen_speculation(*, manifest, annotations, output_schema, candi
     return {"report": report, "receipt": receipt, "receipt_sha256": _digest(receipt)}
 
 
-def run_owned_reviewed_qwen_speculation(*, owner, **kwargs):
+def run_owned_reviewed_qwen_speculation(*, owner, export_directory, export_manifest_sha256,
+                                        training_receipt_sha256, model_store=MODEL_STORE, **kwargs):
     """Run through a resource owner that admits and identifies each native mode.
 
     owner.admit(identity, mode) and owner.current(identity, mode) must verify
@@ -66,6 +69,13 @@ def run_owned_reviewed_qwen_speculation(*, owner, **kwargs):
                                                prompt=prompt, current=current)
 
     try:
+        manifest = verify_preprocessing_export(directory=export_directory, target="qwen35_4b_q4_dflash2",
+            manifest_sha256=export_manifest_sha256, training_receipt_sha256=training_receipt_sha256,
+            model_store=model_store)
+        if manifest["gguf_sha256"] != kwargs["candidate_identity"]["artifact_sha256"]:
+            raise ValueError("verified export differs from candidate")
+        if manifest["data_class"] == "synthetic-fixture" and kwargs.get("evidence_class") == "operator-reviewed-local":
+            raise ValueError("synthetic export cannot be operator-reviewed")
         return run_reviewed_qwen_speculation(**kwargs, admitted=admitted, execute=execute)
     finally:
         if owner.close() is not True:

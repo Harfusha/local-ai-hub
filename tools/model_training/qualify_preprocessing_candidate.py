@@ -263,6 +263,21 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             "trust_class": "local-content-bound-not-authenticated"}
 
 
+def qualify_verified_preprocessing_candidate(*, export_directory, export_file_sha256,
+                                            training_receipt_sha256, model_store=None, **request):
+    """Verify local export bytes before evaluating reviewed qualification evidence."""
+    from .export_nomic_q5 import MODEL_STORE
+    from .verify_preprocessing_export import verify_preprocessing_export
+
+    manifest = verify_preprocessing_export(directory=export_directory, target=request["target"],
+        manifest_sha256=export_file_sha256, training_receipt_sha256=training_receipt_sha256,
+        model_store=MODEL_STORE if model_store is None else model_store)
+    if request.get("export_manifest") != manifest:
+        raise ValueError("qualification manifest differs from verified export")
+    result = qualify_preprocessing_candidate(**request)
+    return {**result, "export_files_verified": True}
+
+
 def main():
     """Evaluate an operator-supplied local qualification request."""
     import argparse
@@ -270,6 +285,9 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request", type=Path, help="Local JSON qualification request")
+    parser.add_argument("--export-directory", type=Path)
+    parser.add_argument("--export-file-sha256")
+    parser.add_argument("--training-receipt-sha256")
     args = parser.parse_args()
 
     def unique_object(pairs):
@@ -288,7 +306,17 @@ def main():
                              object_pairs_hook=unique_object, parse_constant=reject_constant)
         if not isinstance(request, dict):
             raise ValueError("qualification request must be an object")
-        result = qualify_preprocessing_candidate(**request)
+        pins = (args.export_directory, args.export_file_sha256, args.training_receipt_sha256)
+        if any(value is not None for value in pins):
+            if not all(value is not None for value in pins):
+                raise ValueError("all export verification arguments are required")
+            result = qualify_verified_preprocessing_candidate(export_directory=args.export_directory,
+                export_file_sha256=args.export_file_sha256,
+                training_receipt_sha256=args.training_receipt_sha256, **request)
+        else:
+            if request.get("export_manifest", {}).get("data_class") == "operator-reviewed-local":
+                raise ValueError("reviewed qualification requires verified export files")
+            result = qualify_preprocessing_candidate(**request)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.exit(2, f"qualification failed: {exc}\n")

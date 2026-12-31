@@ -52,12 +52,16 @@ def test_draft_quality_regression_blocks_shadow():
     assert result["recommendation"] == "retain_baseline"
 
 
-def test_owned_runner_checks_modes_and_cleanup(monkeypatch):
+def test_owned_runner_checks_modes_and_cleanup(monkeypatch, tmp_path):
+    from test_verify_preprocessing_export import make_export
     from test_preprocessing_holdout_adapter import fixture as holdout_fixture
     from tools.model_training.reviewed_qwen_speculation import run_owned_reviewed_qwen_speculation
 
     manifest, annotations, identities = holdout_fixture()
+    export_args, exported, _, _ = make_export(tmp_path,
+        ("qwen35_4b_q4_dflash2", "qwen_preprocessing_q4_export.v1", "Q4_K_M", 12))
     candidate = identities["candidate"]
+    candidate["artifact_sha256"] = exported["gguf_sha256"]
     draft_identity = {"target_sha256": candidate["artifact_sha256"], "draft_sha256": "d" * 64,
                       **{key: candidate[key] for key in ("runtime_sha256", "hardware_sha256", "generation_sha256")}}
 
@@ -94,7 +98,10 @@ def test_owned_runner_checks_modes_and_cleanup(monkeypatch):
 
     monkeypatch.setattr("tools.model_training.reviewed_qwen_speculation.measure_owned_qwen_speculation", measure)
     kwargs = {"manifest": manifest, "annotations": annotations, "output_schema": {"type": "object"},
-              "candidate_identity": candidate, "draft_identity": draft_identity, "evidence_class": "synthetic-fixture"}
+              "candidate_identity": candidate, "draft_identity": draft_identity, "evidence_class": "synthetic-fixture",
+              "export_directory": export_args["directory"], "model_store": export_args["model_store"],
+              "export_manifest_sha256": export_args["manifest_sha256"],
+              "training_receipt_sha256": export_args["training_receipt_sha256"]}
     owner = Owner()
     result = run_owned_reviewed_qwen_speculation(owner=owner, **kwargs)
     assert owner.closed and result["receipt"]["accepted_tokens"] == 3

@@ -85,6 +85,14 @@ Pins for this command use SHA-256 of UTF-8 canonical JSON
 (sorted keys, compact separators, Unicode preserved), not the file bytes.
 Training input and worker receipts retain their own file-byte pins.
 
+For operator-reviewed qualification, supply `--export-directory`,
+`--export-file-sha256` and `--training-receipt-sha256`. The file pin covers
+the exact manifest bytes. The verifier checks the actual GGUF, tensor types,
+sidecar inventory and hashes inside the canonical model store. The owned
+Qwen measurement runner also requires this verification before admission.
+`python -m tools.model_training.verify_preprocessing_export --help` lists
+standalone verification arguments. Verification does not qualify or activate.
+
 The command recomputes paired quality, language/phase coverage, latency and
 memory checks. Qwen additionally checks draft acceptance, speed and memory
 against the exact exported candidate. Synthetic evidence can exercise the
