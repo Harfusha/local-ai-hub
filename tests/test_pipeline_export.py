@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import pytest
+
+from tools.model_training.pipeline_export import export_preprocessing_sft_rows
+from tools.model_training.manifest import validate_dataset_pair
+
+
+def _example(record_id: str, split: str, source: str) -> dict[str, object]:
+    return {
+        "record_id": record_id,
+        "group_id": f"group-{record_id}",
+        "split": split,
+        "sample": {
+            "input": {"source": source, "contract_version": "card-v1"},
+            "contract_version": "card-v1",
+            "model_version": "preprocessor-v1",
+            "provenance": {"source": "authorized-local-fixture"},
+        },
+        "events": [
+            {
+                "stage": "candidate",
+                "teacher_verified": True,
+                "validator_version": "teacher-validation-v1",
+                "teacher": {"model": "local-teacher", "revision": "teacher-r1"},
+                "confidence": 0.94,
+                "evidence": [{"start": 0, "end": len(source), "quote": source}],
+                "ideal_output": '{"name":"card"}',
+            },
+            {"stage": "approved", "reviewer": "fixture-reviewer"},
+        ],
+    }
+
+
+def test_export_preserves_three_group_splits_and_passes_sft_validation(tmp_path) -> None:
+    sources = [
+        "class Alpha: source establishes alpha card fields and validation.",
+        "def beta(records): source describes beta fields and record mapping.",
+        "module Gamma stores gamma fields; parser validates offsets and ranges.",
+    ]
+    manifest = {
+        "task_type": "preprocessing",
+        "examples": [
+            _example("rec-a", "train", sources[0]),
+            _example("rec-b", "dev", sources[1]),
+            _example("rec-c", "test", sources[2]),
+        ],
+    }
+
+    exported = export_preprocessing_sft_rows(manifest)
+
+    assert [len(exported[split]) for split in ("train", "dev", "test")] == [1, 1, 1]
+    train_path, test_path = tmp_path / "train.jsonl", tmp_path / "test.jsonl"
+    import json
+
+    train_path.write_text(json.dumps(exported["train"][0]) + "\n", encoding="utf-8")
+    test_path.write_text(json.dumps(exported["test"][0]) + "\n", encoding="utf-8")
+    checked = validate_dataset_pair(
+        train_path, test_path, task_type="preprocessing_sft",
+        output_schema={"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+    )
+    assert checked["train_rows"] == checked["evaluation_rows"] == 1
+
+
+def test_export_rejects_unapproved_candidate() -> None:
+    example = _example("rec-a", "train", "class Alpha has grounded fields.")
+    example["events"] = example["events"][:1]
+    with pytest.raises(ValueError, match="not human approved"):
+        export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
+
+
+def test_export_does_not_accept_fabricated_evidence() -> None:
+    example = _example("rec-a", "train", "class Alpha has grounded fields.")
+    example["events"][0]["evidence"][0]["quote"] = "different text"
+    manifest = {"task_type": "preprocessing", "examples": [example]}
+    with pytest.raises(ValueError, match="evidence does not match"):
+        export_preprocessing_sft_rows(manifest)
