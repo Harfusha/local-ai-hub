@@ -59,6 +59,16 @@ def test_openvino_smoke_scopes_environment_to_child(tmp_path, monkeypatch, profi
     assert receipt["process_terminated"] and not receipt["physical_qualification"]
 
 
+@pytest.mark.parametrize("devices", [
+    NATIVE_DEVICES,
+    "  OPENVINO0: Intel CPU\r\n\tOPENVINO1:   Intel(R) Arc(TM) Graphics (iGPU)  \r\n"
+    "OPENVINO2: Intel(R) AI Boost\r\nOPENVINO3: Intel Arc A770\r\n",
+    "OPENVINO0: Intel Core Ultra 7 155H\nOPENVINO1: Intel Arc 140V Graphics",
+])
+def test_openvino_accepts_only_the_named_integrated_gpu(devices):
+    assert smoke._openvino_integrated_device_matches(devices, "OPENVINO1")
+
+
 def test_openvino_requires_advertised_device_option(tmp_path, monkeypatch):
     profile = stock._profile("gemma-notebook-arc-ov-4096")
     monkeypatch.setattr(smoke, "_sha256_file", lambda _p: (1, profile["runtime"]["executable_sha256"]))
@@ -75,6 +85,15 @@ def test_openvino_requires_advertised_device_option(tmp_path, monkeypatch):
     "OPENVINO1: Intel Arc A770",
     "OPENVINO1: Intel Arc Graphics\nOPENVINO2: Intel Iris Graphics",
     "OPENVINO1: Intel CPU",
+    "OPENVINO1: Intel(R) AI Boost",
+    "OPENVINO1: Intel integrated NPU",
+    "OPENVINO1: Intel integrated CPU",
+    "OPENVINO1: Intel integrated AI Boost",
+    "OPENVINO1:\nOPENVINO2: Intel Arc Graphics",
+    "OPENVINO1: \r\n\r\n  OPENVINO2: Intel Arc Graphics",
+    "OPENVINO1: Intel Arc Graphics\nOPENVINO2:",
+    "OPENVINO1: Intel CPU\nOPENVINO1: Intel Arc Graphics",
+    "OPENVINO0: Intel CPU\nOPENVINO0: Intel AI Boost\nOPENVINO1: Intel Arc Graphics",
 ])
 def test_openvino_rejects_unverified_native_device(tmp_path, monkeypatch, devices):
     profile = stock._profile("gemma-notebook-arc-ov-4096")

@@ -255,12 +255,27 @@ def _probe_llama_server_devices(executable: Path, environment: Mapping[str, str]
 def _openvino_integrated_device_matches(output: str, selected: str) -> bool:
     from .hardware import _device_name_key, _intel_gpu_kind
 
-    if type(output) is not str or len(output) > 1_000_000:
+    if (type(output) is not str or len(output) > 1_000_000
+            or type(selected) is not str or not re.fullmatch(r"OPENVINO[0-9]+", selected, re.I)):
         return False
-    rows = re.findall(r"^\s*(OPENVINO\d+):\s*(.+)$", output, re.I | re.M)
-    integrated = [(device.upper(), name) for device, name in rows
-                  if "intel" in name.casefold() and _intel_gpu_kind(_device_name_key(name)) == "integrated"]
-    return len(integrated) == 1 and integrated[0][0] == selected.upper()
+    # Device identifiers and display names must come from the same line.
+    # An empty name or duplicate alias leaves the inventory ambiguous.
+    rows = []
+    for line in output.splitlines():
+        match = re.fullmatch(r"[ \t]*(OPENVINO[0-9]+):[ \t]*(.*)", line, re.I)
+        if match:
+            rows.append((match[1].upper(), match[2].strip()))
+    if (not rows or any(not name for _, name in rows)
+            or len({device for device, _ in rows}) != len(rows)):
+        return False
+    integrated = []
+    for device, name in rows:
+        key = _device_name_key(name)
+        if ("intel" in key.split() and _intel_gpu_kind(key) == "integrated"
+                and re.search(r"\b(?:arc|iris|uhd|igpu|gpu|graphics)\b", key)
+                and not re.search(r"\b(?:cpu|npu|neural|ai boost)\b", key)):
+            integrated.append(device)
+    return integrated == [selected.upper()]
 
 
 def _append_flag(argv: list[str], supported: frozenset[str], flag: str, value: Any) -> None:
