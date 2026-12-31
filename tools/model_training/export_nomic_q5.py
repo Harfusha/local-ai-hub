@@ -26,7 +26,7 @@ def _sha(path: Path) -> str:
 
 
 def _pinned(path: Path, expected: str) -> None:
-    if not _SHA.fullmatch(expected) or not path.is_file() or _sha(path) != expected:
+    if not isinstance(expected, str) or not _SHA.fullmatch(expected) or not path.is_file() or _sha(path) != expected:
         raise ValueError(f"missing or mismatched pinned file: {path.name}")
 
 
@@ -35,6 +35,34 @@ def _within(path: Path, root: Path) -> Path:
     if not resolved.is_relative_to(root.resolve()) or resolved == root.resolve():
         raise ValueError("model path must be inside the canonical model store")
     return resolved
+
+
+def verify_nomic_q5_export(*, directory: Path, manifest_sha256: str,
+                           checkpoint_tree_sha256: str, model_store: Path = MODEL_STORE) -> dict:
+    """Verify a pinned export before handing it to a separate qualification runner."""
+    directory = _within(directory, model_store)
+    manifest_path = directory / "manifest.json"
+    model_path = directory / "model-Q5_K_M.gguf"
+    if any(path.is_symlink() or path.resolve() != path for path in (manifest_path, model_path)):
+        raise ValueError("linked export files are not allowed")
+    _pinned(manifest_path, manifest_sha256)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (not isinstance(manifest, dict) or manifest.get("schema") != "nomic_q5_export.v1"
+            or manifest.get("status") != "exported_unqualified"
+            or manifest.get("base_model") != "nomic-ai/nomic-embed-text-v2-moe"
+            or manifest.get("quantization") != "Q5_K_M" or manifest.get("deploy_dimension") != 256
+            or manifest.get("qualified") is not False or manifest.get("activated") is not False
+            or manifest.get("dimension_verified") is not False
+            or not _SHA.fullmatch(checkpoint_tree_sha256)
+            or manifest.get("checkpoint_tree_sha256") != checkpoint_tree_sha256):
+        raise ValueError("export manifest does not match the requested checkpoint contract")
+    _pinned(model_path, manifest.get("gguf_sha256", ""))
+    if model_path.stat().st_size != manifest.get("gguf_bytes"):
+        raise ValueError("GGUF size differs from manifest")
+    with model_path.open("rb") as stream:
+        if stream.read(4) != b"GGUF":
+            raise ValueError("export is not GGUF")
+    return manifest
 
 
 def export_nomic_q5(*, checkpoint: Path, receipt: Path, receipt_sha256: str,
@@ -102,11 +130,27 @@ def export_nomic_q5(*, checkpoint: Path, receipt: Path, receipt_sha256: str,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("checkpoint", "receipt", "converter", "quantizer", "output"):
-        parser.add_argument("--" + name, required=True, type=Path)
+        parser.add_argument("--" + name, type=Path)
     for name in ("receipt", "converter", "quantizer"):
-        parser.add_argument("--" + name + "-sha256", required=True)
+        parser.add_argument("--" + name + "-sha256")
+    parser.add_argument("--verify-export", type=Path)
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--checkpoint-tree-sha256")
     parser.add_argument("--execute", action="store_true", help="Run local conversion after verification")
-    print(json.dumps(export_nomic_q5(**vars(parser.parse_args())), sort_keys=True, allow_nan=False))
+    args = vars(parser.parse_args())
+    directory = args.pop("verify_export")
+    manifest_hash = args.pop("manifest_sha256")
+    checkpoint_hash = args.pop("checkpoint_tree_sha256")
+    if directory is not None:
+        if not manifest_hash or not checkpoint_hash or any(args.values()):
+            parser.error("verification requires only --verify-export and both identity hashes")
+        result = verify_nomic_q5_export(directory=directory, manifest_sha256=manifest_hash,
+                                        checkpoint_tree_sha256=checkpoint_hash)
+    else:
+        if manifest_hash or checkpoint_hash or any(value is None for key, value in args.items() if key != "execute"):
+            parser.error("export requires checkpoint, receipt, converter, quantizer, output and file hashes")
+        result = export_nomic_q5(**args)
+    print(json.dumps(result, sort_keys=True, allow_nan=False))
 
 
 if __name__ == "__main__":

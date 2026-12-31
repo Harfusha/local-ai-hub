@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.model_training.export_nomic_q5 import export_nomic_q5
+from tools.model_training.export_nomic_q5 import export_nomic_q5, verify_nomic_q5_export
 from tools.model_training.nomic_training_runner import _tree_fingerprint
 
 
@@ -51,6 +51,14 @@ def test_plan_and_export_are_unqualified(inputs, monkeypatch):
     assert result["gguf_sha256"] == sha(inputs["output"] / "model-Q5_K_M.gguf")
     assert len(calls) == 2 and calls[1][-1] == "Q5_K_M"
     assert json.loads((inputs["output"] / "manifest.json").read_text()) == result
+    verification = dict(directory=inputs["output"], manifest_sha256=sha(inputs["output"] / "manifest.json"),
+                        checkpoint_tree_sha256=result["checkpoint_tree_sha256"], model_store=inputs["model_store"])
+    assert verify_nomic_q5_export(**verification) == result
+    with pytest.raises(ValueError, match="checkpoint contract"):
+        verify_nomic_q5_export(**{**verification, "checkpoint_tree_sha256": "0" * 64})
+    (inputs["output"] / "model-Q5_K_M.gguf").write_bytes(b"GGUFmodified")
+    with pytest.raises(ValueError, match="pinned file"):
+        verify_nomic_q5_export(**verification)
     with pytest.raises(ValueError):
         export_nomic_q5(**inputs, execute=True)
 
