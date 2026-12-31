@@ -233,3 +233,55 @@ def test_unmapped_candidate_document_prevents_verified_zero(source_db_factory):
 
     assert _standalone_candidate_coverage(original, candidate, {}) == {
         "status": "mismatch", "source_count": 0, "candidate_count": 0}
+
+
+def test_final_candidate_coverage_ignores_project_owned_documents(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+
+    project_path = "src/app.py"
+    project_hash = hashlib.sha1(b"project source", usedforsecurity=False).hexdigest()
+    for con in (original, candidate):
+        con.execute("INSERT INTO files VALUES (?,?,?)", ("standalone", project_path, project_hash))
+        con.execute("INSERT INTO rag_documents VALUES (?,?)", ("standalone", project_path))
+        con.execute("INSERT INTO project_file_owners VALUES (?,?,?)", (
+            "standalone", project_path, "C:/project"))
+    candidate.execute("DROP TABLE nomic_shadow_source_map")
+    candidate.execute("""
+        CREATE TABLE nomic_shadow_final_source_map(
+            candidate_workspace TEXT NOT NULL, candidate_path TEXT NOT NULL,
+            original_workspace TEXT NOT NULL, root_path_sha256 TEXT NOT NULL,
+            source_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            raw_content_sha256 TEXT NOT NULL, indexed_input_sha256 TEXT NOT NULL,
+            content_bytes INTEGER NOT NULL, updated_at_ns INTEGER NOT NULL,
+            candidate_content_hash TEXT NOT NULL,
+            PRIMARY KEY(candidate_workspace,candidate_path),
+            UNIQUE(original_workspace,source_id)
+        )
+    """)
+    receipt = original.execute("""
+        SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+               indexed_input_sha256,content_bytes,updated_at_ns,raw_content
+        FROM rag_original_sources
+    """).fetchone()
+    (workspace, path, root_hash, source_id, generation, raw_hash, input_hash,
+     content_bytes, updated_ns, raw_content) = receipt
+    indexed = f"Title: title\nContent:\n{raw_content.strip()}".encode("utf-8")
+    candidate.execute("INSERT INTO files VALUES (?,?,?)", (
+        workspace, path, hashlib.sha1(indexed, usedforsecurity=False).hexdigest()))
+    candidate.execute("INSERT INTO rag_documents VALUES (?,?)", (workspace, path))
+    candidate.execute("INSERT INTO nomic_shadow_final_source_map VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+        workspace, path, workspace, root_hash, source_id, generation, raw_hash, input_hash,
+        content_bytes, updated_ns, hashlib.sha256(indexed).hexdigest()))
+
+    coverage = _standalone_candidate_coverage(
+        original, candidate, {(workspace, path): source.encode("utf-8")})
+    assert coverage == {"status": "verified", "source_count": 1, "candidate_count": 1}
+
+    candidate.execute("INSERT INTO files VALUES (?,?,?)", (
+        workspace, "extra-unmapped.md", hashlib.sha1(b"extra", usedforsecurity=False).hexdigest()))
+    candidate.execute("INSERT INTO rag_documents VALUES (?,?)", (workspace, "extra-unmapped.md"))
+    coverage = _standalone_candidate_coverage(
+        original, candidate, {(workspace, path): source.encode("utf-8")})
+    assert coverage == {"status": "mismatch", "source_count": 1, "candidate_count": 1}

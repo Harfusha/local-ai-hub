@@ -196,6 +196,7 @@ def test_registered_owner_final_builder_binds_closed_session_and_returns_staging
     root.mkdir()
     snapshot = _snapshot(root)
     source = _SourceStore(tmp_path / "source.sqlite3", snapshot)
+    retained_source_before = source.path.read_bytes()
     owner = _Owner()
     made = []
 
@@ -218,6 +219,7 @@ def test_registered_owner_final_builder_binds_closed_session_and_returns_staging
     assert result["production_authorized"] is False
     assert result["activation_allowed"] is False
     assert result["full_coverage_verified"] is False
+    assert source.path.read_bytes() == retained_source_before
     assert Path(result["index_path"]).is_file()
     binding = result["artifact_binding"]
     assert binding["candidate_only"] is True

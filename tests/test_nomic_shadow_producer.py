@@ -8,6 +8,7 @@ import sqlite3
 import time
 import threading
 
+from local_ai_hub.nomic_contract import NOMIC_V2_MOE_MODEL
 from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_shadow_producer import produce_nomic_shadow_index
 
@@ -18,7 +19,7 @@ def _snapshot(text: str, generation: int = 1, source_id: str | None = None):
     raw = text.encode()
     receipt = {
         "schema": "hub-rag-original-document-source/1", "workspace": "default",
-        "root_path_sha256": "b" * 64,
+        "path": "doc:source", "root_path_sha256": "b" * 64,
         "source_id": source_id or "ragdoc:" + hashlib.sha256(b"one").hexdigest(),
         "generation": generation, "raw_content_sha256": hashlib.sha256(raw).hexdigest(),
         "indexed_input_sha256": hashlib.sha256(raw).hexdigest(),
@@ -59,7 +60,15 @@ class SourceStore:
 class Owner:
     def __init__(self, device="cpu"):
         self.cpu_selected = device == "cpu"
-        self._receipt = {"runtime_fingerprint": RUNTIME, "model_digest": NOMIC_Q5_SHA256}
+        self._owner_process = (4321, 987654321)
+        self._receipt = {
+            "model": NOMIC_V2_MOE_MODEL,
+            "model_digest": NOMIC_Q5_SHA256,
+            "device": "cpu" if self.cpu_selected else "CUDA0",
+            "runtime_fingerprint": RUNTIME,
+            "native_process_identity": self._owner_process,
+            "candidate_shadow_session_id": "c" * 32,
+        }
         self._session_deadline = time.monotonic() + 30
         self._session_should_stop = None
         self.active = False
@@ -72,12 +81,18 @@ class Owner:
             yield self
         finally:
             self.active = False
+            startup = json.dumps(self._receipt, sort_keys=True, separators=(",", ":"),
+                                 ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.terminal = {
-                "session_id": "c" * 32, "startup_receipt_sha256": "d" * 64,
+                "schema": "hub-nomic-shadow-terminal-owner-receipt/1",
+                "session_id": self._receipt["candidate_shadow_session_id"],
+                "startup_receipt_sha256": hashlib.sha256(startup).hexdigest(),
                 "runtime_fingerprint": RUNTIME, "model_digest": NOMIC_Q5_SHA256,
                 "device": "cpu" if self.cpu_selected else "cuda:0",
-                "cleanup_confirmed": True,
+                "native_process_identity": self._owner_process,
+                "terminal_ns": time.perf_counter_ns(), "cleanup_confirmed": True,
             }
+            self._receipt = None
 
     def candidate_shadow_terminal_receipt(self):
         return self.terminal
@@ -222,3 +237,23 @@ def test_same_id_update_at_finalization_serializes_after_candidate_publication(t
     assert finished.is_set()
     assert source.receipt["generation"] == 2
     assert Path(result["index_path"]).is_file()
+
+
+def test_terminal_startup_digest_mismatch_blocks_publication(tmp_path):
+    receipt, snapshot = _snapshot("startup binding mismatch")
+    source = SourceStore(receipt, snapshot)
+    owner = Owner()
+    original_session = owner.candidate_shadow_session
+
+    @contextmanager
+    def mismatched_session(deadline, stop):
+        with original_session(deadline, stop):
+            yield owner
+        owner.terminal["startup_receipt_sha256"] = "0" * 64
+
+    owner.candidate_shadow_session = mismatched_session
+    result = _run(tmp_path, source, receipt, owner)
+
+    assert result["success"] is False
+    assert "does not bind captured startup" in result["error"]
+    assert not list(Path(tmp_path).rglob("*.sqlite3"))

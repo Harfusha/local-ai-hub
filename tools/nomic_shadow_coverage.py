@@ -318,6 +318,117 @@ def _standalone_source_inventory(
         }
 
 
+def _standalone_final_candidate_coverage(
+    legacy: sqlite3.Connection,
+    candidate: sqlite3.Connection,
+    source_snapshot: Mapping[tuple[str, str], bytes | str],
+    source_count: int,
+) -> dict[str, Any]:
+    """Verify final conventional DB maps standalones to their original paths."""
+    fields = (
+        "candidate_workspace", "candidate_path", "original_workspace", "root_path_sha256",
+        "source_id", "generation", "raw_content_sha256", "indexed_input_sha256",
+        "content_bytes", "updated_at_ns", "candidate_content_hash",
+    )
+    try:
+        columns = {row[1] for row in candidate.execute(
+            "PRAGMA table_info(nomic_shadow_final_source_map)")}
+        if not set(fields).issubset(columns):
+            return {"status": "unknown_final_map_schema", "source_count": source_count,
+                    "candidate_count": None}
+        map_rows = candidate.execute(
+            "SELECT " + ",".join("m." + field for field in fields)
+            + ",f.source_hash,"
+              "(SELECT COUNT(*) FROM files x WHERE x.workspace=m.candidate_workspace AND x.path=m.candidate_path),"
+              "(SELECT COUNT(*) FROM rag_documents d WHERE d.workspace=m.candidate_workspace AND d.path=m.candidate_path),"
+              "(SELECT COUNT(*) FROM project_file_owners o WHERE o.workspace=m.candidate_workspace AND o.path=m.candidate_path) "
+              "FROM nomic_shadow_final_source_map m "
+              "LEFT JOIN files f ON f.workspace=m.candidate_workspace AND f.path=m.candidate_path "
+              "ORDER BY m.candidate_workspace,m.candidate_path"
+        ).fetchall()
+        originals = legacy.execute("""
+            SELECT workspace,path,root_path_sha256,source_id,generation,raw_content_sha256,
+                   indexed_input_sha256,title,metadata_json,content_bytes,updated_at_ns
+            FROM rag_original_sources ORDER BY workspace,path
+        """).fetchall()
+        map_count = candidate.execute(
+            "SELECT COUNT(*) FROM nomic_shadow_final_source_map").fetchone()[0]
+        document_keys = candidate.execute("""
+            SELECT d.workspace,d.path FROM rag_documents d
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM project_file_owners o
+                  WHERE o.workspace=d.workspace AND o.path=d.path
+             )
+             ORDER BY d.workspace,d.path
+        """).fetchall()
+    except sqlite3.Error:
+        return {"status": "unknown_final_map_unreadable", "source_count": source_count,
+                "candidate_count": None}
+    if map_count != len(map_rows) or len(originals) != source_count or len(map_rows) != source_count:
+        return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
+    expected = {}
+    for (workspace, path, root_digest, source_id, generation, raw_digest, input_digest,
+         title, metadata_json, content_bytes, updated_ns) in originals:
+        raw = source_snapshot.get((workspace, path))
+        if type(raw) is str:
+            raw_text = raw
+        elif type(raw) is bytes:
+            try:
+                raw_text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return {"status": "unknown_source_payload_not_reverified",
+                        "source_count": source_count, "candidate_count": None}
+        else:
+            return {"status": "unknown_source_payload_not_reverified",
+                    "source_count": source_count, "candidate_count": None}
+        try:
+            metadata = json.loads(metadata_json)
+        except (TypeError, ValueError):
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
+        if type(title) is not str or type(metadata) is not dict:
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
+        parts = [f"Title: {title}"]
+        if metadata:
+            parts.append(f"Metadata: {metadata_json}")
+        parts.append(f"Content:\n{raw_text.strip()}")
+        indexed = "\n".join(parts).encode("utf-8")
+        if (len(raw_text.encode("utf-8")) != content_bytes
+                or hashlib.sha256(indexed).hexdigest() != input_digest):
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": 0}
+        key = (workspace, path)
+        expected[key] = ((workspace, root_digest, source_id, generation, raw_digest,
+                          input_digest, content_bytes, updated_ns), indexed)
+    matched = set()
+    candidate_keys = set()
+    valid = 0
+    for row in map_rows:
+        (candidate_workspace, candidate_path, original_workspace, root_digest, source_id,
+         generation, raw_digest, input_digest, content_bytes, updated_ns, candidate_hash,
+         file_source_hash, file_count, document_count, owner_count) = row
+        key = (original_workspace, candidate_path)
+        pair = expected.get(key)
+        candidate_key = (candidate_workspace, candidate_path)
+        if (pair is None or key in matched or candidate_key in candidate_keys
+                or candidate_workspace != original_workspace):
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+        matched.add(key)
+        candidate_keys.add(candidate_key)
+        receipt, indexed = pair
+        if ((original_workspace, root_digest, source_id, generation, raw_digest,
+             input_digest, content_bytes, updated_ns) != receipt
+                or candidate_path != key[1]
+                or candidate_hash != input_digest
+                or candidate_hash != hashlib.sha256(indexed).hexdigest()
+                or file_source_hash != hashlib.sha1(indexed, usedforsecurity=False).hexdigest()
+                or (file_count, document_count, owner_count) != (1, 1, 0)):
+            return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+        valid += 1
+    if matched != set(expected) or candidate_keys != {(ws, path) for ws, path in document_keys}:
+        return {"status": "mismatch", "source_count": source_count, "candidate_count": valid}
+    return {"status": "verified" if valid else "verified_zero",
+            "source_count": source_count, "candidate_count": valid}
+
+
 def _standalone_candidate_coverage(
     legacy: sqlite3.Connection,
     candidate: sqlite3.Connection,
@@ -330,6 +441,16 @@ def _standalone_candidate_coverage(
     if source_snapshot is None or original["payload_status"] != "matched":
         return {"status": "unknown_source_payload_not_reverified",
                 "source_count": original["count"], "candidate_count": None}
+    try:
+        final_map = candidate.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nomic_shadow_final_source_map'"
+        ).fetchone()
+    except sqlite3.Error:
+        return {"status": "unknown_final_map_unreadable", "source_count": original["count"],
+                "candidate_count": None}
+    if final_map is not None:
+        return _standalone_final_candidate_coverage(
+            legacy, candidate, source_snapshot, original["count"])
     map_fields = (
         "candidate_workspace", "candidate_path", "original_workspace", "root_path_sha256",
         "source_id", "generation", "raw_content_sha256", "indexed_input_sha256",
