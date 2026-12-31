@@ -210,6 +210,11 @@ def nomic_wire_content(text: str, *, query: bool) -> str:
     return apply_nomic_prefix(text, query=query)
 
 
+def normalized_nomic_input(value: str) -> str:
+    """Identity shared by held-out duplicate checks and historical screening."""
+    return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+
 class NomicHoldoutInputs:
     """Enforce distinct source and model inputs within each role/language."""
 
@@ -219,7 +224,7 @@ class NomicHoldoutInputs:
     def add(self, text: str, *, query: bool, language: str) -> str:
         wire = nomic_wire_content(text, query=query)
         keys = {
-            (query, language, kind, " ".join(unicodedata.normalize("NFKC", value).split()).casefold())
+            (query, language, kind, normalized_nomic_input(value))
             for kind, value in (("source", text), ("wire", wire))
         }
         if self._seen.intersection(keys):

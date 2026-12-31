@@ -169,6 +169,21 @@ and input digests only. Independent review must still verify source provenance,
 normalized text, calibration and prior qualification coverage, and labels.
 No exit code grants admission or authorizes activation.
 
+To also check the draft text, supply `text` for every document and case.
+Run the same command in the Hub Python environment with Unicode 15.1.0,
+adding `--text-history nomic-exclusion-text-identities-5fab8e1f8d62.json`
+and `--text-history-sha256 5fab8e1f8d6289ad67cd97ac042324e8e9d1d9685286810107b941bcdee00433`.
+Keep both exports outside Git. This supplement covers 1,784 queries and
+1,137 documents across the three splits and challenge512. It binds the
+original export and compares both source text and Nomic-prefixed input
+after NFKC, whitespace consolidation and case folding. A matching row
+counts once in `query_text_hits` or `document_text_hits`, even when both
+forms match. The comparison spans roles and languages. A miss does not
+rule out paraphrases or reuse of other evaluation sets. Without the
+supplement, `normalized_text_checked` stays false. If the requested text
+check cannot import the Hub package, the command returns `hub_unavailable`
+with exit code 2. Run it in the installed Hub environment.
+
 ## Evidence readiness
 
 No eligible independently reviewed Nomic holdout dataset is present. The
