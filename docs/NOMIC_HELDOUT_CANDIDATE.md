@@ -85,7 +85,14 @@ smoke establish an isolated 768D request only. The long12 report establishes
 paired rank identity for its tested arms, but is not independent judged
 relevance. Its embedded CPU runtime roster does not match the current CUDA
 owner pin `edd94067afd63cc66a514c60c33b8d815b4f41f70e7eb96f7482d892bc966d96`.
-No launcher or model was run from that package.
+The verified `nomic-runtime-manifest.json` entry has SHA-256
+`c4cde442cdfc34527d104007a7c495774a9ab8ea810a895483eb02b1f1b4b35c`, records
+host `NTB-HP08`, and embeds CPU runtime roster SHA
+`15c4a82d3a06d061d77de3d47bceaf0c038cfc7c090cfb83635122431be18cc6`. It has
+no precomputed host fingerprint. Record a measured host fingerprint for audit,
+but determine profile applicability from CPU architecture, ISA/features, RAM,
+and exact runtime evidence rather than a hostname or serial match. No launcher
+or model was run from that package.
 
 The missing request input is a separately reviewed, source-anchored dataset
 with at least 20 queries and 20 documents for each of `cs` and `en`, complete
@@ -95,10 +102,11 @@ sets. The operator must supply the dataset SHA-256 and a time-bounded
 `nomic_operator_heldout_attestation.v1` assertion; this assertion remains
 unverified provenance and cannot qualify a route by itself.
 
-The retained-owner workload prototype accepts 80-160 distinct role/language
-requests and records one request latency per item inside a single owner job.
-Its terminal contract requires the owner cleanup receipts and pre-close
-retained-job observation. That path is currently CUDA-only and remains
-unconnected to the HTTP adapter. NTB CPU needs a separate observer and receipt
-contract for its CPU owner; do not pass its manifest through the CUDA pin or
-route it through repeated one-request probes.
+The retained-owner workload accepts 80-160 distinct role/language requests
+and records one request latency per item inside a single owner job. Its
+terminal contract requires owner cleanup receipts and a pre-close retained-job
+observation. The source path is wired through the HTTP adapter, but it has not
+been exercised against a real held-out dataset or the installed Hub. NTB CPU
+needs a separate observer and receipt contract for its CPU owner; do not pass
+its manifest through the CUDA pin or route it through repeated one-request
+probes.
