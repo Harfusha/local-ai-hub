@@ -12,6 +12,8 @@ def _seal(manifest):
     manifest["sha256"] = hashlib.sha256(raw).hexdigest()
     return manifest
 
+from file_card_fixture import CONTRACT, file_card_response
+from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
 from tools.model_training.artifact_identity import sha256_file
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
 from tools.model_training.pipeline_export import write_preprocessing_sft_dataset
@@ -27,19 +29,19 @@ def job(tmp_path):
     examples = []
     for split in ("train", "dev", "test"):
         source = f"Synthetic {split} module defines a field."
+        card = file_card_response(source)
         examples.append({"record_id": split, "group_id": split, "split": split,
-            "sample": {"input": {"source": source, "contract_version": "card-v1"},
-                       "contract_version": "card-v1", "model_version": "fixture",
+            "sample": {"input": {"source": source, "contract_version": CONTRACT},
+                       "contract_version": CONTRACT, "model_version": "fixture",
                        "provenance": {"source": "synthetic-fixture"}},
             "events": [{"stage": "candidate", "task": "preprocessing", "proposal_schema_version": 1,
-                "input": {"source": source, "contract_version": "card-v1"},
+                "input": {"source": source, "contract_version": CONTRACT},
                 "raw_output": "synthetic raw output", "reason": "Synthetic source checked.",
                 "teacher_verified": True, "validator_version": "fixture-v1",
                 "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
-                "evidence": [{"start": 0, "end": len(source), "quote": source}],
-                "ideal_output": '{"name":"card"}', "label": {"name": "card"}},
+                **card},
                 {"stage": "approved", "reviewer": "fixture", "reason": "Synthetic source checked.",
-                 "label": '{"name":"card"}'}]})
+                 "label": card["ideal_output"]}]})
     approved = tmp_path / "approved.json"
     approved.write_text(json.dumps(_seal({"task_type": "preprocessing", "examples": examples})), encoding="utf-8")
     splits = tmp_path / "splits"
@@ -48,7 +50,7 @@ def job(tmp_path):
     manifest.write_text(json.dumps({"schema_version": 1, "name": "fixture", "task_type": "preprocessing_sft",
         "base_model": str(base), "revision": "a" * 40, "train_file": str(splits / "train.jsonl"),
         "evaluation_file": str(splits / "dev.jsonl"), "output_dir": str(store / "output"),
-        "system_prompt": "Return JSON", "output_schema": {"type": "object", "required": ["name"]},
+        "system_prompt": "Return JSON", "output_schema": FILE_CARD_GENERATION_SCHEMA,
         "approved_manifest_sha256": sha256_file(approved),
         "preprocessing_target": {"model_family": "qwen3.5-4b", "base_model": "Qwen/Qwen3.5-4B",
             "deployment_quantization": "Q4_K_M", "base_model_revision": "a" * 40,
