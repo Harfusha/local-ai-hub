@@ -31,7 +31,7 @@ def _manifest() -> dict:
                 "sample": {
                     "role": "context_budget",
                     "input": {"features": {
-                        "tokens": 500 if label == "compact" else 6000,
+                        "tokens": 500 + index if label == "compact" else 6000 + index,
                         "pressure": "high" if label == "compact" else "low",
                     }},
                     "allowed_options": ["compact", "standard"],
@@ -126,6 +126,17 @@ def test_shared_orchestrator_retries_after_partial_decision_output_write(tmp_pat
     assert receipt["state"] == "complete"
     assert report_path.exists()
     assert receipt["activation"] == "not_performed"
+
+
+def test_rejects_identical_decision_features_across_grouped_splits():
+    manifest = _manifest()
+    train_sample = next(row["sample"] for row in manifest["examples"] if row["split"] == "train")
+    test_row = next(row for row in manifest["examples"] if row["split"] == "test")
+    test_row["sample"] = copy.deepcopy(train_sample)
+    _resign(manifest)
+
+    with pytest.raises(ValueError, match="identical decision features cross dataset splits"):
+        train_manifest(manifest, role="context_budget")
 
 
 def test_trains_matching_runtime_artifact_and_reports_only_final_test_metrics():

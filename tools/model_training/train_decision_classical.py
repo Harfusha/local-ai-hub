@@ -60,6 +60,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         raise ValueError("manifest has no approved examples")
 
     groups: dict[str, str] = {}
+    feature_examples: dict[str, tuple[str, str]] = {}
     rows: list[dict[str, Any]] = []
     option_contract: tuple[str, ...] | None = None
     split_labels: dict[str, set[str]] = {split: set() for split in _SPLITS}
@@ -111,6 +112,21 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         label = approval["label"]
         if label not in options:
             raise ValueError("approved label is outside allowed_options")
+        feature_digest = _sha256(_canonical({
+            "role": role,
+            "contract_version": sample["contract_version"],
+            "allowed_options": options,
+            "features": features,
+        }))
+        previous_feature = feature_examples.get(feature_digest)
+        if previous_feature is not None:
+            previous_split, previous_label = previous_feature
+            if previous_split != split:
+                raise ValueError("identical decision features cross dataset splits")
+            if previous_label != label:
+                raise ValueError("identical decision features have conflicting approved labels")
+            raise ValueError("duplicate decision feature example in dataset")
+        feature_examples[feature_digest] = (split, label)
         split_labels[split].add(label)
         rows.append({"split": split, "group_id": group, "features": encoded, "label": label})
     if option_contract is None or any(not any(row["split"] == split for row in rows) for split in _SPLITS):
