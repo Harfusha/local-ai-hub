@@ -160,9 +160,25 @@ def _validate_nomic_dataset(path: str | Path, manifest: Mapping[str, Any]) -> Pa
 def register_nomic_contrastive_trainer(
     orchestrator: TrainingOrchestrator,
     *,
-    train: TrainManifest,
+    train: TrainManifest | None = None,
+    device: str = "cpu",
+    gpu_admission_check: Callable[[], bool] | None = None,
+    model_store_root: str | Path = "C:/AI/models",
+    snapshot_root: str | Path | None = None,
+    output_root: str | Path | None = None,
 ) -> None:
-    """Register Nomic worker only when a real model-specific backend is supplied."""
+    """Register local Nomic trainer; CUDA needs an explicit admission checker."""
+    if train is None:
+        from .nomic_training_runner import make_local_nomic_trainer
+
+        store = Path(model_store_root).resolve()
+        train = make_local_nomic_trainer(
+            model_store_root=store,
+            snapshot_root=snapshot_root or store / "huggingface" / "hub" / "models--nomic-ai--nomic-embed-text-v2-moe" / "snapshots",
+            output_root=output_root or store / "local-ai-hub" / "trained" / "nomic-v2-moe",
+            device=device,
+            gpu_admission_check=gpu_admission_check,
+        )
     if not callable(train):
         raise ValueError("an executable Nomic contrastive trainer callback is required")
 

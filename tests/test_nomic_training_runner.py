@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from tools.model_training.nomic_training_runner import _evaluate_triplets, make_local_nomic_trainer
+from tools.model_training.orchestrator_adapters import NOMIC_TRAINING_TASK, register_nomic_contrastive_trainer
+from tools.model_training.train_nomic_v2_moe import build_training_manifest, validate_disjoint_partitions
+
+
+def _dataset(tmp_path):
+    rows = []
+    for split in ("train", "validation", "holdout"):
+        project = f"project-{split}"
+        positive = f"positive source for {project}"
+        negative = f"negative source for {project}"
+        rows.append({
+            "triplet_id": f"triplet-{split}",
+            "split": split,
+            "query": f"query about {project}",
+            "positive": positive,
+            "negative": negative,
+            "group_id": project,
+            "negative_group_id": project,
+            "project_id": project,
+            "query_group_id": f"query-family-{split}",
+            "positive_source_sha256": hashlib.sha256(positive.encode()).hexdigest(),
+            "negative_source_sha256": hashlib.sha256(negative.encode()).hexdigest(),
+            "label_source": "human_reviewed",
+            "label_reference": f"review-{split}",
+        })
+    dataset_path = tmp_path / "approved-triplets.jsonl"
+    payload = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in rows).encode()
+    dataset_path.write_bytes(payload)
+    validation = validate_disjoint_partitions(rows)
+    manifest = build_training_manifest(base_model_revision="a" * 40, epochs=1, batch_size=1)
+    manifest["dataset_input"] = {"sha256": hashlib.sha256(payload).hexdigest(), "row_count": len(rows)}
+    manifest["dataset_validation"] = {
+        "valid": True,
+        "counts": validation["counts"],
+        "disjoint_checks_passed": True,
+    }
+    manifest_path = tmp_path / "nomic-run.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest_path, dataset_path
+
+
+def test_local_trainer_requires_exact_local_snapshot_and_never_downloads(tmp_path):
+    store = tmp_path / "models"
+    snapshots = store / "huggingface" / "hub" / "models--nomic-ai--nomic-embed-text-v2-moe" / "snapshots"
+    output = store / "local-ai-hub" / "trained" / "nomic"
+    manifest, dataset = _dataset(tmp_path)
+    train = make_local_nomic_trainer(snapshot_root=snapshots, output_root=output, model_store_root=store)
+
+    with pytest.raises(ValueError, match="refuses all model downloads"):
+        train(manifest, dataset_path=dataset, allow_model_download=True)
+    with pytest.raises(FileNotFoundError, match="pinned local Nomic snapshot unavailable"):
+        train(manifest, dataset_path=dataset, allow_model_download=False)
+    assert not output.exists()
+
+
+def test_local_trainer_blocks_cuda_without_owner_admission(tmp_path):
+    store = tmp_path / "models"
+    with pytest.raises(ValueError, match="explicit owner admission checker"):
+        make_local_nomic_trainer(
+            snapshot_root=store / "snapshots",
+            output_root=store / "trained",
+            model_store_root=store,
+            device="cuda",
+        )
+
+
+def test_local_trainer_rechecks_dataset_checksum_before_model_load(tmp_path):
+    store = tmp_path / "models"
+    manifest, dataset = _dataset(tmp_path)
+    dataset.write_text(dataset.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    train = make_local_nomic_trainer(
+        snapshot_root=store / "snapshots", output_root=store / "trained", model_store_root=store,
+    )
+    with pytest.raises(ValueError, match="bytes do not match run manifest"):
+        train(manifest, dataset_path=dataset, allow_model_download=False)
+
+
+def test_orchestrator_registers_local_trainer_without_injected_fake(tmp_path):
+    class Registry:
+        def register(self, task, callback):
+            self.task = task
+            self.callback = callback
+
+    registry = Registry()
+    register_nomic_contrastive_trainer(registry, model_store_root=tmp_path / "models")
+    assert registry.task == NOMIC_TRAINING_TASK
+    assert callable(registry.callback)
+
+
+def test_triplet_eval_reports_accuracy_and_margin_per_dimension():
+    class Encoder:
+        def encode(self, texts, **_kwargs):
+            vectors = {"query": [1.0, 0.0], "positive": [1.0, 0.0], "negative": [0.0, 1.0]}
+            return [vectors[text] for text in texts]
+
+    row = {"query": "query", "positive": "positive", "negative": "negative"}
+    metrics = _evaluate_triplets(Encoder(), [row], [1, 2], 1)
+    assert metrics["1"]["triplet_accuracy"] == 1.0
+    assert metrics["2"]["mean_positive_negative_margin"] == pytest.approx(1.0)
+    assert metrics["2"]["triplet_count"] == 1

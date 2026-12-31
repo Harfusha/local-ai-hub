@@ -1,0 +1,313 @@
+"""Offline-only Nomic v2 MoE contrastive trainer.
+
+Weights and training outputs stay in the canonical model store. The callback
+does not download models, publish artifacts, or activate a trained candidate.
+CUDA requires an explicit admission checker supplied by the owning scheduler.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+from typing import Any, Callable, Mapping
+
+from tools.model_training.train_nomic_v2_moe import validate_disjoint_partitions
+from local_ai_hub.nomic_contract import validate_nomic_embedding_dim
+
+_MODEL_ID = "nomic-ai/nomic-embed-text-v2-moe"
+_REVISION = re.compile(r"[0-9a-f]{40}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _digest(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    try:
+        manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read Nomic run manifest: {exc}") from exc
+    if not isinstance(manifest, dict) or manifest.get("schema") != "nomic_v2_moe_training_manifest.v1":
+        raise ValueError("run manifest must target Nomic v2 MoE contrastive training")
+    if manifest.get("base_model") != _MODEL_ID:
+        raise ValueError("trainer only accepts the exact Nomic Embed Text v2 MoE base")
+    revision = manifest.get("base_model_revision")
+    if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
+        raise ValueError("Nomic training needs an exact 40-character base revision")
+    expected = manifest.get("dataset_input")
+    if not isinstance(expected, dict) or not isinstance(expected.get("sha256"), str) or not _SHA256.fullmatch(expected["sha256"]):
+        raise ValueError("Nomic run manifest needs exact dataset SHA-256 provenance")
+    if type(expected.get("row_count")) is not int or expected["row_count"] <= 0:
+        raise ValueError("Nomic run manifest needs positive dataset row_count")
+    if _digest(dataset_path) != expected["sha256"]:
+        raise ValueError("Nomic dataset bytes do not match run manifest")
+    rows: list[dict[str, Any]] = []
+    try:
+        with dataset_path.open("r", encoding="utf-8") as stream:
+            for line_number, line in enumerate(stream, 1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(f"dataset line {line_number} must be an object")
+                rows.append(row)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot parse Nomic dataset: {exc}") from exc
+    if len(rows) != expected["row_count"]:
+        raise ValueError("Nomic dataset row count does not match run manifest")
+    validation = validate_disjoint_partitions(rows)
+    declared = manifest.get("dataset_validation")
+    if (not isinstance(declared, dict) or declared.get("valid") is not True
+            or declared.get("disjoint_checks_passed") is not True
+            or declared.get("counts") != validation["counts"]):
+        raise ValueError("Nomic run manifest lacks matching passing partition validation")
+    return manifest, validation["rows_by_split"], _digest(run_manifest_path)
+
+
+def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[int], batch_size: int) -> dict[str, Any]:
+    """Score explicit positive vs hard-negative triplets at each Matryoshka dimension."""
+    if not rows or not dimensions:
+        raise ValueError("triplet evaluation needs rows and target dimensions")
+    results: dict[str, Any] = {}
+    totals = {dimension: {"wins": 0, "ties": 0, "margin": 0.0} for dimension in dimensions}
+    for start in range(0, len(rows), batch_size):
+        batch = rows[start:start + batch_size]
+        texts = [text for row in batch for text in (row["query"], row["positive"], row["negative"])]
+        vectors = model.encode(texts, batch_size=batch_size * 3, normalize_embeddings=False,
+                               show_progress_bar=False, convert_to_numpy=True, truncate_dim=max(dimensions))
+        for offset in range(len(batch)):
+            query, positive, negative = vectors[offset * 3:offset * 3 + 3]
+            for dimension in dimensions:
+                def cosine(left: Any, right: Any) -> float:
+                    left_part, right_part = left[:dimension], right[:dimension]
+                    dot = sum(float(a) * float(b) for a, b in zip(left_part, right_part))
+                    left_norm = math.sqrt(sum(float(value) ** 2 for value in left_part))
+                    right_norm = math.sqrt(sum(float(value) ** 2 for value in right_part))
+                    return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
+
+                positive_score = cosine(query, positive)
+                negative_score = cosine(query, negative)
+                totals[dimension]["wins"] += positive_score > negative_score
+                totals[dimension]["ties"] += positive_score == negative_score
+                totals[dimension]["margin"] += positive_score - negative_score
+    for dimension, values in totals.items():
+        results[str(dimension)] = {
+            "triplet_accuracy": values["wins"] / len(rows),
+            "tie_count": values["ties"],
+            "mean_positive_negative_margin": values["margin"] / len(rows),
+            "triplet_count": len(rows),
+        }
+    return results
+
+
+def _tree_fingerprint(root: Path) -> tuple[str, int]:
+    outer = hashlib.sha256()
+    file_count = 0
+    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+        rel = path.relative_to(root).as_posix().encode("utf-8")
+        file_digest = _digest(path)
+        outer.update(len(rel).to_bytes(4, "big"))
+        outer.update(rel)
+        outer.update(bytes.fromhex(file_digest))
+        file_count += 1
+    if not file_count:
+        raise ValueError("trainer produced no model files")
+    return outer.hexdigest(), file_count
+
+
+def make_local_nomic_trainer(
+    *,
+    snapshot_root: str | Path = "C:/AI/models/huggingface/hub/models--nomic-ai--nomic-embed-text-v2-moe/snapshots",
+    output_root: str | Path = "C:/AI/models/local-ai-hub/trained/nomic-v2-moe",
+    model_store_root: str | Path = "C:/AI/models",
+    device: str = "cpu",
+    gpu_admission_check: Callable[[], bool] | None = None,
+) -> Callable[..., Mapping[str, Any]]:
+    """Create orchestrator callback bound to one local model store and device.
+
+    Keep CUDA unavailable by default. A CUDA callback requires an external
+    positive admission check before any model load or trainer allocation.
+    """
+    store = Path(model_store_root).resolve()
+    snapshots = Path(snapshot_root).resolve()
+    outputs = Path(output_root).resolve()
+    if not _inside(snapshots, store) or not _inside(outputs, store):
+        raise ValueError("Nomic model and training output paths must stay under canonical model store")
+    if device not in {"cpu", "cuda"}:
+        raise ValueError("Nomic trainer device must be explicitly cpu or cuda")
+    if device == "cuda" and gpu_admission_check is None:
+        raise ValueError("CUDA Nomic training needs an explicit owner admission checker")
+
+    def train(run_manifest_path: str | Path, *, dataset_path: str | Path,
+              allow_model_download: bool = False) -> Mapping[str, Any]:
+        if allow_model_download is not False:
+            raise ValueError("Nomic trainer refuses all model downloads")
+
+        manifest_path = Path(run_manifest_path).resolve()
+        dataset = Path(dataset_path).resolve()
+        manifest, splits, manifest_sha = _load_inputs(manifest_path, dataset)
+        label_counts: dict[str, int] = {}
+        for rows in splits.values():
+            for row in rows:
+                source = row["label_source"]
+                if source == "synthetic_verified":
+                    raise ValueError("synthetic fixtures cannot enter real Nomic training")
+                label_counts[source] = label_counts.get(source, 0) + 1
+        revision = manifest["base_model_revision"]
+        model_path = snapshots / revision
+        if not _inside(model_path, store) or not model_path.is_dir():
+            raise FileNotFoundError(f"pinned local Nomic snapshot unavailable: {revision}")
+        if model_path.name != revision:
+            raise ValueError("local Nomic snapshot directory must match pinned base revision")
+
+        try:
+            import torch
+            from datasets import Dataset
+            from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+            from sentence_transformers.sentence_transformer.losses import MatryoshkaLoss, MultipleNegativesRankingLoss
+            from sentence_transformers.sentence_transformer.training_args import BatchSamplers
+            from sentence_transformers.sentence_transformer.training_args import BatchSamplers
+        except ImportError as exc:
+            raise RuntimeError("local Nomic training needs installed torch, datasets, and sentence-transformers") from exc
+        if device == "cuda" and not gpu_admission_check():
+            raise RuntimeError("CUDA Nomic training admission was not granted")
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("CUDA admission passed but CUDA runtime is unavailable")
+
+        hyper = manifest.get("hyperparameters")
+        loss_spec = manifest.get("loss")
+        dimensions = manifest.get("matryoshka_dims")
+        if (not isinstance(hyper, dict) or not isinstance(loss_spec, dict)
+                or not isinstance(dimensions, list) or not dimensions
+                or loss_spec.get("type") != "matryoshka_infonce_hard_negatives"):
+            raise ValueError("Nomic manifest lacks supported contrastive training settings")
+        if (type(hyper.get("epochs")) is not int or hyper["epochs"] < 1
+                or type(hyper.get("batch_size")) is not int or hyper["batch_size"] < 1
+                or type(hyper.get("seed")) is not int or hyper["seed"] < 0
+                or not isinstance(loss_spec.get("temperature"), (int, float))
+                or isinstance(loss_spec.get("temperature"), bool)
+                or not 0 < float(loss_spec["temperature"]) < float("inf")):
+            raise ValueError("Nomic manifest has invalid trainer hyperparameters")
+        if any(type(dimension) is not int for dimension in dimensions):
+            raise ValueError("Nomic Matryoshka dimensions must be integers")
+        dimensions = sorted({validate_nomic_embedding_dim(dimension) for dimension in dimensions})
+        if manifest.get("deploy_dimension") not in dimensions:
+            raise ValueError("Nomic deployment dimension must be present in Matryoshka dimensions")
+        run_id = hashlib.sha256((manifest_sha + manifest["dataset_input"]["sha256"]).encode()).hexdigest()
+        outputs.mkdir(parents=True, exist_ok=True)
+        run_dir = outputs / run_id
+        partial_dir = outputs / f".{run_id}.incomplete"
+        if run_dir.exists():
+            receipt_path = run_dir / "training_receipt.json"
+            if not receipt_path.is_file():
+                raise FileExistsError("Nomic output exists without a valid completion receipt")
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if receipt.get("run_manifest_sha256") != manifest_sha or receipt.get("dataset_sha256") != manifest["dataset_input"]["sha256"]:
+                raise FileExistsError("existing Nomic output belongs to different inputs")
+            final_model = run_dir / "final_model"
+            if _tree_fingerprint(final_model)[0] != receipt.get("model_tree_sha256"):
+                raise ValueError("completed Nomic model fingerprint no longer matches its receipt")
+            return receipt
+        identity_path = partial_dir / "training_identity.json"
+        identity = {"run_manifest_sha256": manifest_sha, "dataset_sha256": manifest["dataset_input"]["sha256"],
+                    "base_model_revision": revision, "seed": hyper.get("seed")}
+        partial_exists = partial_dir.exists()
+        if partial_exists and not identity_path.is_file():
+            raise FileExistsError("unidentified incomplete Nomic output must be preserved for review")
+        partial_dir.mkdir(parents=True, exist_ok=True)
+        if partial_exists:
+            if json.loads(identity_path.read_text(encoding="utf-8")) != identity:
+                raise FileExistsError("incomplete Nomic run is bound to different inputs")
+        else:
+            identity_path.write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
+        checkpoints = sorted(path for path in partial_dir.glob("checkpoint-*") if path.is_dir())
+
+        base_model_hash, base_model_files = _tree_fingerprint(model_path)
+        model = SentenceTransformer(str(model_path), revision=revision, trust_remote_code=True,
+                                    local_files_only=True, device=device, truncate_dim=768)
+        model.max_seq_length = 512
+        train_rows = splits["train"]
+        validation_rows = splits["validation"]
+        holdout_rows = splits["holdout"]
+        dimensions = sorted({int(dimension) for dimension in dimensions})
+        baseline_validation = _evaluate_triplets(model, validation_rows, dimensions, int(hyper["batch_size"]))
+        baseline_holdout = _evaluate_triplets(model, holdout_rows, dimensions, int(hyper["batch_size"]))
+        train_dataset = Dataset.from_list([{"anchor": row["query"], "positive": row["positive"], "negative": row["negative"]}
+                                           for row in train_rows])
+        validation_dataset = Dataset.from_list([{"anchor": row["query"], "positive": row["positive"], "negative": row["negative"]}
+                                                for row in validation_rows])
+        base_loss = MultipleNegativesRankingLoss(model, scale=1.0 / float(loss_spec["temperature"]))
+        loss = MatryoshkaLoss(model, base_loss, matryoshka_dims=dimensions)
+        args = SentenceTransformerTrainingArguments(
+            output_dir=str(partial_dir),
+            num_train_epochs=int(hyper["epochs"]),
+            per_device_train_batch_size=int(hyper["batch_size"]),
+            per_device_eval_batch_size=max(1, min(int(hyper["batch_size"]), 16)),
+            learning_rate=float(hyper["learning_rate"]),
+            seed=int(hyper["seed"]),
+            data_seed=int(hyper["seed"]),
+            use_cpu=device == "cpu",
+            batch_sampler=BatchSamplers.NO_DUPLICATES,
+            report_to=[],
+            eval_strategy="epoch",
+            save_strategy="epoch",
+            save_total_limit=2,
+            logging_strategy="epoch",
+            dataloader_num_workers=0,
+            remove_unused_columns=False,
+        )
+        trainer = SentenceTransformerTrainer(
+            model=model,
+            args=args,
+            train_dataset=train_dataset,
+            eval_dataset=validation_dataset,
+            loss=loss,
+        )
+        trainer.train(resume_from_checkpoint=True if checkpoints else None)
+        candidate_validation = _evaluate_triplets(model, validation_rows, dimensions, int(hyper["batch_size"]))
+        candidate_holdout = _evaluate_triplets(model, holdout_rows, dimensions, int(hyper["batch_size"]))
+        model.save_pretrained(str(partial_dir / "final_model"))
+        model_hash, model_files = _tree_fingerprint(partial_dir / "final_model")
+        receipt = {
+            "task_type": "embedding_nomic_contrastive",
+            "run_manifest_sha256": manifest_sha,
+            "dataset_sha256": manifest["dataset_input"]["sha256"],
+            "base_model": _MODEL_ID,
+            "base_model_revision": revision,
+            "base_snapshot_tree_sha256": base_model_hash,
+            "base_snapshot_file_count": base_model_files,
+            "device": device,
+            "counts": {split: len(splits[split]) for split in ("train", "validation", "holdout")},
+            "label_source_counts": dict(sorted(label_counts.items())),
+            "baseline_validation": baseline_validation,
+            "candidate_validation": candidate_validation,
+            "baseline_holdout": baseline_holdout,
+            "candidate_holdout": candidate_holdout,
+            "model_tree_sha256": model_hash,
+            "model_file_count": model_files,
+            "deploy_dimension": manifest.get("deploy_dimension"),
+            "activated": False,
+        }
+        (partial_dir / "training_receipt.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        if run_dir.exists():
+            raise FileExistsError("Nomic output was created concurrently; preserved incomplete run")
+        os.replace(partial_dir, run_dir)
+        return receipt
+
+    return train

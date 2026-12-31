@@ -1,0 +1,5 @@
+# Install a CUDA-enabled PyTorch wheel separately, matched to the host GPU.
+-r requirements.txt
+transformers>=5.6,<6
+sentence-transformers>=5.7,<6
+datasets>=4,<5
