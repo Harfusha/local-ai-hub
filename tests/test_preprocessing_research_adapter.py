@@ -20,6 +20,8 @@ def fixture(tmp_path, target="qwen35_4b_q4_dflash2"):
         _example("b", "dev", "SELECT customer_id FROM invoices WHERE paid = true"),
         _example("c", "test", "struct Pixel { unsigned char red, green, blue; };"),
     ]
+    for row in examples:
+        row["sample"]["provenance"]["source"] = "synthetic-fixture"
     approved = _seal({"task_type": "preprocessing", "examples": examples})
     approved_path = tmp_path / "approved.json"
     approved_path.write_text(json.dumps(approved), encoding="utf-8")
@@ -34,6 +36,7 @@ def fixture(tmp_path, target="qwen35_4b_q4_dflash2"):
                                       encoding="utf-8")
     revision = "a" * 40
     run = {"schema_version": 1, "name": "synthetic-research", "task_type": "preprocessing_sft",
+           "data_class": "synthetic-fixture",
            "base_model": str(base), "revision": revision, "train_file": str(data / "train.jsonl"),
            "evaluation_file": str(data / "dev.jsonl"), "output_dir": str(store / "research"),
            "system_prompt": "Return grounded JSON.",
@@ -79,6 +82,15 @@ def test_gemma_cannot_use_qwen_qlora_research(tmp_path):
     with pytest.raises(ValueError, match="Gemma QAT"):
         preprocessing_research_contract(run_path, approved, target="gemma4_e2b_qat_q4", model_store=store)
     with pytest.raises(ValueError, match="target"):
+        preprocessing_research_contract(run_path, approved, target="qwen35_4b_q4_dflash2", model_store=store)
+
+
+def test_synthetic_data_cannot_be_reclassified(tmp_path):
+    run_path, approved, store = fixture(tmp_path)
+    run = json.loads(run_path.read_text(encoding="utf-8"))
+    run["data_class"] = "operator-reviewed-local"
+    run_path.write_text(json.dumps(run), encoding="utf-8")
+    with pytest.raises(ValueError, match="synthetic data"):
         preprocessing_research_contract(run_path, approved, target="qwen35_4b_q4_dflash2", model_store=store)
 
 

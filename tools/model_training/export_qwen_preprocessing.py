@@ -60,7 +60,8 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
     if (not isinstance(run, dict) or not isinstance(target, dict)
             or run.get("task_type") != "preprocessing_sft" or target.get("model_family") != "qwen3.5-4b"
             or target.get("deployment_quantization") != "Q4_K_M"
-            or target.get("base_model_revision") != record["base_revision"]):
+            or target.get("base_model_revision") != record["base_revision"]
+            or run.get("data_class") not in ("synthetic-fixture", "operator-reviewed-local")):
         raise ValueError("run manifest does not identify the selected Qwen Q4 target")
     if base_snapshot_digest(base) != base_tree_sha256:
         raise ValueError("base snapshot differs from pinned identity")
@@ -85,7 +86,8 @@ def export_qwen_preprocessing(*, base: Path, adapter: Path, receipt: Path, recei
         sidecar_hashes[name] = digest
     _pinned(converter, converter_sha256)
     _pinned(quantizer, quantizer_sha256)
-    manifest = {"schema": "qwen_preprocessing_q4_export.v1", "base_model_revision": record["base_revision"],
+    manifest = {"schema": "qwen_preprocessing_q4_export.v1", "data_class": run["data_class"],
+                "base_model_revision": record["base_revision"],
                 "base_tree_sha256": base_tree_sha256, "adapter_sha256": actual_adapter,
                 "training_receipt_sha256": receipt_sha256, "run_manifest_sha256": record["run_manifest_sha256"],
                 "converter_sha256": converter_sha256, "quantizer_sha256": quantizer_sha256,
