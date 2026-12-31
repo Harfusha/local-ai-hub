@@ -73,3 +73,51 @@ def test_status_executor_close_is_bounded_and_can_be_retried_after_worker_finish
     finally:
         release.set()
         executor.shutdown(wait=True, cancel_futures=True)
+
+
+def test_status_executor_close_is_bounded_while_future_callbacks_block():
+    # A Future may be complete before its callbacks return. In Hub status
+    # scheduling, a cancellation callback takes the dependency-accounting lock.
+    for cancel_queued in (True, False):
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+        callback_started = threading.Event()
+        release_callback = threading.Event()
+        close_returned = threading.Event()
+        results = []
+        executor = StatusDependencyExecutor(max_workers=1, capacity=2)
+
+        def probe():
+            probe_started.set()
+            return release_probe.wait(timeout=3.0)
+
+        def blocked_callback(_future):
+            callback_started.set()
+            release_callback.wait(timeout=3.0)
+
+        def close_executor():
+            results.append(executor.close(timeout=0.05))
+            close_returned.set()
+
+        running = executor.submit(probe)
+        closer = threading.Thread(target=close_executor, daemon=True)
+        try:
+            assert probe_started.wait(timeout=1.0)
+            future = executor.submit(lambda: None) if cancel_queued else running
+            future.add_done_callback(blocked_callback)
+            if not cancel_queued:
+                release_probe.set()
+                assert callback_started.wait(timeout=1.0)
+            closer.start()
+            assert callback_started.wait(timeout=1.0)
+            assert close_returned.wait(timeout=0.5), "close exceeded its deadline in a Future callback"
+            assert results == [False]
+            assert executor.is_shutdown
+        finally:
+            release_callback.set()
+            release_probe.set()
+            if closer.ident is not None:
+                closer.join(timeout=3.0)
+            executor.shutdown(wait=True, cancel_futures=True)
+        assert not closer.is_alive()
+        assert executor.close(timeout=1.0) is True

@@ -1,5 +1,5 @@
 """Bounded status probes without worker creation on the HTTP request thread."""
-from concurrent.futures import Executor, Future, InvalidStateError, ThreadPoolExecutor, wait as wait_futures
+from concurrent.futures import Executor, Future, InvalidStateError, ThreadPoolExecutor
 from functools import partial
 import math
 import queue
@@ -109,6 +109,8 @@ class StatusDependencyExecutor(Executor):
         self._pending = set()
         self._closed = threading.Event()
         self._cancel = threading.Event()
+        self._close_thread = None
+        self._close_complete = threading.Event()
         self._thread = threading.Thread(
             target=_dispatch,
             args=(self._work, self._pool, self._closed, self._cancel),
@@ -174,19 +176,31 @@ class StatusDependencyExecutor(Executor):
             budget = 0.0
         deadline = time.monotonic() + max(0.0, budget)
 
-        _stop(self._lock, self._closed, self._pending, self._cancel, True)
-        self._finalizer.detach()
-        if self._thread.is_alive():
-            self._thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        # Future.cancel() and pool.shutdown() can run arbitrary completion
+        # callbacks synchronously. Keep that cleanup off the bounded caller.
+        if not self._lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            return False
+        try:
+            self._closed.set()
+            self._cancel.set()
+            if self._close_thread is None:
+                worker = threading.Thread(target=self._finish_close,
+                                          name="local-ai-status-close", daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    return False
+                self._close_thread = worker
+            worker = self._close_thread
+        finally:
+            self._lock.release()
+        if worker is threading.current_thread():
+            return False
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        return not worker.is_alive() and self._close_complete.is_set()
 
-        with self._lock:
-            pending = tuple(self._pending)
-        if pending:
-            wait_futures(pending, timeout=max(0.0, deadline - time.monotonic()))
-
-        complete = not self._thread.is_alive() and self.pending_count == 0
-        # A running callback cannot be killed safely. Return at the caller's
-        # deadline and let its Future callback release accounting when it ends.
-        self._pool.shutdown(wait=complete, cancel_futures=True)
-        return complete
+    def _finish_close(self):
+        self.shutdown(wait=True, cancel_futures=True)
+        if self.pending_count == 0:
+            self._close_complete.set()
 
