@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .recipe_candidate_store import RecipeCandidateStore, canonical_experiment_identity
+from .recipe_preprocessing_baselines import load_preprocessing_baseline, save_preprocessing_baseline
 from .recipe_preprocessing_benchmark import (
     PreprocessingBenchmarkOwner, preprocessing_comparison_identity, run_recipe_preprocessing_comparison,
 )
@@ -28,16 +29,28 @@ def run_recorded_preprocessing_comparison(
     comparison_id = preprocessing_comparison_identity(arms, **inputs)
     if authorized_comparison_id != comparison_id:
         raise ValueError("recipe_preprocessing_authorization_required")
+    from .recipe_preprocessing_benchmark import _digest
+    baseline = arms["baseline"]
+    baseline_id = canonical_experiment_identity(baseline["candidate"], baseline["spec"])
+    identity = {"artifact_sha256": baseline["candidate"]["model_identity"]["sha256"],
+                "runtime_sha256": baseline["candidate"]["runtime_identity"]["closure_sha256"],
+                "hardware_sha256": hardware_sha256, "generation_sha256": _digest(baseline["spec"]["config"])}
+    cached = load_preprocessing_baseline(root, experiment_id=baseline_id, identity=identity,
+                                         cases=cases, output_schema=output_schema)
     store = RecipeCandidateStore(root)
     for arm in ("baseline", "candidate"):
+        if arm == "baseline" and cached is not None:
+            continue
         candidate, spec = arms[arm]["candidate"], arms[arm]["spec"]
         if not store.claim_experiment(candidate, spec):
             return {"comparison_id": comparison_id, "status": "already_claimed_or_attempted",
                     "blocked_arm": arm, "activation_authorized": False}
     result = run_recipe_preprocessing_comparison(
-        owner, arms, **inputs, authorized_comparison_id=comparison_id,
+        owner, arms, **inputs, authorized_comparison_id=comparison_id, _cached_baseline=cached,
     )
     for arm in ("baseline", "candidate"):
+        if arm == "baseline" and cached is not None:
+            continue
         candidate, spec = arms[arm]["candidate"], arms[arm]["spec"]
         measurement = result["measurements"][arm]
         if measurement["experiment_id"] != canonical_experiment_identity(candidate, spec):
@@ -48,4 +61,11 @@ def run_recorded_preprocessing_comparison(
             "peak_ram_bytes": measurement["peak_ram_bytes"], "peak_vram_bytes": measurement["peak_vram_bytes"],
             "completed": measurement["completed"], "cleanup_confirmed": True,
         })
+    if cached is None:
+        try:
+            result["baseline_cache_saved"] = save_preprocessing_baseline(
+                root, experiment_id=baseline_id, evaluation=result["evaluation"],
+            )
+        except (OSError, ValueError):
+            result["baseline_cache_saved"] = False
     return {**result, "status": "observed_unreviewed"}

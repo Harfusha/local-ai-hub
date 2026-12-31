@@ -62,7 +62,7 @@ def preprocessing_comparison_identity(
 
 def run_recipe_preprocessing_comparison(
     owner: PreprocessingBenchmarkOwner, arms: dict, *, cases: list, output_schema: dict,
-    hardware_sha256: str, authorized_comparison_id: str,
+    hardware_sha256: str, authorized_comparison_id: str, _cached_baseline=None,
 ) -> dict:
     """Execute one explicitly authorized paired comparison through a native owner.
 
@@ -83,6 +83,9 @@ def run_recipe_preprocessing_comparison(
                            "runtime_sha256": candidate["runtime_identity"]["closure_sha256"],
                            "hardware_sha256": hardware_sha256, "generation_sha256": _digest(spec["config"])}
 
+    if _cached_baseline is not None and _cached_baseline.experiment_id != ids["baseline"]:
+        raise ValueError("recipe_baseline_binding_mismatch")
+
     def admitted(_identity: dict, arm: str) -> bool:
         value = arms[arm]
         return (owner.admit(deepcopy(value["candidate"]), deepcopy(value["spec"]), ids[arm]) is True
@@ -99,7 +102,7 @@ def run_recipe_preprocessing_comparison(
     try:
         result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
                                           admitted=admitted, execute=execute, evidence_class="unverified",
-                                          require_baseline_pass=True)
+                                          require_baseline_pass=True, _cached_baseline=_cached_baseline)
     finally:
         if owner.close() is not True:
             raise RuntimeError("recipe_preprocessing_cleanup_unconfirmed")
@@ -115,4 +118,5 @@ def run_recipe_preprocessing_comparison(
                              "schema_rate": metrics["schema_rate"]}
     return {"schema": "hub-recipe-preprocessing-comparison/1", "comparison_id": comparison,
             "measurements": measurements, "evaluation": result, "cleanup_confirmed": True,
+            "baseline_reused": _cached_baseline is not None,
             "trusted_measurements": [], "activation_authorized": False}

@@ -121,7 +121,8 @@ def validate_grounded_cases(cases: list[dict], output_schema: dict) -> tuple[lis
 def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identities: dict,
                              admitted: Callable[[dict, str], bool],
                              execute: Callable[[dict, str], dict],
-                             evidence_class: str = "unverified", require_baseline_pass: bool = False) -> dict:
+                             evidence_class: str = "unverified", require_baseline_pass: bool = False,
+                             _cached_baseline=None) -> dict:
     """Measure two exact runtimes on identical prompts. Never activates an artifact.
 
     Each evidence item binds an expected output field to an exact source span.
@@ -144,6 +145,13 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
     dataset_hash, schema_hash = _digest(cases), _digest(output_schema)
     results = {"baseline": [], "candidate": []}
     for arm in ("baseline", "candidate"):
+        if arm == "baseline" and _cached_baseline is not None:
+            from .recipe_preprocessing_baselines import verified_baseline_rows
+            results[arm] = verified_baseline_rows(
+                _cached_baseline, identity=identities[arm], dataset_sha256=dataset_hash,
+                schema_sha256=schema_hash,
+            )
+            continue
         for case in cases:
             prompt = {key: case[key] for key in ("id", "language", "messages", "phase")}
             input_hash = _digest(prompt)

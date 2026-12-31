@@ -88,7 +88,12 @@ references are rejected. The stage must already exist under
 `C:/AI/models` and the Hub state runtime directory. The owner verifies
 the pinned pack, obtains a scheduler CPU lease and contains the server in a
 Windows job. The live hardware fingerprint must match. Unconfirmed cleanup
-retains the lease. A prior claim or attempt prevents automatic repetition.
+retains the lease. A prior claim or attempt prevents automatic repetition. After a successful
+comparison and confirmed cleanup, the exact baseline observations are signed
+locally for reuse by subsequent candidates on the same hardware and dataset.
+The cache contains output hashes and metrics, not model text. A changed or
+invalid signature fails closed. These observations remain unreviewed and
+cannot qualify or activate a recipe.
 
 The local CLI submits a reviewed request file without starting the Hub:
 
