@@ -164,6 +164,30 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                         "supported_parameters": list(candidate.get("runtime_supported_parameters", []))
                         if isinstance(candidate.get("runtime_supported_parameters", []), list) else [],
                         "parameter_evidence": "candidate_declared_unverified",
+                        "verification": {
+                            "suite": benchmark.get("suite") if isinstance(benchmark, Mapping) else None,
+                            "workload_identity_status": benchmark.get("workload_identity_status", "unknown")
+                            if isinstance(benchmark, Mapping) else "unknown",
+                            "workload_identity_fields_missing": list(
+                                benchmark.get("workload_identity_fields_missing", [])
+                            ) if isinstance(benchmark, Mapping)
+                            and isinstance(benchmark.get("workload_identity_fields_missing", []), list) else [],
+                            "comparison_rule": benchmark.get("comparison_rule")
+                            if isinstance(benchmark, Mapping) else None,
+                            "required_metrics": list(benchmark.get("required_metrics", []))
+                            if isinstance(benchmark, Mapping)
+                            and isinstance(benchmark.get("required_metrics", []), list) else [],
+                            "optional_metrics": list(benchmark.get("optional_metrics", []))
+                            if isinstance(benchmark, Mapping)
+                            and isinstance(benchmark.get("optional_metrics", []), list) else [],
+                            "measurement_method": dict(benchmark.get("measurement_method", {}))
+                            if isinstance(benchmark, Mapping)
+                            and isinstance(benchmark.get("measurement_method", {}), Mapping) else {},
+                            "acceptance": list(benchmark.get("acceptance", []))
+                            if isinstance(benchmark, Mapping)
+                            and isinstance(benchmark.get("acceptance", []), list) else [],
+                            "source": "hub_recipe_discovery_benchmark_contract",
+                        },
                         "proposed_experiments": [
                             {
                                 "id": item.get("id"),

@@ -107,6 +107,13 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
         "risks": ["throughput_may_decrease"], "requires_approval": True,
         "evidence": "candidate_declared_unverified",
     }]
+    verification = gap["optimization_plan"]["verification"]
+    assert verification["source"] == "hub_recipe_discovery_benchmark_contract"
+    assert verification["required_metrics"] == ["quality_score", "duration_ms"]
+    assert verification["acceptance"] == [
+        "quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs",
+    ]
+    assert verification["measurement_method"]["reject_truncated_and_fallback_runs"] is True
 
 
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():

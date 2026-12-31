@@ -377,6 +377,10 @@ def test_cli_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypa
         "expected_benefit": None, "risks": ["throughput_may_decrease"], "requires_approval": True,
         "evidence": "candidate_declared_unverified",
     }
+    assert gap["optimization_plan"]["verification"]["source"] == "hub_recipe_discovery_benchmark_contract"
+    assert gap["optimization_plan"]["verification"]["acceptance"] == [
+        "quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs",
+    ]
 
 
 def test_cli_requires_explicit_state_directory_for_listing():
