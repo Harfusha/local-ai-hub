@@ -41,8 +41,8 @@ def test_inventory_failure_parks_with_safe_diagnostics(tmp_path, monkeypatch, fa
     with closing(sqlite3.connect(db_path)) as db:
         db.execute("CREATE TABLE projects (root TEXT, inventory_request_generation INTEGER, "
                    "inventory_completed_generation INTEGER, inventory_content_recheck_generation INTEGER, "
-                   "force_refresh INTEGER)")
-        db.execute("INSERT INTO projects VALUES (?, 1, 0, 0, 0)", (str(tmp_path),))
+                   "force_refresh INTEGER, stats_json TEXT)")
+        db.execute("INSERT INTO projects VALUES (?, 1, 0, 0, 0, '{}')", (str(tmp_path),))
         db.commit()
 
     def connect():
@@ -76,9 +76,30 @@ def test_inventory_failure_parks_with_safe_diagnostics(tmp_path, monkeypatch, fa
     assert "private detail" not in str(status)
     assert str(tmp_path) not in str(status)
 
-    for reasons in (["oversized_file", "file_limit"], ["oversized_file", "inventory_error"]):
-        inventory["inventory_status"] = {"reasons": reasons}
-        status.clear()
-        assert worker._step_inventory({"root": str(tmp_path)}) is False
-        assert status["status"] == "waiting"
-        assert status["retry_after"] == status["next_check_at"] == 0
+    inventory["inventory_status"] = {"reasons": ["oversized_file", "inventory_error"]}
+    status.clear()
+    assert worker._step_inventory({"root": str(tmp_path)}) is False
+    assert status["status"] == "waiting"
+    assert status["retry_after"] == status["next_check_at"] == 0
+
+    # A size exclusion plus the file bound now requires independently
+    # verified pages. An unavailable page must never authorize publication.
+    inventory["inventory_status"] = {"reasons": ["oversized_file", "file_limit"]}
+    pages = []
+
+    def unavailable(root, *, after_path, page_size):
+        pages.append((root, after_path, page_size))
+        return {"success": False, "error": "private detail"}
+
+    def write(callback, **kwargs):
+        with closing(connect()) as db, db:
+            return callback(db)
+
+    worker._write_retry = write
+    worker.repo_tools.file_inventory_metadata_page = unavailable
+    status.clear()
+    assert worker._step_inventory({"root": str(tmp_path)}) is False
+    assert pages == [(str(tmp_path), "", 256)]
+    assert status["status"] == "error" and status["phase"] == "inventory"
+    assert status["retry_after"] == status["next_check_at"] > 0
+    assert status["last_error"] == "inventory_incomplete:page_unavailable"
