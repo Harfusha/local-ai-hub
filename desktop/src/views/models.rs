@@ -6,6 +6,9 @@ mod translations;
 #[path = "model_library.rs"]
 mod model_library;
 
+#[path = "models/recipe_preprocessing_operator.rs"]
+mod recipe_preprocessing_operator;
+
 const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
 
 fn workspace_availability_label(locale: crate::settings::Locale, value: &str) -> &'static str {
@@ -1171,6 +1174,12 @@ impl Desktop {
     }
 
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Model inventory" {
+            let id = egui::Id::new(("recipe_cpu_preprocessing", &self.scope_id));
+            if let Some(payload) = recipe_preprocessing_operator::controls(ui, ctx, self.locale, id) {
+                self.submit(ctx, "CPU preprocessing comparison".into(), payload);
+            }
+        }
         self.model_workspace(ui, ctx);
     }
 
