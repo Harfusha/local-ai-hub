@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any, Mapping, Sequence
 
@@ -19,6 +20,7 @@ from tools.model_training.train_nomic_v2_moe import validate_disjoint_partitions
 SCHEMA = "nomic_reviewed_splits.v1"
 SOURCE_SCHEMA = "retrieval-reviewed-train-v1"
 SPLITS = ("train", "validation", "holdout")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def _sha256(data: bytes) -> str:
@@ -29,7 +31,8 @@ def load_frozen_reviewed_export(manifest_path: str | Path) -> tuple[dict[str, An
     """Load a retrieval export only when its adjacent manifest matches its bytes."""
     manifest_path = Path(manifest_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed":
+    if (manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed"
+            or manifest.get("independent_evaluation_required") is not True):
         raise ValueError(f"not a frozen human-reviewed retrieval export: {manifest_path.name}")
     export_path = manifest_path.with_name(manifest_path.name.removesuffix(".manifest.json") + ".jsonl")
     raw = export_path.read_bytes()
@@ -49,8 +52,14 @@ def build_grouped_splits(exports: Sequence[tuple[Mapping[str, Any], Sequence[Map
     groups: dict[str, list[dict[str, Any]]] = {}
     source_manifests: list[dict[str, Any]] = []
     for manifest, source_rows in exports:
-        if manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed":
+        if (manifest.get("schema") != SOURCE_SCHEMA or manifest.get("label_source") != "human_reviewed"
+                or manifest.get("independent_evaluation_required") is not True):
             raise ValueError("only frozen human-reviewed retrieval exports are eligible")
+        export_hash = manifest.get("content_sha256")
+        if not isinstance(export_hash, str) or not _SHA256.fullmatch(export_hash):
+            raise ValueError("reviewed export is missing its exact content checksum")
+        if manifest.get("rows") != len(source_rows):
+            raise ValueError("reviewed export row count does not match its manifest")
         project_ids = set()
         for raw in source_rows:
             row = dict(raw)

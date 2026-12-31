@@ -7,6 +7,7 @@ import pytest
 
 from tools.model_training.retrieval_split_export import (
     build_grouped_splits,
+    export_reviewed_splits,
     load_frozen_reviewed_export,
 )
 
@@ -32,11 +33,18 @@ def _row(project: str, index: int) -> dict:
 
 
 def _exports():
-    return [
-        ({"schema": "retrieval-reviewed-train-v1", "label_source": "human_reviewed",
-          "content_sha256": f"digest-{project}", "rows": 1}, [_row(project, 0)])
-        for project in ("repo-a", "repo-b", "repo-c", "repo-d")
-    ]
+    exports = []
+    for project in ("repo-a", "repo-b", "repo-c", "repo-d"):
+        row = _row(project, 0)
+        payload = (json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        exports.append(({
+            "schema": "retrieval-reviewed-train-v1",
+            "label_source": "human_reviewed",
+            "independent_evaluation_required": True,
+            "content_sha256": hashlib.sha256(payload).hexdigest(),
+            "rows": 1,
+        }, [row]))
+    return exports
 
 
 def test_reviewed_exports_get_deterministic_project_grouped_splits():
@@ -74,6 +82,7 @@ def test_frozen_export_loader_verifies_bytes_and_row_count(tmp_path):
     manifest_path.write_text(json.dumps({
         "schema": "retrieval-reviewed-train-v1",
         "label_source": "human_reviewed",
+        "independent_evaluation_required": True,
         "content_sha256": hashlib.sha256(data).hexdigest(),
         "rows": 1,
     }), encoding="utf-8")
@@ -84,3 +93,24 @@ def test_frozen_export_loader_verifies_bytes_and_row_count(tmp_path):
     export.write_bytes(data + data)
     with pytest.raises(ValueError, match="checksum mismatch"):
         load_frozen_reviewed_export(manifest_path)
+
+
+def test_end_to_end_export_writes_bound_dataset_and_refuses_replacement(tmp_path):
+    manifests = []
+    for manifest, rows in _exports()[:3]:
+        row = rows[0]
+        data = (json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        export = tmp_path / f"retrieval-reviewed-{row['project_id']}.jsonl"
+        export.write_bytes(data)
+        source_manifest = tmp_path / f"retrieval-reviewed-{row['project_id']}.manifest.json"
+        source_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        manifests.append(source_manifest)
+
+    output = tmp_path / "approved-nomic.jsonl"
+    result = export_reviewed_splits(manifests, output, seed=3)
+    assert result["row_counts"] == {"train": 1, "validation": 1, "holdout": 1}
+    assert hashlib.sha256(output.read_bytes()).hexdigest() == result["dataset_sha256"]
+    assert export_reviewed_splits(manifests, output, seed=3) == result
+    output.write_bytes(b"operator data must not be overwritten")
+    with pytest.raises(FileExistsError, match="existing training artifact"):
+        export_reviewed_splits(manifests, output, seed=3)
