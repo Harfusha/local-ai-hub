@@ -21,6 +21,12 @@ class Qwen9BVisionStockPackTests(unittest.TestCase):
         self.assertEqual(profile["model"], "qwen3.5:9b-nvfp4-vision")
         self.assertEqual(profile["role"], "vision")
         self.assertEqual(profile["scope"], "specialist_visual_tasks")
+        self.assertEqual(profile["runtime"]["backend"], "llama_cpp")
+        self.assertEqual(profile["runtime"]["revision"], pack.RUNTIME_REVISION)
+        self.assertEqual(profile["runtime"]["runtime_artifact_sha256"],
+                         "231a45f2918c34a5d6b767777a300350d9b70766391a11b917200d8410b6709d")
+        self.assertEqual(profile["runtime"]["accelerator"], "cuda")
+        self.assertEqual(profile["runtime"]["device"], "cuda:0")
         self.assertEqual(
             [(item["filename"], item["size_bytes"], item["sha256"])
              for item in profile["artifacts"]],
