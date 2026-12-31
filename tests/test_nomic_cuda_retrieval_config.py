@@ -223,6 +223,102 @@ def _cpu_runtime_receipt():
     }
 
 
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("change", ["none", "expired", "cancelled", "runtime", "lease", "host", "busy", "unconfirmed"])
+def test_cpu_rechecks_publication_after_cleanup(monkeypatch, split, change):
+    from contextlib import contextmanager, nullcontext
+    import threading
+    import time
+    from local_ai_hub import auxiliary_execution as auxiliary, request_budget
+    from local_ai_hub import nomic_candidate_execution as execution, nomic_managed_owner as native
+    from local_ai_hub import nomic_managed_retrieval as managed
+    from local_ai_hub.priority_gate import CooperativePriorityGate
+
+    cfg = cpu_config()
+    del cfg["nomic_retrieval"]
+    receipt = _cpu_runtime_receipt()
+    cfg["nomic_cpu_retrieval"]["runtime_fingerprint"] = receipt["runtime_fingerprint"]
+    runtime = dict(receipt)
+    route = dict(runtime, operation="document", language="cs", qualification_id="q-doc",
+                 paired_qualification_id="q-query", embedding_space_id=nomic_cpu_retrieval_space_id(cfg),
+                 host_fingerprint="e" * 64, cpu_runtime_manifest_sha256=receipt["runtime_manifest_sha256"])
+    lease = SimpleNamespace(lost=threading.Event(), lease_id=receipt["capacity_lease_receipt_id"],
+                            generation=receipt["process_generation"])
+    lease.current = lambda: not lease.lost.is_set()
+    lease.release = lambda **_: lease.lost.set()
+    cancel = threading.Event()
+    incumbent = object() if change == "busy" else None
+    embedder = SimpleNamespace(config=cfg, model_name=NOMIC_V2_MOE_MODEL, backend="llama_cpp", device="cpu",
+                               _cpu_gate=CooperativePriorityGate(), _encoder_lock=threading.Lock(),
+                               _model=None, _nomic_cpu_scheduler=object(), _nomic_candidate_owner=incumbent,
+                               _nomic_candidate_active=incumbent is not None)
+
+    class Owner:
+        def __init__(self, *_):
+            self._receipt = dict(device="cpu", model_digest=NOMIC_Q5_SHA256, build_info="fixture",
+                                 embedding_execution_protocol=native.NOMIC_OWNED_EXECUTION_PROTOCOL)
+
+        @contextmanager
+        def admitted_session(self, *_):
+            yield
+            if change == "unconfirmed":
+                self.cpu_runtime_receipt = None
+                return
+            lease.lost.set()
+            self.cpu_runtime_receipt = dict(receipt)
+            if change == "cancelled":
+                cancel.set()
+            if change == "lease":
+                self.cpu_runtime_receipt["capacity_lease_receipt_id"] = "other"
+            if change == "host":
+                self.cpu_runtime_receipt["host_fingerprint"] = "b" * 64
+
+        def document_token_count(self, *_args, **_kwargs):
+            return 512
+
+        def embed(self, *_args, **_kwargs):
+            return dict(self._receipt, success=True, embedding_backend="llama_cpp", embedding_device="cpu",
+                        embeddings=[[1.0] + [0.0] * 255])
+
+    def splitter(texts, fits, *, require_fit):
+        assert require_fit and fits(texts[0])
+        return texts
+
+    monkeypatch.setattr(managed, "qualified_nomic_retrieval_route",
+                        lambda *_a, **_k: None if lease.lost.is_set() and change == "expired" else route)
+    monkeypatch.setattr(native, "NomicManagedOwner", Owner)
+    monkeypatch.setattr(native.NomicCpuCapacityLease, "acquire", lambda *_a, **_k: lease)
+    monkeypatch.setattr(native, "observe_nomic_cpu_runtime", lambda _: runtime)
+    monkeypatch.setattr(native, "nomic_cpu_runtime_files_current", lambda _: change != "runtime")
+    monkeypatch.setattr(execution, "os", SimpleNamespace(path=execution.os.path, getpid=execution.os.getpid,
+                                                        stat=lambda _: SimpleNamespace(st_size=1)))
+    monkeypatch.setattr(request_budget, "current_execution_budget", lambda: SimpleNamespace(
+        deadline=SimpleNamespace(deadline=time.monotonic() + 30), check=lambda _: None))
+    monkeypatch.setattr(auxiliary, "auxiliary_preflight", lambda *_a, **_k: None)
+    monkeypatch.setattr(auxiliary, "admit_auxiliary", lambda *_a, **_k: None)
+    monkeypatch.setattr(auxiliary, "auxiliary_call", lambda **_: nullcontext())
+    result = managed.run_nomic_managed_retrieval(
+        embedder, ["alpha"], query=False, priority=3, wait_timeout_seconds=10,
+        cancel_event=cancel, language="cs", document_splitter=splitter if split else None)
+    if change == "unconfirmed":
+        assert not lease.lost.is_set() and embedder._nomic_candidate_hold
+        assert isinstance(embedder._nomic_candidate_owner, Owner)
+        assert not result["success"] and result["outcome_unknown"] and result["cleanup_unconfirmed"]
+        assert not result["terminal"] and "operation_not_started" not in result
+        assert "embeddings" not in result and "chunks" not in result
+        return
+    assert lease.lost.is_set()
+    assert embedder._nomic_candidate_owner is incumbent
+    assert embedder._nomic_candidate_active is (incumbent is not None)
+    if change == "none":
+        assert result["success"] and result["cleanup_confirmed"], result
+        assert result["chunks" if split else "embeddings"]
+    else:
+        assert not result["success"] and "chunks" not in result and "embeddings" not in result
+        if change != "busy":
+            assert result["cleanup_confirmed"] and "operation_not_started" not in result
+
+
 def test_cpu_runtime_receipt_requires_complete_runtime_owner_generation_and_cleanup():
     raw = _cpu_runtime_receipt()
     parsed = parse_nomic_cpu_runtime_receipt(raw)

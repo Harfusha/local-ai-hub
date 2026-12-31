@@ -998,10 +998,13 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
     def document_token_count(self, text: str, *, route: dict[str, Any]) -> int:
         """RAG's exact document-token ABI; no cold load or fallback."""
         with self._lock:
+            cpu = getattr(self, "cpu_selected", False)
             if (self._receipt is None or not self._session_guard_active or self._session_deadline is None
                     or not isinstance(route, dict) or route.get("operation") != "document"
                     or route.get("model") != self.preset.logical or route.get("backend") != "llama_cpp"
-                    or route.get("device") != "cuda:0" or route.get("model_digest") != NOMIC_Q5_SHA256
+                    or route.get("device") != ("cpu" if cpu else "cuda:0")
+                    or self._receipt.get("device") != ("cpu" if cpu else "CUDA0")
+                    or route.get("model_digest") != NOMIC_Q5_SHA256
                     or route.get("model_revision") not in (None, "")):
                 raise NomicOwnerError("Nomic loaded document tokenizer route unavailable")
             deadline, should_stop, budget = self._bound_operation(self._session_deadline, self._session_should_stop)

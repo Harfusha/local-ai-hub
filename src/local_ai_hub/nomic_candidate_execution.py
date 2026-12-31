@@ -726,8 +726,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     from .nomic_managed_owner import (NOMIC_OWNED_EXECUTION_PROTOCOL, NomicCpuCapacityLease,
                                       NomicManagedOwner, NomicOwnerError, observe_nomic_cpu_runtime,
                                       nomic_cpu_runtime_files_current)
-    from .nomic_managed_retrieval import production_embedding_result
-    from .nomic_retrieval_config import nomic_cpu_owner_config
+    from .nomic_managed_retrieval import production_embedding_result, qualified_nomic_retrieval_route
+    from .nomic_retrieval_config import nomic_cpu_owner_config, parse_nomic_cpu_runtime_receipt
     from .request_budget import BudgetExceededError, current_execution_budget
     if (type(runtime_candidate_only) is not bool
             or (retrieval_route is None and not runtime_candidate_only)
@@ -751,9 +751,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
             return _rejection("nomic_candidate_invalid_input")
         config = nomic_cpu_owner_config(embedder.config)
         if not runtime_candidate_only:
-            if retrieval_route != __import__("local_ai_hub.nomic_managed_retrieval", fromlist=[
-                    "qualified_nomic_retrieval_route"]).qualified_nomic_retrieval_route(
-                        embedder.config, operation="query" if query else "document", language=language):
+            if retrieval_route != qualified_nomic_retrieval_route(
+                    embedder.config, operation="query" if query else "document", language=language):
                 return _rejection("nomic_retrieval_qualification_unavailable")
         runtime = observe_nomic_cpu_runtime(config)
         if (runtime is None
@@ -798,9 +797,9 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     inherited = current_deadline()
     deadline = min(time.monotonic() + wait_timeout_seconds, budget.deadline.deadline,
                    inherited.deadline if inherited is not None else float("inf"))
-    def stop() -> bool:
+    def stop(*, released: bool = False) -> bool:
         try:
-            if (time.monotonic() >= deadline or not lease.current()
+            if (time.monotonic() >= deadline or (not released and not lease.current())
                     or (cancel_event is not None and cancel_event.is_set())):
                 return True
             budget.check("Nomic CPU runtime candidate")
@@ -824,8 +823,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                         or getattr(embedder, "_nomic_candidate_hold", False)
                         or getattr(embedder, "_nomic_candidate_owner", None) is not None):
                     return _rejection("nomic_cpu_owner_busy_or_expired")
-                embedder._nomic_candidate_active = True
                 owner = NomicManagedOwner(config, lease)
+                embedder._nomic_candidate_active = True
                 embedder._nomic_candidate_owner = owner
                 heldout_cold_started_ns = time.perf_counter_ns()
                 with owner.admitted_session(deadline, stop):
@@ -925,6 +924,28 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 runtime_receipt = owner.cpu_runtime_receipt
                 if runtime_receipt is None or not lease.lost.is_set():
                     raise NomicOwnerError("Nomic CPU cleanup receipt unavailable")
+                if retrieval_route is not None:
+                    # The lease has drained. Recheck authorization and the live
+                    # owner evidence before publishing either chunks or vectors.
+                    try:
+                        proof = parse_nomic_cpu_runtime_receipt(
+                            runtime_receipt, expected_host_fingerprint=runtime["host_fingerprint"])
+                        current = (
+                            proof.capacity_lease_receipt_id == lease.lease_id
+                            and proof.process_generation == lease.generation
+                            and proof.runtime_fingerprint == retrieval_route["runtime_fingerprint"]
+                            and proof.runtime_manifest_sha256 == retrieval_route["cpu_runtime_manifest_sha256"]
+                            and proof.cpu_capabilities_sha256 == retrieval_route["cpu_capabilities_sha256"]
+                            and nomic_cpu_runtime_files_current(runtime)
+                            and retrieval_route == qualified_nomic_retrieval_route(
+                                embedder.config, operation=purpose, language=language)
+                            and not stop(released=True))
+                    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+                        current = False
+                    if not current:
+                        return {"success": False, "error_code": "nomic_cpu_retrieval_result_unverified",
+                                "cleanup_confirmed": True, "terminal": True, "retryable": False,
+                                "production_authorized": False, "fallback": False}
                 if cpu_heldout_workload is not None:
                     if heldout_memory is None or heldout_ready_ns <= heldout_cold_started_ns:
                         raise NomicOwnerError("Nomic CPU held-out measurement missing")
@@ -1002,8 +1023,12 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                     item["text"] = ""
         if owner is None:
             lease.release(cleanup_confirmed=True)
-        embedder._nomic_candidate_owner = None if lease.lost.is_set() else owner
-        embedder._nomic_candidate_active = False
-        if owner is not None and not lease.lost.is_set():
-            embedder._nomic_candidate_hold = True
+        elif embedder._nomic_candidate_owner is owner:
+            if lease.lost.is_set():
+                embedder._nomic_candidate_owner = None
+            else:
+                embedder._nomic_candidate_hold = True
+                if cpu_heldout_workload is None:
+                    result = _rejection("nomic_cpu_cleanup_unconfirmed", unknown=True)
+            embedder._nomic_candidate_active = False
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")

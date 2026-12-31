@@ -248,7 +248,7 @@ def owner():
     out._owner_identity = (17, 91)
     out._managed_device = "CUDA0"
     out._api_key = "synthetic-only"
-    out._receipt = {"model_digest": m.NOMIC_Q5_SHA256}
+    out._receipt = {"model_digest": m.NOMIC_Q5_SHA256, "device": "CUDA0"}
     out.preset = NomicManagedPreset("nomic-ai/nomic-embed-text-v2-moe", "fixture", "http://127.0.0.1:18776")
     out._same_assets = lambda: True
     out._resource_check = lambda **kwargs: fake_sample() if kwargs.get("loading") else None
@@ -456,6 +456,22 @@ class NomicOwnerTests(unittest.TestCase):
                     with self.assertRaises(m.NomicOwnerError):
                         o._request("/tokenize", {"x": 1}, time.monotonic() + 10, None)
                     self.assertEqual(len(sent), 1 if drift == "after" else 0)
+
+    def test_document_callback_matches_cpu_session_and_receipt(self):
+        o = owner()
+        o.cpu_selected = True
+        o._receipt["device"] = "cpu"
+        route = {"operation": "document", "model": o.preset.logical, "backend": "llama_cpp",
+                 "device": "cpu", "model_digest": m.NOMIC_Q5_SHA256}
+        calls = []
+        o._request = lambda path, body, *_: calls.append((path, body["content"])) or {"tokens": [0] * 512}
+        self.assertEqual(o.document_token_count("alpha", route=route), 512)
+        with self.assertRaises(m.NomicOwnerError):
+            o.document_token_count("alpha", route=dict(route, device="cuda:0"))
+        o._receipt["device"] = "CUDA0"
+        with self.assertRaises(m.NomicOwnerError):
+            o.document_token_count("alpha", route=route)
+        self.assertEqual(calls, [("/tokenize", "search_document: alpha")])
 
     def test_document_callback_exact_route_no_cold_fallback(self):
         o=owner()
