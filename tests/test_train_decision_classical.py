@@ -9,6 +9,7 @@ import pytest
 from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_orchestrator import TrainingOrchestrator
+from tools.model_training import train_decision_classical
 from tools.model_training.orchestrator_adapters import (
     enqueue_classical_decision,
     register_classical_decision_trainer,
@@ -20,6 +21,56 @@ from tools.model_training.train_decision_classical import (
     write_artifact,
     write_report,
 )
+
+
+def test_variable_legal_masks_are_used_for_training_and_evaluation():
+    rows = [
+        {"features": {"signal": 1.0}, "label": "a", "legal_options": ["a", "b"]},
+        {"features": {"signal": -1.0}, "label": "b", "legal_options": ["b", "a"]},
+    ]
+    bias, weights = train_decision_classical._fit(rows, ["a", "b", "forbidden"], seed=1, epochs=20)
+    assert bias["forbidden"] == 0
+    assert weights["signal"].get("forbidden", 0) == 0
+    bias["forbidden"] = 1000
+    metrics = train_decision_classical._metrics(rows, bias, weights, ["a", "b", "forbidden"], 1, 0, 0)
+    assert metrics["accuracy_all"] == 1
+    calibration = train_decision_classical._calibration_metrics(rows, bias, weights, ["a", "b", "forbidden"], 1)
+    assert calibration["multiclass_brier"] < 1
+    temperature, minimum, _ = train_decision_classical._dev_thresholds(rows, bias, weights, ["a", "b", "forbidden"])
+    assert temperature > 0 and 0 <= minimum <= 1
+
+
+def test_manifest_accepts_different_masks_but_rejects_unseen_heldout_options():
+    manifest = _manifest()
+    for row in manifest["examples"][::4]:
+        row["sample"]["allowed_options"].append("extended")
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    manifest["sha256"] = train_decision_classical._sha256(train_decision_classical._canonical(body))
+    rows, options, _ = train_decision_classical._validated_rows(manifest, "context_budget")
+    assert options == ["compact", "extended", "standard"]
+    assert {len(row["legal_options"]) for row in rows} == {2, 3}
+    manifest["examples"][-1]["sample"]["allowed_options"].append("unseen")
+    manifest["sha256"] = train_decision_classical._sha256(train_decision_classical._canonical(body))
+    with pytest.raises(ValueError, match="not present in training"):
+        train_decision_classical._validated_rows(manifest, "context_budget")
+
+
+def test_masked_tfidf_and_typed_artifacts_share_runtime_legal_contract():
+    from tools.model_training.train_decision_tfidf import train
+
+    manifest = _manifest()
+    for index, row in enumerate(manifest["examples"]):
+        row["sample"]["input"]["text"] = f"context request {index} {row['events'][0]['label']}"
+        if index % 4 == 0:
+            row["sample"]["allowed_options"].append("extended")
+    body = {key: value for key, value in manifest.items() if key != "sha256"}
+    manifest["sha256"] = train_decision_classical._sha256(train_decision_classical._canonical(body))
+    typed, _ = train_manifest(manifest, role="context_budget")
+    text, _ = train(manifest, role="context_budget")
+    for artifact, features in ((typed, manifest["examples"][0]["sample"]["input"]["features"]),
+                               (text, {"text": manifest["examples"][0]["sample"]["input"]["text"]})):
+        prediction = LinearDecisionModel.from_dict(artifact).predict(features, ["compact", "standard"])
+        assert prediction.suggestion in (None, "compact", "standard")
 
 
 def _manifest() -> dict:
@@ -280,3 +331,36 @@ def test_runtime_artifact_limit_checked_before_file_creation(tmp_path):
     with pytest.raises(ValueError, match="serialized output exceeds"):
         write_artifact(path, oversized)
     assert not path.exists()
+
+
+def test_multiple_decision_roles_keep_distinct_orchestrator_trainers(tmp_path, monkeypatch):
+    def fake_adapter(manifest, *, role, trainer_id, **_kwargs):
+        def run(job):
+            return {"role": role, "trainer_id": job["recipe"]["trainer"]}
+        return run
+
+    monkeypatch.setattr(train_decision_classical, "orchestrator_adapter", fake_adapter)
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    manifests = []
+    for role in ("context_budget", "model_route"):
+        manifest = _manifest()
+        manifest["task_type"] = role
+        _resign(manifest)
+        manifests.append(manifest)
+        register_classical_decision_trainer(
+            orchestrator, manifest=manifest, role=role,
+            artifact_path=tmp_path / f"{role}.json",
+            report_path=tmp_path / f"{role}.report.json",
+            output_root=tmp_path,
+        )
+        enqueue_classical_decision(orchestrator, f"job-{role}", manifest, role=role)
+
+    results = [
+        run_classical_decision(orchestrator, f"job-{role}", admit=lambda _recipe: True)
+        for role in ("context_budget", "model_route")
+    ]
+    assert [result["role"] for result in results] == ["context_budget", "model_route"]
+    assert [result["trainer_id"] for result in results] == [
+        "decision_classical:context_budget", "decision_classical:model_route",
+    ]

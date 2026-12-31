@@ -14,7 +14,7 @@ from pathlib import Path
 
 from local_ai_hub.tfidf_decisions import FORMAT, terms, vectorize
 from .train_decision_classical import (_canonical, _sha256, _validated_rows, _fit, _dev_thresholds,
-                                       _predict, _grouped_regularization, write_artifact, write_report)
+                                       _predict, _legal_options, _grouped_regularization, write_artifact, write_report)
 
 
 def _test_metrics(rows, bias, weights, options, temperature, minimum, margin):
@@ -24,7 +24,7 @@ def _test_metrics(rows, bias, weights, options, temperature, minimum, margin):
         prediction = "ABSTAIN"
         if row["features"]:
             ranked = sorted(((value, option) for option, value in
-                             _predict(row["features"], bias, weights, options, temperature).items()), reverse=True)
+                             _predict(row["features"], bias, weights, _legal_options(row, options), temperature).items()), reverse=True)
             if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin:
                 prediction = ranked[0][1]
         actual = row["label"] if row["label"] is not None else "ABSTAIN"

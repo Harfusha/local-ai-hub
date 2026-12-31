@@ -111,7 +111,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
     feature_examples: dict[str, tuple[str, str]] = {}
     near_feature_splits: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
-    option_contract: tuple[str, ...] | None = None
+    options_by_split: dict[str, set[str]] = {split: set() for split in _SPLITS}
     split_labels: dict[str, set[str]] = {split: set() for split in _SPLITS}
     for row in source_rows:
         if not isinstance(row, dict) or set(row) != {"record_id", "group_id", "split", "task_types", "sample", "events"}:
@@ -145,11 +145,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
                 or any(not isinstance(item, str) or not item for item in options)
                 or "ABSTAIN" in options or len(set(options)) != len(options)):
             raise ValueError("example needs unique allowed_options")
-        contract = tuple(options)
-        if option_contract is None:
-            option_contract = contract
-        elif contract != option_contract:
-            raise ValueError("decision option contract differs between examples")
+        options_by_split[split].update(options)
         events = row["events"]
         approvals = [event for event in events if isinstance(event, dict) and event.get("stage") == "approved"]
         if not approvals or not isinstance(events, list) or events[-1] not in approvals:
@@ -162,7 +158,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         feature_digest = _sha256(_canonical({
             "role": role,
             "contract_version": sample["contract_version"],
-            "allowed_options": options,
+            "allowed_options": sorted(options),
             "features": features,
         }))
         previous_feature = feature_examples.get(feature_digest)
@@ -177,7 +173,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         near_digest = _sha256(_canonical({
             "role": role,
             "contract_version": sample["contract_version"],
-            "allowed_options": options,
+            "allowed_options": sorted(options),
             "features": {name: _near_feature_value(value) for name, value in features.items()},
         }))
         previous_near_split = near_feature_splits.get(near_digest)
@@ -186,14 +182,17 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
         near_feature_splits[near_digest] = split
         if label is not None:
             split_labels[split].add(label)
-        rows.append({"split": split, "group_id": group, "features": encoded, "label": label})
-    if option_contract is None or any(not any(row["split"] == split for row in rows) for split in _SPLITS):
+        rows.append({"split": split, "group_id": group, "features": encoded, "label": label,
+                     "legal_options": list(options)})
+    if any(not any(row["split"] == split for row in rows) for split in _SPLITS):
         raise ValueError("train, dev, and test splits must all be non-empty")
     if len(split_labels["train"]) < 2:
         raise ValueError("train split needs at least two observed labels")
     if len(groups) < 3:
         raise ValueError("at least three independent groups are required")
-    return rows, list(option_contract), digest
+    if (options_by_split["dev"] | options_by_split["test"]) - options_by_split["train"]:
+        raise ValueError("held-out decision options were not present in training")
+    return rows, sorted(options_by_split["train"]), digest
 
 
 def _fit(rows: list[dict[str, Any]], options: list[str], *, seed: int,
@@ -219,13 +218,16 @@ def _fit(rows: list[dict[str, Any]], options: list[str], *, seed: int,
             row = rows[index]
             scale = class_weight[row["label"]]
             normalizer += scale
-            scores = {option: bias[option] for option in options}
+            legal = _legal_options(row, options)
+            if row["label"] not in legal:
+                raise ValueError("training label is outside legal options")
+            scores = {option: bias[option] for option in legal}
             for feature, value in row["features"].items():
                 feature_row = weights[feature]
-                for option in options:
+                for option in legal:
                     scores[option] += feature_row[option] * (value / scales[feature])
             probs = _softmax(scores)
-            for option in options:
+            for option in legal:
                 error = (probs[option] - (1.0 if option == row["label"] else 0.0)) * scale
                 grad_bias[option] += error
                 for feature, value in row["features"].items():
@@ -241,6 +243,14 @@ def _fit(rows: list[dict[str, Any]], options: list[str], *, seed: int,
                         if abs(value / scales[feature]) > 1e-12}
               for feature, row in weights.items()}
     return bias, {feature: row for feature, row in sparse.items() if row}
+
+
+def _legal_options(row: Mapping[str, Any], options: list[str]) -> list[str]:
+    legal = row.get("legal_options", options)
+    if (type(legal) is not list or len(legal) < 2 or any(type(item) is not str for item in legal)
+            or len(set(legal)) != len(legal) or not set(legal) <= set(options)):
+        raise ValueError("invalid row legal options")
+    return legal
 
 
 def _predict(features: Mapping[str, float], bias: Mapping[str, float],
@@ -273,13 +283,13 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
     for temperature in temperatures:
         loss = 0.0
         for row in rows:
-            probabilities = _predict(row["features"], bias, weights, options, temperature)
+            probabilities = _predict(row["features"], bias, weights, _legal_options(row, options), temperature)
             if row["label"] is not None:
                 loss -= math.log(max(1e-12, probabilities[row["label"]]))
         loss /= max(1, sum(row["label"] is not None for row in rows))
         if loss < best_loss:
             best_loss, best_temperature = loss, temperature
-    probabilities = [_predict(row["features"], bias, weights, options, best_temperature) for row in rows]
+    probabilities = [_predict(row["features"], bias, weights, _legal_options(row, options), best_temperature) for row in rows]
     probability_floors = _threshold_grid([value for item in probabilities for value in item.values()])
     margin_floors = _threshold_grid([
         sorted(item.values(), reverse=True)[0] - sorted(item.values(), reverse=True)[1]
@@ -296,14 +306,14 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
             coverage = len(accepted) / len(rows)
             has_abstentions = any(row["label"] is None for row in rows)
             if has_abstentions:
-                correct = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted)
+                correct = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted)
                 rejected_abstentions = sum(row["label"] is None for row in rows) - sum(
                     row["label"] is None for row, _ in accepted)
                 score = (correct + rejected_abstentions) / len(rows)
             else:
                 if coverage < 0.5 or not accepted:
                     continue
-                accuracy = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted) / len(accepted)
+                accuracy = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted) / len(accepted)
                 score = 0.75 * accuracy + 0.25 * coverage
             candidate = (score, coverage, minimum, margin_floor)
             if candidate > best:
@@ -313,7 +323,7 @@ def _dev_thresholds(rows: list[dict[str, Any]], bias: Mapping[str, float],
         ranked = sorted(probs.values(), reverse=True)
         if ranked[0] >= best[2] and ranked[0] - ranked[1] >= best[3]:
             accepted.append((row, probs))
-    correct = sum(max(probs, key=probs.get) == row["label"] for row, probs in accepted)
+    correct = sum(max(probs, key=lambda option: (probs[option], option)) == row["label"] for row, probs in accepted)
     return best_temperature, best[2], {"min_margin": best[3], "dev_coverage": best[1],
                                        "dev_selective_accuracy": correct / len(accepted) if accepted else 0.0}
 
@@ -323,7 +333,7 @@ def _metrics(rows: list[dict[str, Any]], bias: Mapping[str, float], weights: Map
     confusion = {actual: {predicted: 0 for predicted in [*options, "ABSTAIN"]} for actual in [*options, "ABSTAIN"]}
     accepted = correct = false_acceptance = 0
     for row in rows:
-        probs = _predict(row["features"], bias, weights, options, temperature)
+        probs = _predict(row["features"], bias, weights, _legal_options(row, options), temperature)
         ranked = sorted(((value, option) for option, value in probs.items()), reverse=True)
         prediction = ranked[0][1] if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin_floor else "ABSTAIN"
         actual = row["label"] if row["label"] is not None else "ABSTAIN"
@@ -356,8 +366,8 @@ def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
     brier_sum = 0.0
     labelled = 0
     for row in rows:
-        probabilities = _predict(row["features"], bias, weights, options, temperature)
-        predicted = max(probabilities, key=probabilities.get)
+        probabilities = _predict(row["features"], bias, weights, _legal_options(row, options), temperature)
+        predicted = max(probabilities, key=lambda option: (probabilities[option], option))
         confidence = probabilities[predicted]
         bucket = bins[min(9, int(confidence * 10))]
         bucket["count"] += 1
@@ -365,7 +375,7 @@ def _calibration_metrics(rows: list[dict[str, Any]], bias: Mapping[str, float],
         bucket["correct"] += predicted == row["label"]
         if row["label"] is not None:
             labelled += 1
-            brier_sum += sum((probabilities[option] - (option == row["label"])) ** 2 for option in options)
+            brier_sum += sum((probabilities.get(option, 0.0) - (option == row["label"])) ** 2 for option in options)
     reliability = [
         {"count": bucket["count"],
          "mean_confidence": bucket["confidence_sum"] / bucket["count"] if bucket["count"] else None,
@@ -406,7 +416,7 @@ def _grouped_regularization(rows: list[dict[str, Any]], options: list[str], seed
         for fold, (fit, held) in enumerate(partitions):
             bias, weights = _fit(fit, options, seed=seed + fold, epochs=80, l2=l2)
             for row in held:
-                probs = _predict(row["features"], bias, weights, options, 1.0)
+                probs = _predict(row["features"], bias, weights, _legal_options(row, options), 1.0)
                 loss -= math.log(max(1e-12, probs[row["label"]]))
                 count += 1
         candidates.append({"l2": l2, "mean_log_loss": loss / count})
