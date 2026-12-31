@@ -129,3 +129,13 @@ held-out retrieval qualification, CPU shadow-index coverage, or activation.
 Keep CPU and CUDA indexes isolated by runtime fingerprint, retain BGE until
 both routes have their own held-out query/document evidence and exact shadow
 coverage, and do not infer a production switch from synthetic owner measurements.
+
+**Later notebook owner handoff:** it also listed `nomic-runtime-manifest.json`
+and `nomic-launch-smoke.json` under the same benchmark directory, reporting a
+standalone CPU t4/np1/context512 launch, `/health` success and a finite 768D
+vector for an 18-token input. A follow-up local read found neither file in this
+checkout. Even if confirmed, that smoke would prove only 768D raw endpoint
+operation; it would not prove the managed normalized 256D transform, held-out
+retrieval quality, or candidate-index coverage. The reported process stop and
+preserved Hub listener likewise remain owner-reported until their receipts are
+available.
