@@ -120,6 +120,7 @@ def test_code_index_waits_instead_of_skipping_incomplete_work(tmp_path: Path, fa
     root = tmp_path / "repo"
     root.mkdir()
     (root / "module.py").write_text("def symbol(): return 1\n", encoding="utf-8")
+    source_stat = (root / "module.py").stat()
     cfg = {
         "server": {"state_dir": str(tmp_path / "state")},
         "preprocessing": {"enabled": True, "code_index_files_per_step": 1},
@@ -152,15 +153,16 @@ def test_code_index_waits_instead_of_skipping_incomplete_work(tmp_path: Path, fa
     prep._set_project = lambda _root, **values: transitions.append(values)
     with prep._db_lock, closing(prep._connect()) as con:
         con.execute(
-            "INSERT INTO file_refs(root, path, content_hash, size, needs_hash, generation, updated_at) "
-            "VALUES(?, ?, ?, ?, 0, 1, 0.0)",
-            (str(root), "module.py", "hash-module", 32),
+            "INSERT INTO file_refs(root, path, content_hash, size, mtime_ns, needs_hash, generation, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, 0, 1, 0.0)",
+            (str(root), "module.py", "hash-module", source_stat.st_size, source_stat.st_mtime_ns),
         )
         con.commit()
 
     assert prep._step_code_index({"root": str(root), "generation": 1}) is True
     assert transitions[-1]["phase"] == "code_index"
-    assert transitions[-1]["status"] == "waiting"
+    assert transitions[-1]["status"] == "queued"
+    assert transitions[-1]["retry_after"] == transitions[-1]["next_check_at"] > 0
     assert transitions[-1]["last_error"] == expected_error
 
 

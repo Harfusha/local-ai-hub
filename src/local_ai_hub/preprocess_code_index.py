@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -21,18 +22,21 @@ _CODE_INDEX_SCAN_PAGE_SIZE = 256
 _CODE_INDEX_ALLOWED_CACHE_ROOTS = 16
 
 
-def _inventory_matches_files(root: str, rows: list[Any]) -> bool:
+def _inventory_matches_files(root: str, rows: list[Any]) -> bool | None:
     """Check the bounded pending batch against its recorded inventory identity."""
     base = Path(root).resolve()
     for row in rows:
         try:
             path = (base / str(row["path"])).resolve(strict=True)
             path.relative_to(base)
-            stat = path.stat()
-            if not path.is_file() or (stat.st_size, stat.st_mtime_ns) != (row["size"], row["mtime_ns"]):
+            current = path.stat()
+            if not stat.S_ISREG(current.st_mode) or (current.st_size, current.st_mtime_ns) != (row["size"], row["mtime_ns"]):
                 return False
-        except (OSError, RuntimeError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, ValueError):
             return False
+        except (OSError, RuntimeError):
+            # A temporary access failure does not establish a stale inventory.
+            return None
     return True
 
 
@@ -488,8 +492,12 @@ class PreprocessCodeIndexMixin(PreprocessState):
             self._stats["code_index_files"] += progressed
         self._record_progress(root, progressed)
         try:
-            page_incomplete = bool(find_pending(refs))
-            remaining = find_pending(pending) if page_incomplete and progressed else []
+            pending_after = find_pending(refs)
+            page_incomplete = bool(pending_after)
+            # A vanished file may yield neither a write nor a cache hit.
+            # Check only attempted paths, excluding deferred and later work.
+            attempted = {path for path, _ in pending}
+            remaining = [item for item in pending_after if item[0] in attempted]
         except Exception as selection_exc:
             services_module.logger.warning(
                 "Code-index page completion check failed (%s)", type(selection_exc).__name__,
@@ -501,24 +509,34 @@ class PreprocessCodeIndexMixin(PreprocessState):
                 retry_after=retry_at, next_check_at=retry_at,
             )
             return True
-        if remaining:
-            # Parsing can succeed against newer bytes while inventory still holds
-            # the old hash. Reconcile inventory before selecting the same batch again.
+        # The real index drops vanished files from its next selection. A short
+        # batch therefore needs a check even if the page now appears complete.
+        attempted_refs = [item for item in pending if item[0] not in deferred_paths]
+        verify_refs = attempted_refs if progressed < len(attempted_refs) else remaining
+        if verify_refs:
             with self._db_lock, services_module.closing(self._connect()) as con:
-                placeholders = ",".join("?" for _ in remaining)
+                placeholders = ",".join("?" for _ in verify_refs)
                 inventory_rows = con.execute(
                     f"SELECT path,size,mtime_ns FROM file_refs WHERE root=? AND path IN ({placeholders}) AND needs_hash=0",
-                    (root, *(path for path, _ in remaining)),
+                    (root, *(path for path, _ in verify_refs)),
                 ).fetchall()
-            if len(inventory_rows) != len(remaining) or not _inventory_matches_files(root, inventory_rows):
+            matches = len(inventory_rows) == len(verify_refs) and _inventory_matches_files(root, inventory_rows)
+            if matches is False:
                 self._set_project(root, phase="inventory", status="queued", next_check_at=0, retry_after=0,
                                   last_error="code_index_inventory_stale")
                 return True
-            self._set_project(root, phase="code_index", status="queued",
-                              last_error="code_index_identity_mismatch",
-                              retry_after=services_module.time.time() + 60.0,
-                              next_check_at=services_module.time.time() + 60.0)
-            return True
+            if matches is None:
+                retry_at = services_module.time.time() + 60.0
+                self._set_project(root, phase="code_index", status="queued",
+                                  last_error="code_index_batch_made_no_progress",
+                                  retry_after=retry_at, next_check_at=retry_at)
+                return True
+            if remaining and progressed:
+                self._set_project(root, phase="code_index", status="queued",
+                                  last_error="code_index_identity_mismatch",
+                                  retry_after=services_module.time.time() + 60.0,
+                                  next_check_at=services_module.time.time() + 60.0)
+                return True
         newly_deferred = deferred_paths - previously_deferred
         if page_incomplete and newly_deferred:
             state = (scan_key, ordered_refs, scan_offset, tuple(sorted(deferred_paths)), *cursor_identity)

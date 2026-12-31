@@ -645,6 +645,22 @@ def test_registered_project_runs_to_completion_after_pause_and_reopen(tmp_path, 
         check_disappearance("transient.py")
         check_disappearance("replaced.py", replace_with_dir=True)
         check_disappearance("single.py", single=True)
+
+        vanished = root / "vanished.py"
+        vanished.write_text("def gone(): return 42\n", encoding="utf-8")
+        index_batch = prep.code_index.update_files_batch
+
+        def remove_during_code_index(batch_root, batch, **kwargs):
+            if any(path == vanished.name for path, _ in batch):
+                vanished.unlink()
+            return index_batch(batch_root, batch, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(prep.code_index, "update_files_batch", remove_during_code_index)
+            assert prep.request_project_inventory(str(root))
+            _, phases = finish()
+        assert not vanished.exists()
+        assert phases[phases.index("inventory", 1) - 1] == "code_index"
     finally:
         prep.close()
         prep.deterministic.close()
