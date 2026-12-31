@@ -43,7 +43,7 @@ personal_roots = [] # Exact explicitly authorized repository roots; mode="person
 personal_code_roots = [] # Explicit code subdirectories, never whole repositories; retrieval only.
 
 [laya]
-enabled = true # Set false to disable active Laya decisions and automatic capture.
+enabled = true # Enables optional Laya advisory use; typed Decision uses the classical CPU path.
 # Laya unloads 600 seconds after the latest completed request; 0 disables idle unload.
 idle_unload_seconds = 600
 
@@ -62,7 +62,7 @@ cpu_only = false
 disabled_devices = []
 
 [laya.runtime.openvino_npu]
-# Optional local full-decision ONNX graph and exact parity-qualified static shapes.
+# Optional local Laya advisory ONNX graph and exact parity-qualified static shapes.
 # An empty configuration or missing compiled cache leaves other devices eligible.
 graph_path = ""
 graph_sha256 = ""
@@ -121,11 +121,15 @@ compression_fallback = ""
 opencode = ""
 vision = ""
 context_relevance_model = ""
-embedding = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-embedding_revision = "7bdcdf89c776fadc557b189c42b754d89d7832d1"
-embedding_sha256 = "1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851"
-embedding_backend = "auto"
-embedding_device = "auto"
+embedding = "nomic-ai/nomic-embed-text-v2-moe"
+embedding_revision = ""
+embedding_sha256 = "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
+embedding_digest = "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
+embedding_backend = "llama_cpp"
+embedding_device = "cpu"
+embedding_dimension = 256
+embedding_normalized = true
+embedding_input_protocol = "nomic-embed-text-v2-moe-matryoshka-prefix-v1:d256"
 
 [vision]
 # Local Qwen3-VL is authoritative. Cloud fallback is opt-in and fails closed
