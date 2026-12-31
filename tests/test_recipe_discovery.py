@@ -1,5 +1,6 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 from local_ai_hub.http_routes_post import build_recipe_discovery_response
+from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
 
 
 def _candidate(candidate_id="qwen-cpu", **updates):
@@ -68,6 +69,80 @@ def test_incompatible_and_unqualified_candidates_are_rejected_with_reasons():
     assert "candidate_not_qualified" in reasons["candidate"]
     assert result["baseline"] is None
     assert result["nearest_candidates"][0]["candidate_id"] == "too-large"
+
+
+def test_unqualified_but_hardware_compatible_candidate_gets_gated_baseline_and_experiments():
+    candidate = _candidate("candidate", qualification_status="candidate")
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code", benchmark_suite={"max_experiments": 3},
+    )
+
+    assert result["baseline"] is None
+    assert result["compatible_candidates"] == []
+    assert result["rejected_candidates"] == [{"candidate_id": "candidate", "reasons": ["candidate_not_qualified"]}]
+    assert {item["option_id"] for item in result["experiments"]} == {"threads-8", "large-context"}
+    schedule = result["benchmark"]["schedule"]
+    assert [item["kind"] for item in schedule] == ["baseline", "optimization", "optimization"]
+    assert schedule[0]["status"] == "qualification_baseline_needed"
+    assert schedule[0]["candidate_qualification_status"] == "candidate"
+    assert all(item["execution_authorized"] is False for item in schedule)
+    assert result["execution"]["performed"] is False
+
+
+def test_unqualified_candidate_with_unknown_hard_capability_gets_no_experiment():
+    candidate = _candidate("unknown-cuda", qualification_status="candidate", requires=["cuda"])
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+
+    assert result["baseline"] is None
+    assert result["experiments"] == []
+    assert result["benchmark"]["schedule"] == []
+    assert result["rejected_candidates"][0]["reasons"] == ["candidate_not_qualified", "missing_capability:cuda"]
+
+
+def test_rejected_recipe_is_not_reintroduced_as_a_qualification_candidate():
+    candidate = _candidate("rejected", qualification_status="rejected")
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+
+    assert result["experiments"] == []
+    assert result["benchmark"]["schedule"] == []
+
+
+def test_full_candidate_and_suite_use_the_experiment_store_canonical_identity():
+    candidate = _candidate("candidate", qualification_status="candidate")
+    candidate.update(
+        model_identity={"id": "approved/model", "revision": "r1", "sha256": "a" * 64},
+        runtime_identity={"id": "llama-cpp", "version": "b13584", "closure_sha256": "b" * 64},
+        capability_predicates={"requires": ["avx2"], "min_resources": {"ram_gib": 8}},
+    )
+    suite = {
+        "max_experiments": 3,
+        "suite_id": "fast-code-heldout-v1",
+        "data_sha256": "c" * 64,
+        "seed": 13,
+        "methodology": {"id": "quality-latency-v1"},
+    }
+
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code", benchmark_suite=suite,
+    )
+    expected = canonical_experiment_identity(candidate, {
+        "role": "fast_code",
+        "workload": {"suite_id": suite["suite_id"], "data_sha256": suite["data_sha256"]},
+        "seed": suite["seed"], "methodology": suite["methodology"],
+        "config": candidate["recipe"],
+    })
+
+    assert result["benchmark"]["schedule"][0]["experiment_id"] == expected
+    assert result["benchmark"]["schedule"][0]["experiment_identity_type"] == "recipe_experiment_store_v1"
+    assert all(item["experiment_identity_type"] == "recipe_experiment_store_v1" for item in result["experiments"])
 
 
 def test_only_supported_options_are_proposed_and_none_are_authorized():

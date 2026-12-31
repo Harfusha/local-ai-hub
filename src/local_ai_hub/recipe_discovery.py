@@ -8,6 +8,8 @@ import json
 import math
 from typing import Any
 
+from .recipe_candidate_store import RecipeCandidateStoreError, canonical_experiment_identity
+
 
 _QUALIFIED = {"qualified", "active"}
 _METRICS = ("quality_score", "duration_ms", "energy_j", "peak_memory_mib")
@@ -104,6 +106,42 @@ def _experiment_id(candidate: Mapping[str, Any], option: Mapping[str, Any]) -> s
     }
     payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def _scheduled_experiment_identity(
+    candidate: Mapping[str, Any], option: Mapping[str, Any], *, role: str,
+    benchmark_suite: Mapping[str, Any] | None,
+) -> tuple[str, str]:
+    """Use the experiment store's identity when exact provenance and workload exist."""
+    model = candidate.get("model_identity")
+    runtime = candidate.get("runtime_identity")
+    suite = benchmark_suite if isinstance(benchmark_suite, Mapping) else {}
+    exact_candidate = (
+        isinstance(model, Mapping) and isinstance(runtime, Mapping)
+        and isinstance(candidate.get("capability_predicates"), Mapping)
+    )
+    exact_workload = (
+        isinstance(suite.get("suite_id"), str) and isinstance(suite.get("data_sha256"), str)
+        and suite.get("seed") is not None and isinstance(suite.get("methodology"), Mapping)
+    )
+    if exact_candidate and exact_workload:
+        spec = {
+            "role": role,
+            "workload": {"suite_id": suite["suite_id"], "data_sha256": suite["data_sha256"]},
+            "seed": suite["seed"],
+            "methodology": dict(suite["methodology"]),
+            "config": dict(option.get("parameters", {})),
+        }
+        try:
+            return canonical_experiment_identity(candidate, spec), "recipe_experiment_store_v1"
+        except (RecipeCandidateStoreError, TypeError, ValueError):
+            return _experiment_id(candidate, option), "exact_identity_invalid"
+    missing = []
+    if not exact_candidate:
+        missing.append("exact_model_runtime_capability_identity")
+    if not exact_workload:
+        missing.append("suite_data_seed_methodology")
+    return _experiment_id(candidate, option), "plan_only_missing:" + ",".join(missing)
 
 
 def _provenance(candidate: Mapping[str, Any]) -> dict[str, Any]:
@@ -256,6 +294,7 @@ def build_recipe_discovery_plan(
     features = _features(hardware.get("capabilities"))
     resources = hardware.get("available_resources", {})
     compatible: list[tuple[Mapping[str, Any], list[str]]] = []
+    qualification_candidates: list[tuple[Mapping[str, Any], list[str]]] = []
     rejected: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for candidate in candidates:
@@ -270,6 +309,13 @@ def build_recipe_discovery_plan(
         failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"))
         if failures:
             rejected.append({"candidate_id": candidate_id, "reasons": failures})
+            # A candidate that meets every reported hard hardware and role
+            # requirement still needs a baseline measurement. Keep it out of
+            # selection/fallback, but let discovery plan explicitly gated
+            # qualification work for it.
+            if failures == ["candidate_not_qualified"] and candidate.get("qualification_status") == "candidate":
+                preferred = [name for name in _requirements(candidate.get("preferred_capabilities")) if name in features]
+                qualification_candidates.append((candidate, preferred))
             continue
         preferred = [name for name in _requirements(candidate.get("preferred_capabilities")) if name in features]
         compatible.append((candidate, preferred))
@@ -308,12 +354,14 @@ def build_recipe_discovery_plan(
 
     compatible.sort(key=rank)
     chosen = compatible[0][0] if compatible else None
-    candidate_rank = {candidate["id"]: index for index, (candidate, _) in enumerate(compatible)}
+    qualification_candidates.sort(key=lambda item: (-len(item[1]), item[0]["id"]))
+    experiment_candidates = [*compatible, *qualification_candidates]
+    candidate_rank = {candidate["id"]: index for index, (candidate, _) in enumerate(experiment_candidates)}
     completed_experiment_ids = set(attempted_experiment_ids)
     completed_experiment_ids.update(item["experiment_id"] for item in valid_measurements)
     qualified_experiment_ids = {item["experiment_id"] for item in valid_measurements}
     experiments: list[dict[str, Any]] = []
-    for candidate, _ in compatible:
+    for candidate, _ in experiment_candidates:
         options = candidate.get("experiment_options", ())
         if not isinstance(options, Sequence) or isinstance(options, (str, bytes)):
             continue
@@ -322,7 +370,9 @@ def build_recipe_discovery_plan(
                 continue
             if any(name not in features for name in _requirements(option.get("requires"))):
                 continue
-            experiment_id = _experiment_id(candidate, option)
+            experiment_id, identity_type = _scheduled_experiment_identity(
+                candidate, option, role=role, benchmark_suite=benchmark_suite,
+            )
             if experiment_id in completed_experiment_ids:
                 continue
             risks = option.get("risks", ())
@@ -360,23 +410,31 @@ def build_recipe_discovery_plan(
                     if isinstance(option.get("estimated_resources"), Mapping) else "unknown",
                 },
                 "candidate_rank": candidate_rank[candidate["id"]],
+                "candidate_qualification_status": candidate.get("qualification_status"),
+                "experiment_identity_type": identity_type,
             })
     experiments.sort(key=lambda item: (item["candidate_rank"], -item["expected_gain"], item["option_id"], item["id"]))
 
     baseline_id = None
     schedule: list[dict[str, Any]] = []
-    if chosen is not None:
-        recipe = chosen.get("recipe", {})
+    schedule_candidate = chosen or (qualification_candidates[0][0] if qualification_candidates else None)
+    if schedule_candidate is not None:
+        recipe = schedule_candidate.get("recipe", {})
         baseline_option = {"id": "baseline", "parameters": dict(recipe), "requires": []}
-        baseline_id = _experiment_id(chosen, baseline_option)
+        baseline_id, baseline_identity_type = _scheduled_experiment_identity(
+            schedule_candidate, baseline_option, role=role, benchmark_suite=benchmark_suite,
+        )
         schedule.append({
             "experiment_id": baseline_id,
-            "candidate_id": chosen["id"],
+            "candidate_id": schedule_candidate["id"],
+            "candidate_qualification_status": schedule_candidate.get("qualification_status"),
+            "experiment_identity_type": baseline_identity_type,
             "kind": "baseline",
             "parameters": dict(recipe),
             "mandatory": True,
             "status": ("already_measured" if baseline_id in qualified_experiment_ids else
-                       "attempted_unqualified" if baseline_id in completed_experiment_ids else "planned"),
+                       "attempted_unqualified" if baseline_id in completed_experiment_ids else
+                       "qualification_baseline_needed" if chosen is None else "planned"),
             "execution_authorized": False,
         })
         remaining = max_experiments - 1
@@ -385,6 +443,8 @@ def build_recipe_discovery_plan(
             "candidate_id": item["candidate_id"],
             "kind": "optimization",
             "parameters": item["parameters"],
+            "candidate_qualification_status": item["candidate_qualification_status"],
+            "experiment_identity_type": item["experiment_identity_type"],
             "requires_approval": item["requires_approval"],
             "expected_gain": item["expected_gain"],
             "execution_authorized": False,
