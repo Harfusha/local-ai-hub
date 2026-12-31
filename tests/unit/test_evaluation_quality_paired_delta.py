@@ -185,3 +185,33 @@ def test_paired_retrieval_delta_converts_metric_keyerror_to_unverified() -> None
     assert result["success"] is False
     assert result["status"] == "unverified"
     assert result["reason"] == "'status'"
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400), float("inf"), -float("inf"), float("nan"), True, None, "0.5"])
+def test_paired_retrieval_delta_rejects_out_of_range_report_metrics(value) -> None:
+    metrics = {
+        "status": "measured", "measurement_scope": "path_only", "k": 3,
+        "recall_at_k": 0.5, "reciprocal_rank": 0.5, "citation_validity": 0.5,
+    }
+    baseline = {"retrieval": [_case("path", "find path", symbols=False, metrics=metrics)]}
+    for field in ("recall_at_k", "reciprocal_rank", "citation_validity"):
+        candidate = {"retrieval": [_case("path", "find path", symbols=False,
+                                        metrics={**metrics, field: value})]}
+        for before, after in ((baseline, candidate), (candidate, baseline)):
+            result = paired_retrieval_delta(before, after)
+            assert result["success"] is False
+            assert result["status"] == "unverified"
+
+
+@pytest.mark.parametrize("value", [0, 0.0, 0.5, 1, 1.0])
+def test_paired_retrieval_delta_keeps_measured_fraction_boundaries(value) -> None:
+    metrics = {
+        "status": "measured", "measurement_scope": "path_only", "k": 3,
+        "recall_at_k": value, "reciprocal_rank": value, "citation_validity": value,
+    }
+    report = {"retrieval": [_case("path", "find path", symbols=False, metrics=metrics)]}
+    result = paired_retrieval_delta(report, report)
+    assert result["success"] is True
+    assert result["status"] == "paired"
+    assert result["model_quality_verified"] is False
+    assert all(delta == 0 for delta in result["signed_deltas"].values())

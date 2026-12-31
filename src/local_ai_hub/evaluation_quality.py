@@ -50,7 +50,7 @@ def paired_retrieval_delta(baseline, candidate):
                     "source_evidence_sufficient": float(metrics.get("source_evidence_sufficient") is True),
                     "answer_sufficiency": float(metrics.get("source_evidence_sufficient") is True),
                 })
-            if any(type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1 for value in values.values()):
+            if any(type(value) not in (int, float) or not 0 <= value <= 1 or not math.isfinite(value) for value in values.values()):
                 raise ValueError("finite measured fractions required")
             if symbol_contract is None:
                 values["answer_sufficiency"] = float(values["recall_at_k"] == 1 and values["citation_validity"] == 1)
