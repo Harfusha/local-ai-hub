@@ -38,6 +38,16 @@ can be retried; deleting the captured record also deletes its review records.
 The receipt identifies both proposals by hash. Distinct model names do not
 prove statistical independence or qualification.
 
+For local human adjudication, use `python -m tools.model_training.adjudicate_teacher_review`
+with the existing absolute `--database`, `--queue-id`, `--model`,
+`--model-revision`, and `--primary-sha256` from the review status.
+`--show-proposals` prints private content to the local terminal. After
+inspection, use `--decision primary|secondary|reject`,
+`--confirm-human-review`, `--expected-revision`, `--reviewer`, and
+`--reason` to record the decision. Stale revisions and changed proposals
+are rejected. An invalid independent review cannot approve a label.
+The approved event retains the exact chosen proposal and review receipt.
+
 ## Fine-tuning default and selection rule
 
 New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. For supported training tasks, keep existing full checkpoints and reports as comparison artifacts; do not overwrite them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.

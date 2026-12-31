@@ -71,6 +71,38 @@ def test_disagreement_and_invalid_results_are_not_approval(tmp_path):
     assert {row["status"] for row in review_status(store, qid)} == {"disagreement", "invalid"}
 
 
+def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
+    from local_ai_hub.teacher_adjudication import adjudicate_review, review_detail
+
+    store, qid, rid, generate = fixture(tmp_path)
+    handle = prepare_review(store, qid, "secondary", "r2")
+
+    def disagree(task, prompt):
+        proposal = generate(task, prompt)
+        proposal["label"] = {"name": "Other"}
+        return proposal
+
+    assert run_review(store, handle, disagree)["status"] == "disagreement"
+    key = (qid, "secondary", "r2", handle["primary_sha256"])
+    with pytest.raises(PermissionError):
+        review_detail(store, *key)
+    detail = review_detail(store, *key, retrieval_authorized=True)
+    kwargs = {"expected_revision": detail["revision"], "decision": "secondary",
+              "reviewer": "fixture-human", "reason": "Checked source."}
+    with pytest.raises(PermissionError):
+        adjudicate_review(store, *key, **kwargs)
+    with pytest.raises(ValueError):
+        adjudicate_review(store, *key, **{**kwargs, "expected_revision": 1}, human_confirmed=True)
+    result = adjudicate_review(store, *key, **kwargs, human_confirmed=True)
+    assert result["stage"] == "approved"
+    record = store.get_record(rid, retrieval_authorized=True)
+    event = record["events"][-1]
+    assert event["stage"] == "approved"
+    assert event["approved_proposal"]["label"] == {"name": "Other"}
+    with pytest.raises(ValueError):
+        adjudicate_review(store, *key, **kwargs, human_confirmed=True)
+
+
 def test_failed_review_can_resume_without_repeating_completed_work(tmp_path):
     store, qid, _, generate = fixture(tmp_path)
     handle = prepare_review(store, qid, "secondary", "r2")
