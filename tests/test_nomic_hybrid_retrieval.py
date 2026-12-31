@@ -386,15 +386,22 @@ def test_benchmark_harness_and_nomic_training_manifest():
             "positive_source_sha256": "c" * 64, "negative_source_sha256": "d" * 64,
             "label_source": "human_reviewed", "label_reference": "ref-2",
         },
+        {
+            "triplet_id": "t3", "split": "holdout", "domain": "code",
+            "query": "resolve cache key", "positive": "Return the cached result.", "negative": "Open a socket.",
+            "group_id": "projC", "negative_group_id": "projC", "query_group_id": "q3",
+            "positive_source_sha256": "e" * 64, "negative_source_sha256": "f" * 64,
+            "label_source": "operator_approved", "label_reference": "ref-3",
+        },
     ]
     summary = validate_disjoint_partitions(valid_rows)
     assert summary["valid"] is True and summary["counts"]["train"] == 1
 
-    bad_label = [dict(valid_rows[0], label_source="runtime_self_rank")]
+    bad_label = [dict(valid_rows[0], label_source="runtime_self_rank"), *valid_rows[1:]]
     with pytest.raises(ValueError, match="disallowed label_source"):
         validate_disjoint_partitions(bad_label)
 
-    leaked = [valid_rows[0], dict(valid_rows[1], group_id="projA")]
+    leaked = [valid_rows[0], dict(valid_rows[1], group_id="projA"), valid_rows[2]]
     with pytest.raises(ValueError, match="partition leakage"):
         validate_disjoint_partitions(leaked)
 
