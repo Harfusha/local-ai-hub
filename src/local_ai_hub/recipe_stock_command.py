@@ -23,9 +23,10 @@ def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -
     for option in base.get("experiment_options", ()):
         changes = option.get("parameters", {})
         if changes and {**original, **changes} == recipe:
-            if all(key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
-                   and type(value) is int and type(original.get(key)) is int and 1 <= value < original[key]
-                   for key, value in changes.items()):
+            if (all(key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
+                    and type(value) is int and type(original.get(key)) is int and 1 <= value <= original[key]
+                    for key, value in changes.items())
+                    and any(value < original[key] for key, value in changes.items())):
                 return dict(changes)
     raise ValueError("recipe_stock_config_unsupported")
 

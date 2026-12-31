@@ -21,6 +21,21 @@ def _experiment():
     return candidate, spec, canonical_experiment_identity(candidate, spec)
 
 
+def test_catalog_variant_accepts_mixed_unchanged_fields():
+    from local_ai_hub.recipe_stock_command import catalog_recipe_variant
+
+    base = {"recipe": {"threads": 4, "threads_batch": 4},
+            "experiment_options": [{"parameters": {"threads": 4, "threads_batch": 2}},
+                                   {"parameters": {"threads": 5}},
+                                   {"parameters": {"unknown": 2}}]}
+    assert catalog_recipe_variant(base, {"threads": 4, "threads_batch": 2}) == {
+        "threads": 4, "threads_batch": 2,
+    }
+    for recipe in ({"threads": 5, "threads_batch": 4}, {"threads": 4, "threads_batch": 2, "unknown": 2}):
+        with pytest.raises(ValueError, match="config_unsupported"):
+            catalog_recipe_variant(base, recipe)
+
+
 def test_native_smoke_uses_authorized_recipe_command_without_launching():
     from local_ai_hub.managed_stock_smoke import NativeStockPackSmoke
 
