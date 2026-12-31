@@ -14,11 +14,11 @@ from pathlib import Path
 
 from local_ai_hub.tfidf_decisions import FORMAT, terms, vectorize
 from .train_decision_classical import (_canonical, _sha256, _validated_rows, _fit, _dev_thresholds,
-                                       _predict, write_artifact, write_report)
+                                       _predict, _grouped_regularization, write_artifact, write_report)
 
 
 def _test_metrics(rows, bias, weights, options, temperature, minimum, margin):
-    confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in options}
+    confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in [*options, "ABSTAIN"]}
     accepted = correct = 0
     for row in rows:
         prediction = "ABSTAIN"
@@ -27,13 +27,14 @@ def _test_metrics(rows, bias, weights, options, temperature, minimum, margin):
                              _predict(row["features"], bias, weights, options, temperature).items()), reverse=True)
             if ranked[0][0] >= minimum and ranked[0][0] - ranked[1][0] >= margin:
                 prediction = ranked[0][1]
-        confusion[row["label"]][prediction] += 1
+        actual = row["label"] if row["label"] is not None else "ABSTAIN"
+        confusion[actual][prediction] += 1
         accepted += prediction != "ABSTAIN"
-        correct += prediction == row["label"]
+        correct += prediction != "ABSTAIN" and prediction == actual
     f1 = []
     for label in options:
         tp = confusion[label][label]
-        fp = sum(confusion[other][label] for other in options if other != label)
+        fp = sum(confusion[other][label] for other in confusion if other != label)
         fn = sum(confusion[label].values()) - tp
         f1.append(2 * tp / max(1, 2 * tp + fp + fn))
     return {"count": len(rows), "coverage": accepted / len(rows), "accuracy_all": correct / len(rows),
@@ -65,7 +66,8 @@ def train(manifest, role, seed=17):
     for row, text in zip(rows, documents, strict=True):
         row["features"] = vectorize(text, idf)
     splits = {name: [row for row in rows if row["split"] == name] for name in ("train", "dev", "test")}
-    bias, weights = _fit(splits["train"], options, seed=seed)
+    l2, grouped_validation = _grouped_regularization(splits["train"], options, seed)
+    bias, weights = _fit([row for row in splits["train"] if row["label"] is not None], options, seed=seed, l2=l2)
     known_dev = [row for row in splits["dev"] if row["features"]]
     if not known_dev:
         raise ValueError("development split has no known vocabulary")
@@ -76,7 +78,8 @@ def train(manifest, role, seed=17):
     artifact = {"format": FORMAT, "linear": linear, "idf": idf}
     report = {"schema_version": 1, "role": role, "dataset_manifest_sha256": digest,
               "recipe": {"algorithm": "tfidf-sparse-multinomial-logistic-sgd", "vocabulary_limit": 1024,
-                         "epochs": 400, "learning_rate": 0.15, "l2": 1e-4, "class_weighting": "inverse_frequency"},
+                         "epochs": 400, "learning_rate": 0.15, "l2": l2, "class_weighting": "inverse_frequency"},
+              "grouped_validation": grouped_validation,
               "seed": seed, "split_counts": {k: len(v) for k, v in splits.items()},
               "group_counts": {k: len({r["group_id"] for r in v}) for k, v in splits.items()},
               "dev_tuning": {"temperature": temperature, **dev},

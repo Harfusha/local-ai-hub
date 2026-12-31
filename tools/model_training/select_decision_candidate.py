@@ -9,7 +9,7 @@ import time
 
 from local_ai_hub.classical_decisions import LinearDecisionModel
 from local_ai_hub.tfidf_decisions import qualification_features
-from .train_decision_classical import _canonical
+from .train_decision_classical import _canonical, _validated_rows
 
 
 def select(manifest, role, candidates, limits):
@@ -23,6 +23,9 @@ def select(manifest, role, candidates, limits):
     max_p95 = limits.get("max_p95_predict_ms")
     if max_p95 is not None and (type(max_p95) not in (int, float) or not math.isfinite(max_p95) or max_p95 <= 0):
         raise ValueError("max_p95_predict_ms must be positive and finite")
+    validated, _, _ = _validated_rows(manifest, role)
+    labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
+              for row, item in zip(manifest["examples"], validated, strict=True)}
     rows = [row for row in manifest["examples"] if row["split"] == "dev"]
     if not rows or manifest.get("task_type") != role:
         raise ValueError("matching development split required")
@@ -42,24 +45,23 @@ def select(manifest, role, candidates, limits):
         if model.role != role:
             raise ValueError("candidate role mismatch")
         options = list(model.options)
-        confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in options}
+        confusion = {label: dict.fromkeys([*options, "ABSTAIN"], 0) for label in [*options, "ABSTAIN"]}
         timings = []
         for row in rows:
-            sample, approval = row["sample"], row["events"][-1]
-            if (role not in row["task_types"] or approval.get("stage") != "approved"
-                    or sample["allowed_options"] != options or approval.get("label") not in options):
+            sample = row["sample"]
+            if (role not in row["task_types"] or sample["allowed_options"] != options):
                 raise ValueError("invalid development example contract")
             features = qualification_features(model, sample)
             start = time.perf_counter_ns()
             prediction = model.predict(features, options).suggestion or "ABSTAIN"
             timings.append((time.perf_counter_ns() - start) / 1_000_000)
-            confusion[approval["label"]][prediction] += 1
+            confusion[labels[row["record_id"]]][prediction] += 1
         accepted = sum(sum(row.values()) - row["ABSTAIN"] for row in confusion.values())
         correct = sum(confusion[label][label] for label in options)
         f1 = []
         for label in options:
             tp = confusion[label][label]
-            fp = sum(confusion[other][label] for other in options if other != label)
+            fp = sum(confusion[other][label] for other in confusion if other != label)
             fn = sum(confusion[label].values()) - tp
             f1.append(2 * tp / max(1, 2 * tp + fp + fn))
         metrics = {"macro_f1": statistics.mean(f1), "coverage": accepted / len(rows),
