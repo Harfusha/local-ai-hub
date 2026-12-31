@@ -323,6 +323,8 @@ class PreprocessControlsMixin(PreprocessState):
     ) -> None:
         """Keep all registered projects active; cap only runnable preprocessing work."""
         from . import preprocess as services_module
+        from .preprocess_status import _retry_timestamp
+
         limit = self._project_limit()
         now = services_module.time.time()
         fairness_cutoff = now - 300.0
@@ -376,6 +378,11 @@ class PreprocessControlsMixin(PreprocessState):
                 if lock is not None and lock.locked():
                     runnable.append(row)
                     continue
+                retry_at = _retry_timestamp(row["retry_after"])
+                if retry_at is None:
+                    # Preserve the damaged checkpoint for an explicit rescan.
+                    con.execute("UPDATE projects SET status='error',paused=1,updated_at=? WHERE root=?", (now, root))
+                    continue
                 # A cached positive checkout hint may predate a detach.
                 # Root-waiting rows are released only by the recovery check.
                 if row["status"] == "waiting" and self._project_waits_for_root(row):
@@ -390,7 +397,7 @@ class PreprocessControlsMixin(PreprocessState):
                     if row["status"] != "waiting":
                         con.execute("UPDATE projects SET status='waiting' WHERE root=? AND paused=0", (root,))
                     continue
-                if (row["retry_after"] or 0) > now:
+                if retry_at > now:
                     # Only a held step lock above may reserve a slot during
                     # backoff. Preserve the retry deadline across admission.
                     if row["status"] in ("running", "queued"):
@@ -420,11 +427,17 @@ class PreprocessControlsMixin(PreprocessState):
                     candidates.insert(replace, candidates.pop(cpu_index))
             for index, row in enumerate(candidates):
                 root = str(row["root"])
+                if locks.get(root) and locks[root].locked():
+                    continue
                 cur_status = str(row["status"])
                 if index < limit:
-                    if cur_status == "waiting":
+                    if cur_status == "error":
+                        # A due retry must win a slot before any worker can claim it.
+                        # Keep the error evidence until the first successful step.
+                        con.execute("UPDATE projects SET status='queued' WHERE root=?", (root,))
+                    elif cur_status == "waiting":
                         con.execute("UPDATE projects SET status='queued',retry_after=0 WHERE root=?", (root,))
-                elif cur_status in ("queued", "running") and not (locks.get(root) and locks[root].locked()):
+                elif cur_status in ("queued", "running"):
                     con.execute("UPDATE projects SET status='waiting' WHERE root=?", (root,))
 
     def _project_phase_allowed(self, root: str, phase: str) -> bool:

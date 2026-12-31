@@ -204,6 +204,19 @@ class PreprocessSchedulerMixin(PreprocessState):
              now - 60.0, now - 300.0),
         )
 
+    def _occupied_project_slots(self, con: sqlite3.Connection) -> int:
+        """Count admitted projects and owners finishing a checkpoint exactly once."""
+        from . import preprocess as services_module
+
+        roots = {row[0] for row in con.execute(
+            "SELECT root FROM projects WHERE paused=0 AND status IN ('queued','running') AND phase<>?",
+            (self.PHASES[-1],),
+        )}
+        guard = getattr(self, "_step_locks_guard", None)
+        with guard if guard is not None else services_module.nullcontext():
+            roots.update(root for root, lock in getattr(self, "_step_locks", {}).items() if lock.locked())
+        return len(roots)
+
     def _selection_candidate_limit(self) -> int:
         # Locked roots cannot advance on this worker. Include enough candidates
         # to select an unowned root without exceeding the processing-slot limit.
@@ -340,7 +353,7 @@ class PreprocessSchedulerMixin(PreprocessState):
             rows = con.execute(
                 """SELECT * FROM projects
                    WHERE paused=0 AND retry_after<=?
-                     AND status IN ('queued','running','error')
+                     AND status IN ('queued','running')
                      AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
                      AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + """
                           ) OR inventory_request_generation>inventory_completed_generation) """
@@ -351,11 +364,7 @@ class PreprocessSchedulerMixin(PreprocessState):
                 return self._first_unowned_project(rows)
             if cpu_index_only:
                 return None
-            processing = int(con.execute(
-                "SELECT COUNT(*) FROM projects WHERE paused=0 AND status IN ('queued','running','error') AND phase<>?",
-                (self.PHASES[-1],),
-            ).fetchone()[0] or 0)
-            if processing >= self._project_limit():
+            if self._occupied_project_slots(con) >= self._project_limit():
                 return None
             # Neither a policy change nor GPU admission produces a file event.
             # Rebuild a card with changed policy even while the GPU is busy:
@@ -694,7 +703,7 @@ class PreprocessSchedulerMixin(PreprocessState):
             def runnable_rows() -> list[sqlite3.Row]:
                 return con.execute(
                     """SELECT * FROM projects
-                       WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
+                       WHERE paused=0 AND retry_after<=? AND status IN ('queued','running')
                          AND """ + phase_filter + " ORDER BY " + order_sql + " LIMIT ?",
                     (now, *phase_params, *order_params, self._selection_candidate_limit()),
                 ).fetchall()
@@ -709,12 +718,7 @@ class PreprocessSchedulerMixin(PreprocessState):
             # slot, but never displace other phases or skip the normal ordering.
             if not self._file_card_enrichment_enabled():
                 return selected
-            active = int(con.execute(
-                """SELECT COUNT(*) FROM projects WHERE paused=0
-                   AND status IN ('queued','running','error') AND phase<>?""",
-                (self.PHASES[-1],),
-            ).fetchone()[0] or 0)
-            if active >= self._project_limit():
+            if self._occupied_project_slots(con) >= self._project_limit():
                 return selected
             model = self._configured_preprocessing_model()
             pipeline = self._file_card_pipeline_version()
@@ -1365,7 +1369,8 @@ class PreprocessSchedulerMixin(PreprocessState):
                             (services_module.time.time(), root))
                 return 2
             return con.execute(
-                "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=?",
+                "UPDATE projects SET status='running',updated_at=? WHERE root=? AND paused=0 AND phase=? "
+                "AND (status IN ('queued','running') OR (status='complete' AND phase='complete'))",
                 (services_module.time.time(), root, phase),
             ).rowcount
 
@@ -1393,7 +1398,8 @@ class PreprocessSchedulerMixin(PreprocessState):
             request = con.execute(
                 "SELECT paused,inventory_request_generation,inventory_completed_generation,"
                 "inventory_content_recheck_generation,stats_json "
-                "FROM projects WHERE root=?", (root,),
+                "FROM projects WHERE root=? AND phase=? AND (status IN ('queued','running') "
+                "OR (status='complete' AND phase='complete'))", (root, phase),
             ).fetchone()
         # A pause can arrive after the scheduler selected the project but before
         # this step starts. Only an already-running step may finish its checkpoint.

@@ -110,6 +110,10 @@ limits or guarantee a start time.
 During retry backoff, queued or running checkpoints return to `waiting`
 once the current step releases its lock and the scheduler rebalances.
 The original retry deadline stays in effect while another project uses the slot.
+A failed project keeps its error state until the retry is due and the
+scheduler grants a slot. The error message and consecutive failure count
+remain available until progress resumes. A damaged retry timestamp pauses
+only the affected project for inspection and manual rescan.
 
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.

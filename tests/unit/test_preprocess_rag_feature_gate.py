@@ -45,7 +45,8 @@ def test_actual_preprocessing_scheduler_skips_only_disabled_rag_dispatch(feature
             return self
 
         def fetchone(self):
-            return {"paused": 0, "inventory_request_generation": 0, "inventory_completed_generation": 0}
+            return {"paused": 0, "inventory_request_generation": 0, "inventory_completed_generation": 0,
+                    "inventory_content_recheck_generation": 0, "stats_json": "{}"}
 
         def close(self):
             pass

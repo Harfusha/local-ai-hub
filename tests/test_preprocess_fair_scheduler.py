@@ -688,7 +688,7 @@ def test_retry_after_defers_phase_without_blocking_other_projects(scheduler):
 
 
 @pytest.mark.parametrize("worker", ["_next_cpu_project", "_next_gpu_project"])
-@pytest.mark.parametrize("status", ["running", "queued"])
+@pytest.mark.parametrize("status", ["running", "queued", "waiting"])
 def test_unowned_checkpoint_in_backoff_releases_only_slot(scheduler, worker, status):
     instance, connect = scheduler
     instance.max_preprocessing_projects = 1
@@ -711,6 +711,59 @@ def test_unowned_checkpoint_in_backoff_releases_only_slot(scheduler, worker, sta
         assert tuple(checkpoint) == ("waiting", now + 60)
     instance._test_now[0] += 60
     assert getattr(instance, worker)()["root"] == "deferred"
+
+
+@pytest.mark.parametrize("worker", ["_next_cpu_project", "_next_gpu_project"])
+def test_due_error_needs_an_admitted_slot_even_when_peer_is_locked(scheduler, worker):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 1
+    instance._file_card_enrichment_enabled = lambda: False
+    now = instance._test_now[0]
+    add(connect, "owner", "files", updated_at=now, last_requested_at=now)
+    add(connect, "retry", "files", status="error", updated_at=now - 2000, last_requested_at=0)
+    with closing(connect()) as con:
+        con.execute("""UPDATE projects SET retry_after=?,last_error='transient',
+                       stats_json='{"consecutive_errors":2}' WHERE root='retry'""", (now - 1,))
+        con.commit()
+    lock = threading.Lock()
+    instance._step_locks_guard = threading.Lock()
+    instance._step_locks = {"owner": lock}
+    with lock:
+        assert getattr(instance, worker)() is None
+        assert not instance._claim_project_step("retry", "files")
+    selected = getattr(instance, worker)()
+    assert selected["root"] == "retry"
+    assert selected["last_error"] == "transient"
+    assert selected["stats_json"] == '{"consecutive_errors":2}'
+
+
+@pytest.mark.parametrize("invalid_retry", ["broken", float("inf"), -1])
+def test_bad_retry_does_not_break_admission_or_lose_checkpoint(scheduler, invalid_retry):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 1
+    now = instance._test_now[0]
+    add(connect, "broken", "files", status="waiting", updated_at=now - 2000, last_requested_at=0)
+    add(connect, "ready", "files", status="waiting", updated_at=now, last_requested_at=0)
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET retry_after=? WHERE root='broken'", (invalid_retry,))
+        con.commit()
+    assert instance._next_cpu_project()["root"] == "ready"
+    with closing(connect()) as con:
+        row = con.execute("SELECT status,paused,retry_after FROM projects WHERE root='broken'").fetchone()
+        assert tuple(row) == ("error", 1, invalid_retry)
+
+
+def test_backoff_error_leaves_capacity_for_periodic_inventory(scheduler):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 1
+    instance.rag = None
+    now = instance._test_now[0]
+    add(connect, "retry", "files", status="error", updated_at=now, last_requested_at=0)
+    add(connect, "unwatched", "complete", updated_at=0, last_requested_at=0, status="complete")
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET retry_after=? WHERE root='retry'", (now + 60,))
+        con.commit()
+    assert instance._next_cpu_project()["root"] == "unwatched"
 
 
 def test_gpu_selector_respects_global_phase_order_and_files_precedes_modules(scheduler):

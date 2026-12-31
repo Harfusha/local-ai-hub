@@ -51,10 +51,16 @@ def test_new_inventory_request_preserves_hash_publication(tmp_path, monkeypatch)
             assert ref[0] == hashlib.sha256(source.read_bytes()).hexdigest() and ref[1] == 0
         assert pre._step_hash(row)
         assert pre._project_row(str(root))["phase"] == "code_index"
-        # After RAG, the newer durable request redirects to inventory.
+        # A stale worker must not skip the remaining publication phases.
         row["phase"] = "files"
         with monkeypatch.context() as patch:
             patch.setattr(pre, "_background_work_allowed", lambda: True)
+            assert not pre._step(row)
+            assert pre._project_row(str(root))["phase"] == "code_index"
+            # Simulate the durable transition after RAG, then dispatch the newer request.
+            with contextlib.closing(pre._connect()) as con:
+                con.execute("UPDATE projects SET phase='files',status='queued' WHERE root=?", (str(root),))
+                con.commit()
             assert pre._step(row)
         assert pre._project_row(str(root))["phase"] == "inventory"
     finally:
