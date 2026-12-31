@@ -197,6 +197,29 @@ def validate_config(data: dict[str, Any]) -> None:
             raise ConfigError(str(exc)) from exc
 
     capture = data.get("training_capture", {})
+    if "teacher" in capture:
+        teacher = capture["teacher"]
+        if not isinstance(teacher, dict):
+            raise ConfigError("training_capture.teacher must be a TOML table")
+        if "by_task" in teacher:
+            routes = teacher["by_task"]
+            if not isinstance(routes, dict) or not routes:
+                raise ConfigError("training_capture.teacher.by_task must be a non-empty TOML table")
+            supported_tasks = {"decision", "embedding", "preprocessing"}
+            if any(task not in supported_tasks for task in routes):
+                raise ConfigError(
+                    "training_capture.teacher.by_task supports only decision, embedding, and preprocessing"
+                )
+            for task, route in routes.items():
+                if not isinstance(route, dict) or set(route) != {"model", "revision"}:
+                    raise ConfigError(
+                        f"training_capture.teacher.by_task.{task} must contain exactly model and revision"
+                    )
+                if any(type(route[key]) is not str or not route[key].strip()
+                       for key in ("model", "revision")):
+                    raise ConfigError(
+                        f"training_capture.teacher.by_task.{task}.model and revision must be nonblank strings"
+                    )
     if type(capture.get("enabled", False)) is not bool:
         raise ConfigError("training_capture.enabled must be a boolean")
     if capture.get("mode", "metadata") not in ("metadata", "personal"):
