@@ -241,11 +241,8 @@ def stop() -> bool:
         print("Service controller did not confirm owned shutdown: " +
               (completed.stdout.strip() or completed.stderr.strip())[-2000:], file=sys.stderr)
         return False
-    c = HubClient(config_path=_config_arg(), auto_start=False)
-    try:
-        return not c._online(timeout=2.0)
-    finally:
-        c.close()
+    # A busy, unready or unidentified listener is not confirmation of shutdown.
+    return _running_hub_ready() is None
 
 
 def _running_hub_ready() -> bool | None:

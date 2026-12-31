@@ -19,6 +19,11 @@ python tools/hubctl.py desktop
 
 `doctor` inspects the installation without starting the Hub. `/health` reports lightweight liveness; `/ready` reports readiness for application requests. At the default port they are `http://127.0.0.1:11435/health` and `http://127.0.0.1:11435/ready`. Use the configured port when it differs.
 
+A ready Hub returns HTTP 200 with both `ready` and `success` set to true.
+A timeout or a failed readiness check does not establish that the service
+stopped. After the service controller confirms shutdown, `hubctl stop`
+also requires the configured port to refuse the connection.
+
 Start, stop or restart the existing installation explicitly:
 
 ```sh

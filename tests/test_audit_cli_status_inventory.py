@@ -74,9 +74,18 @@ def test_stop_checks_readiness_without_autostart_after_verified_receipt(monkeypa
     factory = MagicMock()
     monkeypatch.setattr(hubctl, "HubClient", factory)
     client = factory.return_value
-    client._online.return_value = False
+    client.base_url = "http://127.0.0.1:12345"
+    connection = MagicMock()
+    monkeypatch.setattr(hubctl, "HTTPConnection", lambda *_args, **_kwargs: connection)
+    connection.connect.side_effect = ConnectionRefusedError()
     assert hubctl.stop()
     assert factory.call_args.kwargs["auto_start"] is False
     client.close.assert_called_once()
-    client._online.return_value = True
+    connection.connect.side_effect = TimeoutError()
     assert not hubctl.stop()
+    connection.connect.side_effect = None
+    connection.getresponse.return_value.__enter__.return_value.status = 503
+    assert not hubctl.stop()
+    connection.request.side_effect = ConnectionRefusedError()
+    assert not hubctl.stop()
+    client.ensure_server.assert_not_called()

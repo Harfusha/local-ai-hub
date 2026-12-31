@@ -665,17 +665,22 @@ class HubClient:
             if health_timeout <= 0:
                 return False
             with urlopen(Request(f"{self.base_url}/ready"), timeout=health_timeout) as response:
-                try:
-                    payload = json.loads(response.read().decode("utf-8"))
-                    if isinstance(payload, dict) and type(payload.get("retryable")) is bool:
-                        self._readiness_local.retryable = payload["retryable"]
-                except Exception:
-                    pass
-                return bool(response.status == 200)
+                # A responding listener is not permission to launch another
+                # runtime. Fail closed on malformed or contradictory HTTP 200.
+                self._readiness_local.retryable = False
+                raw = response.read(65537)
+                if response.status != 200 or len(raw) > 65536:
+                    return False
+                payload = json.loads(raw.decode("utf-8"))
+                return (isinstance(payload, dict) and payload.get("ready") is True
+                        and payload.get("success") is True)
         except HTTPError as exc:
             with exc:
                 try:
-                    payload = json.loads(exc.read().decode("utf-8"))
+                    raw = exc.read(65537)
+                    if len(raw) > 65536:
+                        return False
+                    payload = json.loads(raw.decode("utf-8"))
                     if isinstance(payload, dict) and type(payload.get("retryable")) is bool:
                         self._readiness_local.retryable = payload["retryable"]
                 except Exception:

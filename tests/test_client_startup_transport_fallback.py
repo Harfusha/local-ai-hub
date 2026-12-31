@@ -206,6 +206,40 @@ def test_get_non_object_json_stays_a_complete_client_error(tmp_path, monkeypatch
     assert result["terminal"] is False
 
 
+@pytest.mark.parametrize("body", [
+    b"not-json", b"[]", b"{}", b'{"success":true}', b'{"ready":true}',
+    b'{"success":true,"ready":1}', b'{"success":1,"ready":true}',
+    b'{"success":false,"ready":true}', b'{"success":true,"ready":false}',
+    b'{"success":true,"ready":true}' + b" " * 65536,
+], ids=["invalid", "list", "empty", "no-ready", "no-success", "ready-int",
+        "success-int", "failed", "unready", "oversize"])
+def test_unconfirmed_http_200_never_authorizes_startup(tmp_path, monkeypatch, body):
+    import io
+    from contextlib import closing
+
+    with closing(_client(tmp_path)) as client:
+        response = io.BytesIO(body)
+        response.status = 200
+        monkeypatch.setattr(client_module, "urlopen", lambda *args, **kwargs: response)
+        monkeypatch.setattr(client_module, "_acquire_start_lock", lambda *_: pytest.fail("unexpected start"))
+        assert client.ensure_server(timeout=1) is False
+        assert response.closed
+        assert client._readiness_local.retryable is False
+        assert client._readiness_local.connection_refused is False
+
+
+def test_online_requires_true_ready_and_success(tmp_path, monkeypatch):
+    import io
+    from contextlib import closing
+
+    with closing(_client(tmp_path)) as client:
+        response = io.BytesIO(b'{"success":true,"ready":true,"retryable":false}')
+        response.status = 200
+        monkeypatch.setattr(client_module, "urlopen", lambda *args, **kwargs: response)
+        assert client._online() is True
+        assert response.closed
+
+
 def test_startup_probe_distinguishes_liveness_from_readiness(tmp_path, monkeypatch):
     import io
     from urllib.error import HTTPError

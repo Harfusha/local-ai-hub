@@ -117,7 +117,7 @@ def test_desktop_replaces_partial_inventory_after_real_listener_loss(tmp_path, m
                         "projects": [{"root": f"/live/{i}", "status": "queued"} for i in range(8)],
                         "status_counts": {"queued": 8}}
             else:
-                body = {"success": True, "hub_online": True, "status": "ready"}
+                body = {"success": True, "ready": True, "hub_online": True, "status": "ready"}
             data = json.dumps(body).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -214,7 +214,7 @@ def test_desktop_projects_do_not_fall_back_after_live_authorization_denial(tmp_p
         def do_GET(self):
             requests.append(self.path)
             ready = self.path == "/ready"
-            body = json.dumps({"success": ready, "hub_online": ready,
+            body = json.dumps({"success": ready, "ready": ready, "hub_online": ready,
                                "error": None if ready else "access denied",
                                "terminal": True, "retryable": False}).encode()
             self.send_response(200 if ready else 403)
