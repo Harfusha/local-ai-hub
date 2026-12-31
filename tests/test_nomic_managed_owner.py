@@ -1377,5 +1377,131 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
                 preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
                 cold_started_ns=0, ready_ns=1, terminal_ns=200_000_000)
 
+def _candidate_shadow_owner_for_test(startup_receipt, *, cleanup=True):
+    owner = object.__new__(m.NomicManagedOwner)
+    owner.cleanup_event = threading.Event()
+    owner._receipt = None
+    owner._shadow_terminal_receipt = None
+    owner._job_closed = False
+    owner._marker_cleaned = False
+    owner._capacity_lease = None
+    owner._managed_process = None
+    owner._owned_job = None
+    owner._process = None
+    owner.cpu_selected = False
+
+    @contextmanager
+    def admitted_session(_deadline, _should_stop=None):
+        owner._receipt = startup_receipt
+        try:
+            yield owner
+        finally:
+            owner.cleanup_event.set()
+            owner._job_closed = cleanup
+            owner._marker_cleaned = cleanup
+            owner._capacity_lease = None if cleanup else object()
+            owner._managed_process = None
+            owner._owned_job = None
+            owner._process = None
+
+    owner.admitted_session = admitted_session
+    return owner
+
+
+def _candidate_shadow_startup_receipt(**changes):
+    receipt = {
+        "native_process_identity": (4321, 987654321),
+        "runtime_fingerprint": "a" * 64,
+        "model_digest": m.NOMIC_Q5_SHA256,
+    }
+    receipt.update(changes)
+    return receipt
+
+
+def test_candidate_shadow_session_owner_receipt_issued_only_after_cleanup():
+    owner = _candidate_shadow_owner_for_test(_candidate_shadow_startup_receipt())
+
+    assert owner.candidate_shadow_terminal_receipt() is None
+    with owner.candidate_shadow_session(10.0, None) as active_owner:
+        assert active_owner is owner
+        assert owner.candidate_shadow_terminal_receipt() is None
+        assert not owner.cleanup_event.is_set()
+
+    receipt = owner.candidate_shadow_terminal_receipt()
+    assert isinstance(receipt, m.NomicShadowTerminalReceipt)
+    assert receipt.schema == "hub-nomic-shadow-terminal-owner-receipt/1"
+    assert receipt.cleanup_confirmed is True
+    assert receipt.device == "cuda:0"
+    assert receipt.native_process_identity == (4321, 987654321)
+    assert owner.cleanup_event.is_set()
+
+
+def test_candidate_shadow_session_owner_exception_cleans_up_without_receipt():
+    owner = _candidate_shadow_owner_for_test(_candidate_shadow_startup_receipt())
+
+    try:
+        with owner.candidate_shadow_session(10.0, None):
+            assert owner.candidate_shadow_terminal_receipt() is None
+            raise RuntimeError("cancelled")
+    except RuntimeError as exc:
+        assert str(exc) == "cancelled"
+    else:
+        raise AssertionError("candidate shadow exception must propagate")
+
+    assert owner.cleanup_event.is_set()
+    assert owner.candidate_shadow_terminal_receipt() is None
+
+
+def test_candidate_shadow_session_owner_unconfirmed_cleanup_withholds_receipt():
+    owner = _candidate_shadow_owner_for_test(_candidate_shadow_startup_receipt(), cleanup=False)
+    case = unittest.TestCase()
+
+    with case.assertRaisesRegex(m.NomicOwnerError, "cleanup receipt unavailable"):
+        with owner.candidate_shadow_session(10.0, None):
+            assert owner.candidate_shadow_terminal_receipt() is None
+
+    assert owner.cleanup_event.is_set()
+    assert owner.candidate_shadow_terminal_receipt() is None
+
+
+def test_candidate_shadow_session_owner_missing_startup_receipt_fails_closed():
+    owner = _candidate_shadow_owner_for_test(None)
+    case = unittest.TestCase()
+
+    with case.assertRaisesRegex(m.NomicOwnerError, "startup receipt unavailable"):
+        with owner.candidate_shadow_session(10.0, None):
+            raise AssertionError("session must not yield without startup receipt")
+
+    assert owner.cleanup_event.is_set()
+    assert owner.candidate_shadow_terminal_receipt() is None
+
+
+def test_candidate_shadow_session_owner_invalid_startup_identity_fails_closed():
+    case = unittest.TestCase()
+    invalid_receipts = (
+        _candidate_shadow_startup_receipt(native_process_identity=(0, 7)),
+        _candidate_shadow_startup_receipt(runtime_fingerprint="not-a-digest"),
+        _candidate_shadow_startup_receipt(model_digest="0" * 64),
+    )
+    for startup in invalid_receipts:
+        with case.subTest(startup=startup):
+            owner = _candidate_shadow_owner_for_test(startup)
+            with case.assertRaisesRegex(m.NomicOwnerError, "startup identity invalid"):
+                with owner.candidate_shadow_session(10.0, None):
+                    pass
+            assert owner.cleanup_event.is_set()
+            assert owner.candidate_shadow_terminal_receipt() is None
+
+
+def test_candidate_shadow_session_owner_receipt_is_unavailable_while_active():
+    owner = _candidate_shadow_owner_for_test(_candidate_shadow_startup_receipt())
+
+    with owner.candidate_shadow_session(10.0, None):
+        assert owner.cleanup_event.is_set() is False
+        assert owner.candidate_shadow_terminal_receipt() is None
+
+    assert owner.candidate_shadow_terminal_receipt() is not None
+
+
 if __name__ == "__main__":
     unittest.main()

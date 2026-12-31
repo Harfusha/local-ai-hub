@@ -53,6 +53,31 @@ _GIB = 1024**3
 NOMIC_OWNED_EXECUTION_PROTOCOL = "llama-cpp-managed-nomic-q5-direct-v1"
 
 
+@dataclass(frozen=True, slots=True)
+class NomicShadowTerminalReceipt:
+    """Owner-issued control-plane receipt for one candidate shadow session.
+
+    This proves owner cleanup only. It is not retrieval qualification or a
+    production authorization receipt.
+    """
+
+    schema: str
+    session_id: str
+    startup_receipt_sha256: str
+    runtime_fingerprint: str
+    model_digest: str
+    device: str
+    native_process_identity: tuple[int, int]
+    terminal_ns: int
+    cleanup_confirmed: bool
+
+
+def _receipt_sha256(value: Any) -> str:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                     allow_nan=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _finite_number(value: Any) -> bool:
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -988,6 +1013,61 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 self._session_thread = None
                 self._session_deadline = None
                 self._session_should_stop = None
+
+    @contextmanager
+    def candidate_shadow_session(self, deadline: float, should_stop: Any = None):
+        """Run one private index build and issue cleanup-only owner evidence.
+
+        The receipt is minted only after admitted_session completed its real
+        close path and every owned process/job/marker/capacity reference is
+        cleared. It never grants production retrieval qualification.
+        """
+        session_id = secrets.token_hex(16)
+        self._shadow_terminal_receipt = None
+        startup_receipt = None
+        with self.admitted_session(deadline, should_stop):
+            startup_receipt = self._receipt
+            if type(startup_receipt) is not dict:
+                raise NomicOwnerError("Nomic shadow startup receipt unavailable")
+            yield self
+        if (type(session_id) is not str or len(session_id) != 32
+                or type(startup_receipt) is not dict
+                or not self.cleanup_event.is_set()
+                or self._job_closed is not True or self._marker_cleaned is not True
+                or self._capacity_lease is not None or self._managed_process is not None
+                or self._owned_job is not None
+                or getattr(getattr(self, "_process", None), "_local_ai_job_handle", None) is not None):
+            raise NomicOwnerError("Nomic shadow owner cleanup receipt unavailable")
+        identity = startup_receipt.get("native_process_identity")
+        runtime = startup_receipt.get("runtime_fingerprint")
+        digest = startup_receipt.get("model_digest")
+        if (type(identity) not in (tuple, list) or len(identity) != 2
+                or any(type(value) is not int or value <= 0 for value in identity)
+                or type(runtime) is not str or not re.fullmatch(r"[0-9a-f]{64}", runtime)
+                or type(digest) is not str or digest != NOMIC_Q5_SHA256):
+            raise NomicOwnerError("Nomic shadow startup identity invalid")
+        self._shadow_terminal_receipt = NomicShadowTerminalReceipt(
+            schema="hub-nomic-shadow-terminal-owner-receipt/1",
+            session_id=session_id,
+            startup_receipt_sha256=_receipt_sha256(startup_receipt),
+            runtime_fingerprint=runtime,
+            model_digest=digest,
+            device="cpu" if self.cpu_selected else "cuda:0",
+            native_process_identity=(identity[0], identity[1]),
+            terminal_ns=time.perf_counter_ns(),
+            cleanup_confirmed=True,
+        )
+
+    def candidate_shadow_terminal_receipt(self) -> NomicShadowTerminalReceipt | None:
+        """Return owner-issued cleanup evidence from the completed shadow session."""
+        receipt = getattr(self, "_shadow_terminal_receipt", None)
+        if (not isinstance(receipt, NomicShadowTerminalReceipt)
+                or receipt.cleanup_confirmed is not True
+                or not self.cleanup_event.is_set() or self._job_closed is not True
+                or self._marker_cleaned is not True or self._capacity_lease is not None
+                or self._managed_process is not None or self._owned_job is not None):
+            return None
+        return receipt
 
     def measured_candidate_session(self, deadline: float, should_stop: Any = None, *,
                                    wire_encoding: str | None = None):
