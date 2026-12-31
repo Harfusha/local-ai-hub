@@ -34,6 +34,11 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
         "runtime_identity": {"id": "llama.cpp", "version": "rev"},
         "artifact_set_sha256": "a" * 64, "runtime_distribution_manifest": {},
         "artifact_provenance": [], "runtime_supported_parameters": ["threads"],
+        "experiment_options": [{
+            "id": "threads-half", "parameters": {"threads": 2}, "expected_gain": 0,
+            "expected_benefit": "Compare against repeated baseline.",
+            "risks": ["throughput_may_decrease"], "requires_approval": True,
+        }],
     }
     hardware = {
         "capabilities": {"cuda": True, "avx2": True, "igpu": True, "npu": True, "openvino": True},
@@ -94,6 +99,14 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
         "compare_same_workload_seed_and_context": True,
     }
     assert gap["optimization_plan"]["qualification_claimed"] is False
+    assert gap["optimization_plan"]["supported_parameters"] == ["threads"]
+    assert gap["optimization_plan"]["parameter_evidence"] == "candidate_declared_unverified"
+    assert gap["optimization_plan"]["proposed_experiments"] == [{
+        "id": "threads-half", "parameters": {"threads": 2}, "expected_gain": 0,
+        "expected_benefit": "Compare against repeated baseline.",
+        "risks": ["throughput_may_decrease"], "requires_approval": True,
+        "evidence": "candidate_declared_unverified",
+    }]
 
 
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():

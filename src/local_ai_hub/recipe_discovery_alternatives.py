@@ -161,6 +161,23 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                             if isinstance(candidate.get("recipe", {}), Mapping) else {},
                             "qualification": "unqualified_candidate_declaration",
                         },
+                        "supported_parameters": list(candidate.get("runtime_supported_parameters", []))
+                        if isinstance(candidate.get("runtime_supported_parameters", []), list) else [],
+                        "parameter_evidence": "candidate_declared_unverified",
+                        "proposed_experiments": [
+                            {
+                                "id": item.get("id"),
+                                "parameters": dict(item.get("parameters", {})),
+                                "expected_gain": item.get("expected_gain", 0),
+                                "expected_benefit": item.get("expected_benefit"),
+                                "risks": list(item.get("risks", []))
+                                if isinstance(item.get("risks", []), list) else [],
+                                "requires_approval": item.get("requires_approval") is True,
+                                "evidence": "candidate_declared_unverified",
+                            }
+                            for item in candidate.get("experiment_options", [])
+                            if isinstance(item, Mapping) and isinstance(item.get("parameters"), Mapping)
+                        ] if isinstance(candidate.get("experiment_options", []), list) else [],
                         "steps": [
                             {"action": "verify_capability_evidence", "status": "required",
                              "items": missing_capabilities},

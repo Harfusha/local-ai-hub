@@ -317,6 +317,10 @@ def test_cli_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypa
         "runtime_identity": {"id": "llama.cpp", "version": "rev"},
         "artifact_set_sha256": "a" * 64, "runtime_distribution_manifest": {},
         "artifact_provenance": [], "runtime_supported_parameters": ["threads"],
+        "experiment_options": [{
+            "id": "threads-half", "parameters": {"threads": 2}, "expected_gain": 0,
+            "risks": ["throughput_may_decrease"], "requires_approval": True,
+        }],
     }
     hardware = {
         "capabilities": {"cuda": True, "avx2": True, "igpu": True, "npu": True, "openvino": True},
@@ -367,6 +371,12 @@ def test_cli_unmatched_stock_path_returns_actionable_candidate_evidence(monkeypa
     assert gap["runtime_fingerprint_evidence"]["status"] == "not_observed"
     assert gap["optimization_plan"]["execution_authorized"] is False
     assert gap["optimization_plan"]["qualification_claimed"] is False
+    assert gap["optimization_plan"]["supported_parameters"] == ["threads"]
+    assert gap["optimization_plan"]["proposed_experiments"][0] == {
+        "id": "threads-half", "parameters": {"threads": 2}, "expected_gain": 0,
+        "expected_benefit": None, "risks": ["throughput_may_decrease"], "requires_approval": True,
+        "evidence": "candidate_declared_unverified",
+    }
 
 
 def test_cli_requires_explicit_state_directory_for_listing():
