@@ -117,7 +117,9 @@ databases. Automatic updates and full reinstalls refuse this configuration.
 With both databases quiescent, call
 `tools.nomic_shadow_coverage.verify_nomic_shadow_coverage(legacy_config, candidate_config)`
 for the proposed CPU or CUDA namespace. This read-only check compares persisted
-sources and ownership across the two indexes. Different chunk counts are
+sources and ownership across the two indexes. An unresolved read or pending
+reindex in either database blocks coverage verification, even when the first
+scan of a workspace has yet to store a file. Different chunk counts are
 allowed because the tokenizers can split the same source differently. For
 nonempty candidate files it recomputes the file identity from the source
 digest, language and route. It checks each stored chunk against the canonical

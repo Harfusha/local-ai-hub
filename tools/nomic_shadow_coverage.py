@@ -164,6 +164,15 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
             or _meta(old, "index_fingerprint") != legacy_fingerprint
             or _meta(new, "index_fingerprint") != candidate_fingerprint):
         raise ValueError("Nomic shadow and retained index fingerprints differ from their configs")
+    # A failed first scan can publish uncertainty before a workspace has
+    # any files. Check both snapshots independently of the files inventory.
+    for con in (old, new):
+        for key, value in con.execute("""
+                SELECT key,value FROM rag_meta WHERE key GLOB 'workspace_read_uncertainty:*'
+                    OR key GLOB 'workspace_reindex_target:*'"""):
+            if (type(value) is not str or not value or key.startswith("workspace_reindex_target:")
+                    or _decode_workspace_read_uncertainty(value)):
+                raise ValueError("Nomic shadow or retained index publication is incomplete")
     _require_same_rows(old, new, "SELECT workspace,root,path FROM project_file_owners ORDER BY workspace,root,path")
     _require_same_rows(old, new, "SELECT workspace,path,content_hash,COALESCE(language,'und') FROM rag_documents ORDER BY workspace,path")
 
@@ -232,8 +241,6 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
         generation_key = RAGIndexMixin._workspace_index_generation_key(workspace)
         publication_key = RAGIndexMixin._workspace_publication_key(workspace)
         root_key = RAGIndexMixin._workspace_root_identity_key(workspace)
-        uncertainty_key = RAGIndexMixin._workspace_read_uncertainty_key(workspace)
-        reindex_key = RAGIndexMixin._workspace_reindex_target_key(workspace)
         identity = _meta(old, root_key)
         if (not identity or len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity)
                 or identity != _meta(new, root_key)):
@@ -256,9 +263,7 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
                     or int(generation) < 1 or generation != str(int(generation)) or not publication
                     or publication.partition(":")[0] != generation
                     or len(publication.partition(":")[2]) != 32
-                    or any(c not in "0123456789abcdef" for c in publication.partition(":")[2])
-                    or _decode_workspace_read_uncertainty(_meta(con, uncertainty_key))
-                    or _meta(con, reindex_key)):
+                    or any(c not in "0123456789abcdef" for c in publication.partition(":")[2])):
                 raise ValueError("Nomic shadow or retained index publication is incomplete")
         if (_meta(new, RAGIndexMixin._workspace_embedding_space_key(workspace)) != space
                 or _meta(new, RAGIndexMixin._workspace_chunker_version_key(workspace)) != RAG_CHUNKER_VERSION):

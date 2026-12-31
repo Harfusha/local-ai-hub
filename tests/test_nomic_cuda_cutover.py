@@ -124,6 +124,29 @@ def test_shadow_coverage_accepts_matching_lowercase_root_binding_without_mutatio
         assert snapshots == (list(old.iterdump()), list(new.iterdump()))
 
 
+@pytest.mark.parametrize("candidate", [False, True])
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("pending", ["unreadable", "reindex"])
+def test_shadow_rejects_pending_workspace_without_files(candidate, device, pending):
+    route = _cpu_route if device == "cpu" else _route
+    workspace = "first-scan"
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        con = new if candidate else old
+        if pending == "unreadable":
+            index = object.__new__(RAGIndexMixin)
+            index._update_workspace_read_uncertainty(con, workspace, uncertain_paths={"first.py"})
+        else:
+            con.execute("INSERT INTO rag_meta VALUES(?,?)",
+                        (RAGIndexMixin._workspace_reindex_target_key(workspace), SPACE))
+        before = list(con.iterdump())
+        with pytest.raises(ValueError, match="publication is incomplete"):
+            _check(old, new, route)
+        assert before == list(con.iterdump())
+        if pending == "unreadable":
+            index._update_workspace_read_uncertainty(con, workspace, clear_paths={"first.py"})
+            assert _check(old, new, route)["coverage_verified"] is True
+
+
 def test_shadow_coverage_denies_each_actual_incomplete_contract():
     i = RAGIndexMixin
     changes = [
