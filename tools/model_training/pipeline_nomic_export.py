@@ -75,6 +75,8 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
                 for identity in ids))):
             raise ValueError("embedding candidate identity or count violates capture contract")
         documents = dict(zip(ids, texts))
+        positions = {identity: index for index, identity in enumerate(ids)}
+        observed_rank = provenance.get("candidate_order") == "retrieval_observed_not_judged"
         reference = _digest(dict(approval))
         split = {"train": "train", "dev": "validation", "test": "holdout"}[example["split"]]
         for positive in label["positive_ids"]:
@@ -87,7 +89,12 @@ def export_nomic_triplets(manifest: Mapping, *, synthetic_fixture: bool = False)
                     "positive_source_sha256": hashlib.sha256(pos.encode()).hexdigest(),
                     "negative_source_sha256": hashlib.sha256(neg.encode()).hexdigest(),
                     "label_source": "synthetic_verified" if synthetic_fixture else "human_reviewed",
-                    "label_reference": reference, "hard_negative": False,
+                    # A human-reviewed negative ranked ahead of the positive
+                    # is hard for the observed retriever. Rank never supplies
+                    # the relevance label itself.
+                    "label_reference": reference,
+                    "hard_negative": observed_rank and positions[negative] < positions[positive],
+                    "hard_negative_basis": "observed_retrieval_rank" if observed_rank else "unassessed",
                 })
     validate_disjoint_partitions(rows)
     return rows

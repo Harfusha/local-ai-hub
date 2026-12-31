@@ -11,7 +11,7 @@ from tools.model_training.nomic_training_runner import _load_inputs
 from tools.model_training.pipeline_nomic_export import export_nomic_triplets, write_nomic_run
 
 
-def fixture_manifest(tmp_path):
+def fixture_manifest(tmp_path, *, negative_first=False, rank_known=True):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     cases = [
         ("Find arithmetic addition", "def add(a,b): return a+b", "class Garden: flowers = []"),
@@ -21,8 +21,10 @@ def fixture_manifest(tmp_path):
     for index, (query, positive, negative) in enumerate(cases):
         group = hashlib.sha256(f"fixture-repo-{index}".encode()).hexdigest()
         sample = {"task_types": ["embedding"], "contract_version": "nomic-retrieval-observation-v1",
-                  "group_id": group, "provenance": {"source": "synthetic-fixture", "repository_sha256": group},
-                  "input": {"query": query, "candidate_ids": ["p", "n"], "candidate_texts": [positive, negative]}}
+                  "group_id": group, "provenance": {"source": "synthetic-fixture", "repository_sha256": group,
+                      **({"candidate_order": "retrieval_observed_not_judged"} if rank_known else {})},
+                  "input": {"query": query, "candidate_ids": ["n", "p"] if negative_first else ["p", "n"],
+                            "candidate_texts": [negative, positive] if negative_first else [positive, negative]}}
         record = store.record(sample, capture_authorized=True)
         queue = store.enqueue_teacher(record["record_id"], "embedding", capture_authorized=True)
 
@@ -40,6 +42,19 @@ def fixture_manifest(tmp_path):
                           expected_revision=revision, decision="primary", reviewer="fixture-human",
                           reason="Synthetic fixture checked.", human_confirmed=True)
     return store.build_manifest(task_type="embedding")
+
+
+def test_reviewed_negative_above_positive_is_marked_by_observed_rank(tmp_path):
+    rows = export_nomic_triplets(fixture_manifest(tmp_path, negative_first=True), synthetic_fixture=True)
+    assert len(rows) == 3
+    assert all(row["hard_negative"] is True and row["hard_negative_basis"] == "observed_retrieval_rank"
+               for row in rows)
+
+
+def test_unrecorded_rank_cannot_establish_hard_negative(tmp_path):
+    rows = export_nomic_triplets(fixture_manifest(tmp_path, negative_first=True, rank_known=False),
+                                 synthetic_fixture=True)
+    assert all(row["hard_negative"] is False and row["hard_negative_basis"] == "unassessed" for row in rows)
 
 
 def test_synthetic_export_is_sealed_and_cannot_be_mistaken_for_real_data(tmp_path):
