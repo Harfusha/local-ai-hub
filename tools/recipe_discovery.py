@@ -15,7 +15,7 @@ from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 
 
 def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = None,
-                probe_request: str | None = None) -> dict[str, Any]:
+                probe_request: str | None = None, trusted_public_keys: tuple[str, ...] = ()) -> dict[str, Any]:
     try:
         raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         value = json.loads(raw)
@@ -46,6 +46,15 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         candidates = value.get("candidates")
         if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
             raise ValueError("candidates must be a list of JSON objects")
+    if candidate_catalog == "selected_stock_models" and role.strip() == "preprocessing":
+        if state_dir is not None:
+            from local_ai_hub.recipe_preprocessing_publication import qualified_preprocessing_candidates
+            candidates = qualified_preprocessing_candidates(
+                Path(state_dir), candidates, hardware, trusted_public_keys=trusted_public_keys,
+                preferred_version=value.get("qualified_recipe_version"),
+            )
+        elif value.get("qualified_recipe_version") is not None:
+            raise ValueError("recipe_qualified_version_state_unavailable")
     measurements = value.get("measurements", [])
     if not isinstance(measurements, list) or not all(isinstance(item, dict) for item in measurements):
         raise ValueError("measurements must be a list of JSON objects")
@@ -73,7 +82,10 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         hardware=hardware,
         candidates=candidates,
         role=role.strip(),
-        measurements=measurements,
+        measurements=([c["qualified_measurement"] for c in candidates if "qualified_measurement" in c]
+                      if candidate_catalog == "selected_stock_models" and state_dir is not None else []) or measurements,
+        trusted_measurements=candidate_catalog == "selected_stock_models" and state_dir is not None
+                             and any("qualified_measurement" in c for c in candidates),
         benchmark_suite=benchmark_suite,
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
@@ -446,7 +458,8 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--state-dir is required with --plan-experiments")
             result = _plan_experiments(args.plan_experiments, args.state_dir)
         else:
-            result = _read_input(args.input, state_dir=args.state_dir, probe_request=args.probe_request)
+            result = _read_input(args.input, state_dir=args.state_dir, probe_request=args.probe_request,
+                                 trusted_public_keys=tuple(args.trusted_public_key))
         output = json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
         if args.output:
             Path(args.output).write_text(output, encoding="utf-8")

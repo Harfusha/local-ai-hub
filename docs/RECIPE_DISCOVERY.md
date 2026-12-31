@@ -20,6 +20,15 @@ with a three-second timeout. It returns advertised options and, when supported,
 a command template. It does not load a model or verify device placement,
 precision values or quality.
 
+Signed preprocessing versions are considered for the selected stock catalog when
+their model, runtime, catalog parameters and portable hardware requirements
+match. Discovery leaves the stock recipe unchanged when evidence is missing or
+incompatible, or when signed workloads cannot be compared. A
+`qualified_recipe_version` request selects a specific compatible signed version
+and fails if it is unavailable. CLI selection requires `--state-dir`; imported
+bundles additionally require an explicitly trusted public key. Selection and
+runtime syntax inspection remain advisory and never authorize activation.
+
 ## Interfaces
 
 - CLI planning: `python tools/recipe_discovery.py --input request.json`

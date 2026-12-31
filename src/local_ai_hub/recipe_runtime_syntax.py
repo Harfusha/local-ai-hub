@@ -68,8 +68,24 @@ def attach_stock_runtime_syntax(
     if not isinstance(roles, list) or len(roles) != 1:
         raise ValueError("recipe_runtime_syntax_candidate_mismatch")
     canonical = [item for item in packs.selected_stock_recipe_candidates(roles[0]) if item["id"] == profile_id]
-    if len(canonical) != 1 or dict(candidate) != canonical[0]:
+    if len(canonical) != 1:
         raise ValueError("recipe_runtime_syntax_candidate_mismatch")
+    base = canonical[0]
+    variant = {}
+    if dict(candidate) != base:
+        from .recipe_stock_command import catalog_recipe_variant
+        try:
+            variant = catalog_recipe_variant(base, candidate.get("recipe"))
+        except ValueError:
+            raise ValueError("recipe_runtime_syntax_candidate_mismatch") from None
+        mutable = {"recipe", "experiment_options", "qualification_status", "qualification_evidence",
+                   "qualified_portable_requirements", "qualified_measurement", "activation_authorized"}
+        if (not variant or candidate.get("qualification_status") != "qualified"
+                or candidate.get("activation_authorized") is not False
+                or candidate.get("experiment_options") != []
+                or any(candidate.get(key) != value for key, value in base.items() if key not in mutable)
+                or set(candidate) - set(base) - mutable):
+            raise ValueError("recipe_runtime_syntax_candidate_mismatch")
     commands = {}
     allowed_options = [option["parameters"] for option in candidate.get("experiment_options", [])]
     for experiment in plan.get("experiments", []):
@@ -94,7 +110,8 @@ def attach_stock_runtime_syntax(
             "values_verified": False,
             "device_placement_verified": False,
         }
-    baseline_command = observation.get("command_template")
+    baseline_command = (_command_template(observation, base["recipe"], variant) if variant
+                        else observation.get("command_template"))
     baseline_valid = (observation.get("command_error") is None
                       and isinstance(baseline_command, list) and bool(baseline_command)
                       and all(type(arg) is str for arg in baseline_command))

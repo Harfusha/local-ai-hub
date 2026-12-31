@@ -143,6 +143,16 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
         hardware = detected_hardware
     if not isinstance(hardware, dict):
         raise ValueError("hardware must be an object when supplied")
+    if payload.get("candidate_catalog") == "selected_stock_models" and payload.get("role") == "preprocessing":
+        if isinstance(effective_config, dict):
+            from .recipe_preprocessing_publication import qualified_preprocessing_candidates
+            from .state_paths import configured_state_dir
+            candidates = qualified_preprocessing_candidates(
+                configured_state_dir(effective_config, create=False), candidates, hardware,
+                trusted_public_keys=trusted_keys, preferred_version=payload.get("qualified_recipe_version"),
+            )
+        elif payload.get("qualified_recipe_version") is not None:
+            raise ValueError("recipe_qualified_version_state_unavailable")
     supplied_attempts = payload.get("attempted_experiment_ids", ())
     if config is None:
         persisted_attempts, persisted_attempts_loaded = _persisted_recipe_experiment_ids()

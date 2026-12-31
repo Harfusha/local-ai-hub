@@ -67,7 +67,7 @@ def inputs(tmp_path, monkeypatch):
                                        "hardware_sha256": "a" * 64, "repetitions": 3}
 
 
-def test_signed_campaign_review_publish_and_replay(inputs):
+def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     state, owner, arms, args = inputs
     identity = campaign.preprocessing_campaign_identity(arms, **args)
     with pytest.raises(ValueError, match="authorization_required"):
@@ -93,6 +93,38 @@ def test_signed_campaign_review_publish_and_replay(inputs):
     public = base64.b64encode(signing_key(state, create=False).public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
     assert validate_signed_recipe_bundle(bundle, trusted_public_keys=(public,))["recipe"]["threads"] == 2
+    from local_ai_hub.recipe_preprocessing_publication import qualified_preprocessing_candidates
+    from local_ai_hub.recipe_stock_command import resolve_stock_recipe_profile
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+    base = arms["candidate"]["candidate"]
+    version = published["publication"]["candidate"]["version"]
+    hardware = {"static_capabilities": {"os": "Windows", "architecture": "amd64",
+                "cpu_isa_flags": ["avx2"], "logical_cpu_threads": 4,
+                "installed_physical_ram_bytes": 8 * 1024 ** 3}}
+    projected = qualified_preprocessing_candidates(state, [base], hardware, preferred_version=version)[0]
+    assert projected["recipe"]["threads"] == 2
+    assert projected["qualification_evidence"] == version
+    assert projected["activation_authorized"] is False
+    spec = {**arms["baseline"]["spec"], "config": projected["recipe"]}
+    experiment_id = canonical_experiment_identity(projected, spec)
+    profile = resolve_stock_recipe_profile(projected, spec, experiment_id,
+                                          authorized_experiment_id=experiment_id)
+    assert profile["route_settings"]["threads"] == 2
+    incompatible = {"static_capabilities": {**hardware["static_capabilities"], "cpu_isa_flags": []}}
+    from local_ai_hub import http_routes_post, state_paths
+    from tools import recipe_discovery as cli
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda _config, create=False: state)
+    request = {"role": "preprocessing", "candidate_catalog": "selected_stock_models",
+               "hardware": hardware, "qualified_recipe_version": version}
+    api_plan = http_routes_post.build_recipe_discovery_response(request, config={})
+    assert api_plan["baseline"]["candidate_id"] == base["id"]
+    request_file = state / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    cli_plan = cli._read_input(str(request_file), state_dir=str(state))
+    assert cli_plan["baseline"]["candidate_id"] == base["id"]
+    assert qualified_preprocessing_candidates(state, [base], incompatible) == [base]
+    with pytest.raises(ValueError, match="incompatible_or_unavailable"):
+        qualified_preprocessing_candidates(state, [base], incompatible, preferred_version=version)
     with pytest.raises(ValueError, match="already_claimed"):
         campaign.run_preprocessing_campaign(state, owner, arms, authorized_campaign_id=identity, **args)
     assert len(owner.calls) == 6

@@ -79,6 +79,26 @@ def test_missing_syntax_or_failed_baseline_blocks_scheduler_inputs():
                for item in result["benchmark"]["schedule"])
 
 
+def test_qualified_variant_uses_probed_baseline_values():
+    candidates, observation, plan = fixture()
+    base = next(c for c in candidates if c["id"] == observation["profile_id"])
+    change = next(o["parameters"] for o in base["experiment_options"]
+                  if set(o["parameters"]) == {"threads"})
+    projected = {**base, "recipe": {**base["recipe"], **change}, "experiment_options": [],
+                 "qualification_status": "qualified", "qualification_evidence": "b" * 64,
+                 "qualified_portable_requirements": {}, "qualified_measurement": {}}
+    candidates = [projected if c["id"] == base["id"] else c for c in candidates]
+    plan["experiments"] = []
+    plan["benchmark"] = {"schedule": [{"candidate_id": base["id"], "kind": "baseline",
+                                       "scheduler_input": {"test": True}}]}
+    result = attach_stock_runtime_syntax(plan, candidates, observation)
+    assert result["benchmark"]["schedule"][0]["command_template"] == [
+        "server", "--threads", str(change["threads"])]
+    observation["command_template"][-1] = "999"
+    result = attach_stock_runtime_syntax(plan, candidates, observation)
+    assert result["benchmark"]["schedule"][0]["scheduler_input"] is None
+
+
 def test_cli_probe_requires_stock_catalog_and_separate_request(tmp_path, monkeypatch):
     import json
     from tools import recipe_discovery as cli

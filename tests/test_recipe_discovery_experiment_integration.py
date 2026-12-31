@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from local_ai_hub import http_routes_post, recipe_candidate_store, state_paths
 
 
@@ -17,7 +19,7 @@ def test_http_discovery_loads_candidate_evidence_and_verified_experiment_ids(mon
 
     monkeypatch.setattr(recipe_candidate_store, "RecipeCandidateStore", Store)
     monkeypatch.setattr(state_paths, "configured_state_dir", lambda _cfg, create=False: tmp_path)
-    monkeypatch.setattr(http_routes_post.services_module, "CFG", {}, raising=False)
+    monkeypatch.setattr(http_routes_post.services_module, "APP", SimpleNamespace(config={}))
 
     experiment_ids, loaded = http_routes_post._persisted_recipe_experiment_ids()
 
@@ -27,7 +29,7 @@ def test_http_discovery_loads_candidate_evidence_and_verified_experiment_ids(mon
 
 def test_http_experiment_route_records_and_reads_candidate_attempt_without_execution(monkeypatch, tmp_path):
     monkeypatch.setattr(state_paths, "configured_state_dir", lambda _cfg, create=False: tmp_path)
-    monkeypatch.setattr(http_routes_post.services_module, "CFG", {}, raising=False)
+    monkeypatch.setattr(http_routes_post.services_module, "APP", SimpleNamespace(config={}))
     candidate = {
         "id": "new-gemma-recipe",
         "qualification_status": "candidate",

@@ -13,6 +13,23 @@ from .recipe_candidate_store import canonical_experiment_identity
 from .selected_pack_installer import selected_stock_recipe_candidates, stock
 
 
+def catalog_recipe_variant(base: Mapping[str, Any], recipe: Mapping[str, Any]) -> dict[str, int]:
+    """Accept only the base recipe or one exact catalog-declared numeric change."""
+    original = base["recipe"]
+    if recipe == original:
+        return {}
+    if not isinstance(recipe, Mapping) or set(recipe) != set(original):
+        raise ValueError("recipe_stock_config_unsupported")
+    for option in base.get("experiment_options", ()):
+        changes = option.get("parameters", {})
+        if changes and {**original, **changes} == recipe:
+            if all(key in {"context_length", "threads", "threads_batch", "batch_size", "ubatch_size"}
+                   and type(value) is int and type(original.get(key)) is int and 1 <= value < original[key]
+                   for key, value in changes.items()):
+                return dict(changes)
+    raise ValueError("recipe_stock_config_unsupported")
+
+
 def resolve_stock_recipe_profile(
     candidate: Mapping[str, Any], spec: Mapping[str, Any], experiment_id: str, *,
     authorized_experiment_id: str, tuning_store: Any = None, tuning_policy: Mapping[str, Any] | None = None,
@@ -24,7 +41,7 @@ def resolve_stock_recipe_profile(
     if not isinstance(role, str):
         raise ValueError("recipe_stock_candidate_mismatch")
     matches = [row for row in selected_stock_recipe_candidates(role) if row["id"] == candidate.get("id")]
-    keys = ("model_identity", "runtime_identity", "capability_predicates", "recipe")
+    keys = ("model_identity", "runtime_identity", "capability_predicates")
     if len(matches) != 1 or any(candidate.get(key) != matches[0].get(key) for key in keys):
         raise ValueError("recipe_stock_candidate_mismatch")
     selected = matches[0]
@@ -32,7 +49,16 @@ def resolve_stock_recipe_profile(
     config = spec.get("config")
     if not isinstance(config, Mapping):
         raise ValueError("recipe_stock_config_unsupported")
-    baseline = selected["recipe"]
+    baseline = candidate.get("recipe")
+    try:
+        variant = catalog_recipe_variant(selected, baseline)
+    except ValueError:
+        raise ValueError("recipe_stock_candidate_mismatch") from None
+    if variant:
+        profile["route_settings"].update(variant)
+        if config != baseline:
+            raise ValueError("recipe_stock_config_unsupported")
+        return profile
     options = [option["parameters"] for option in selected.get("experiment_options", ())]
     if config == baseline:
         return profile
