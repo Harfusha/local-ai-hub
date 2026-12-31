@@ -2952,6 +2952,20 @@ def generate_provider_plugin_skills() -> None:
     log(f"Generated shared provider plugin skills and synchronized manifest versions to {version}.")
 
 
+def _verified_install_defaults(root: Path, *, expected: bytes | None = None) -> bytes:
+    """Bind the two runtime inputs before setup can start or replace a service."""
+    canonical = root / "defaults.toml"
+    packaged = root / "src" / "local_ai_hub" / "defaults.toml"
+    if any(path.is_symlink() or not path.is_file() for path in (canonical, packaged)):
+        raise ValueError("Installation requires both ordinary defaults.toml files")
+    content = canonical.read_bytes()
+    if content != packaged.read_bytes():
+        raise ValueError("Root and packaged defaults.toml differ. Use a consistent installation source.")
+    if expected is not None and content != expected:
+        raise ValueError("Installed defaults.toml changed after setup preflight")
+    return content
+
+
 def sync_packaged_defaults(root: Path | None = None) -> bool:
     """Copy canonical repository defaults into the selected package tree."""
     package_root = (root or SOURCE_ROOT).resolve()
@@ -6918,6 +6932,14 @@ def install_managed_runtime(
         log("Nomic retrieval requires --preserve-current-state; legacy embedding reset is forbidden")
         return 1
 
+    # Later agent generation synchronizes the packaged copy. A different
+    # source at that point would invalidate the running service fingerprint.
+    try:
+        reviewed_defaults = _verified_install_defaults(SOURCE_ROOT)
+    except (OSError, ValueError) as exc:
+        log(f"Setup defaults preflight failed: {exc}")
+        return 1
+
     # Stop a currently managed instance if this exact install already exists. This is
     # normal idempotent setup behavior for this installation target.
     old_python = venv_python(install_dir / ".venv")
@@ -7106,6 +7128,7 @@ def install_managed_runtime(
         nonlocal resume_previous_service, main_reused, initial_state_owner_status
         install_phase(args, "Installing the Hub runtime")
         try:
+            _verified_install_defaults(install_dir, expected=reviewed_defaults)
             hub_python = prepare_setup_runtime(install_dir, runtime_transaction, repair_groups=repair_groups)
             if repair_groups and runtime_transaction.reused_runtime:
                 # A repair can affect shared transitive dependencies. Verify

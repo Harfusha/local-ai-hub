@@ -68,6 +68,52 @@ def test_example_config_shows_active_laya_and_cache_only_checkpoint_downloads():
     assert example["models"]["allow_hf_downloads"] is False
 
 
+def test_mismatched_defaults_stop_before_managed_runtime_or_full_reinstall(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from tools import setup
+
+    source = tmp_path / "source"
+    package = source / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (source / "defaults.toml").write_bytes(b"[models]\n")
+    packaged = package / "defaults.toml"
+    packaged.write_bytes(b"[models]\r\n")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "install_phase", lambda *_: None)
+    messages = []
+    monkeypatch.setattr(setup, "log", messages.append)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Mismatched defaults must fail before service or payload changes")
+
+    for name in ("perform_full_reinstall", "stop_existing_runtime", "copy_install_tree"):
+        monkeypatch.setattr(setup, name, unexpected)
+    target = tmp_path / "target"
+    for full in (False, True):
+        args = Namespace(skip_companion_skills=True, full_reinstall=full)
+        assert setup.install_managed_runtime(args, source / "config.toml", {}, target, {}) == 1
+        assert "defaults.toml differ" in messages[-1]
+    assert not target.exists()
+    assert packaged.read_bytes() == b"[models]\r\n"
+    packaged.write_bytes(b"[models]\n")
+    assert setup._verified_install_defaults(source) == b"[models]\n"
+
+
+def test_matching_defaults_replaced_after_preflight_are_rejected(tmp_path):
+    import pytest
+    from tools import setup
+
+    paths = (tmp_path / "defaults.toml", tmp_path / "src" / "local_ai_hub" / "defaults.toml")
+    paths[1].parent.mkdir(parents=True)
+    for path in paths:
+        path.write_bytes(b"[models]\n")
+    reviewed = setup._verified_install_defaults(tmp_path)
+    for path in paths:
+        path.write_bytes(b"[models]\n# changed\n")
+    with pytest.raises(ValueError, match="changed after setup preflight"):
+        setup._verified_install_defaults(tmp_path, expected=reviewed)
+
+
 def test_setup_generation_syncs_repository_defaults_into_packaged_copy(tmp_path, monkeypatch):
     from tools import setup
 

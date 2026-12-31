@@ -241,6 +241,12 @@ startup to the operator. Avoid full reinstall for routine updates; it deletes
 managed state and requires the dedicated confirmation described in
 [Recovery](INSTALLER_RECOVERY.md#full-reinstall-and-data-deletion).
 
+Managed setup checks that the source tree's `defaults.toml` and
+`src/local_ai_hub/defaults.toml` match byte for byte before replacing a
+runtime. A mismatch can change the running package fingerprint during
+agent generation. Use a consistent release or clean source revision.
+Keep local settings in `config.toml`.
+
 For a headless source installation, use the platform bootstrap:
 
 ```sh

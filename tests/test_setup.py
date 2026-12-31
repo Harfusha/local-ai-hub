@@ -49,11 +49,19 @@ def isolated_agent_config_roots(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
 
 
+def _copy_defaults_fixture(destination):
+    for relative in ("defaults.toml", "src/local_ai_hub/defaults.toml"):
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(setup.SOURCE_ROOT / relative, target)
+
+
 def _copy_candidate_config(
     destination, source, *, after_swap=None, before_rollback=None, after_rollback=None, **_kwargs
 ):
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination / "config.toml")
+    _copy_defaults_fixture(destination)
     if after_swap is None:
         return True
     accepted, _detail = after_swap()
@@ -2155,6 +2163,7 @@ def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependen
         (destination / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
         if before_commit is not None:
             assert before_commit()[0] is True
+        _copy_defaults_fixture(destination)
         if after_swap is not None:
             after_swap_result = after_swap()
             assert after_swap_result[0] is True, after_swap_result
@@ -3451,6 +3460,7 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
     (install / "config.toml").write_text(config_text, encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
+    _copy_defaults_fixture(source)
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
     monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
@@ -3510,6 +3520,8 @@ def test_setup_starts_hub_before_configuring_http_mcp(
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=true\ninstall_service=true\ninstall_optional_tools=false\n"
         "[agents]\ncodex=true\n"
+        # Service ordering does not depend on hashing the host's model files.
+        "[preprocessing]\nenabled=false\n"
         "[headless]\nenabled=true\n"
         f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
@@ -3531,6 +3543,7 @@ def test_setup_starts_hub_before_configuring_http_mcp(
             setup._state_migrations_module.run_state_migrations(state, target_version=23, lease=lease)
             setup.transfer_state_owner(lease, expected_owner=None, new_owner=previous_identity)
         (state / "service.managed").write_text("fixture\n", encoding="utf-8")
+    _copy_defaults_fixture(source)
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
     def migrate_state(_state, **kwargs):
@@ -4073,6 +4086,7 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
             "[local_ai_hub]\nconfig_schema_version = 1\n\n[hardware]\nprofile = \"auto\"\n",
             encoding="utf-8",
         )
+        _copy_defaults_fixture(destination)
         if after_swap is not None:
             after_swap_result = after_swap()
             assert after_swap_result[0] is True, after_swap_result
@@ -4124,6 +4138,7 @@ def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: 
     source_config = source / "config.toml"
     source_config.write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
+    _copy_defaults_fixture(source)
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
     monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
