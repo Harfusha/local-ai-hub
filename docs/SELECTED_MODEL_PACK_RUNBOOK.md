@@ -269,6 +269,11 @@ Blackwell, and driver major 580 or later; the pinned closure contains CUDA 13
 runtime libraries, whose compatibility guide sets the 13.x minor-version
 floor at R580. This static match permits staging only. Runtime module identity,
 current free RAM/VRAM, quality, owner/lease and Gaming checks remain live gates.
+The installer binds each portable manifest to the profile's canonical platform,
+architecture, backend, vendor, device family and runtime revision. A caller may
+raise the profile's minimum driver, but cannot relabel the pinned closure; a
+mismatch is rejected before staging any model or runtime files. This is a
+package-integrity check, not runtime qualification or activation.
 CPU and CUDA profiles can stage only from explicit existing files; no download
 or public package is produced. Gemma Arc remains held because source profile
 lacks requested b13840 closure. [`CUDA 13.0 release notes`](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/)

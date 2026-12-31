@@ -249,9 +249,16 @@ def compose_portable_stock_pack(profile_id: str, *, capability: Mapping[str, Any
     if profile.get("role") not in {"embedding", "preprocessing"} and not (
             qwen9b_vision and profile.get("role") == "vision"):
         raise PortablePackError("portable_profile_out_of_scope")
-    normalized = _normalize_capability(
-        portable_capability_for_profile(profile_id) if capability is None else capability
-    )
+    target = _normalize_capability(portable_capability_for_profile(profile_id))
+    normalized = target if capability is None else _normalize_capability(capability)
+    # A caller may require a newer driver, but cannot relabel a pinned runtime
+    # closure as another platform, accelerator, device family or revision.
+    if any(normalized[key] != target[key] for key in target if key != "driver_min_major"):
+        raise PortablePackError("portable_profile_capability_mismatch")
+    target_driver, declared_driver = target["driver_min_major"], normalized["driver_min_major"]
+    if (target_driver is None and declared_driver is not None
+            or target_driver is not None and (declared_driver is None or declared_driver < target_driver)):
+        raise PortablePackError("portable_profile_capability_mismatch")
     runtime = profile.get("runtime", {})
     if type(runtime) is not dict or runtime.get("runtime_artifact_sha256") is None:
         raise PortablePackError("portable_runtime_identity_missing")

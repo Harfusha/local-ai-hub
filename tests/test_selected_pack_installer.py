@@ -39,7 +39,8 @@ def _fake_profile():
                        "sha256": hashlib.sha256(model).hexdigest()},
                       {"filename": "draft.gguf", "size_bytes": len(runtime),
                        "sha256": hashlib.sha256(runtime).hexdigest()}],
-        "runtime": {"runtime_artifact_sha256": install.stock._digest(runtime_rows), "version": "test-runtime"},
+        "runtime": {"runtime_artifact_sha256": install.stock._digest(runtime_rows), "version": "test-runtime",
+                    "accelerator": "cuda", "revision": "a" * 40},
         "runtime_files": runtime_rows,
         "route_settings": {"context_length": 4096, "spec_type": "dflash2"},
         "execution": {"exclusive_admission_required": True},
@@ -232,3 +233,77 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     assert plan["baseline"] is None
     assert {row["candidate_id"] for row in plan["rejected_candidates"]} == {row["id"] for row in candidates}
     assert plan["execution"]["performed"] is False
+
+
+@pytest.mark.parametrize("override", [
+    {"platform": "linux"},
+    {"architecture": "aarch64"},
+    {"backend": "cpu", "vendor": "cpu", "family": "x86_64", "driver_min_major": None},
+    {"backend": "openvino", "vendor": "intel", "family": "arc", "driver_min_major": None},
+    {"family": "ada"},
+    {"runtime_revision": "a" * 40},
+    {"driver_min_major": 579},
+])
+def test_portable_stock_pack_cannot_relabel_exact_cuda_closure(override):
+    profile_id = "qwen-cuda-short-q4-dflash2-n7"
+    target = install.portable_capability_for_profile(profile_id)
+    with pytest.raises(install.PortablePackError, match="portable_profile_capability_mismatch"):
+        install.compose_portable_stock_pack(profile_id, capability={**target, **override})
+
+
+def test_portable_stock_pack_accepts_equal_or_stricter_driver_without_relabeling():
+    profile_id = "nomic-cuda-batch64-t2"
+    target = install.portable_capability_for_profile(profile_id)
+    default = install.compose_portable_stock_pack(profile_id)
+    same = install.compose_portable_stock_pack(profile_id, capability={**target, "serial": "ignored"})
+    assert same.manifest_bytes == default.manifest_bytes
+    stronger = install.compose_portable_stock_pack(
+        profile_id, capability={**target, "driver_min_major": target["driver_min_major"] + 1}
+    )
+    assert stronger.capability_id != default.capability_id
+    assert install._read_manifest(stronger.manifest_bytes, stronger.manifest_sha256, profile_id) == stronger
+    actual = {key: value for key, value in target.items() if key != "driver_min_major"}
+    assert not install._capability_matches(
+        {**target, "driver_min_major": target["driver_min_major"] + 1},
+        {**actual, "driver_major": target["driver_min_major"]},
+    )
+
+
+def test_explicit_capability_does_not_override_unqualified_arc_runtime():
+    profile_id = "gemma-notebook-arc-ov-16384"
+    revision = install.stock._profile(profile_id)["runtime"]["revision"]
+    with pytest.raises(install.PortablePackError, match="portable_runtime_closure_unqualified"):
+        install.compose_portable_stock_pack(profile_id, capability={
+            "platform": "windows", "architecture": "x86_64", "backend": "openvino",
+            "vendor": "intel", "family": "arc", "driver_min_major": None,
+            "runtime_revision": revision,
+        })
+
+
+def test_portable_cpu_recipe_cannot_be_relabelled_as_cuda():
+    profile_id = "nomic-notebook-cpu-batch8-t4"
+    target = install.portable_capability_for_profile(profile_id)
+    with pytest.raises(install.PortablePackError, match="portable_profile_capability_mismatch"):
+        install.compose_portable_stock_pack(profile_id, capability={
+            **target, "backend": "cuda", "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580,
+        })
+
+
+def test_stage_rejects_old_mislabelled_capability_manifest_before_file_work(tmp_path):
+    import json
+
+    profile_id = "qwen-cuda-short-q4-dflash2-n7"
+    default = install.compose_portable_stock_pack(profile_id)
+    value = json.loads(default.manifest_bytes)
+    value["capability"].update(platform="linux", backend="cpu", vendor="cpu",
+                               family="x86_64", driver_min_major=None)
+    raw = install._canonical(value)
+    with pytest.raises(install.PortablePackError, match="portable_profile_capability_mismatch"):
+        install.stage_portable_stock_pack(
+            raw, expected_sha256=hashlib.sha256(raw).hexdigest(), profile_id=profile_id,
+            actual_capability={"platform": "linux", "architecture": "x86_64", "backend": "cpu",
+                               "vendor": "cpu", "family": "x86_64", "driver_major": None},
+            source_locations={}, model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"),
+        )
+    assert not (tmp_path / "models").exists()
+    assert not (tmp_path / "runtime").exists()
