@@ -687,6 +687,32 @@ def test_retry_after_defers_phase_without_blocking_other_projects(scheduler):
     assert instance._next_cpu_project()["root"] == "ready"
 
 
+@pytest.mark.parametrize("worker", ["_next_cpu_project", "_next_gpu_project"])
+@pytest.mark.parametrize("status", ["running", "queued"])
+def test_unowned_checkpoint_in_backoff_releases_only_slot(scheduler, worker, status):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 1
+    now = instance._test_now[0]
+    add(connect, "deferred", "files", status=status, updated_at=now - 2000, last_requested_at=now - 10)
+    add(connect, "ready", "files", status="waiting", updated_at=now - 10, last_requested_at=0)
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET retry_after=? WHERE root='deferred'", (now + 60,))
+        con.commit()
+
+    lock = threading.Lock()
+    instance._step_locks_guard = threading.Lock()
+    instance._step_locks = {"deferred": lock}
+    instance._file_card_enrichment_enabled = lambda: False
+    with lock:
+        assert getattr(instance, worker)() is None
+    assert getattr(instance, worker)()["root"] == "ready"
+    with closing(connect()) as con:
+        checkpoint = con.execute("SELECT status,retry_after FROM projects WHERE root='deferred'").fetchone()
+        assert tuple(checkpoint) == ("waiting", now + 60)
+    instance._test_now[0] += 60
+    assert getattr(instance, worker)()["root"] == "deferred"
+
+
 def test_gpu_selector_respects_global_phase_order_and_files_precedes_modules(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]

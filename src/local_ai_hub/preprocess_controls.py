@@ -390,7 +390,11 @@ class PreprocessControlsMixin(PreprocessState):
                     if row["status"] != "waiting":
                         con.execute("UPDATE projects SET status='waiting' WHERE root=? AND paused=0", (root,))
                     continue
-                if row["status"] != "running" and (row["retry_after"] or 0) > now:
+                if (row["retry_after"] or 0) > now:
+                    # Only a held step lock above may reserve a slot during
+                    # backoff. Preserve the retry deadline across admission.
+                    if row["status"] in ("running", "queued"):
+                        con.execute("UPDATE projects SET status='waiting' WHERE root=? AND paused=0", (root,))
                     continue
                 runnable.append(row)
             candidates = runnable

@@ -107,6 +107,10 @@ oldest eligible project over repeated ordinary requests. This threshold
 changes queue order. It does not interrupt a running step, bypass resource
 limits or guarantee a start time.
 
+During retry backoff, queued or running checkpoints return to `waiting`
+once the current step releases its lock and the scheduler rebalances.
+The original retry deadline stays in effect while another project uses the slot.
+
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.
 Neither phase can run on the GPU worker. Foreground CPU indexing admission
