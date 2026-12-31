@@ -8,6 +8,8 @@ import pytest
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_teacher_service import schedule_teacher_queue_item
+from local_ai_hub import http_server
+from local_ai_hub.http_route_registry import select_http_routes, select_post_handler
 
 
 def _queued_store(tmp_path):
@@ -99,3 +101,43 @@ def test_service_rejects_unbounded_teacher_generation_settings(tmp_path) -> None
     with pytest.raises(ValueError, match="max_repairs"):
         schedule_teacher_queue_item(app, queue_id)
     assert calls == []
+
+
+def test_http_route_schedules_queue_without_running_teacher(tmp_path, monkeypatch) -> None:
+    store, queue_id, _source = _queued_store(tmp_path)
+    calls = []
+
+    class Scheduler:
+        def enqueue(self, model, **kwargs):
+            calls.append((model, kwargs))
+            return SimpleNamespace(id="scheduler-1")
+
+    app = SimpleNamespace(
+        model_pipeline=store,
+        scheduler=Scheduler(),
+        runtime=SimpleNamespace(chat=lambda *_args, **_kwargs: pytest.fail("teacher must wait for scheduler")),
+        config={"training_capture": {"teacher": {
+            "enabled": True, "model": "teacher-fixture", "revision": "local-r1",
+        }}},
+    )
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    path = "/api/model-training/teacher/run"
+
+    assert select_http_routes("POST", path) == ("post_model_training_teacher_run_1",)
+    assert select_post_handler(select_http_routes("POST", path)) == "_handle_post_model_training_teacher_run"
+    handler._handle_post_model_training_teacher_run({"queue_id": queue_id})
+
+    assert responses == [(202, {
+        "success": True, "status": "scheduled", "queue_id": queue_id,
+        "scheduler_job_id": "scheduler-1", "background": True,
+    })]
+    assert len(calls) == 1
+    assert calls[0][1]["priority"] == 0
+    assert calls[0][1]["background"] is True
+
+
+def test_teacher_run_route_is_blocked_in_gaming_mode() -> None:
+    assert http_server._http_mode_policy("POST", "/api/model-training/teacher/run") == "blocked"

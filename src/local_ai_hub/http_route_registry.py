@@ -203,6 +203,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_context_pack_1', frozenset(('/api/context/pack',))),
     RouteRule('post_ingest_document_1', frozenset(('/api/rag/ingest_document',))),
     RouteRule('post_ingest_diagram_1', frozenset(('/api/rag/ingest_diagram',))),
+    RouteRule('post_model_training_teacher_run_1', frozenset(('/api/model-training/teacher/run',))),
     RouteRule('post_opencode_gateway_1', frozenset(('/api/chat/completions',))),
     RouteRule('post_ollama_show_1', frozenset(('/api/show',))),
     RouteRule('post_chat_1', frozenset(('/api/generate', '/api/chat', '/api/embed'))),
@@ -210,6 +211,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
 
 
 POST_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
+    "post_model_training_teacher_run_1": "_handle_post_model_training_teacher_run",
     "post_opencode_gateway_1": "_handle_post_opencode_gateway",
     "post_models_resident_prepare_1": "_handle_post_cancellable_task_service",
     "post_ollama_show_1": "_handle_post_ollama_show",

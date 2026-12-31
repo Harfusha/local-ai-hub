@@ -13,6 +13,34 @@ from .http_route_registry import (
 
 
 class HttpPostHelpersMixin:
+    def _handle_post_model_training_teacher_run(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            self._send(400, {
+                "success": False, "error": "JSON object required", "terminal": True, "retryable": False,
+            }); return
+        queue_id = payload.get("queue_id")
+        try:
+            from .training_teacher_service import schedule_teacher_queue_item
+
+            result = schedule_teacher_queue_item(services_module.APP, queue_id)
+        except PermissionError as exc:
+            self._send(403, {
+                "success": False, "error": str(exc), "terminal": True, "retryable": False,
+            }); return
+        except KeyError:
+            self._send(404, {
+                "success": False, "error": "teacher queue item not found", "terminal": True, "retryable": False,
+            }); return
+        except ValueError as exc:
+            self._send(400, {
+                "success": False, "error": str(exc), "terminal": True, "retryable": False,
+            }); return
+        except RuntimeError as exc:
+            self._send(503, {
+                "success": False, "error": str(exc), "terminal": False, "retryable": True,
+            }); return
+        self._send(202, result); return
+
     def _handle_post_ollama_show(self, payload: Any) -> None:
         model = payload.get("model", payload.get("name")) if isinstance(payload, dict) else None
         if (not isinstance(model, str) or not model.strip()

@@ -457,6 +457,17 @@ Retry only an explicitly retryable response, honor `retry_after_seconds`, keep t
 
 Consult the [route registry](../src/local_ai_hub/http_route_registry.py), [server dispatch](../src/local_ai_hub/http_server.py), linked handler modules and [operation contracts](../src/local_ai_hub/operation_contracts.py) together. The compact MCP interface is the preferred agent integration; HTTP and MCP fields are not interchangeable aliases.
 
+## Local teacher queue dispatch
+
+`POST /api/model-training/teacher/run` accepts `{queue_id}` and returns HTTP
+202 after placing that exact durable teacher-queue item in the Hub scheduler.
+The teacher must be explicitly enabled in
+`training_capture.teacher` with a pinned model and revision; request payloads
+cannot select or download a model. Dispatch uses low background priority and
+waits for scheduler admission before invoking the local runtime. The route is
+blocked in Gaming and other restricted modes. A teacher-verified candidate
+still requires human review before it can enter an approved training export.
+
 
 ## Governed learning promotion
 
