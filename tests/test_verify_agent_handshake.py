@@ -595,3 +595,79 @@ def test_codex_runtime_accepts_newer_live_plugin_process(tmp_path):
 
     assert status == "ACTIVE_MCP_GENERATION_UNVERIFIED"
     assert "newer" in detail.lower()
+
+
+def test_codex_same_version_stdio_count_is_stale_for_shared_http(tmp_path):
+    status, detail = verify_agent_handshake.check_codex_active_mcp_processes(
+        tmp_path / ".codex", "8.2.1", expected_http=True,
+        process_commands=["8.2.1"] * 148,
+    )
+    assert status == "STALE_ACTIVE_MCP_PROCESS"
+    assert "148 legacy" in detail
+    assert "processes, not active requests" in detail
+    assert "let affected sessions finish" in detail.lower()
+    assert "reconnect" in detail.lower()
+
+
+def test_codex_http_observation_handles_quoted_launcher_and_unrelated_paths(tmp_path):
+    codex_home = tmp_path / ".codex"
+    launcher = codex_home / "plugins/cache/local-ai-hub/local-ai-hub/8.2.1/scripts/run_hub.py"
+    good = f'python "{launcher}" "mcp_server"'
+    wrong = f'python "{launcher}" mcp_server_other'
+    foreign = good.replace(str(codex_home), str(tmp_path / "other-home"))
+    status, detail = verify_agent_handshake.check_codex_active_mcp_processes(
+        codex_home, "8.2.1", expected_http=True, process_commands=[good, wrong, foreign],
+    )
+    assert status == "STALE_ACTIVE_MCP_PROCESS"
+    assert "1 legacy" in detail
+
+
+def test_codex_http_no_stdio_does_not_claim_observed_http(tmp_path):
+    status, detail = verify_agent_handshake.check_codex_active_mcp_processes(
+        tmp_path / ".codex", "8.2.1", expected_http=True, process_commands=[],
+    )
+    assert status == "RUNTIME_NOT_OBSERVED"
+    assert "No running" in detail
+
+
+def test_codex_stale_same_version_cache_still_reports_live_stdio(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    (codex_home / "config.toml").write_text(
+        '[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n', encoding="utf-8"
+    )
+    source_repo = tmp_path / "source"
+    source = source_repo / "plugins/codex/local-ai-hub"
+    cached = codex_home / "plugins/cache/local-ai-hub/local-ai-hub/8.2.1"
+    for plugin in (source, cached):
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text(
+            '{"name":"local-ai-hub","version":"8.2.1"}', encoding="utf-8"
+        )
+    (source / "mcp.json").write_text(
+        '{"mcpServers":{"local-ai":{"type":"streamable-http","url":"http://127.0.0.1:11436/mcp"}}}',
+        encoding="utf-8",
+    )
+    (cached / "mcp.json").write_text(
+        '{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}', encoding="utf-8"
+    )
+    seal_plugin(source, "source-http")
+    seal_plugin(cached, "old-stdio")
+    monkeypatch.setattr(verify_agent_handshake, "__file__", str(source_repo / "tools/verify_agent_handshake.py"))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py"])
+    monkeypatch.setattr(verify_agent_handshake, "opencode_config_dirs", lambda: [home / ".config/opencode"])
+    monkeypatch.setattr(verify_agent_handshake, "check_opencode_config", lambda _path: ("MISSING", "test fixture"))
+    actual_runtime = verify_agent_handshake.check_codex_active_mcp_processes
+    monkeypatch.setattr(
+        verify_agent_handshake, "check_codex_active_mcp_processes",
+        lambda *args, **kwargs: actual_runtime(*args, process_commands=["8.2.1"] * 148, **kwargs),
+    )
+    assert verify_agent_handshake.main() == 0
+    output = capsys.readouterr().out
+    assert "STALE_PLUGIN_CACHE" in output
+    assert "Codex MCP runtime" in output
+    assert "148 legacy" in output
+    assert "STALE_ACTIVE_MCP_PROCESS" in output

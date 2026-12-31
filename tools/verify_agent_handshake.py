@@ -244,13 +244,28 @@ def check_claude_plugin_cache(claude_home: Path, expected_version: str, *,
     return check_plugin_generation(manifest_path.parent.parent, source_plugin)
 
 
+def _codex_source_declares_http(source_plugin: Path) -> bool:
+    """Recognize the explicit shared HTTP route, not a live transport receipt."""
+    try:
+        manifest = json.loads((source_plugin / "mcp.json").read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    servers = manifest.get("mcpServers") if isinstance(manifest, dict) else None
+    route = servers.get("local-ai") if isinstance(servers, dict) else None
+    if not isinstance(route, dict) or set(route) != {"type", "url"} or route["type"] != "streamable-http":
+        return False
+    match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/mcp", route["url"]) if isinstance(route["url"], str) else None
+    return match is not None and 1 <= int(match.group(1)) <= 65535
+
+
 def check_codex_active_mcp_processes(
     codex_home: Path,
     expected_version: str,
     *,
     process_commands: list[str] | None = None,
+    expected_http: bool = False,
 ) -> tuple[str, str]:
-    """Compare live Codex Hub MCP launch paths with the installed source version."""
+    """Compare observed Codex Hub stdio launcher processes with the declared source transport."""
     if process_commands is None:
         if os.name != "nt":
             return "RUNTIME_PROCESS_UNKNOWN", "Live Codex MCP process inspection is supported on Windows only"
@@ -261,9 +276,9 @@ def check_codex_active_mcp_processes(
         env["LOCAL_AI_CODEX_HOME"] = str(codex_home.expanduser().resolve())
         script = r"""
 $prefix = [regex]::Escape($env:LOCAL_AI_CODEX_HOME + '\plugins\cache\local-ai-hub\local-ai-hub\')
-$pattern = $prefix + '([^\\/]+)[\\/]+scripts[\\/]+run_hub\.py\s+mcp_server'
+$pattern = $prefix + '([^\\/]+)[\\/]+scripts[\\/]+run_hub\.py"?\s+"?mcp_server"?(?:\s|$)'
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match $pattern } | ForEach-Object {
-  $match = [regex]::Match($_.CommandLine, $pattern)
+  $match = [regex]::Match($_.CommandLine, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
   if ($match.Success) { $match.Groups[1].Value }
 }
 """
@@ -280,27 +295,36 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLin
         process_commands = result.stdout.splitlines()
 
     if all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", value.strip()) for value in process_commands):
-        versions = sorted({
+        observed = [
             version for value in process_commands
             if (version := value.strip())
-        })
+        ]
     else:
         parts = [part for part in re.split(r"[\\/]+", str(codex_home.expanduser().resolve())) if part]
         home_pattern = r"[\\/]+".join(re.escape(part) for part in parts)
         pattern = re.compile(
             home_pattern
             + r"[\\/]+plugins[\\/]+cache[\\/]+local-ai-hub[\\/]+local-ai-hub[\\/]+"
-            + r"([^\\/]+)[\\/]+scripts[\\/]+run_hub\.py\s+mcp_server",
+            + r'([^\\/]+)[\\/]+scripts[\\/]+run_hub\.py"?\s+"?mcp_server"?(?:\s|$)',
             re.IGNORECASE,
         )
-        versions = sorted({
+        observed = [
             match.group(1).strip()
             for command in process_commands
             for match in [pattern.search(command)]
             if match and match.group(1).strip()
-        })
+        ]
+    versions = sorted(set(observed))
     if not versions:
         return "RUNTIME_NOT_OBSERVED", "No running Codex Local AI Hub MCP subprocess was observed"
+    if expected_http:
+        return (
+            "STALE_ACTIVE_MCP_PROCESS",
+            f"{len(observed)} legacy Codex Hub stdio launcher processes observed "
+            f"(cache version(s) {', '.join(versions)}); source declares shared HTTP. "
+            "These are processes, not active requests. Let affected sessions finish, "
+            "refresh the verified plugin cache when safe, then reconnect Codex; do not terminate active clients.",
+        )
     relations = {version: release_version_relation(version, expected_version) for version in versions}
     if any(relation is None or relation < 0 for relation in relations.values()):
         return (
@@ -661,7 +685,8 @@ def main() -> int:
     codex_cfg = codex_home / "config.toml"
     codex_status, msg_codex = check_codex_config(codex_cfg)
     source_version = None
-    if codex_status == "PLUGIN_ENABLED_CONFIGURED":
+    plugin_selected = codex_status == "PLUGIN_ENABLED_CONFIGURED"
+    if plugin_selected:
         source_manifest = Path(__file__).resolve().parents[1] / "plugins" / "codex" / "local-ai-hub" / "plugin.json"
         try:
             source_data = json.loads(source_manifest.read_text(encoding="utf-8-sig"))
@@ -675,8 +700,13 @@ def main() -> int:
             else:
                 msg_codex = f"{msg_codex}; {cache_detail}"
     results.append({"agent": "Codex (config.toml)", "status": codex_status, "detail": msg_codex})
-    if codex_status == "PLUGIN_ENABLED_CONFIGURED" and isinstance(source_version, str) and source_version.strip():
-        runtime_status, runtime_detail = check_codex_active_mcp_processes(codex_home, source_version.strip())
+    if plugin_selected and isinstance(source_version, str) and source_version.strip():
+        # A stale cache can still have live legacy processes. Report those
+        # independently; cache generation verification is not runtime activation.
+        runtime_status, runtime_detail = check_codex_active_mcp_processes(
+            codex_home, source_version.strip(),
+            expected_http=_codex_source_declares_http(source_manifest.parent),
+        )
         results.append({"agent": "Codex MCP runtime", "status": runtime_status, "detail": runtime_detail})
 
     # 3. Claude Code
