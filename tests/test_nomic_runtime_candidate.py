@@ -1476,7 +1476,12 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
     def test_cpu_heldout_invalid_receipt_after_dispatch_reports_started(self):
         self._exercise_cpu_heldout(duplicate_inputs=True)
 
-    def _exercise_cpu_heldout(self, *, duplicate_inputs):
+    def test_cpu_heldout_startup_failure_distinguishes_session_from_dispatch(self):
+        for cleanup in (True, False):
+            with self.subTest(cleanup=cleanup):
+                self._exercise_cpu_heldout(duplicate_inputs=False, startup_cleanup=cleanup)
+
+    def _exercise_cpu_heldout(self, *, duplicate_inputs, startup_cleanup=None):
         from contextlib import contextmanager, nullcontext
         from datetime import datetime, timedelta, timezone
         from local_ai_hub.nomic_candidate_measurements import (
@@ -1536,6 +1541,11 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
             def admitted_session(self, _deadline, _stop):
                 events.append("session_open")
                 self._owner_identity = (42, 123.0)
+                if startup_cleanup is not None:
+                    if startup_cleanup:
+                        self._job_closed = self._marker_cleaned = True
+                        self.lease.lost.set()
+                    raise RuntimeError("CPU server failed before readiness")
                 try:
                     yield self
                 finally:
@@ -1589,6 +1599,21 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
                     priority=3, wait_timeout_seconds=120, cancel_event=None,
                     language="cs", runtime_candidate_only=True, cpu_heldout_workload=workload)
 
+        if startup_cleanup is not None:
+            self.assertFalse(result["success"])
+            self.assertIn("session_open", events)
+            self.assertNotIn("embed", events)
+            self.assertFalse(result.get("operation_not_started"))
+            self.assertEqual(embedder._nomic_candidate_hold, not startup_cleanup)
+            if startup_cleanup:
+                self.assertTrue(result["request_not_sent"])
+                self.assertTrue(result["terminal"])
+                self.assertTrue(result["cleanup_confirmed"])
+            else:
+                self.assertFalse(result.get("request_not_sent"))
+                self.assertTrue(result["outcome_unknown"])
+                self.assertTrue(result["cleanup_unconfirmed"])
+            return
         if duplicate_inputs:
             self.assertFalse(result["success"])
             self.assertEqual(result["error_code"], "nomic_cpu_heldout_measurement_unavailable")

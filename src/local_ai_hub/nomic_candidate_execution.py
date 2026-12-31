@@ -1033,12 +1033,13 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 if cpu_heldout_workload is None:
                     result = _rejection("nomic_cpu_cleanup_unconfirmed", unknown=True)
             embedder._nomic_candidate_active = False
-    if heldout_dispatched and type(result) is dict and result.get("success") is not True:
-        # A later admission or receipt failure cannot undo an earlier call.
-        # Dispatch alone does not establish that the server received the input.
+    if (cpu_heldout_workload is not None and owner is not None
+            and type(result) is dict and result.get("success") is not True):
+        # Owner startup is already work, even before the first embedding call.
         result.pop("operation_not_started", None)
-        result.pop("request_not_sent", None)
-        if (owner is not None and lease.lost.is_set() and owner._job_closed and owner._marker_cleaned
+        if heldout_dispatched:
+            result.pop("request_not_sent", None)
+        if (lease.lost.is_set() and owner._job_closed and owner._marker_cleaned
                 and not result.get("cleanup_unconfirmed")):
             result["cleanup_confirmed"] = True
     return result if type(result) is dict else _rejection("nomic_cpu_runtime_failed")
