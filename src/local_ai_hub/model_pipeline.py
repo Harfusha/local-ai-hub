@@ -235,6 +235,7 @@ class ModelPipelineStore:
         stages = {stage: 0 for stage in _STAGE_EDGES}
         task_counts: dict[str, int] = {}
         teacher_statuses = {status: 0 for status in ("queued", "running", "paused", "verified", "abstained", "cancelled")}
+        training_job_statuses = {status: 0 for status in sorted(_JOB_STATES)}
         with self._connect() as db:
             for row in db.execute("SELECT stage, task_types FROM examples ORDER BY record_id"):
                 stages[row["stage"]] += 1
@@ -243,12 +244,17 @@ class ModelPipelineStore:
             for row in db.execute("SELECT status, COUNT(*) AS count FROM teacher_queue GROUP BY status"):
                 if row["status"] in teacher_statuses:
                     teacher_statuses[row["status"]] = row["count"]
+            for row in db.execute("SELECT state, COUNT(*) AS count FROM jobs GROUP BY state"):
+                if row["state"] in training_job_statuses:
+                    training_job_statuses[row["state"]] = row["count"]
         return {
             "example_count": sum(stages.values()),
             "by_stage": stages,
             "by_task_type": dict(sorted(task_counts.items())),
             "teacher_queue_count": sum(teacher_statuses.values()),
             "teacher_queue_by_status": teacher_statuses,
+            "training_job_count": sum(training_job_statuses.values()),
+            "training_jobs_by_status": training_job_statuses,
         }
 
     def get_record(self, record_id: str, *, retrieval_authorized: bool) -> dict[str, Any] | None:
