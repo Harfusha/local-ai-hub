@@ -14,6 +14,37 @@ def page_for(rows, offset, limit):
             "total_projects": len(rows), "offset": offset, "next_offset": end if end < len(rows) else None}
 
 
+def test_scoped_status_preserves_explicit_empty_projects_only(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {"repo": True, "preprocessing": True}}))
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 1, None))
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+    payload = {"success": True, "enabled": False}
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: dict(payload))
+    for enabled in (False, True):
+        for profile in ("compact", "minimal", "delta"):
+            for explicit in (True, False):
+                payload.clear()
+                payload.update(success=True, enabled=enabled)
+                if explicit:
+                    payload["projects"] = []
+                content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+                    "action": "preprocess_status", "root": str(tmp_path),
+                    "response_profile": profile, "max_response_tokens": 950,
+                }))
+                assert json.loads(content[0].text) == result
+                assert result["success"] is True and result["enabled"] is enabled
+                if explicit:
+                    assert result["projects"] == []
+                else:
+                    assert "projects" not in result
+
+
 def test_scoped_project_recovery_survives_wire_pressure(tmp_path, monkeypatch):
     import asyncio
     import json

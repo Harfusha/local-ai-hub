@@ -456,10 +456,17 @@ def _compact(
     requested, profile, reuse_key, enabled = services_module._response_budget(task_kind, options)
     if enabled:
         arguments = options.get("arguments") or {}
-        scoped_status = (
+        project_status = (
             task_kind == "status" and tool == "local_ai_repo" and action == "preprocess_status"
             and isinstance(arguments, dict) and arguments.get("root")
             and arguments.get("mode") != "all_projects"
+        )
+        # An explicit empty lookup differs from an omitted or unavailable result.
+        if (project_status and isinstance(raw_value, dict) and raw_value.get("success") is True
+                and raw_value.get("projects") == [] and isinstance(compacted, dict)):
+            compacted["projects"] = []
+        scoped_status = (
+            project_status
             and isinstance(projected, dict) and projected.get("success") is True
             and isinstance(projected.get("projects"), list) and len(projected["projects"]) <= 1
             and all(isinstance(row, dict) for row in projected["projects"])
