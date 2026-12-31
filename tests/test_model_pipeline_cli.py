@@ -233,3 +233,52 @@ def test_manifest_target_rejects_symlink_even_when_it_points_inside(tmp_path):
         pytest.skip(f"directory symlink unavailable: {exc}")
     with pytest.raises(ValueError, match="symlink or junction"):
         _manifest_target(state_dir, str(link / "manifest.json"), "context_budget", "abc")
+
+
+def test_legacy_retrieval_import_requires_explicit_confirmation(tmp_path, capsys):
+    source = tmp_path / "retrieval_triplets.jsonl"
+    source.write_text("{}\\n", encoding="utf-8")
+
+    code, result = _run(tmp_path, capsys, "import-legacy-retrieval")
+
+    assert code == 2
+    assert "--confirm-local-import is required" in result["error"]
+    assert not (tmp_path / "model_training" / "pipeline.sqlite3").exists()
+
+
+def test_legacy_retrieval_import_is_idempotent_raw_only_and_rejects_sensitive_rows(tmp_path, capsys):
+    source = tmp_path / "retrieval_triplets.jsonl"
+    accepted = {
+        "schema_version": 2, "split": "train", "query": "local query",
+        "positive": "relevant passage", "negative": "unrelated passage",
+    }
+    rows = [accepted, accepted, {
+        "schema_version": 2, "split": "val", "query": "person@example.com",
+        "positive": "relevant passage", "negative": "unrelated passage",
+    }]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    code, first = _run(tmp_path, capsys, "import-legacy-retrieval", "--confirm-local-import")
+    assert code == 0
+    assert first["inserted"] == 1
+    assert first["duplicates"] == 1
+    assert first["rejected"] == 1
+    assert first["stage"] == "raw"
+    assert first["teacher_enqueued"] is False
+    assert "local query" not in json.dumps(first)
+
+    store = _store(tmp_path)
+    records = store.list_records(retrieval_authorized=True, stage="raw", task_type="embedding")
+    assert len(records) == 1
+    record = store.get_record(records[0]["record_id"], retrieval_authorized=True)
+    assert record["stage"] == "raw"
+    assert record["sample"]["quality"]["status"] == "unreviewed"
+    assert store.list_teacher_queue() == []
+
+    code, second = _run(tmp_path, capsys, "import-legacy-retrieval", "--confirm-local-import")
+    assert code == 0
+    assert second["inserted"] == 0
+    assert second["duplicates"] == 2
+    assert second["rejected"] == 1
+    assert len(store.list_records(retrieval_authorized=True, stage="raw", task_type="embedding")) == 1
+    assert store.list_teacher_queue() == []

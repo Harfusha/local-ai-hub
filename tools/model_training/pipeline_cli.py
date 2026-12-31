@@ -137,6 +137,82 @@ def _reject(store: ModelPipelineStore, record_id: str, reason: str) -> dict[str,
     return {"record_id": record_id, "stage": "rejected"}
 
 
+def _import_legacy_retrieval(state_dir: Path) -> dict[str, Any]:
+    """Import the retained local triplet inbox as raw examples, never as labels."""
+    source = state_dir / "retrieval_triplets.jsonl"
+    if (source.is_symlink() or (hasattr(source, "is_junction") and source.is_junction())
+            or not source.is_file()):
+        raise ValueError("legacy retrieval source must be a regular local file")
+    try:
+        source.resolve(strict=True).relative_to(state_dir.resolve(strict=True))
+        if source.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("legacy retrieval source exceeds the 16 MiB import limit")
+        raw = source.read_bytes()
+    except (OSError, ValueError) as exc:
+        raise ValueError("legacy retrieval source is unavailable or outside state_dir") from exc
+    source_sha256 = hashlib.sha256(raw).hexdigest()
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise ValueError("legacy retrieval source must be UTF-8") from exc
+
+    from local_ai_hub.training_capture import capture_payload_is_safe
+
+    samples: list[dict[str, Any]] = []
+    rejected = 0
+    split_counts: dict[str, int] = {}
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            rejected += 1
+            continue
+        if (not isinstance(row, dict) or row.get("schema_version") != 2
+                or row.get("split") not in {"train", "val", "test"}
+                or any(not isinstance(row.get(key), str) or not row[key].strip()
+                       for key in ("query", "positive", "negative"))):
+            rejected += 1
+            continue
+        sample = {
+            "task_types": ["embedding"],
+            "input": {"query": row["query"], "positive": row["positive"], "negative": row["negative"]},
+            "contract_version": "legacy-retrieval-triplet-v2",
+            "group_id": "retrieval-query-" + hashlib.sha256(row["query"].encode("utf-8")).hexdigest()[:32],
+            "provenance": {
+                "source": "legacy-retrieval-triplets",
+                "source_sha256": source_sha256,
+                "source_schema_version": 2,
+            },
+            "quality": {"status": "unreviewed"},
+        }
+        if not capture_payload_is_safe(sample):
+            rejected += 1
+            continue
+        samples.append(sample)
+        split_counts[row["split"]] = split_counts.get(row["split"], 0) + 1
+
+    store = _store(state_dir)
+    inserted = duplicates = 0
+    for sample in samples:
+        result = store.record(sample, capture_authorized=True)
+        if result["duplicate"]:
+            duplicates += 1
+        else:
+            inserted += 1
+    return {
+        "source_sha256": source_sha256,
+        "valid_rows": len(samples),
+        "inserted": inserted,
+        "duplicates": duplicates,
+        "rejected": rejected,
+        "legacy_split_counts": split_counts,
+        "stage": "raw",
+        "teacher_enqueued": False,
+    }
+
+
 def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_type: str,
                            job_id: str, seed: int) -> dict[str, Any]:
     if not isinstance(job_id, str) or not job_id or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in job_id):
@@ -192,6 +268,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--state-dir", required=True)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("summary")
+    legacy_import = sub.add_parser("import-legacy-retrieval")
+    legacy_import.add_argument("--confirm-local-import", action="store_true")
     listing = sub.add_parser("list")
     listing.add_argument("--stage", choices=("raw", "normalized", "candidate", "approved", "rejected"))
     listing.add_argument("--task-type")
@@ -263,9 +341,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         state_dir = _state_dir(args.state_dir)
-        store = _store(state_dir)
-        if args.command == "summary":
-            result: Any = {"storage_status": "available", **store.summary()}
+        if args.command == "import-legacy-retrieval":
+            if not args.confirm_local_import:
+                raise PermissionError("--confirm-local-import is required")
+            result = _import_legacy_retrieval(state_dir)
+        else:
+            store = _store(state_dir)
+        if args.command == "import-legacy-retrieval":
+            pass
+        elif args.command == "summary":
+            result = {"storage_status": "available", **store.summary()}
         elif args.command == "list":
             result = {"records": store.list_records(
                 retrieval_authorized=True, stage=args.stage, task_type=args.task_type,
