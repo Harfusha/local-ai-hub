@@ -924,9 +924,11 @@ def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
 
 def save_runtime_overrides(
     config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False,
-    expected_revision: str | None = None,
+    expected_revision: str | None = None, replace: bool = False,
 ) -> Path:
     """Atomically persist operator-managed overrides without rewriting config.toml."""
+    if type(replace) is not bool or (replace and (reset or expected_revision is None)):
+        raise ConfigError("runtime override replacement requires an expected revision")
     if expected_revision is not None and (
         not isinstance(expected_revision, str)
         or len(expected_revision) != 64
@@ -950,7 +952,7 @@ def save_runtime_overrides(
                 raise ConfigError("runtime override config_schema_version is missing or unsupported; run the Local AI Hub updater")
         else:
             current = {"local_ai_hub": {"config_schema_version": 1}}
-        text = _dump_toml_tables(deep_merge(current, patch))
+        text = _dump_toml_tables(patch if replace else deep_merge(current, patch))
         try:
             serialized = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
@@ -969,6 +971,40 @@ def save_runtime_overrides(
         finally:
             tmp.unlink(missing_ok=True)
     return target
+
+def restore_runtime_override_bytes(
+    config_path: str | os.PathLike[str], raw: bytes, *, expected_revision: str,
+) -> Path:
+    """Restore an exact prior override generation under the normal writer lock."""
+    if type(raw) is not bytes:
+        raise ConfigError("runtime override backup is invalid")
+    if raw:
+        try:
+            parsed = tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise ConfigError("runtime override backup is invalid") from exc
+        hub = parsed.get("local_ai_hub")
+        if not isinstance(hub, dict) or type(hub.get("config_schema_version")) is not int or hub["config_schema_version"] != 1:
+            raise ConfigError("runtime override backup schema is invalid")
+    target = runtime_override_path(config_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with exclusive_file_update(target, reentrant=True):
+        if runtime_override_revision(config_path) != expected_revision:
+            raise RuntimeOverrideConflict("runtime overrides changed since they were loaded")
+        if not raw:
+            return save_runtime_overrides(config_path, {}, reset=True, expected_revision=expected_revision)
+        descriptor, temporary = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+        tmp = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            replace_with_windows_retry(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return target
+
 
 def _configuration_paths(path: str | os.PathLike[str] | None = None) -> tuple[Path, Path, Path, bool]:
     if path is None:
