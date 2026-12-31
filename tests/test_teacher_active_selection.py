@@ -32,6 +32,15 @@ def test_selection_rejects_invalid_bounds(limit, now):
         select_teacher_candidates([], limit=limit, now=now)
 
 
+def test_selection_uses_long_context_and_explicit_mismatch_as_signals():
+    rows = [row("a", 1, input={"source": "```" + "x" * 4096},
+                result={"suggestion": "one"}, feedback={"expected_option": "two"}),
+            row("b", 2, input={"text": "short"})]
+    selected = select_teacher_candidates(rows, limit=1, now=10)
+    assert selected[0]["queue_id"] == "a" * 32
+    assert set(selected[0]["signals"]) == {"expected_mismatch", "long_context"}
+
+
 def test_selection_rejects_duplicate_and_future_rows():
     with pytest.raises(ValueError):
         select_teacher_candidates([row("a", 1), row("a", 2)], limit=1, now=10)

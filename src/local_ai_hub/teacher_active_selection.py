@@ -32,12 +32,27 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         if type(created) not in (int, float) or not math.isfinite(created) or created > now:
             raise ValueError("invalid queue creation time")
         reasons, score = [], 0.0
+        source = sample.get("input")
+        if isinstance(source, dict):
+            texts = [source.get(key) for key in ("query", "source", "text", "context")]
+            texts = [value for value in texts if isinstance(value, str)]
+        else:
+            texts = [source] if isinstance(source, str) else []
+        content_kind = sample.get("content_type")
+        if content_kind not in ("code", "text"):
+            content_kind = "code" if any("```" in value for value in texts) else "unknown"
+        expected = feedback.get("expected_option")
+        actual = result.get("suggestion")
+        mismatch = (type(expected) is str and bool(expected) and type(actual) is str
+                    and bool(actual) and expected != actual)
         signals = (
             (quality.get("error") is True or result.get("status") == "error", "error", 5),
             (feedback.get("corrected") is True or quality.get("corrected") is True, "correction", 5),
             (quality.get("disagreement") is True, "disagreement", 4),
             (result.get("status") == "abstain", "abstention", 3),
             (quality.get("difficulty") in ("hard", "edge"), "difficult", 2),
+            (mismatch, "expected_mismatch", 4),
+            (sum(map(len, texts)) >= 4096, "long_context", 1),
         )
         for present, reason, weight in signals:
             if present:
@@ -56,9 +71,9 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         hint = result.get("suggestion")
         hint = hint if type(hint) is str and 0 < len(hint) <= 64 else "unknown"
         candidates.append({"id": qid, "created": created, "score": score, "reasons": reasons,
-                           "language": language, "hint": hint, "task": row.get("task", "unknown")})
+                           "language": language, "hint": hint, "kind": content_kind, "task": row["task"]})
     frequencies = Counter((c["task"], c["hint"]) for c in candidates)
-    selected, selected_languages, selected_hints = [], Counter(), Counter()
+    selected, selected_languages, selected_hints, selected_kinds = [], Counter(), Counter(), Counter()
     while candidates and len(selected) < limit:
         # Reserve one slot for the oldest observation when batching.
         if not selected and limit > 1:
@@ -69,11 +84,14 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
                 hint = (c["task"], c["hint"])
                 rarity = 1 / frequencies[hint] if c["hint"] != "unknown" else 0
                 diversity = .5 / (1 + selected_languages[c["language"]]) if c["language"] != "other" else 0
-                return (-(c["score"] + rarity + diversity - .5 * selected_hints[hint]), c["created"], c["id"])
+                kind_bonus = .5 / (1 + selected_kinds[c["kind"]]) if c["kind"] != "unknown" else 0
+                return (-(c["score"] + rarity + diversity + kind_bonus - .5 * selected_hints[hint]),
+                        c["created"], c["id"])
             chosen = min(candidates, key=priority)
             reason = "priority"
         candidates.remove(chosen)
         selected_languages[chosen["language"]] += 1
+        selected_kinds[chosen["kind"]] += 1
         selected_hints[(chosen["task"], chosen["hint"])] += 1
         selected.append({"queue_id": chosen["id"], "selection": reason, "signals": chosen["reasons"]})
     return selected
