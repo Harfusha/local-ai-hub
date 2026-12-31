@@ -1,6 +1,17 @@
 from __future__ import annotations
 
+import hashlib
+import json
+
 import pytest
+
+
+def _seal(manifest):
+    manifest["schema_version"] = 1
+    manifest.pop("sha256", None)
+    raw = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    manifest["sha256"] = hashlib.sha256(raw).hexdigest()
+    return manifest
 
 from tools.model_training.pipeline_export import (
     export_preprocessing_sft_rows,
@@ -112,6 +123,7 @@ def test_write_export_is_idempotent_and_refuses_different_overwrite(tmp_path) ->
             _example("rec-c", "test", "module Gamma validates content offsets."),
         ],
     }
+    _seal(manifest)
     output = tmp_path / "private-dataset"
 
     receipts = write_preprocessing_sft_dataset(manifest, output)

@@ -1,6 +1,16 @@
 import json
 
+import hashlib
+
 import pytest
+
+
+def _seal(manifest):
+    manifest["schema_version"] = 1
+    manifest.pop("sha256", None)
+    raw = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    manifest["sha256"] = hashlib.sha256(raw).hexdigest()
+    return manifest
 
 from tools.model_training.artifact_identity import sha256_file
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
@@ -23,9 +33,11 @@ def job(tmp_path):
             "events": [{"stage": "candidate", "teacher_verified": True, "validator_version": "fixture-v1",
                 "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
                 "evidence": [{"start": 0, "end": len(source), "quote": source}],
-                "ideal_output": '{"name":"card"}'}, {"stage": "approved", "reviewer": "fixture"}]})
+                "ideal_output": '{"name":"card"}', "label": {"name": "card"}},
+                {"stage": "approved", "reviewer": "fixture", "reason": "Synthetic source checked.",
+                 "label": '{"name":"card"}'}]})
     approved = tmp_path / "approved.json"
-    approved.write_text(json.dumps({"task_type": "preprocessing", "examples": examples}), encoding="utf-8")
+    approved.write_text(json.dumps(_seal({"task_type": "preprocessing", "examples": examples})), encoding="utf-8")
     splits = tmp_path / "splits"
     write_preprocessing_sft_dataset(json.loads(approved.read_text()), splits)
     manifest = tmp_path / "run.json"
@@ -81,11 +93,11 @@ def test_rejects_holdout_group_leak_even_when_train_files_match(job):
     store, manifest, approved, _ = job
     data = json.loads(approved.read_text())
     data["examples"][2]["group_id"] = data["examples"][0]["group_id"]
-    approved.write_text(json.dumps(data), encoding="utf-8")
+    approved.write_text(json.dumps(_seal(data)), encoding="utf-8")
     config = json.loads(manifest.read_text())
     config["approved_manifest_sha256"] = sha256_file(approved)
     manifest.write_text(json.dumps(config), encoding="utf-8")
     service = SharedTrainingService(store / "jobs.sqlite", admit=lambda _: True, model_store=store)
-    with pytest.raises(ValueError, match="group_id leaks"):
+    with pytest.raises(ValueError, match="group leaks"):
         enqueue_shared_preprocessing(service.orchestrator, "bad", target="qwen", manifest=manifest,
                                      approved=approved, model_store=store)

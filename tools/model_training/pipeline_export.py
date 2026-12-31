@@ -181,9 +181,12 @@ def write_preprocessing_sft_dataset(
     manifest: Mapping[str, Any], output_dir: str | Path,
 ) -> dict[str, dict[str, Any]]:
     """Write immutable local JSONL split files, refusing different-file overwrite."""
+    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+
+    validate_pipeline_manifest(manifest, task_type="preprocessing")
+    rows_by_split = export_preprocessing_sft_rows(manifest)
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    rows_by_split = export_preprocessing_sft_rows(manifest)
     encoded_by_split = {
         split: "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows).encode("utf-8")
         for split, rows in rows_by_split.items()

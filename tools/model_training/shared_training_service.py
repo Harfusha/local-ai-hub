@@ -33,7 +33,11 @@ def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str)
     if not isinstance(meta, dict) or (meta.get("model_family"), meta.get("deployment_quantization")) != expected:
         raise ValueError("preprocessing target mismatch")
     _pinned(approved_path, manifest.get("approved_manifest_sha256", ""))
-    rows = export_preprocessing_sft_rows(json.loads(approved_path.read_text(encoding="utf-8")))
+    from local_ai_hub.pipeline_manifest_validation import validate_pipeline_manifest
+
+    approved = json.loads(approved_path.read_text(encoding="utf-8"))
+    validate_pipeline_manifest(approved, task_type="preprocessing")
+    rows = export_preprocessing_sft_rows(approved)
     seen = {key: {} for key in ("id", "group_id", "source_sha256")}
     for split, examples in rows.items():
         for example in examples:
