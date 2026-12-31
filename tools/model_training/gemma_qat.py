@@ -75,10 +75,12 @@ class GemmaQATSession:
             raise ValueError("safetensors required")
         from safetensors.torch import save_file
 
-        directory.mkdir(parents=True, exist_ok=False)
         tensors = {f"{name}.{key}": value.detach().cpu().contiguous()
                    for name, module in self.layers.items()
                    for key, value in module.parametrizations.weight[0].named_parameters()}
+        if any(value.dtype != torch.float32 or not torch.isfinite(value).all().item() for value in tensors.values()):
+            raise ValueError("QAT adapter tensors must be finite float32")
+        directory.mkdir(parents=True, exist_ok=False)
         save_file(tensors, str(directory / "qat_adapter.safetensors"))
         (directory / "qat_config.json").write_text(json.dumps({"schema": "gemma_q4_0_lora.v1",
             "rank": self.rank, "alpha": self.alpha, "layers": sorted(self.layers)}, sort_keys=True) + "\n", encoding="utf-8")
@@ -95,6 +97,8 @@ class GemmaQATSession:
                       for key, value in module.parametrizations.weight[0].named_parameters()}
         if set(weights) != set(parameters) or any(weights[k].shape != p.shape for k, p in parameters.items()):
             raise ValueError("QAT adapter tensor mismatch")
+        if any(value.dtype != torch.float32 or not torch.isfinite(value).all().item() for value in weights.values()):
+            raise ValueError("QAT adapter tensors must be finite float32")
         with torch.no_grad():
             for key, parameter in parameters.items():
                 parameter.copy_(weights[key])
@@ -105,5 +109,7 @@ class GemmaQATSession:
             for module in self.layers.values():
                 chain = module.parametrizations.weight
                 merged = chain[0].merged(chain.original).detach()
+                if not torch.isfinite(merged).all().item():
+                    raise ValueError("merged QAT weights must be finite")
                 parametrize.remove_parametrizations(module, "weight", leave_parametrized=False)
                 module.weight.copy_(merged)

@@ -88,6 +88,41 @@ def test_admission_revocation_prevents_cpu_step():
     assert not optimizer.state
 
 
+@pytest.mark.parametrize("invalid", ["nan", "dtype"])
+def test_adapter_rejects_invalid_tensors_before_copy(tmp_path, invalid):
+    from safetensors.torch import load_file, save_file
+
+    session = GemmaQATSession(Tiny(), rank=2, alpha=4)
+    saved = tmp_path / "saved"
+    session.save_pretrained(saved)
+    weights = {key: value.clone() for key, value in load_file(str(saved / "qat_adapter.safetensors")).items()}
+    key = next(iter(weights))
+    if invalid == "nan":
+        weights[key].fill_(float("nan"))
+    else:
+        weights[key] = weights[key].double()
+    tampered = tmp_path / "tampered"
+    tampered.mkdir()
+    (tampered / "qat_config.json").write_text((saved / "qat_config.json").read_text(encoding="utf-8"), encoding="utf-8")
+    save_file(weights, str(tampered / "qat_adapter.safetensors"))
+    before = [parameter.detach().clone() for parameter in session.parameters()]
+    with pytest.raises(ValueError, match="finite float32"):
+        session.load_adapter(tampered)
+    assert all(torch.equal(a, b) for a, b in zip(before, session.parameters(), strict=True))
+
+
+def test_nonfinite_adapter_cannot_be_saved_or_merged(tmp_path):
+    session = GemmaQATSession(Tiny(), rank=2, alpha=4)
+    with torch.no_grad():
+        next(session.parameters()).fill_(float("nan"))
+    destination = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="finite float32"):
+        session.save_pretrained(destination)
+    assert not destination.exists()
+    with pytest.raises(ValueError, match="merged QAT weights must be finite"):
+        session.merge_for_export()
+
+
 def test_synthetic_pipeline_export_to_cpu_qat_and_dev():
     examples = []
     for split in ("train", "dev", "test"):
