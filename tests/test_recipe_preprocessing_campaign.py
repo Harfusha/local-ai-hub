@@ -165,8 +165,12 @@ def test_signed_campaign_review_publish_and_replay(inputs, monkeypatch):
     def register_qualified(stage, candidate, qualified_version):
         assert (stage, candidate["recipe"]["threads"], qualified_version) == ("stage", 2, version)
         return {"model_id": "m", "runtime_id": "r", "recipe_id": "q"}
+    from local_ai_hub.recipe_cpu_smoke_admission import CpuStockSmokeAdmission
+    gate = CpuStockSmokeAdmission(scheduler=None, profile_id=base["id"], manifest_sha256=plan["manifest_sha256"],
+                                 required_memory_bytes=1024, cpu_threads=2, authority_current=lambda: True)
+    monkeypatch.setattr(gate, "run", lambda runner, stage, timeout: runner(stage, timeout))
     assert installation.install_qualified_stock_recipe(state, "preprocessing", **inventory,
-        **transaction, register_qualified=register_qualified) == "receipt"
+        **transaction, register_qualified=register_qualified, cpu_admission=gate) == "receipt"
     assert len(calls) == 1
     assert qualified_preprocessing_candidates(state, [base], incompatible) == [base]
     with pytest.raises(ValueError, match="incompatible_or_unavailable"):

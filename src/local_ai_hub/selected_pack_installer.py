@@ -1002,13 +1002,7 @@ def install_managed_stock_pack_from_store(
     if idle is not True:
         raise PortablePackError("managed_install_owner_busy")
     if smoke is None and not stage_only:
-        supported_smoke_profiles = {
-            "nomic-notebook-cpu-batch8-t4",
-        }
-        if profile_id not in supported_smoke_profiles:
-            raise PortablePackError("managed_install_native_smoke_adapter_required")
-        from .managed_stock_smoke import create_selected_stock_pack_smoke
-        smoke = create_selected_stock_pack_smoke(Path(runtime_root) / "llama-server.exe")
+        raise PortablePackError("managed_install_native_smoke_adapter_required")
     # Reuse verified member blobs before deciding whether an archive is needed.
     for member in pack.members:
         key = f"{member.kind}:{member.name}"

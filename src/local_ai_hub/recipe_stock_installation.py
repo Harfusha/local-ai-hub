@@ -266,7 +266,7 @@ def _record_install_receipt(state_dir: Path, receipt: Any) -> Path:
     return _record_evidence(state_dir, "install", raw, digest)
 
 
-def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int, *, gpu_admission: Any = None) -> Mapping[str, Any]:
+def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int, *, gpu_admission: Any = None, cpu_admission: Any = None) -> Mapping[str, Any]:
     """Run the existing bounded native smoke against the exact staged executable."""
     from .managed_stock_smoke import create_selected_stock_pack_smoke
     from .selected_pack_installer import stock
@@ -286,7 +286,10 @@ def smoke_staged_qualified_stock_pack(stage: Any, timeout_seconds: int, *, gpu_a
         if not isinstance(gpu_admission, GpuStockSmokeAdmission):
             raise PortablePackError("qualified_install_gpu_admission_required")
         return gpu_admission.run(runner, stage, timeout_seconds)
-    return runner(stage, timeout_seconds)
+    from .recipe_cpu_smoke_admission import CpuStockSmokeAdmission
+    if not isinstance(cpu_admission, CpuStockSmokeAdmission):
+        raise PortablePackError("qualified_install_cpu_admission_required")
+    return cpu_admission.run(runner, stage, timeout_seconds)
 
 
 def install_qualified_stock_recipe(
@@ -296,7 +299,7 @@ def install_qualified_stock_recipe(
     artifact_store: Any, model_root: str, runtime_root: str, prior_active_revision: str | None,
     owner_idle: Any, register: Any, unregister: Any, activate: Any, restore_active: Any,
     artifact_paths: Mapping[str, str] | None = None, artifact_urls: Mapping[str, str] | None = None,
-    smoke: Any = None, register_qualified: Any = None, gpu_admission: Any = None,
+    smoke: Any = None, register_qualified: Any = None, gpu_admission: Any = None, cpu_admission: Any = None,
 ) -> Any:
     """Revalidate the selected version and delegate the transaction to the managed installer."""
     if install_authorized is not True or activation_authorized is not True:
@@ -349,10 +352,15 @@ def install_qualified_stock_recipe(
         identity = canonical_experiment_identity(qualified_candidate, spec)
         runner = create_recipe_stock_smoke(executables[0], qualified_candidate, spec, identity,
                                            authorized_experiment_id=identity)
-        return gpu_admission.run(runner, stage, timeout_seconds) if gpu_required else runner(stage, timeout_seconds)
+        if gpu_required:
+            return gpu_admission.run(runner, stage, timeout_seconds)
+        from .recipe_cpu_smoke_admission import CpuStockSmokeAdmission
+        if not isinstance(cpu_admission, CpuStockSmokeAdmission):
+            raise PortablePackError("qualified_install_cpu_admission_required")
+        return cpu_admission.run(runner, stage, timeout_seconds)
 
     def native_other_smoke(stage: Any, timeout_seconds: int) -> Mapping[str, Any]:
-        return smoke_staged_qualified_stock_pack(stage, timeout_seconds, gpu_admission=gpu_admission if gpu_required else None)
+        return smoke_staged_qualified_stock_pack(stage, timeout_seconds, gpu_admission=gpu_admission if gpu_required else None, cpu_admission=cpu_admission)
 
     native_smoke = smoke if smoke is not None else (
         native_preprocessing_smoke if qualified_candidate is not None else native_other_smoke)
