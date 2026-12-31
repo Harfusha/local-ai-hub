@@ -121,6 +121,32 @@ or that a particular vector came from the stored text. Verify the live source
 inventory and independently reviewed retrieval results before cutover. Keep
 the retained index separate for rollback.
 
+## Screen historical identities before independent review
+
+Run `python tools/check_nomic_exclusions.py --dataset draft.json --identities inputs.json --history history.json --history-sha256 <trusted-export-digest>`
+offline. A draft needs only the document and case IDs in the usual arrays.
+Keep the separate identity file outside Git and outside the operator request.
+
+```json
+{
+  "schema": "nomic_exclusion_inputs.v1",
+  "dataset_sha256": "<digest of exact draft bytes>",
+  "source_sha256_by_document": {"doc1": "<original source digest>"},
+  "query_group_sha256_by_case": {"case1": "<SHA256 of exact UTF-8 query_group_id>"}
+}
+```
+
+Include every ID exactly once. Use the original corpus source and query group
+identities. Newly assigned IDs or hashes of rewritten snippets cannot establish
+independence. The historical export pinned at
+`c8d7bbd927552c889b60ee9c1c946b58211ca8ca62c5268166f4a16d2f26f0be`
+covers 444 source digests including challenge512 and 860 query groups across
+training, validation and prior holdout. Exit 1 flags overlap, 2 rejects invalid
+input and 3 reports inconclusive even with no matches. The tool emits counts
+and input digests only. Independent review must still verify source provenance,
+normalized text, calibration and prior qualification coverage, and labels.
+No exit code grants admission or authorizes activation.
+
 ## Evidence readiness
 
 No eligible independently reviewed Nomic holdout dataset is present. The
