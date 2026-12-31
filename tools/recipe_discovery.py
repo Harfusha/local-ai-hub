@@ -298,6 +298,32 @@ def _list_candidates(state_dir: str) -> dict[str, Any]:
     }
 
 
+def _probe_staged_runtime(input_path: str) -> dict:
+    from local_ai_hub.recipe_runtime_probe import probe_staged_recipe_runtime
+    from local_ai_hub.selected_pack_installer import parse_stage_receipt
+
+    if input_path == "-":
+        raw = sys.stdin.read(65537)
+    else:
+        with Path(input_path).open("r", encoding="utf-8") as stream:
+            raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("runtime probe request exceeds size limit")
+    request = json.loads(raw)
+    if (type(request) is not dict or set(request) != {"probe_authorized", "stage_receipt_path", "stage_receipt_sha256"}
+            or request["probe_authorized"] is not True):
+        raise ValueError("runtime probe requires explicit authorization and a stage receipt")
+    path = Path(request["stage_receipt_path"])
+    if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("runtime probe receipt path must be canonical")
+    with path.open("rb") as stream:
+        receipt = stream.read(1024 * 1024 + 1)
+    if len(receipt) > 1024 * 1024:
+        raise ValueError("runtime probe receipt exceeds size limit")
+    stage = parse_stage_receipt(receipt, expected_sha256=request["stage_receipt_sha256"])
+    return probe_staged_recipe_runtime(stage, probe_authorized=True)
+
+
 def _preview_nomic_config(input_path: str, config_path: str, state_dir: str, trusted_keys: list[str]) -> dict:
     from local_ai_hub.recipe_stock_activation_evidence import preview_owned_nomic_cpu_config
 
@@ -336,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="export a verified signed recipe bundle")
     mode.add_argument("--import-qualified", metavar="JSON",
                       help="import a signed recipe bundle without activation")
+    mode.add_argument("--probe-staged-runtime", metavar="JSON",
+                      help="explicitly probe pinned runtime CLI options without loading a model")
     mode.add_argument("--preview-nomic-config", metavar="JSON",
                       help="verify local files and preview pending Nomic CPU settings")
     mode.add_argument("--review-nomic", metavar="JSON",
@@ -377,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
             action = "export" if args.export_qualified_version is not None else "import"
             value = args.export_qualified_version if action == "export" else args.import_qualified
             result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
+        elif args.probe_staged_runtime is not None:
+            result = _probe_staged_runtime(args.probe_staged_runtime)
         elif args.preview_nomic_config is not None:
             if not args.state_dir or not args.config_path:
                 parser.error("--state-dir and --config-path are required with --preview-nomic-config")

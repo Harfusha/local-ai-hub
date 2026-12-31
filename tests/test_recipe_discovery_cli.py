@@ -306,6 +306,14 @@ def test_cli_requires_explicit_state_directory_for_listing():
     assert "--state-dir is required with --list-candidates" in result.stderr
 
 
+def test_cli_runtime_probe_requires_explicit_authorization(tmp_path):
+    request = tmp_path / "request.json"
+    request.write_text('{"probe_authorized":false}', encoding="utf-8")
+    denied = _run("--probe-staged-runtime", str(request))
+    assert denied.returncode == 2
+    assert "explicit authorization" in denied.stderr
+
+
 def test_cli_preview_requires_explicit_config_and_file_verification(tmp_path):
     missing = _run("--preview-nomic-config", "-")
     assert missing.returncode == 2

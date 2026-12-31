@@ -11,6 +11,15 @@ GGUF metadata to estimate RAM and FP16 KV cache. Matching filename and size
 do not authenticate weights. The estimate explicitly leaves identity unverified.
 No weights are loaded, downloaded or hashed by this inspection.
 
+For an explicitly authorized local runtime syntax probe, use
+`python tools/recipe_discovery.py --probe-staged-runtime request.json`.
+The request contains `probe_authorized: true`, `stage_receipt_path` and
+`stage_receipt_sha256`. The probe verifies the pinned runtime files, rejects
+extra adjacent native binaries and runs only the exact executable's help command
+with a three-second timeout. It returns advertised options and, when supported,
+a command template. It does not load a model or verify device placement,
+precision values or quality.
+
 ## Interfaces
 
 - CLI planning: `python tools/recipe_discovery.py --input request.json`
@@ -47,14 +56,45 @@ Unqualified baseline proposals honor an explicit portable `qualification_baselin
 
 Plans use the experiment store's canonical identity when the candidate supplies exact model/runtime closure identity and the benchmark suite supplies suite ID, data digest, seed, and methodology. Canonical proposals include their bounded candidate/spec pair as `scheduler_input`; agents can pass that exact pair to the in-process scheduler after separately confirming admission and authorization. Incomplete requests remain marked `plan_only_missing:...`, have `scheduler_input: null`, and their short proposal hashes are not accepted as experiment-store identities.
 
-`run_recipe_experiment_schedule` provides a bounded in-process scheduler for an integration that supplies an installed/admitted check, a native benchmark runner, and a receipt verifier. It requires the caller to authorize exact canonical experiment IDs, requires the baseline first, obeys a positive run budget, skips only stored verified results, and persists runner outcomes as unverified when receipt verification is absent or fails. It has no install or activation callback. CLI, HTTP, and MCP now expose a read-only baseline-first schedule with exact identities and prior-result suppression. This does not wire the execution scheduler into the Hub runtime: no production benchmark adapter or trusted receipt verifier is connected, so public routes execute no experiment and cannot qualify a new candidate yet.
+`run_recipe_experiment_schedule` provides a bounded in-process scheduler for an integration that supplies an installed/admitted check, a native benchmark runner, and a receipt verifier. It requires exact authorized experiment IDs, a verified baseline and a positive run budget. Durable exclusive claims prevent repeated execution after a crash or uncertain outcome. Prior unverified attempts require operator review. The scheduler has no install or activation callback. CLI, HTTP and MCP expose read-only schedules. The generic scheduler still requires a backend-specific execution and receipt adapter; discovery does not authorize execution.
+
+The existing local desktop operator action `evaluate_nomic_holdout_candidate` accepts an optional CPU-only `recipe_experiment` object containing `candidate_id`, `spec` and `experiment_id`. Use the baseline `scheduler_input.spec` and identity from discovery with seed 0, suite ID `embedding_retrieval_dataset.v1`, the exact dataset SHA-256, and methodology `{"id":"nomic-heldout-document-ndcg-v1"}`. The usual explicit confirmation, journal identity, dataset attestation, runtime manifest, resource fence and execution budget still apply. The response includes the recorded recipe observation. Repeated or uncertain attempts fail closed.
+
+The internal `run_recorded_nomic_cpu_recipe` bridge supports the pinned Nomic CPU baseline. It delegates to the existing held-out owner, which requires an execution budget and acquires its own capacity lease. It checks the dataset, operator attestation, exact runtime and cleanup receipts. A durable exclusive claim prevents a second run after an uncertain or completed attempt. Optimized settings and other backends require their own owner support.
+
+The desktop can explicitly authorize each of three repeats using indexes 0, 1 and 2, or authorize three sequential runs together. Group execution prepares all three identities first, checks that their inputs match, and stops on an uncertain or duplicate observation. Each request retains the existing Hub admission and execution budget. Review compares the same recipe, dataset, runtime and host against operator-supplied quality and stability limits. The local desktop publication action requires confirmation and the exact review SHA-256. Publication requires live in-process observation provenance. Restarting before publication leaves the observations reviewable but cannot authorize publication. Publication creates a signed qualified version and never activates a route.
+
+Use `python tools/recipe_discovery.py --verify-staged-pack input.json` to recheck a staged stock pack. The JSON requires `role`, `candidate_id`, `receipt_path`, `receipt_sha256`, `manifest_path`, `model_root` and `runtime_root`. Supply the receipt digest from the existing installation record. This reads and hashes every pinned member, which can take time for large weights. It starts no runtime and grants no admission or activation.
+
+For repeated Nomic CPU observations, use `python tools/recipe_discovery.py --review-nomic review.json --state-dir <absolute-state-dir>`. The input contains `observation_sha256s` (three distinct hashes), `minimum_quality`, `maximum_quality_spread` and `maximum_duration_ratio`. Each observation must match its recorded attempt and the same recipe, dataset, runtime and host. Repeat indexes must differ. This checks local content integrity only. The report does not authorize publication or activation.
+
+The benchmark recommendation is advisory. It requires a finite quality floor in [0, 1], trusted comparable measurements with explicit stable repeated runs and a compatible qualified candidate. Configured duration, peak memory and energy limits must be positive and measured. Eligible Pareto results are ranked by the requested priority. No recommendation authorizes activation.
 
 Callers are expected to source candidate records from an approved model/runtime catalog. The planner preserves supplied model, backend, version, revision, and digest provenance, but marks caller-supplied qualification claims and experiment support unverified until receipts are checked. It does not infer support from device names or theoretical throughput.
 
 HTTP and CLI planning inputs are untrusted. Submitted measurements and their claimed IDs are ignored for ranking, baseline satisfaction, Pareto calculation, and repeat suppression. The planner has an internal `trusted_measurements` switch, but this repository currently has no receipt verifier or trusted attempt registry wired to it. Do not treat caller-supplied receipt fields or the switch itself as proof. Null optional metrics remain unknown and never rank as zero.
 
+## Qualified stock installation
+
+`plan_qualified_stock_installation` selects from signed qualified stock versions using
+portable hardware requirements and a separate hardware ceiling. Its plan digest
+binds the profile, manifest, qualified version and compatible local capability.
+It grants no installation or activation permission.
+
+`install_qualified_stock_recipe` rechecks that digest and requires explicit
+installation and activation authorization. It delegates staging, native smoke,
+registration and rollback to the existing managed installer and shared artifact
+store. Registry and owner-admission callbacks must be supplied by the owning
+integration. No download or activation occurs during planning. The local
+installer verifies the signed recipe against the exact stock model, runtime
+and settings before preparing artifacts.
+
 ## Evidence boundary
 
-The planner uses caller-supplied hardware or the local host snapshot and caller-supplied candidate records. The candidate store persists immutable version records and these listing interfaces expose them read-only. An in-process quality gate can publish only when an integration supplies already authenticated `TrustedRecipeEvidence`; no production receipt verifier or benchmark runner supplies that evidence today. The store records a trusted-caller evidence assertion but does not authenticate its author. The new in-process scheduler is not wired into the Hub service. Physical placement, runtime compatibility, installation, activation, and rollback remain unimplemented or unverified. Source routes and tests do not prove that a deployed service exposes them.
+The planner uses caller-supplied hardware or the local host snapshot. The Nomic owner bridge supplies authenticated in-process evidence for explicit publication. Qualified records are signed with a local Ed25519 key. Windows protects the private key with DPAPI. POSIX restricts the key directory and file to the owning user. Discovery overlays only exact stock recipe identities whose signatures verify. It does not activate a route. The signed review includes the observed ISA flags and the Nomic CPU profile's minimum four logical cores and 32 GiB installed RAM. Discovery checks these portable requirements and the runtime OS/architecture. Unknown capabilities fail closed. Current available memory remains a separate admission check.
+
+Use `--export-qualified-version SHA256 --state-dir <absolute-state-dir> --output bundle.json` to export a signed bundle. Import with `--import-qualified bundle.json --state-dir <absolute-state-dir> --trusted-public-key BASE64`. Obtain and verify the public key independently. Import does not add trust to configuration. To use the imported record in discovery, explicitly configure the same base64 public key in `recipe_discovery.trusted_public_keys`. Never transfer the private key. The bundle contains the signed record and public signature only.
+
+Physical placement, runtime compatibility, installation, activation and rollback require separate evidence on the target machine. Source routes and tests do not prove that a deployed service exposes them.
 
 Existing `task_qualification` quality receipts are not sufficient recipe receipts: they do not bind the full runtime closure digest or a recipe-run cleanup receipt. The CLI, HTTP and MCP inspection action reports these gaps, keeps the result `unverified_attempt`, and never wraps supplied records as `TrustedRecipeEvidence`.
