@@ -31,6 +31,38 @@ def test_preempted_rag_deletion_remains_pending(tmp_path, monkeypatch):
         assert rag.indexed_paths(workspace=workspace, paths=["package.json"]) == set()
 
 
+@pytest.mark.parametrize("change", ["forget", "workspace", "registered_at", "generation", "inventory_completed_generation", "inventory_request_generation"])
+def test_rag_receipt_belongs_to_selected_registration(tmp_path, monkeypatch, change):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        row = _row(prep, root)
+        key = str(root)
+        publish = rag.index_paths_step
+        progress = []
+
+        def replace_before_ack(*args, **kwargs):
+            result = publish(*args, **kwargs)
+            assert result["success"]
+            if change == "forget":
+                prep._forget_project_runtime(key)
+            else:
+                value = "replacement" if change == "workspace" else row[change] + 1
+                with closing(prep._connect()) as con:
+                    con.execute(f"UPDATE projects SET {change}=? WHERE root=?", (value, key))
+                    con.commit()
+            return result
+
+        monkeypatch.setattr(rag, "index_paths_step", replace_before_ack)
+        monkeypatch.setattr(prep, "_record_progress", lambda *args: progress.append(args))
+        accepted = change == "inventory_request_generation"
+        assert prep._step_rag(row) is accepted
+        assert bool(progress) is accepted
+        with closing(prep._connect()) as con:
+            count = con.execute(
+                "SELECT COUNT(*) FROM file_refs WHERE root=? AND rag_hash=content_hash", (key,)
+            ).fetchone()[0]
+        assert bool(count) is accepted
+
+
 def _finish_rag(prep, root):
     row = _row(prep, root)
     for _ in range(8):

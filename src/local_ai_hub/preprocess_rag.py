@@ -228,6 +228,20 @@ class PreprocessRAGMixin(PreprocessState):
             # Identity of this tuple also fences late results after a reset,
             # even if a subsequent registration happens to use equal values.
             self._rag_audit_scopes[root] = scope
+
+        def current_registration(con: sqlite3.Connection) -> bool:
+            if self._rag_audit_scopes.get(root) is not scope:
+                return False
+            if row.get("registered_at") is None:
+                return True
+            from .preprocess_phases import _SNAPSHOT_GUARD
+            # A queued refresh alone does not supersede the completed inventory.
+            return con.execute(
+                "SELECT 1 FROM projects WHERE " + _SNAPSHOT_GUARD,
+                (root, row["registered_at"], workspace, row["generation"], row["phase"],
+                 row["inventory_completed_generation"]),
+            ).fetchone() is not None
+
         # Audit even when every reference is marked complete. The RAG store
         # may have lost rows independently of the preprocessing database.
         audit_more = self._audit_rag_sync_batch(root, workspace)
@@ -471,6 +485,9 @@ class PreprocessRAGMixin(PreprocessState):
                 active_rag.remove_paths(workspace=workspace, paths=skipped)
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not current_registration(con):
+                    return False
                 con.executemany(
                     "UPDATE file_refs SET rag_hash=?,updated_at=? WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                     [(pending_hashes[rel], now, root, rel, pending_hashes[rel]) for rel in skipped],
@@ -586,6 +603,9 @@ class PreprocessRAGMixin(PreprocessState):
         except TimeoutError:
             reduce_batch()
             raise
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            if not current_registration(con):
+                return False
         with self._stats_lock:
             self._stats["rag_steps"] += 1
         unconfirmed = unconfirmed_embedding_result(result)
@@ -808,6 +828,9 @@ class PreprocessRAGMixin(PreprocessState):
         if processed:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not current_registration(con):
+                    return False
                 accepted_count = con.executemany(
                     "UPDATE file_refs SET rag_hash=?,updated_at=? WHERE root=? AND path=? AND content_hash=? AND needs_hash=0",
                     [(pending_hashes[rel], now, root, rel, pending_hashes[rel]) for rel in processed if rel in pending_hashes],
