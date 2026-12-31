@@ -22,6 +22,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from . import selected_stock_packs as stock
+from .process_utils import popen_managed, terminate_tree
 
 
 class ManagedStockSmokeError(ValueError):
@@ -388,7 +389,7 @@ def create_selected_stock_pack_smoke(
     runtime_executable: str | Path,
     *,
     option_probe: Callable[[Path], frozenset[str]] = _probe_llama_server_options,
-    popen_factory: Callable[..., Any] = subprocess.Popen,
+    popen_factory: Callable[..., Any] = popen_managed,
     health_probe: Callable[[str, float], bool] = _http_ok,
     identity_probe: Callable[[str, float], set[str] | None] = _http_model_ids,
 ) -> "NativeStockPackSmoke":
@@ -415,7 +416,7 @@ class NativeStockPackSmoke:
         runtime_executable: str | Path,
         command_factory: CommandFactory,
         *,
-        popen_factory: Callable[..., Any] = subprocess.Popen,
+        popen_factory: Callable[..., Any] = popen_managed,
         health_probe: Callable[[str, float], bool] = _http_ok,
         identity_probe: Callable[[str, float], set[str] | None] = _http_model_ids,
         monotonic: Callable[[], float] = time.monotonic,
@@ -508,14 +509,25 @@ class NativeStockPackSmoke:
         finally:
             if process is not None:
                 try:
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.wait(timeout=2)
-                    except (subprocess.TimeoutExpired, TimeoutError):
-                        process.kill()
-                        process.wait(timeout=2)
-                    process_terminated = process.poll() is not None
+                    job = getattr(process, "_local_ai_job_handle", None)
+                    group = getattr(process, "_local_ai_process_group", None)
+                    if job:
+                        from .paired_preprocessing_exclusive import _stop_job
+                        process_terminated = _stop_job(process) is True
+                    elif group is not None:
+                        process_terminated = terminate_tree(
+                            process.pid, process_handle=process, process_group=group,
+                        ) is True
+                    else:
+                        # Injected test adapters may expose only the process API.
+                        if process.poll() is None:
+                            process.terminate()
+                        try:
+                            process.wait(timeout=2)
+                        except (subprocess.TimeoutExpired, TimeoutError):
+                            process.kill()
+                            process.wait(timeout=2)
+                        process_terminated = process.poll() is not None
                 except Exception as exc:
                     raise ManagedStockSmokeError("managed_stock_smoke_process_cleanup_failed") from exc
         if not process_started or not process_terminated or not health_checked or not identity_checked:

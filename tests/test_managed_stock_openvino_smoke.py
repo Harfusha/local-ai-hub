@@ -64,3 +64,20 @@ def test_openvino_requires_advertised_device_option(tmp_path, monkeypatch):
     factory = smoke.SelectedStockLlamaServerCommandFactory(lambda _: OPTIONS - {"--device"})
     with pytest.raises(smoke.ManagedStockSmokeError, match="option_unavailable"):
         factory(profile, paths, Path("llama-server.exe"), 1234, "model-id")
+
+
+def test_smoke_never_reports_success_when_job_cleanup_is_unconfirmed(tmp_path, monkeypatch):
+    from local_ai_hub import paired_preprocessing_exclusive as exclusive
+
+    profile = stock._profile("gemma-notebook-arc-ov-4096")
+    exe = tmp_path / "llama-server.exe"
+    model = tmp_path / profile["route_settings"]["model_filename"]
+    paths = {"runtime:llama-server.exe": str(exe), "model:" + model.name: str(model)}
+    monkeypatch.setattr(smoke, "_sha256_file", lambda _p: (1, profile["runtime"]["executable_sha256"]))
+    monkeypatch.setattr(smoke, "_verify_stage", lambda _stage: (profile, paths, "c" * 64, "model-id"))
+    monkeypatch.setattr(exclusive, "_stop_job", lambda _process: False)
+    runner = smoke.NativeStockPackSmoke(exe, smoke.SelectedStockLlamaServerCommandFactory(lambda _: OPTIONS),
+        popen_factory=lambda *a, **k: SimpleNamespace(_local_ai_job_handle=object(), poll=lambda: None),
+        health_probe=lambda *_: True, identity_probe=lambda *_: {"model-id"})
+    with pytest.raises(smoke.ManagedStockSmokeError, match="incomplete"):
+        runner(SimpleNamespace(profile_id=profile["profile_id"], manifest_sha256="b" * 64), 5)
