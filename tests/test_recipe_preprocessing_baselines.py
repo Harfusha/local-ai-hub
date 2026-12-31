@@ -85,3 +85,44 @@ def test_tampered_baseline_fails_closed(tmp_path):
         load_preprocessing_baseline(tmp_path,
             experiment_id=canonical_experiment_identity(baseline["candidate"], baseline["spec"]),
             identity=identity, cases=inputs["cases"], output_schema=inputs["output_schema"])
+
+
+def test_candidate_failure_keeps_cleaned_baseline_for_next_experiment(tmp_path):
+    arms, inputs = fixture()
+    owner = Owner(arms)
+    original = owner.execute
+
+    def fail_candidate(prompt, arm, experiment_id):
+        if arm == "candidate":
+            raise RuntimeError("candidate failed")
+        return original(prompt, arm, experiment_id)
+
+    owner.execute = fail_candidate
+    with pytest.raises(RuntimeError, match="candidate failed"):
+        run_recorded_preprocessing_comparison(
+            tmp_path, owner, arms, **inputs, authorized_comparison_id=preprocessing_comparison_identity(arms, **inputs))
+    next_arms = deepcopy(arms)
+    next_arms["candidate"]["spec"]["config"] = {"threads": 2}
+    next_owner = Owner(next_arms)
+    result = run_recorded_preprocessing_comparison(
+        tmp_path, next_owner, next_arms, **inputs,
+        authorized_comparison_id=preprocessing_comparison_identity(next_arms, **inputs))
+    assert result["baseline_reused"] and next_owner.calls == ["candidate"]
+
+
+def test_unconfirmed_baseline_cleanup_never_signs_or_runs_candidate(tmp_path):
+    arms, inputs = fixture()
+    owner = Owner(arms)
+    owner.close = lambda: False
+    with pytest.raises(RuntimeError, match="cleanup_unconfirmed"):
+        run_recorded_preprocessing_comparison(
+            tmp_path, owner, arms, **inputs, authorized_comparison_id=preprocessing_comparison_identity(arms, **inputs))
+    assert owner.calls == ["baseline"]
+    assert not (tmp_path / "recipe-preprocessing-baselines").exists()
+    from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
+
+    candidate = arms["candidate"]
+    store = RecipeCandidateStore(tmp_path)
+    candidate_id = canonical_experiment_identity(candidate["candidate"], candidate["spec"])
+    assert store.find_experiment(candidate_id) is None
+    assert not store.has_execution_claim(candidate_id)

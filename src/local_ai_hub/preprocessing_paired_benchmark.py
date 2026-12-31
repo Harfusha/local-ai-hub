@@ -122,7 +122,7 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                              admitted: Callable[[dict, str], bool],
                              execute: Callable[[dict, str], dict],
                              evidence_class: str = "unverified", require_baseline_pass: bool = False,
-                             _cached_baseline=None) -> dict:
+                             _cached_baseline=None, _baseline_ready=None) -> dict:
     """Measure two exact runtimes on identical prompts. Never activates an artifact.
 
     Each evidence item binds an expected output field to an exact source span.
@@ -191,6 +191,9 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
             row["complete"] and row["schema_pass"] and row["exact_match"] for row in results[arm]
         ):
             raise RuntimeError("baseline_quality_gate_failed")
+        if arm == "baseline" and _baseline_ready is not None:
+            _baseline_ready({"cases": {"baseline": deepcopy(results[arm])}, "identities": identities,
+                             "dataset_sha256": dataset_hash, "output_schema_sha256": schema_hash})
     metrics = {}
     for arm, rows in results.items():
         elapsed = sorted(row["elapsed_ms"] for row in rows)

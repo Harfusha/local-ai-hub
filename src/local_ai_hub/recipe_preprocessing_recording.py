@@ -38,34 +38,57 @@ def run_recorded_preprocessing_comparison(
     cached = load_preprocessing_baseline(root, experiment_id=baseline_id, identity=identity,
                                          cases=cases, output_schema=output_schema)
     store = RecipeCandidateStore(root)
-    for arm in ("baseline", "candidate"):
-        if arm == "baseline" and cached is not None:
-            continue
-        candidate, spec = arms[arm]["candidate"], arms[arm]["spec"]
-        if not store.claim_experiment(candidate, spec):
-            return {"comparison_id": comparison_id, "status": "already_claimed_or_attempted",
-                    "blocked_arm": arm, "activation_authorized": False}
-    result = run_recipe_preprocessing_comparison(
-        owner, arms, **inputs, authorized_comparison_id=comparison_id, _cached_baseline=cached,
-    )
-    for arm in ("baseline", "candidate"):
-        if arm == "baseline" and cached is not None:
-            continue
-        candidate, spec = arms[arm]["candidate"], arms[arm]["spec"]
-        measurement = result["measurements"][arm]
-        if measurement["experiment_id"] != canonical_experiment_identity(candidate, spec):
-            raise RuntimeError("recipe_preprocessing_record_identity_mismatch")
-        store.record_experiment(candidate, spec, outcome={
-            "status": "observed_unreviewed", "comparison_id": comparison_id,
-            "quality_score": measurement["quality_score"], "duration_ms": measurement["duration_ms"],
-            "peak_ram_bytes": measurement["peak_ram_bytes"], "peak_vram_bytes": measurement["peak_vram_bytes"],
-            "completed": measurement["completed"], "cleanup_confirmed": True,
-        })
+    candidate, spec = arms["candidate"]["candidate"], arms["candidate"]["spec"]
+    candidate_id = canonical_experiment_identity(candidate, spec)
+
+    def already_claimed(arm: str) -> dict:
+        return {"comparison_id": comparison_id, "status": "already_claimed_or_attempted",
+                "blocked_arm": arm, "activation_authorized": False}
+
+    if store.find_experiment(candidate_id) is not None or store.has_execution_claim(candidate_id):
+        return already_claimed("candidate")
     if cached is None:
+        if not store.claim_experiment(baseline["candidate"], baseline["spec"]):
+            return already_claimed("baseline")
+    elif not store.claim_experiment(candidate, spec):
+        return already_claimed("candidate")
+    baseline_cache_saved = False
+
+    class CandidateAlreadyClaimed(Exception):
+        pass
+
+    def baseline_ready(evaluation: dict) -> None:
+        nonlocal baseline_cache_saved
         try:
-            result["baseline_cache_saved"] = save_preprocessing_baseline(
-                root, experiment_id=baseline_id, evaluation=result["evaluation"],
-            )
+            baseline_cache_saved = save_preprocessing_baseline(root, experiment_id=baseline_id, evaluation=evaluation)
         except (OSError, ValueError):
-            result["baseline_cache_saved"] = False
-    return {**result, "status": "observed_unreviewed"}
+            baseline_cache_saved = False
+        rows = evaluation["cases"]["baseline"]
+        store.record_experiment(baseline["candidate"], baseline["spec"], outcome={
+            "status": "observed_unreviewed", "comparison_id": comparison_id,
+            "quality_score": 1.0, "duration_ms": sum(row["elapsed_ms"] for row in rows),
+            "peak_ram_bytes": max(row["ram_bytes"] for row in rows),
+            "peak_vram_bytes": max(row["vram_bytes"] for row in rows),
+            "completed": True, "cleanup_confirmed": True,
+        })
+        if not store.claim_experiment(candidate, spec):
+            raise CandidateAlreadyClaimed
+
+    try:
+        result = run_recipe_preprocessing_comparison(
+            owner, arms, **inputs, authorized_comparison_id=comparison_id, _cached_baseline=cached,
+            _on_baseline=baseline_ready if cached is None else None,
+        )
+    except CandidateAlreadyClaimed:
+        return already_claimed("candidate")
+    candidate, spec = arms["candidate"]["candidate"], arms["candidate"]["spec"]
+    measurement = result["measurements"]["candidate"]
+    if measurement["experiment_id"] != canonical_experiment_identity(candidate, spec):
+        raise RuntimeError("recipe_preprocessing_record_identity_mismatch")
+    store.record_experiment(candidate, spec, outcome={
+        "status": "observed_unreviewed", "comparison_id": comparison_id,
+        "quality_score": measurement["quality_score"], "duration_ms": measurement["duration_ms"],
+        "peak_ram_bytes": measurement["peak_ram_bytes"], "peak_vram_bytes": measurement["peak_vram_bytes"],
+        "completed": measurement["completed"], "cleanup_confirmed": True,
+    })
+    return {**result, "status": "observed_unreviewed", "baseline_cache_saved": baseline_cache_saved}

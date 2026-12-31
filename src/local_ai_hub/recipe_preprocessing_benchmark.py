@@ -62,7 +62,7 @@ def preprocessing_comparison_identity(
 
 def run_recipe_preprocessing_comparison(
     owner: PreprocessingBenchmarkOwner, arms: dict, *, cases: list, output_schema: dict,
-    hardware_sha256: str, authorized_comparison_id: str, _cached_baseline=None,
+    hardware_sha256: str, authorized_comparison_id: str, _cached_baseline=None, _on_baseline=None,
 ) -> dict:
     """Execute one explicitly authorized paired comparison through a native owner.
 
@@ -99,10 +99,16 @@ def run_recipe_preprocessing_comparison(
             raise RuntimeError("recipe_preprocessing_lease_lost")
         return response
 
+    def baseline_ready(evaluation: dict) -> None:
+        if owner.close() is not True:
+            raise RuntimeError("recipe_preprocessing_cleanup_unconfirmed")
+        _on_baseline(evaluation)
+
     try:
         result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
                                           admitted=admitted, execute=execute, evidence_class="unverified",
-                                          require_baseline_pass=True, _cached_baseline=_cached_baseline)
+                                          require_baseline_pass=True, _cached_baseline=_cached_baseline,
+                                          _baseline_ready=baseline_ready if _on_baseline is not None else None)
     finally:
         if owner.close() is not True:
             raise RuntimeError("recipe_preprocessing_cleanup_unconfirmed")
