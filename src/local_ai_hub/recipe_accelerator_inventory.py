@@ -113,6 +113,35 @@ def match_portable_capability(
         if inventory_index is not None:
             return result("unknown", "unexpected_device_selection")
         return result("compatible", "cpu_hardware_matches")
+    if backend == "openvino" and vendor == "intel" and _label(target.get("family")) == "integrated":
+        # The OpenVINO runtime and physical GPU inventories must agree.
+        # Neither inventory position is a native llama.cpp device ordinal.
+        from .hardware import _device_name_key, _intel_gpu_kind
+
+        gpus, ov = hardware.get("gpus"), hardware.get("openvino_gpu_devices")
+        if (not isinstance(gpus, list) or not isinstance(ov, list)
+                or len(gpus) > MAX_ACCELERATORS or len(ov) > MAX_ACCELERATORS):
+            return result("unknown", "inventory_unavailable")
+        if any(not isinstance(row, Mapping) or _label(row.get("vendor")) is None for row in gpus):
+            return result("unknown", "device_identity_unavailable")
+        intel = [(i, row) for i, row in enumerate(gpus)
+                 if _label(row.get("vendor")) == "intel"]
+        devices = [row for row in ov if isinstance(row, Mapping)
+                   and _label(row.get("backend")) == "openvino" and _label(row.get("kind")) == "gpu"
+                   and row.get("runtime_available") is True
+                   and isinstance(row.get("device"), str) and re.fullmatch(r"GPU(?:\.\d+)?", row["device"], re.I)]
+        if len(intel) != 1 or len(devices) != 1 or len(devices) != len(ov):
+            return result("unknown", "openvino_device_selection_required")
+        index, physical = intel[0]
+        if inventory_index is not None and (type(inventory_index) is not int or inventory_index != index):
+            return result("unknown", "invalid_device_selection")
+        name, runtime_name = physical.get("name"), devices[0].get("name")
+        if (physical.get("integrated") is not True or not isinstance(name, str)
+                or not isinstance(runtime_name, str) or not _device_name_key(name)
+                or _device_name_key(name) != _device_name_key(runtime_name)
+                or _intel_gpu_kind(_device_name_key(name)) != "integrated"):
+            return result("unknown", "openvino_integrated_identity_unverified", index)
+        return result("compatible", "openvino_integrated_hardware_matches", index)
     if backend != "cuda" or vendor != "nvidia":
         return result("unknown", "unsupported_target")
     minimum = target.get("driver_min_major")

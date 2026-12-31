@@ -87,3 +87,26 @@ def test_non_cuda_device_does_not_count_as_cuda():
 def test_unsupported_target_cannot_qualify():
     assert match_portable_capability({**TARGET, "driver_min_major": True}, host(gpu()))["status"] == "unknown"
     assert match_portable_capability({**TARGET, "family": "future"}, host(gpu()))["status"] == "unknown"
+
+
+def test_openvino_requires_matching_integrated_physical_and_runtime_inventory():
+    from local_ai_hub.selected_pack_installer import normalize_host_capability, portable_capability_for_profile
+
+    profile = "gemma-notebook-arc-ov-4096"
+    target = portable_capability_for_profile(profile)
+    physical = {"vendor": "intel", "backend": "oneapi", "integrated": True, "name": "Intel Arc Graphics"}
+    runtime = {"vendor": "intel", "backend": "openvino", "kind": "gpu", "runtime_available": True,
+               "device": "GPU.0", "name": "Intel(R) Arc(TM) Graphics"}
+    hardware = {**host(physical), "openvino_gpu_devices": [runtime]}
+    match = match_portable_capability(target, hardware)
+    assert match["status"] == "compatible"
+    assert match["runtime_binding_verified"] is False
+    assert normalize_host_capability(profile, hardware)["backend"] == "openvino"
+    for changed in (
+        {**hardware, "openvino_gpu_devices": []},
+        {**hardware, "openvino_gpu_devices": [{**runtime, "name": "Intel Arc A770"}]},
+        {**hardware, "gpus": [{**physical, "integrated": False}]},
+        {**hardware, "gpus": [physical, None]},
+        {**hardware, "openvino_gpu_devices": [runtime, runtime]},
+    ):
+        assert match_portable_capability(target, changed)["status"] != "compatible"

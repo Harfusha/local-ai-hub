@@ -152,9 +152,9 @@ def _capability_id(capability: Mapping[str, Any]) -> str:
 def portable_capability_for_profile(profile_id: str) -> dict[str, Any]:
     """Return portable target class for an exact selected profile.
 
-    CUDA profiles currently target Windows x64 Blackwell with the CUDA 13
-    b13584 closure. CPU profiles target Windows x64. OpenVINO is withheld until
-    the requested b13840 closure is present and independently identified.
+    CUDA profiles target Windows x64 Blackwell. CPU and OpenVINO profiles
+    target Windows x64; OpenVINO requires a separately observed integrated GPU.
+    Runtime binding and native qualification remain separate checks.
     """
     try:
         profile = stock._profile(profile_id)
@@ -175,6 +175,10 @@ def portable_capability_for_profile(profile_id: str) -> dict[str, Any]:
         return {"platform": "windows", "architecture": "x86_64", "backend": "cpu",
                 "vendor": "cpu", "family": "x86_64", "driver_min_major": None,
                 "runtime_revision": revision}
+    if accelerator == "openvino" and profile.get("execution", {}).get("native_device") == "OPENVINO1":
+        return {"platform": "windows", "architecture": "x86_64", "backend": "openvino",
+                "vendor": "intel", "family": "integrated", "driver_min_major": None,
+                "runtime_revision": revision}
     raise PortablePackError("portable_runtime_closure_unqualified")
 
 
@@ -190,6 +194,12 @@ def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> d
     if target["backend"] == "cpu":
         return {"platform": platform, "architecture": architecture, "backend": "cpu",
                 "vendor": "cpu", "family": "x86_64", "driver_major": None}
+    if target["backend"] == "openvino":
+        from .recipe_accelerator_inventory import match_portable_capability
+        if match_portable_capability(target, hardware)["status"] != "compatible":
+            raise PortablePackError("portable_openvino_capability_unavailable")
+        return {"platform": platform, "architecture": architecture, "backend": "openvino",
+                "vendor": "intel", "family": "integrated", "driver_major": None}
     gpus = hardware.get("gpus")
     if type(gpus) is not list:
         raise PortablePackError("portable_actual_capability_invalid")

@@ -80,7 +80,7 @@ def plan_local_qualified_stock_installation(
         from .recipe_discovery_hardware import detect_recipe_discovery_hardware
         if inventory_detector is None:
             from .hardware import detect_hardware
-            inventory_detector = lambda: detect_hardware("auto", include_openvino=False)
+            inventory_detector = lambda: detect_hardware("auto", include_openvino=role == "preprocessing")
         inventory = inventory_detector()
         hardware = detect_recipe_discovery_hardware(hardware_detector=lambda *_args, **_kwargs: inventory)
     else:
