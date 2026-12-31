@@ -50,8 +50,18 @@ and projector bytes; do not copy them. Its exact source recipe is
 parallel 1, batch 128, ubatch 32, Q4_0 K/V, Flash Attention on, mmap, and
 1,024 minimum image tokens. Managed requests use alias
 `high-qwen35-nvfp4-vision` at `http://127.0.0.1:12438`; CPU and Ollama fallback
-are disabled. This pack recipe remains unqualified until the known plate-top
-case passes with valid structured output and stable resource/latency receipts.
+are disabled. The existing direct native receipt `qwen9b-vision-structured-20261231/result.json`
+(SHA-256 `49ae88eb686838bfb8b7c8412dcb847677068811bf542868a147cba2bc8b618a`)
+passes 6/6 specialist cases and 24/24 fields, including `plate-top`, with exact
+warm repeats. Managed acceptance is still `not_performed`; the pack remains
+unqualified until the resident-only Hub route proves exact model/projector
+identity and the consumer review path passes.
+
+The native receipt also shows why RAM and VRAM are separate admission signals:
+server private bytes reached 10,114,121,728 B, while free physical RAM changed
+from 14,596 MiB to 8,017 MiB and free VRAM from 14,713 MiB to 6,930 MiB. Those
+are measurements for that run, not a universal model RAM requirement. Keep the
+measured free-RAM, commit, and VRAM preflight gates separate.
 
 The prepared CUDA closure is the exact b13584 runtime revision
 `30b3543c9438d7a05f3e085a2e232e2b071ad974`, under
