@@ -45,6 +45,8 @@ def test_independent_gold_measures_teacher_error_and_rejects_mismatches(tmp_path
     result = evaluate_teacher_holdout(database, manifest, gold, teacher_model="fixture", teacher_revision="r1")
     assert result["counts"]["answered"] == len(gold)
     assert result["accuracy_all"] == 0
+    assert result["calibration_sample_count"] == len(gold)
+    assert result["expected_calibration_error_verified"] == pytest.approx(.8)
     assert result["answer_coverage"] == 1
     assert result["activation_eligible"] is False
     with pytest.raises(ValueError, match="identity"):

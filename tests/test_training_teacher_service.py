@@ -13,19 +13,21 @@ from local_ai_hub import http_server
 from local_ai_hub.http_route_registry import select_http_routes, select_post_handler
 
 
-def _queued_store(tmp_path):
+def _queued_store(tmp_path, task="preprocessing"):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     source = "class Alpha: source defines the stable card name and type."
     saved = store.record({
-        "task_types": ["preprocessing"],
-        "input": {"source": source},
+        "task_types": [task],
+        "input": {"source": source, "query": "synthetic teacher route fixture"},
+        "allowed_options": ["fixture-option"],
+        "role": "fixture-role",
         "result": {"raw_output": "malformed card"},
         "contract_version": CONTRACT,
         "model_version": "preprocessor-v1",
         "group_id": "fixture-project-alpha",
         "provenance": {"source": "authorized-local-fixture", "source_sha256": hashlib.sha256(source.encode()).hexdigest()},
     }, capture_authorized=True)
-    queue = store.enqueue_teacher(saved["record_id"], "preprocessing", capture_authorized=True)
+    queue = store.enqueue_teacher(saved["record_id"], task, capture_authorized=True)
     return store, queue["queue_id"], source
 
 
@@ -69,6 +71,51 @@ def test_service_schedules_low_priority_and_runs_only_inside_scheduler_callback(
     completed = calls[0][1]["execute"]()
     assert completed["status"] == "verified"
     assert any(item[0] == "chat" for item in calls)
+
+
+@pytest.mark.parametrize("task", ["decision", "embedding", "preprocessing"])
+def test_service_selects_pinned_route_for_exact_queued_task(tmp_path, task) -> None:
+    store, queue_id, _source = _queued_store(tmp_path, task)
+    calls = []
+    routes = {
+        "decision": {"model": "decision-teacher", "revision": "decision-r3"},
+        "embedding": {"model": "nomic-teacher", "revision": "nomic-r5"},
+        "preprocessing": {"model": "gemma-teacher", "revision": "gemma-r2"},
+    }
+    app = SimpleNamespace(
+        model_pipeline=store,
+        scheduler=SimpleNamespace(enqueue=lambda model, **kwargs: calls.append((model, kwargs))
+                                  or SimpleNamespace(id=73)),
+        runtime=SimpleNamespace(chat=lambda *_args, **_kwargs: pytest.fail("must wait for scheduler")),
+        config={"training_capture": {"teacher": {"enabled": True, "by_task": routes}}},
+    )
+
+    result = schedule_teacher_queue_item(app, queue_id)
+
+    assert result["status"] == "scheduled"
+    assert calls[0][0] == routes[task]["model"]
+    assert calls[0][1]["execute"] is not None
+
+
+@pytest.mark.parametrize("routes", [
+    {"decision": {"model": "m", "revision": "r"}},
+    {"preprocessing": {"model": "m", "revision": " "}},
+    {"preprocessing": {"model": "m", "revision": "r", "extra": True}},
+    {"unknown": {"model": "m", "revision": "r"}},
+])
+def test_service_rejects_missing_or_malformed_task_route_before_enqueue(tmp_path, routes) -> None:
+    store, queue_id, _source = _queued_store(tmp_path)
+    calls = []
+    app = SimpleNamespace(
+        model_pipeline=store,
+        scheduler=SimpleNamespace(enqueue=lambda *_args, **_kwargs: calls.append(True)),
+        runtime=SimpleNamespace(chat=lambda *_args, **_kwargs: pytest.fail("must not chat")),
+        config={"training_capture": {"teacher": {"enabled": True, "by_task": routes}}},
+    )
+
+    with pytest.raises(ValueError, match="teacher.by_task"):
+        schedule_teacher_queue_item(app, queue_id)
+    assert calls == []
 
 
 def test_service_rejects_disabled_or_missing_teacher_without_scheduling(tmp_path) -> None:

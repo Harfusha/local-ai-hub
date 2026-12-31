@@ -52,9 +52,20 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
     teacher = teacher if isinstance(teacher, Mapping) else {}
     if teacher.get("enabled") is not True:
         raise PermissionError("local training teacher is disabled by configuration")
-    model_id, revision = teacher.get("model"), teacher.get("revision")
-    if not isinstance(model_id, str) or not model_id.strip() or not isinstance(revision, str) or not revision.strip():
-        raise ValueError("enabled teacher needs exact model and revision")
+    by_task_configured = "by_task" in teacher
+    by_task = teacher.get("by_task")
+    if by_task_configured:
+        allowed_tasks = {"decision", "embedding", "preprocessing"}
+        if (not isinstance(by_task, Mapping) or not by_task
+                or any(type(key) is not str or key not in allowed_tasks for key in by_task)):
+            raise ValueError("teacher.by_task must map supported tasks to pinned routes")
+        for route in by_task.values():
+            if (not isinstance(route, Mapping) or len(route) != 2
+                    or any(key not in ("model", "revision") for key in route)):
+                raise ValueError("each teacher.by_task route needs only model and revision")
+            if any(type(route.get(key)) is not str or not route[key].strip()
+                   for key in ("model", "revision")):
+                raise ValueError("each teacher.by_task route needs nonblank model and revision")
     num_predict = teacher.get("num_predict", 1024)
     if type(num_predict) is not int or not 128 <= num_predict <= 8192:
         raise ValueError("teacher.num_predict must be an integer from 128 through 8192")
@@ -75,6 +86,19 @@ def schedule_teacher_queue_item(app: Any, queue_id: str) -> dict[str, Any]:
         raise KeyError(queue_id)
     if queued.get("status") not in {"queued", "paused"}:
         raise ValueError("teacher queue item is not available for background dispatch")
+    queued_task = queued.get("task")
+    if type(queued_task) is not str or queued_task not in {"decision", "embedding", "preprocessing"}:
+        raise ValueError("teacher queue item has invalid task metadata")
+    if by_task_configured:
+        route = by_task.get(queued_task)
+        if route is None:
+            raise ValueError("teacher.by_task has no route for queued task")
+        model_id, revision = route["model"], route["revision"]
+    else:
+        model_id, revision = teacher.get("model"), teacher.get("revision")
+        if (type(model_id) is not str or not model_id.strip()
+                or type(revision) is not str or not revision.strip()):
+            raise ValueError("enabled teacher needs exact model and revision")
 
     worker_id = f"hub-teacher-{uuid.uuid4().hex}"
     generator = OllamaTeacherGenerator(runtime, model_id, revision, num_predict=num_predict)

@@ -171,6 +171,20 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 counts["positive_tp"] += len(truth & guess)
                 counts["positive_fp"] += len(guess - truth)
                 counts["positive_fn"] += len(truth - guess)
+    calibration_sample_count = sum(len(values) for values in confidence_bins.values())
+    expected_calibration_error = (
+        sum(
+            len(values) / calibration_sample_count
+            * abs(
+                sum(confidence for confidence, _correct in values) / len(values)
+                - sum(correct for _confidence, correct in values) / len(values)
+            )
+            for values in confidence_bins.values()
+            if values
+        )
+        if calibration_sample_count
+        else None
+    )
     return {"schema": "teacher-holdout-evaluation-v1", "task": task, "manifest_task_type": manifest_task,
             "teacher": {"model": teacher_model, "revision": teacher_revision},
             "manifest_sha256": manifest["sha256"], "gold_sha256": _digest(gold),
@@ -182,6 +196,8 @@ def evaluate_teacher_holdout(database: Path, manifest: dict, gold: list[dict], *
                 "mean_confidence": sum(v[0] for v in values) / len(values),
                 "accuracy": sum(v[1] for v in values) / len(values)}
                 for index, values in confidence_bins.items() if values],
+            "calibration_sample_count": calibration_sample_count,
+            "expected_calibration_error_verified": expected_calibration_error,
             "answer_coverage": counts["answered"] / counts["total"],
             "accuracy_answered": counts["correct_answered"] / counts["answered"] if counts["answered"] else None,
             "activation_eligible": False}

@@ -17,8 +17,32 @@ The reviewer must establish gold independently of the teacher proposal.
 The tool records this attestation and cannot authenticate the reviewer.
 
 Reports include accuracy over all cases, answer coverage, accuracy on answered
-cases, per-language counts, confidence bins and embedding positive-label counts.
-Pending and rejected teacher proposals cannot earn credit. A verified decision
-abstention is counted as an abstention and can match an independently reviewed
-abstention. Confidence bins describe observed reliability and do not establish
-calibration. Reports contain no raw prompts or labels and never activate models.
+cases, per-language counts, confidence bins, expected calibration error (ECE) for
+verified proposals, and embedding positive-label counts. ECE uses only verified
+proposals with confidence values; its sample count is returned separately.
+Pending queue items do not count as predictions. Queue abstentions remain visible
+in counts. A verified decision abstention can match an independently reviewed
+abstention. ECE is a diagnostic and does not qualify or activate models. Reports
+contain no raw prompts or labels.
+
+Teacher routes may be pinned per task. If `by_task` exists, each queued task must
+have an exact route; missing or malformed routes fail before scheduler enqueue.
+When `by_task` is absent, the legacy global `model` and `revision` remain active.
+
+```toml
+[training_capture.teacher]
+enabled = false
+num_predict = 1024
+
+[training_capture.teacher.by_task.decision]
+model = "PINNED-LOCAL-MODEL-ID"
+revision = "PINNED-LOCAL-REVISION"
+
+[training_capture.teacher.by_task.embedding]
+model = "PINNED-LOCAL-MODEL-ID"
+revision = "PINNED-LOCAL-REVISION"
+
+[training_capture.teacher.by_task.preprocessing]
+model = "PINNED-LOCAL-MODEL-ID"
+revision = "PINNED-LOCAL-REVISION"
+```
