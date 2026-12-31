@@ -1,16 +1,17 @@
 import json
 
 from test_decision_teacher_training import _synthetic_manifest
+from tools.model_training.bind_classical_qualification import bind
 from tools.model_training.prepare_decision_qualification import prepare
 from tools.model_training.qualification import _metrics, qualify_candidate
-from tools.model_training.train_decision_classical import train_manifest
+from tools.model_training.train_decision_classical import _canonical, train_manifest
 
 
 def test_reviewed_labels_reach_paired_qualification(tmp_path):
     manifest = _synthetic_manifest(tmp_path)
-    artifact, _ = train_manifest(manifest, role="context_budget")
+    artifact, training = train_manifest(manifest, role="context_budget")
     model_path = tmp_path / "model.json"
-    model_path.write_text(json.dumps(artifact), encoding="utf-8")
+    model_path.write_bytes(_canonical(artifact))
     target = prepare(manifest, "context_budget", model_path, model_path, tmp_path / "paired",
                      {"accuracy": 0.0})
     config = json.loads(target.read_text(encoding="utf-8"))
@@ -20,6 +21,10 @@ def test_reviewed_labels_reach_paired_qualification(tmp_path):
                                candidate_report=config["candidate"], thresholds=config["thresholds"],
                                contract_version=config["contract_version"], legal_options=config["legal_options"])
     assert result["activation"] == "not_performed"
+    training_path = tmp_path / "training.json"
+    training_path.write_text(json.dumps(training), encoding="utf-8")
+    bound = bind(manifest, training_path, model_path, model_path, target, evidence_class="synthetic-fixture")
+    assert bound["activation_eligible"] is False
     assert "abstention_recall" in result["candidate"]["metrics"]
 
 

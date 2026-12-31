@@ -12,7 +12,7 @@ from tools.model_training.qualification import main as qualify
 from tools.model_training.train_decision_classical import train_manifest, write_artifact
 
 
-def test_paired_cpu_evidence_from_approved_manifest(tmp_path):
+def test_paired_cpu_evidence_from_approved_manifest(tmp_path, monkeypatch):
     rows = []
     for split in ("train", "dev", "test"):
         for i in range(4):
@@ -41,7 +41,10 @@ def test_paired_cpu_evidence_from_approved_manifest(tmp_path):
     bound = bind(manifest, training_path, model, model, config, evidence_class="synthetic-fixture")
     assert bound["activation_eligible"] is False
     assert bound["provenance"]["trainer"] == "decision_classical"
-    # Simulate the operator-reviewed class only to exercise the runtime gate.
+    with pytest.raises(ValueError, match="synthetic data"):
+        bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
+    # Simulate independently reviewed provenance only for the runtime gate unit test.
+    monkeypatch.setattr("tools.model_training.bind_classical_qualification._contains_synthetic", lambda _: False)
     reviewed = bind(manifest, training_path, model, model, config, evidence_class="operator-reviewed-local")
     _qualified(reviewed, "context_budget", training["artifact_sha256"], "v1")
     receipt = tmp_path / "reviewed.json"

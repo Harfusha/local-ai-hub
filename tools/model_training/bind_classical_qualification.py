@@ -10,13 +10,27 @@ from .qualification import qualify_candidate
 from .train_decision_classical import _validated_rows
 
 
+def _contains_synthetic(manifest: dict) -> bool:
+    for row in manifest["examples"]:
+        provenance = row["sample"].get("provenance", {})
+        source = provenance.get("source", "")
+        if (provenance.get("synthetic") is True or provenance.get("evidence_class") == "synthetic-fixture"
+                or isinstance(source, str) and source.casefold().startswith("synthetic")):
+            return True
+    return False
+
+
 def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path: Path, config_path: Path,
          *, evidence_class: str = "unverified") -> dict:
     if evidence_class not in {"unverified", "synthetic-fixture", "operator-reviewed-local"}:
         raise ValueError("unsupported evidence class")
     config = json.loads(config_path.read_text(encoding="utf-8"))
     role = config["role"]
-    _validated_rows(manifest, role)
+    validated, _, _ = _validated_rows(manifest, role)
+    if evidence_class == "operator-reviewed-local" and _contains_synthetic(manifest):
+        raise ValueError("synthetic data cannot qualify for operator-reviewed activation")
+    labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
+              for row, item in zip(manifest["examples"], validated, strict=True)}
     training = json.loads(training_path.read_text(encoding="utf-8"))
     artifact_bytes = artifact_path.read_bytes()
     artifact_hash = hashlib.sha256(artifact_bytes).hexdigest()
@@ -28,7 +42,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
     model = LinearDecisionModel.from_dict(json.loads(artifact_bytes))
     for split, filename in config["splits"].items():
         split_rows = [json.loads(line) for line in (config_path.parent / filename).read_text(encoding="utf-8").splitlines() if line.strip()]
-        expected = {(row["record_id"], row["group_id"], row["events"][-1]["label"])
+        expected = {(row["record_id"], row["group_id"], labels[row["record_id"]])
                     for row in manifest["examples"] if row["split"] == split}
         if len(split_rows) != len(expected) or {(r["id"], r["group_id"], r["label"]) for r in split_rows} != expected:
             raise ValueError("qualification splits differ from training manifest")
@@ -45,7 +59,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
         for case in cases:
             row = test[case["id"]]
             prediction = predictor.predict(qualification_features(predictor, row["sample"]), options)
-            if (case["expected"] != row["events"][-1]["label"] or case["prediction"] != prediction.suggestion
+            if (case["expected"] != labels[row["record_id"]] or case["prediction"] != prediction.suggestion
                     or case.get("confidence") != prediction.probability
                     or case.get("abstained", False) != (prediction.suggestion is None)):
                 raise ValueError(f"{name} case does not match CPU inference")
