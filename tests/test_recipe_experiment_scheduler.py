@@ -450,3 +450,64 @@ def test_read_only_plan_rejects_non_baseline_first_schedule(tmp_path):
         assert str(exc) == "recipe_experiment_baseline_order_invalid"
     else:
         raise AssertionError("candidate-only experiment plan must require baseline first")
+
+
+def test_scheduler_binds_callbacks_and_records_to_prepared_snapshot(tmp_path):
+    baseline = _item(_candidate("baseline"), _spec(), baseline=True)
+    tuned = _item(_candidate("tuned", threads=8), _spec())
+    supplied = [baseline, tuned]
+    identities = [
+        canonical_experiment_identity(item["candidate"], item["spec"])
+        for item in supplied
+    ]
+    calls = []
+    store = RecipeCandidateStore(tmp_path)
+
+    def observe(phase, candidate, spec, experiment_id):
+        calls.append((phase, experiment_id, canonical_experiment_identity(candidate, spec)))
+
+    def admit(candidate, spec, experiment_id):
+        observe("admit", candidate, spec, experiment_id)
+        if experiment_id == identities[0]:
+            # Caller updates editable schedule while baseline runs.
+            for item in supplied:
+                item["candidate"]["recipe"]["threads"] += 1
+                item["spec"]["seed"] += 20
+        # Callback arguments must stay isolated too.
+        candidate["recipe"]["threads"] = 100
+        spec["seed"] = 100
+        return True
+
+    def run(candidate, spec, experiment_id):
+        observe("run", candidate, spec, experiment_id)
+        candidate["recipe"]["threads"] = 200
+        spec["seed"] = 200
+        return {"outcome": {"status": "completed"}}
+
+    def verify(candidate, spec, experiment_id, run_result):
+        observe("verify", candidate, spec, experiment_id)
+        measurement = _measurement(candidate, spec)
+        candidate["recipe"]["threads"] = 300
+        spec["seed"] = 300
+        return [measurement]
+
+    result = run_recipe_experiment_schedule(
+        store, supplied, authorized_experiment_ids=set(identities), max_experiments=2,
+        is_installed_and_admitted=admit, runner=run, verify_receipts=verify,
+    )
+
+    assert result["run_count"] == 2
+    assert calls == [
+        (phase, identity, identity)
+        for identity in identities
+        for phase in ("admit", "run", "verify")
+    ]
+    assert [row["status"] for row in result["results"]] == ["verified_result"] * 2
+    for identity, row in zip(identities, result["results"], strict=True):
+        assert row["experiment_id"] == identity
+        assert store.find_experiment(identity)["record_id"] == row["record_id"]
+        assert store.should_run_experiment(identity) is False
+    for item in supplied:
+        changed_id = canonical_experiment_identity(item["candidate"], item["spec"])
+        assert changed_id not in identities
+        assert store.find_experiment(changed_id) is None
