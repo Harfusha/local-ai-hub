@@ -47,3 +47,14 @@ def test_training_manifest_preserves_existing_recipe_shape_and_marks_graph_exper
         assert all(row["matryoshka_dim"] == dim for row in targets.values())
         assert manifest["base_dimension"] == 768 and manifest["deploy_dimension"] == dim
         assert manifest["task_prefixes"] == {"query": "search_query: ", "document": "search_document: "}
+
+
+def test_training_manifest_binds_exact_optional_base_revision():
+    revision = "a" * 40
+    manifest = build_training_manifest(base_model_revision=revision)
+
+    assert manifest["base_model_revision"] == revision
+    assert manifest["manifest_sha256"]
+    assert build_training_manifest()["base_model_revision"] is None
+    with pytest.raises(ValueError, match="exact 40-character lowercase commit SHA"):
+        build_training_manifest(base_model_revision="mutable-main")

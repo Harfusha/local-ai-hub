@@ -50,6 +50,7 @@ _MAX_SPLIT_COMPARISONS = 250_000
 _MAX_SPLIT_TEXT_CHARS = 32_768
 _MAX_TOTAL_SPLIT_TEXT_CHARS = 1_000_000
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MODEL_REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _norm_text(text: str) -> str:
@@ -218,6 +219,7 @@ def validate_disjoint_partitions(rows: Sequence[Mapping[str, Any]]) -> dict[str,
 def build_training_manifest(
     *,
     base_model: str = NOMIC_V2_MOE_MODEL,
+    base_model_revision: str | None = None,
     deploy_dim: int = NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM,
     matryoshka_dims: Sequence[int] = DEFAULT_MATRYOSHKA_DIMS,
     temperature: float = 0.05,
@@ -229,6 +231,10 @@ def build_training_manifest(
     """Produce a reproducible training + per-hardware export specification manifest."""
     if not isinstance(base_model, str) or not is_nomic_v2_moe_model(base_model):
         raise ValueError("base_model must identify Nomic Embed Text v2 MoE")
+    if base_model_revision is not None and (
+            not isinstance(base_model_revision, str)
+            or not _MODEL_REVISION_RE.fullmatch(base_model_revision)):
+        raise ValueError("base_model_revision must be an exact 40-character lowercase commit SHA")
     validated_deploy = validate_nomic_embedding_dim(deploy_dim)
     validated_dims = tuple(sorted({validate_nomic_embedding_dim(int(d)) for d in matryoshka_dims}))
     if validated_deploy not in validated_dims:
@@ -246,6 +252,7 @@ def build_training_manifest(
     manifest = {
         "schema": "nomic_v2_moe_training_manifest.v1",
         "base_model": base_model,
+        "base_model_revision": base_model_revision,
         "base_dimension": NOMIC_V2_MOE_BASE_DIMENSION,
         "deploy_dimension": validated_deploy,
         "matryoshka_dims": list(validated_dims),
@@ -288,6 +295,7 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate Nomic v2 MoE Matryoshka 256d training plan & exports.")
     parser.add_argument("--dataset-jsonl", type=Path, default=None, help="Curated JSONL with verified triplets")
+    parser.add_argument("--base-model-revision", default=None, help="Exact 40-character source model commit SHA")
     parser.add_argument("--deploy-dim", type=int, default=NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM)
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=16)
@@ -297,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     manifest = build_training_manifest(
+        base_model_revision=args.base_model_revision,
         deploy_dim=args.deploy_dim,
         epochs=args.epochs,
         batch_size=args.batch_size,
