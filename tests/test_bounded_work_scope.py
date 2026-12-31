@@ -887,6 +887,28 @@ def test_bounded_order_rejects_command_list_larger_than_budget(tmp_path):
         wo.close()
 
 
+@pytest.mark.parametrize("timeout_seconds", [0.0, 0.1])
+def test_wait_missing_work_has_no_progress_even_at_zero_timeout(timeout_seconds):
+    wo = object.__new__(WorkOrchestrator)
+    wo.telemetry = None
+    wo._row = lambda work_id: None
+    assert wo.wait("missing-work", timeout_seconds=timeout_seconds) == {
+        "success": False, "error": "work order not found", "work_id": "missing-work",
+    }
+
+
+@pytest.mark.parametrize("state,expected", [("queued", True), ("failed", False)])
+def test_zero_timeout_wait_preserves_known_work_progress(state, expected):
+    wo = object.__new__(WorkOrchestrator)
+    wo.telemetry = None
+    wo._row = lambda work_id: {
+        "state": state, "work_id": work_id, "payload_json": "{}", "result_json": "{}",
+    }
+    result = wo.wait("known-work", timeout_seconds=0.0)
+    assert result["status"] == state
+    assert result["in_progress"] is expected
+
+
 @pytest.mark.parametrize("status", ["partial", "needs_agent"])
 def test_bounded_incomplete_handoff_is_not_success(status):
     wo = object.__new__(WorkOrchestrator)

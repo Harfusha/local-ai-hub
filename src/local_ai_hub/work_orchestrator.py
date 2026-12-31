@@ -736,7 +736,8 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             event.wait(min(0.5, max(0.0, deadline - time.monotonic())))
             event.clear()
         result = self.status(work_id)
-        result["in_progress"] = result.get("status") not in _TERMINAL
+        if "status" in result:
+            result["in_progress"] = result["status"] not in _TERMINAL
         self._record_wait(result, started)
         return result
 
