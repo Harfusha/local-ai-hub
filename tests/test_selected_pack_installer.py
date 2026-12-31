@@ -39,7 +39,8 @@ def _fake_profile():
                        "sha256": hashlib.sha256(model).hexdigest()},
                       {"filename": "draft.gguf", "size_bytes": len(runtime),
                        "sha256": hashlib.sha256(runtime).hexdigest()}],
-        "runtime": {"runtime_artifact_sha256": install.stock._digest(runtime_rows), "version": "test-runtime",
+        "runtime": {"runtime_artifact_sha256": install.stock._digest(runtime_rows),
+                    "executable_sha256": hashlib.sha256(runtime).hexdigest(), "version": "test-runtime",
                     "accelerator": "cuda", "revision": "a" * 40},
         "runtime_files": runtime_rows,
         "route_settings": {"context_length": 4096, "spec_type": "dflash2"},
@@ -263,6 +264,16 @@ def test_recipe_discovery_exposes_vision_profile_with_partial_evidence_only():
     assert candidate["production_qualified"] is False
     assert candidate["activation_authorized"] is False
     assert candidate["experiment_options"] == []
+
+
+def test_pack_member_roster_includes_the_exact_runtime_executable_for_every_profile():
+    for profile_id in install.stock.RECIPE_MANIFESTS:
+        profile = install.stock._profile(profile_id)
+        members = install._profile_members(profile)
+        executables = [item for item in members if item.kind == "runtime" and item.name == "llama-server.exe"]
+        assert len(executables) == 1
+        assert executables[0].size_bytes == install.stock.RUNTIME_EXECUTABLE_SIZE_BYTES
+        assert executables[0].sha256 == profile["runtime"]["executable_sha256"]
 
 
 @pytest.mark.parametrize("override", [

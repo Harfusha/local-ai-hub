@@ -228,6 +228,19 @@ def _profile_members(profile: Mapping[str, Any]) -> tuple[PackMember, ...]:
                 or size < 1 or type(digest) is not str or not _SHA.fullmatch(digest)):
             raise PortablePackError("portable_runtime_invalid")
         result.append(PackMember("runtime", name, size, digest))
+    runtime = profile.get("runtime")
+    executable_sha256 = runtime.get("executable_sha256") if isinstance(runtime, Mapping) else None
+    if type(executable_sha256) is not str or not _SHA.fullmatch(executable_sha256):
+        raise PortablePackError("portable_runtime_executable_invalid")
+    executable = next((item for item in result if item.kind == "runtime"
+                       and item.name == stock.RUNTIME_EXECUTABLE_FILENAME), None)
+    if executable is None:
+        result.append(PackMember(
+            "runtime", stock.RUNTIME_EXECUTABLE_FILENAME,
+            stock.RUNTIME_EXECUTABLE_SIZE_BYTES, executable_sha256,
+        ))
+    elif executable.sha256 != executable_sha256:
+        raise PortablePackError("portable_runtime_executable_mismatch")
     if not result or len({(item.kind, item.name) for item in result}) != len(result):
         raise PortablePackError("portable_member_roster_invalid")
     return tuple(result)
