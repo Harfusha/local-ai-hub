@@ -196,13 +196,14 @@ def test_rag_uses_current_text_and_only_reuses_source_text_from_other_roots(tmp_
     root = tmp_path / "repo"
     root.mkdir()
     (root / "file.py").write_text("new", encoding="utf-8")
+    digest = hashlib.sha256((root / "file.py").read_bytes()).hexdigest()
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT)")
-        con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'new', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
+        con.execute("INSERT INTO file_refs VALUES(?, 'file.py', ?, 0, NULL, 0, 3, 0, 0.0)", (str(root), digest))
         con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old', 'source')", (str(root),))
-        con.execute("INSERT INTO source_index VALUES('donor', 'file.py', 'new', 'new', ?)", (donor_origin,))
+        con.execute("INSERT INTO source_index VALUES('donor', 'file.py', ?, 'new', ?)", (digest, donor_origin))
         con.commit()
 
     def connect():
@@ -555,6 +556,61 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
 
 
 
+@pytest.mark.parametrize("change", ["workspace", "registered_at", "db_path", "index_fingerprint"])
+def test_idle_rag_audit_does_not_cross_index_identity(tmp_path, change):
+    root = str(tmp_path)
+    db = tmp_path / "references.sqlite"
+    with closing(connect_idle_rag(db)) as con, con:
+        con.execute("CREATE TABLE file_refs(root, path, content_hash, needs_hash, rag_hash, "
+                    "last_accessed_at, size, updated_at, centrality_score)")
+        con.execute("CREATE TABLE file_refs_revision(root, revision)")
+        con.execute("INSERT INTO file_refs_revision VALUES(?,1)", (root,))
+        con.executemany("INSERT INTO file_refs VALUES(?,?,'h',0,'h',0,1,0,0)",
+                        [(root, f"{i:03}.py") for i in range(129)])
+
+    audited = []
+    pruned = []
+
+    class Store:
+        db_path = "first.sqlite"
+        index_fingerprint = "initial"
+
+        def indexed_paths(self, *, workspace, paths):
+            audited.append((workspace, paths[0]))
+            return set(paths)
+
+        def workspace_stats(self, workspaces):
+            return {workspaces[0]: {"coverage_observed": True, "files": 129, "chunks": 129,
+                                    "chunked_files": 129, "index_generation": 1}}
+
+        def prune_missing(self, root, workspace, paths, **kwargs):
+            pruned.append(workspace)
+            return 0
+
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    prep._db_lock = threading.RLock()
+    prep._connect = lambda: connect_idle_rag(db)
+    prep._yield = lambda: False
+    prep._set_project = lambda *args, **kwargs: None
+    prep.cfg = {"rag_idle_audit_cadence_seconds": 300.0}
+    prep.deterministic = None
+    prep.rag = Store()
+    row = {"root": root, "workspace": "ws", "registered_at": 1}
+    for _ in range(3):
+        assert prep._step_rag(row)
+    assert pruned == ["ws"]
+    assert audited[-1] == ("ws", "000.py")
+    if change in row:
+        row[change] = 2 if change == "registered_at" else "new"
+    else:
+        setattr(prep.rag, change, "changed")
+    audited.clear()
+    for _ in range(4):
+        assert prep._step_rag(row)
+    assert audited[0] == (row["workspace"], "000.py")
+    assert pruned == ["ws", row["workspace"]]
+
+
 def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -614,6 +670,7 @@ def test_rag_marks_policy_excluded_paths_complete_to_avoid_retry_loop(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     (root / "excluded.py").write_text("excluded", encoding="utf-8")
+    digest = hashlib.sha256((root / "excluded.py").read_bytes()).hexdigest()
     db = tmp_path / "index.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute(
@@ -622,8 +679,8 @@ def test_rag_marks_policy_excluded_paths_complete_to_avoid_retry_loop(tmp_path):
         )
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT)")
         con.execute(
-            "INSERT INTO file_refs VALUES(?, 'excluded.py', 'hash', 0, NULL, 0, 8, 0, 0.0)",
-            (str(root),),
+            "INSERT INTO file_refs VALUES(?, 'excluded.py', ?, 0, NULL, 0, 8, 0, 0.0)",
+            (str(root), digest),
         )
         con.commit()
 
@@ -645,4 +702,4 @@ def test_rag_marks_policy_excluded_paths_complete_to_avoid_retry_loop(tmp_path):
 
     assert pre._step_rag({"root": str(root), "workspace": "fixture"})
     with closing(connect()) as con:
-        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] == "hash"
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] == digest

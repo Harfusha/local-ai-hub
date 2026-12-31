@@ -3,6 +3,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
+import pytest
+
 from local_ai_hub.rag import RAGStore
 from test_preprocess_rag_projection_loop import _build, _row
 
@@ -36,6 +38,35 @@ def _finish_rag(prep, root):
         if str(root) in prep._rag_inventory_digests:
             return row["workspace"]
     raise AssertionError("RAG did not reach a measured idle inventory")
+
+
+@pytest.mark.parametrize("stage", ["page", "full_missing", "full_present"])
+def test_forgetting_registration_during_audit_discards_stale_result(tmp_path, monkeypatch, stage):
+    with _build(tmp_path, monkeypatch) as (root, prep, rag, _embed):
+        workspace = _finish_rag(prep, root)
+        key = str(root)
+        with closing(prep._connect()) as con:
+            before = con.execute("SELECT rag_hash FROM file_refs WHERE root=?", (key,)).fetchone()[0]
+        assert before
+
+        reads = []
+
+        def forget_during_read(**kwargs):
+            reads.append(kwargs["workspace"])
+            if stage != "page" and len(reads) == 1:
+                return set(kwargs["paths"])
+            prep._forget_project_runtime(key)
+            return set(kwargs["paths"]) if stage == "full_present" else set()
+
+        monkeypatch.setattr(rag, "indexed_paths", forget_during_read)
+        monkeypatch.setattr(rag, "prune_missing", lambda *_a, **_kw: pytest.fail("stale prune"))
+        assert not prep._step_rag({"root": key, "workspace": workspace, "force_refresh": True})
+        assert reads == [workspace] * (1 if stage == "page" else 2)
+        assert key not in prep._rag_sync_audit_cursors
+        assert key not in prep._rag_inventory_digests
+        assert key not in prep._rag_audit_scopes
+        with closing(prep._connect()) as con:
+            assert con.execute("SELECT rag_hash FROM file_refs WHERE root=?", (key,)).fetchone()[0] == before
 
 
 def test_reopened_rag_recovers_missing_chunks_after_idle(tmp_path, monkeypatch):

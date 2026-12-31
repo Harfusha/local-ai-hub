@@ -326,6 +326,8 @@ class PreprocessStorageMixin(PreprocessState):
             getattr(self, "_rag_batch_limits", {}).pop(root, None)
             getattr(self, "_rag_batch_successes", {}).pop(root, None)
             getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+            getattr(self, "_rag_sync_audit_cursors", {}).pop(root, None)
+            getattr(self, "_rag_audit_scopes", {}).pop(root, None)
         with self._dirty_lock:
             self._dirty_paths.pop(root, None)
             self._watch_revisions.pop(root, None)

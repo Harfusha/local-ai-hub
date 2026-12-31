@@ -125,6 +125,9 @@ with an unconfirmed write. Skipped projects retain their due times.
 If registration, workspace or inventory changes during a RAG integrity
 check, the scheduler discards the old result. A stale check cannot queue
 repairs, clear file hashes or postpone the new registration's next check.
+Changing the workspace, registration timestamp, index database path or
+index fingerprint restarts the file audit at its first page and invalidates
+the cached inventory check, even when both indexes report identical counts.
 
 During normal background admission the CPU worker honors a selected optional
 Serena or diagnostics step even when another checkout has hashing work.

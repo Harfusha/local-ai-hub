@@ -36,6 +36,7 @@ def _valid_coverage_counts(
 
 class PreprocessRAGMixin(PreprocessState):
     _rag_sync_audit_cursors: dict[str, str]
+    _rag_audit_scopes: dict[str, tuple[str, float | None, str, str]]
     _rag_batch_limits: dict[str, int]
     _rag_batch_successes: dict[str, int]
 
@@ -62,6 +63,7 @@ class PreprocessRAGMixin(PreprocessState):
             cursors = getattr(self, "_rag_sync_audit_cursors", None)
             if cursors is None:
                 cursors = self._rag_sync_audit_cursors = {}
+            scope = getattr(self, "_rag_audit_scopes", {}).get(root)
             cursor = str(cursors.get(root, ""))
             with services_module.closing(self._connect()) as con:
                 rows = con.execute(
@@ -75,6 +77,8 @@ class PreprocessRAGMixin(PreprocessState):
         def finish_page() -> bool:
             # Failed reads or writes must retry this page, not skip it.
             with self._db_lock:
+                if getattr(self, "_rag_audit_scopes", {}).get(root) is not scope:
+                    return False
                 if more and rows:
                     cursors[root] = str(rows[-1]["path"])
                 else:
@@ -120,6 +124,8 @@ class PreprocessRAGMixin(PreprocessState):
             return finish_page()
         now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
+            if getattr(self, "_rag_audit_scopes", {}).get(root) is not scope:
+                return False
             con.executemany(
                 """UPDATE file_refs SET rag_hash=NULL,updated_at=?
                    WHERE root=? AND path=? AND content_hash=? AND rag_hash=? AND needs_hash=0""",
@@ -208,10 +214,26 @@ class PreprocessRAGMixin(PreprocessState):
         workspace = str(row["workspace"])
         from .rag import RAGStore
         from .rag_workspace_router import RAGWorkspaceRouter
-        active_rag=self.rag.store_for_workspace(workspace) if isinstance(self.rag,RAGWorkspaceRouter) else self.rag
+        active_rag = self.rag.store_for_workspace(workspace) if isinstance(self.rag, RAGWorkspaceRouter) else self.rag
+        # Equal coverage counters in different workspaces or index files do
+        # not make an audit page or a previous prune reusable.
+        scope = (workspace, row.get("registered_at"), str(getattr(active_rag, "db_path", "")),
+                 str(getattr(active_rag, "index_fingerprint", "")))
+        with self._db_lock:
+            if not hasattr(self, "_rag_audit_scopes"):
+                self._rag_audit_scopes = {}
+            if self._rag_audit_scopes.get(root) != scope:
+                getattr(self, "_rag_sync_audit_cursors", {}).pop(root, None)
+                getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+            # Identity of this tuple also fences late results after a reset,
+            # even if a subsequent registration happens to use equal values.
+            self._rag_audit_scopes[root] = scope
         # Audit even when every reference is marked complete. The RAG store
         # may have lost rows independently of the preprocessing database.
         audit_more = self._audit_rag_sync_batch(root, workspace)
+        with self._db_lock:
+            if self._rag_audit_scopes.get(root) is not scope:
+                return False
         configured_limit = max(1, int(self.cfg.get("rag_files_per_step", 128)))
         # A preempted RAG step publishes no partial vector batch. Shrink the
         # next step for this root so recurring foreground work cannot repeatedly
@@ -338,6 +360,8 @@ class PreprocessRAGMixin(PreprocessState):
                     except (OSError, ValueError, TypeError, services_module.sqlite3.Error):
                         rag_snapshot = None
                         rag_coverage_unknown = True
+                if self._rag_audit_scopes.get(root) is not scope:
+                    return False
                 inventory_digest = (curr_rev, curr_count, rag_snapshot)
                 cadence = float(self.cfg.get("rag_idle_audit_cadence_seconds", 300.0))
                 now = services_module.time.time()
@@ -395,15 +419,19 @@ class PreprocessRAGMixin(PreprocessState):
                     }
                     now = services_module.time.time()
                     with self._db_lock, services_module.closing(self._connect()) as con:
+                        if self._rag_audit_scopes.get(root) is not scope:
+                            return False
                         con.executemany(
                             """UPDATE file_refs SET rag_hash=NULL,updated_at=?
                                WHERE root=? AND path=? AND content_hash=? AND needs_hash=0""",
                             [(now, root, path, hashes[path]) for path in missing_paths],
                         )
                         con.commit()
-                    getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+                        getattr(self, "_rag_inventory_digests", {}).pop(root, None)
                     return True
             with self._db_lock:
+                if self._rag_audit_scopes.get(root) is not scope:
+                    return False
                 batch_limits.pop(root, None)
                 batch_successes.pop(root, None)
             deleted = active_rag.prune_missing(
@@ -413,12 +441,15 @@ class PreprocessRAGMixin(PreprocessState):
             if deleted:
                 with self._stats_lock:
                     self._stats["rag_deleted_files"] = self._stats.get("rag_deleted_files", 0) + deleted
-            if rag_coverage_unknown:
-                getattr(self, "_rag_inventory_digests", {}).pop(root, None)
-            else:
-                if not hasattr(self, "_rag_inventory_digests"):
-                    self._rag_inventory_digests = {}
-                self._rag_inventory_digests[root] = (inventory_digest, services_module.time.time())
+            with self._db_lock:
+                if self._rag_audit_scopes.get(root) is not scope:
+                    return False
+                if rag_coverage_unknown:
+                    getattr(self, "_rag_inventory_digests", {}).pop(root, None)
+                else:
+                    if not hasattr(self, "_rag_inventory_digests"):
+                        self._rag_inventory_digests = {}
+                    self._rag_inventory_digests[root] = (inventory_digest, services_module.time.time())
             staged=self._step_structural_rag_stage(root,workspace,limit=limit)
             if staged is not None:
                 return staged
