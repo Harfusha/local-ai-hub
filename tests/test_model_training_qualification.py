@@ -6,6 +6,8 @@ import hashlib
 import pytest
 
 from tools.model_training.qualification import (
+    bind_artifact_identity,
+    main as qualification_main,
     measure_cpu_inference,
     qualify_candidate,
     validate_splits,
@@ -86,3 +88,56 @@ def test_manifest_write_is_atomic_and_refuses_overwrite(tmp_path):
     assert json.loads(target.read_text(encoding="utf-8"))["recommendation"] == "retain_baseline"
     with pytest.raises(FileExistsError):
         write_manifest(target, {})
+
+
+def test_qualification_cli_binds_synthetic_evidence_to_exact_artifact(tmp_path, capsys):
+    splits = _splits(tmp_path)
+    digest = validate_splits(splits)["sha256"]
+    artifact_dir = tmp_path / "adapter"
+    artifact_dir.mkdir()
+    (artifact_dir / "adapter_model.safetensors").write_bytes(b"synthetic weights")
+    training_run = artifact_dir / "training_run.json"
+    training_run.write_text(json.dumps({
+        "base_model": "Qwen/Qwen3.5-4B",
+        "resolved_model_revision": "a" * 40,
+    }), encoding="utf-8")
+    config_path = tmp_path / "qualification-input.json"
+    config_path.write_text(json.dumps({
+        "role": "synthetic-role",
+        "splits": {name: path.name for name, path in splits.items()},
+        "baseline": _report(digest),
+        "candidate": _report(digest, candidate=True),
+        "thresholds": {"accuracy_delta_min": 0.5, "coverage": 1.0, "false_accepts": 0},
+        "candidate_artifact_dir": "adapter",
+        "training_run": "adapter/training_run.json",
+    }), encoding="utf-8")
+    output_path = tmp_path / "qualification.json"
+
+    assert qualification_main(["--input", str(config_path), "--output", str(output_path)]) == 0
+    capsys.readouterr()
+    qualification = json.loads(output_path.read_text(encoding="utf-8"))
+    assert qualification["recommendation"] == "shadow_candidate"
+    assert qualification["activation"] == "not_performed"
+    assert qualification["candidate_artifacts"] == {
+        "adapter_model.safetensors": hashlib.sha256(b"synthetic weights").hexdigest(),
+    }
+    assert qualification["training_run_sha256"] == hashlib.sha256(training_run.read_bytes()).hexdigest()
+    assert len(qualification["qualification_id"]) == 64
+
+
+def test_artifact_binding_changes_when_candidate_weights_change(tmp_path):
+    artifact_dir = tmp_path / "adapter"
+    artifact_dir.mkdir()
+    weight_path = artifact_dir / "adapter_model.safetensors"
+    weight_path.write_bytes(b"first synthetic weights")
+    training_run = artifact_dir / "training_run.json"
+    training_run.write_text(json.dumps({
+        "base_model": "Qwen/Qwen3.5-4B", "resolved_model_revision": "a" * 40,
+    }), encoding="utf-8")
+    result = {"schema_version": 1, "recommendation": "shadow_candidate", "activation": "not_performed"}
+
+    first = bind_artifact_identity(result, artifact_dir, training_run)
+    weight_path.write_bytes(b"different synthetic weights")
+    second = bind_artifact_identity(result, artifact_dir, training_run)
+
+    assert first["qualification_id"] != second["qualification_id"]

@@ -18,6 +18,7 @@ from tools.model_training.publish_hf import (
     resolve_hf_token,
     PUBLISH_ARTIFACT_ALLOWLIST,
 )
+from tools.model_training.qualification import bind_artifact_identity
 
 
 def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool = True) -> None:
@@ -32,21 +33,38 @@ def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool 
         "train_file": "C:/private/train.jsonl",
         "train_sha256": "b" * 64,
         "evaluation_sha256": "c" * 64,
+        "runtime": {"model_path": "C:/private/models/base", "device": "cuda"},
+        "gpu": "C:/private/machine-details.txt",
     }), encoding="utf-8")
+    training_run_sha256 = hashlib.sha256((artifact_dir / "training_run.json").read_bytes()).hexdigest()
     artifact_sha256 = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in artifact_dir.iterdir()
         if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
     }
+    qualification = bind_artifact_identity({
+        "schema_version": 1,
+        "recommendation": "shadow_candidate",
+        "activation": "not_performed",
+        "dataset": {"sha256": "d" * 64},
+        "thresholds": {"accuracy": 0.8},
+        "checks": {"accuracy": True},
+        "baseline": {"metrics": {"accuracy": 0.5}},
+        "candidate": {"metrics": {"accuracy": 0.9}},
+    }, artifact_dir, artifact_dir / "training_run.json")
+    qualification_path = run_dir / "qualification.json"
+    qualification_path.write_text(json.dumps(qualification, sort_keys=True), encoding="utf-8")
     (run_dir / "publish_approval.json").write_text(json.dumps({
         "schema_version": 1,
         "approved": True,
-        "qualification_id": "qualification-fixture-001",
+        "qualification_id": qualification["qualification_id"],
+        "qualification_sha256": hashlib.sha256(qualification_path.read_bytes()).hexdigest(),
         "visibility": "private" if private else "public",
         "base_model": "Qwen/Qwen3.5-4B",
         "public_base_model": "Qwen/Qwen3.5-4B",
         "base_revision": revision,
         "license": "Apache-2.0",
+        "training_run_sha256": training_run_sha256,
         "artifact_sha256": artifact_sha256,
     }), encoding="utf-8")
 
@@ -89,9 +107,12 @@ def test_generate_model_card_for_lora(tmp_path: Path) -> None:
     (run_dir / "benchmark-before.json").write_text(json.dumps(before), encoding="utf-8")
     (run_dir / "benchmark-after.json").write_text(json.dumps(after), encoding="utf-8")
 
-    card = generate_model_card(run_dir, "testuser/test-qwen-lora", is_laya=False, license_id="Apache-2.0")
+    card = generate_model_card(run_dir, "testuser/test-qwen-lora", is_laya=False, license_id="MIT")
 
-    assert "license: Apache-2.0" in card
+    assert "license: MIT" in card
+    assert "- **License:** MIT" in card
+    assert "- **License:** Apache 2.0" not in card
+    assert "C:/private/machine-details.txt" not in card
     assert "base_model: Qwen/Qwen2.5-Coder-1.5B-Instruct" in card
     assert "pipeline_tag: text-generation" in card
     assert "schema_pass_rate" in card
@@ -155,10 +176,12 @@ def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> N
     _write_publish_approval(run_dir, adapter_dir)
 
     uploaded: dict[str, str] = {}
+    uploaded_bytes: dict[str, bytes] = {}
     mock_api = MagicMock()
     def capture_upload(*, folder_path: str, **kwargs: object) -> str:
         for path in Path(folder_path).iterdir():
             if path.is_file():
+                uploaded_bytes[path.name] = path.read_bytes()
                 uploaded[path.name] = path.read_text(encoding="utf-8", errors="replace") if path.suffix != ".safetensors" else "weights"
         return "stub-commit"
     mock_api.upload_folder.side_effect = capture_upload
@@ -170,10 +193,22 @@ def test_publish_uses_redacted_allowlisted_temporary_export(tmp_path: Path) -> N
     assert "C:/private/base" not in uploaded["adapter_config.json"]
     assert "private-notes.txt" not in uploaded
     assert "benchmark-after.json" not in uploaded
-    public_receipt = uploaded["training_run.public.json"]
-    assert "C:/private/train.jsonl" not in public_receipt
+    public_receipt = json.loads(uploaded["training_run.public.json"])
+    assert "C:/private/train.jsonl" not in uploaded["training_run.public.json"]
     assert "adapter_path" not in public_receipt
     assert "train_sha256" in public_receipt
+    assert "training_run_sha256" in public_receipt
+    assert "runtime" not in public_receipt
+    assert "C:/private/models/base" not in uploaded["training_run.public.json"]
+    assert public_receipt["candidate_metrics"]["accuracy"] == 0.9
+    assert public_receipt["qualified_artifact_sha256"]["adapter_config.json"] != public_receipt["artifact_sha256"]["adapter_config.json"]
+    exported_hashes = {
+        name: hashlib.sha256(uploaded_bytes[name]).hexdigest()
+        for name in public_receipt["artifact_sha256"]
+    }
+    assert public_receipt["artifact_sha256"] == exported_hashes
+    assert "1.0" not in uploaded["README.md"]
+    assert "C:/private/eval.jsonl" not in uploaded["README.md"]
 
 
 def test_publish_rejects_missing_approval_before_hf_call(tmp_path: Path) -> None:
@@ -219,6 +254,91 @@ def test_publish_rejects_approval_for_different_base_revision(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="base identity"):
         publish_run_to_hf(run_dir, "myuser/wrong-base", dry_run=True)
+
+
+def test_publish_rejects_approval_for_changed_training_receipt(tmp_path: Path) -> None:
+    run_dir = tmp_path / "changed-training"
+    adapter_dir = run_dir / "adapter"
+    adapter_dir.mkdir(parents=True)
+    (adapter_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    _write_publish_approval(run_dir, adapter_dir)
+    receipt = adapter_dir / "training_run.json"
+    value = json.loads(receipt.read_text(encoding="utf-8"))
+    value["task_type"] = "changed-after-approval"
+    receipt.write_text(json.dumps(value), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="training_run_sha256"):
+        publish_run_to_hf(run_dir, "myuser/changed-training", dry_run=True)
+
+
+def test_publish_rejects_changed_qualification_manifest(tmp_path: Path) -> None:
+    run_dir = tmp_path / "changed-qualification"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / "adapter_model.safetensors").write_text("fake weights", encoding="utf-8")
+    _write_publish_approval(run_dir, artifact_dir)
+    qualification_path = run_dir / "qualification.json"
+    qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
+    qualification["recommendation"] = "retain_baseline"
+    qualification_path.write_text(json.dumps(qualification), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="qualification_sha256"):
+        publish_run_to_hf(run_dir, "myuser/changed-qualification", dry_run=True)
+
+
+def test_model_training_cli_defaults_all_hf_publishing_to_private(monkeypatch, tmp_path: Path) -> None:
+    import sys
+
+    from tools.model_training import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "run_matrix", lambda *_args, **kwargs: calls.append(("matrix", kwargs)) or [])
+    monkeypatch.setattr(cli, "publish_run_to_hf", lambda *_args, **kwargs: calls.append(("publish", kwargs)) or {"success": True})
+    monkeypatch.setattr(sys, "argv", [
+        "model-training", "run-matrix", "--manifest", str(tmp_path / "matrix.json"), "--publish-hf", "owner",
+    ])
+    assert cli.main() == 0
+    assert calls[-1][0] == "matrix"
+    assert calls[-1][1]["private"] is True
+
+    monkeypatch.setattr(sys, "argv", [
+        "model-training", "publish", "--run-dir", str(tmp_path / "run"), "--repo-id", "owner/model",
+    ])
+    assert cli.main() == 0
+    assert calls[-1][0] == "publish"
+    assert calls[-1][1]["private"] is True
+
+
+def test_model_training_cli_requires_public_as_explicit_visibility_choice(monkeypatch, tmp_path: Path) -> None:
+    import sys
+
+    from tools.model_training import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "publish_run_to_hf", lambda *_args, **kwargs: calls.append(kwargs) or {"success": True})
+    monkeypatch.setattr(sys, "argv", [
+        "model-training", "publish", "--run-dir", str(tmp_path / "run"), "--repo-id", "owner/model", "--public",
+    ])
+    assert cli.main() == 0
+    assert calls[0]["private"] is False
+
+
+def test_run_matrix_auto_publish_defaults_to_private_without_training(monkeypatch) -> None:
+    from tools.model_training import laya_backend, publish_hf, run_matrix as run_matrix_module
+
+    calls = []
+    monkeypatch.setattr(run_matrix_module, "load_matrix_manifest", lambda _path: {"backend": "laya"})
+    monkeypatch.setattr(laya_backend, "run_laya_matrix", lambda *_args, **_kwargs: [{
+        "model": "synthetic-model", "run_dir": "synthetic-run",
+    }])
+    monkeypatch.setattr(publish_hf, "publish_run_to_hf", lambda *args, **kwargs: calls.append((args, kwargs)) or {
+        "private": kwargs["private"], "artifact_dir": "synthetic-run/checkpoint",
+    })
+
+    result = run_matrix_module.run_matrix("synthetic-manifest.json", publish_hf="owner")
+
+    assert calls[0][1]["private"] is True
+    assert result[0]["published_hf"]["private"] is True
 
 
 def test_publish_matrix_to_hf(tmp_path: Path) -> None:

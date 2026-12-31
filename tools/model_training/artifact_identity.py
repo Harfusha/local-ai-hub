@@ -1,0 +1,47 @@
+"""Shared, deterministic identity for model files eligible for distribution."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+
+PUBLISH_ARTIFACT_ALLOWLIST = frozenset({
+    "adapter_model.safetensors",
+    "adapter_config.json",
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "config.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.model",
+    "spiece.model",
+})
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def artifact_sha256_map(artifact_dir: Path) -> dict[str, str]:
+    if not artifact_dir.is_dir() or artifact_dir.is_symlink():
+        raise ValueError("candidate artifact directory is unavailable")
+    if any(path.is_symlink() for path in artifact_dir.iterdir() if path.name in PUBLISH_ARTIFACT_ALLOWLIST):
+        raise ValueError("allowlisted model artifacts must not be symlinks")
+    files = {
+        path.name: sha256_file(path)
+        for path in artifact_dir.iterdir()
+        if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
+    }
+    if not any(name.endswith(".safetensors") for name in files):
+        raise ValueError("no allowlisted safetensors model artifact found")
+    return files

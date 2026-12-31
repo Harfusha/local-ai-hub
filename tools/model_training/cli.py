@@ -65,7 +65,10 @@ def main() -> int:
     matrix.add_argument("--manifest", required=True, type=Path)
     matrix.add_argument("--allow-model-download", action="store_true")
     matrix.add_argument("--publish-hf", help="auto-publish trained models to Hugging Face under this user/org prefix")
-    matrix.add_argument("--private", action="store_true", help="publish as private repository")
+    matrix_visibility = matrix.add_mutually_exclusive_group()
+    matrix_visibility.add_argument("--private", dest="private", action="store_true", help="publish as private repository (default)")
+    matrix_visibility.add_argument("--public", dest="private", action="store_false", help="publish publicly with matching explicit approval")
+    matrix.set_defaults(private=True)
 
     train = subparsers.add_parser("train", help="fine-tune one configured model backend")
     train.add_argument("--manifest", required=True, type=Path)
@@ -77,7 +80,10 @@ def main() -> int:
     publish.add_argument("--repo-prefix", help="repository prefix (username) for a matrix run")
     publish.add_argument("--matrix", action="store_true", help="publish all models under matrix folder")
     publish.add_argument("--token", help="optional Hugging Face API token")
-    publish.add_argument("--private", action="store_true", help="publish as private repository")
+    publish_visibility = publish.add_mutually_exclusive_group()
+    publish_visibility.add_argument("--private", dest="private", action="store_true", help="publish as private repository (default)")
+    publish_visibility.add_argument("--public", dest="private", action="store_false", help="publish publicly with matching explicit approval")
+    publish.set_defaults(private=True)
 
     benchmark = subparsers.add_parser("benchmark", help="run baseline or paired model evaluation")
     benchmark.add_argument("--manifest", required=True, type=Path)

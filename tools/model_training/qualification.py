@@ -13,6 +13,7 @@ import tempfile
 import time
 from typing import Any, Callable, Iterable
 
+from .artifact_identity import artifact_sha256_map, sha256_file
 
 _SPLITS = ("train", "dev", "test")
 
@@ -54,6 +55,26 @@ def _identity(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
     return value
+
+
+def bind_artifact_identity(manifest: dict[str, Any], artifact_dir: Path, training_run_path: Path) -> dict[str, Any]:
+    """Bind paired qualification evidence to exact weights and training receipt."""
+    training = _read_json(training_run_path)
+    base_model = _identity(training.get("base_model"), "training base_model")
+    base_revision = _identity(
+        training.get("resolved_model_revision") or training.get("base_revision"),
+        "training base revision",
+    )
+    bound = {
+        **manifest,
+        "candidate_artifacts": artifact_sha256_map(artifact_dir),
+        "training_run_sha256": sha256_file(training_run_path),
+        "base_model": base_model,
+        "base_revision": base_revision,
+    }
+    canonical = json.dumps(bound, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    bound["qualification_id"] = hashlib.sha256(canonical).hexdigest()
+    return bound
 
 
 def validate_splits(splits: dict[str, str | Path]) -> dict[str, Any]:
@@ -289,6 +310,13 @@ def main(argv: list[str] | None = None) -> int:
                                  baseline_report=reports["baseline"], candidate_report=reports["candidate"],
                                  thresholds=config.get("thresholds"))
     manifest["input_sha256"] = _sha256(args.input)
+    artifact_dir_value, training_run_value = config.get("candidate_artifact_dir"), config.get("training_run")
+    if artifact_dir_value is not None or training_run_value is not None:
+        if not isinstance(artifact_dir_value, str) or not isinstance(training_run_value, str):
+            raise ValueError("artifact-bound qualification needs candidate_artifact_dir and training_run paths")
+        artifact_dir = (base / artifact_dir_value).resolve()
+        training_run_path = (base / training_run_value).resolve()
+        manifest = bind_artifact_identity(manifest, artifact_dir, training_run_path)
     write_manifest(args.output, manifest)
     print(json.dumps({"recommendation": manifest["recommendation"], "manifest": str(args.output.resolve())}))
     return 0

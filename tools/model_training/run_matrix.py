@@ -103,7 +103,7 @@ def run_matrix(
     *,
     allow_model_download: bool = False,
     publish_hf: str | None = None,
-    private: bool = False,
+    private: bool = True,
 ) -> list[dict[str, Any]]:
     matrix = load_matrix_manifest(manifest_path)
     if matrix.get("backend", "transformers_lora") == "laya":

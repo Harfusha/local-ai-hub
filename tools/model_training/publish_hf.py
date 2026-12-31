@@ -13,12 +13,15 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from .artifact_identity import PUBLISH_ARTIFACT_ALLOWLIST, artifact_sha256_map, sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -36,48 +39,64 @@ FORBIDDEN_UPLOAD_PATTERNS = [
     "*benchmark-cases*.json",
 ]
 
-PUBLISH_ARTIFACT_ALLOWLIST = {
-    "adapter_model.safetensors",
-    "adapter_config.json",
-    "model.safetensors",
-    "model.safetensors.index.json",
-    "config.json",
-    "generation_config.json",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "special_tokens_map.json",
-    "added_tokens.json",
-    "vocab.json",
-    "merges.txt",
-    "tokenizer.model",
-    "spiece.model",
-}
-
-
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
-def _load_publish_approval(run_path: Path, artifact_dir: Path, *, private: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+def _load_publish_approval(
+    run_path: Path, artifact_dir: Path, *, private: bool,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     training_path = artifact_dir / "training_run.json"
     if not training_path.is_file() and (run_path / "training_run.json").is_file():
         training_path = run_path / "training_run.json"
     approval_path = run_path / "publish_approval.json"
-    if not training_path.is_file() or not approval_path.is_file():
-        raise ValueError("publishing needs training_run.json and an operator-authored publish_approval.json")
+    qualification_path = run_path / "qualification.json"
+    if not training_path.is_file() or not approval_path.is_file() or not qualification_path.is_file():
+        raise ValueError("publishing needs training_run.json, qualification.json, and operator-authored publish_approval.json")
+    if training_path.is_symlink() or qualification_path.is_symlink():
+        raise ValueError("training and qualification receipts must be regular local files")
     try:
         training = json.loads(training_path.read_text(encoding="utf-8"))
+        qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
         approval = json.loads(approval_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read publication identity or approval: {exc}") from exc
-    if not isinstance(training, dict) or not isinstance(approval, dict):
-        raise ValueError("training receipt and publication approval must be JSON objects")
+    if not isinstance(training, dict) or not isinstance(qualification, dict) or not isinstance(approval, dict):
+        raise ValueError("training receipt, qualification manifest, and publication approval must be JSON objects")
     if approval.get("schema_version") != 1 or approval.get("approved") is not True:
         raise ValueError("publication approval must use schema_version 1 and approved=true")
+    if approval.get("training_run_sha256") != _sha256(training_path):
+        raise ValueError("publication approval training_run_sha256 must match the exact training receipt")
+    if qualification_path.is_symlink() or approval.get("qualification_sha256") != _sha256(qualification_path):
+        raise ValueError("publication approval qualification_sha256 must match the exact local qualification manifest")
+    if (
+        qualification.get("schema_version") != 1
+        or qualification.get("recommendation") != "shadow_candidate"
+        or qualification.get("activation") != "not_performed"
+    ):
+        raise ValueError("qualification manifest does not authorize shadow-candidate distribution")
+    qualification_id = qualification.get("qualification_id")
+    unsigned_qualification = {key: value for key, value in qualification.items() if key != "qualification_id"}
+    expected_qualification_id = hashlib.sha256(
+        json.dumps(unsigned_qualification, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if qualification_id != expected_qualification_id:
+        raise ValueError("qualification_id does not match qualification manifest contents")
+    checks = qualification.get("checks")
+    if not isinstance(checks, dict) or not checks or any(value is not True for value in checks.values()):
+        raise ValueError("qualification manifest does not contain passing checks")
+    thresholds = _public_numeric_map(qualification.get("thresholds"), "thresholds")
+    baseline = qualification.get("baseline")
+    candidate = qualification.get("candidate")
+    baseline_metrics = _public_numeric_map(baseline.get("metrics") if isinstance(baseline, dict) else None, "baseline metrics")
+    candidate_metrics = _public_numeric_map(candidate.get("metrics") if isinstance(candidate, dict) else None, "candidate metrics")
+    if not thresholds or set(checks) != set(thresholds):
+        raise ValueError("qualification manifest checks do not match its thresholds")
+    dataset = qualification.get("dataset")
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", dataset["sha256"]):
+        raise ValueError("qualification manifest needs exact dataset SHA-256 provenance")
+    if approval.get("qualification_id") != qualification.get("qualification_id"):
+        raise ValueError("publication approval qualification_id does not match qualification manifest")
     if not isinstance(approval.get("qualification_id"), str) or not approval["qualification_id"].strip():
         raise ValueError("publication approval needs a qualification_id")
     expected_visibility = "private" if private else "public"
@@ -87,6 +106,8 @@ def _load_publish_approval(run_path: Path, artifact_dir: Path, *, private: bool)
     base_revision = training.get("resolved_model_revision") or training.get("base_revision")
     if not isinstance(base_model, str) or not base_model.strip() or not isinstance(base_revision, str) or not base_revision.strip():
         raise ValueError("training receipt needs exact base_model and resolved base revision")
+    if not re.fullmatch(r"[A-Fa-f0-9]{7,64}", base_revision):
+        raise ValueError("resolved base revision must be an exact hexadecimal commit ID")
     if approval.get("base_model") != base_model or approval.get("base_revision") != base_revision:
         raise ValueError("publication approval base identity does not match training receipt")
     public_base_model = approval.get("public_base_model")
@@ -95,18 +116,18 @@ def _load_publish_approval(run_path: Path, artifact_dir: Path, *, private: bool)
     license_id = approval.get("license")
     if not isinstance(license_id, str) or not re.fullmatch(r"[A-Za-z0-9.+-]{2,64}", license_id):
         raise ValueError("publication approval needs an explicit SPDX license identifier")
-    files = {
-        path.name: _sha256(path)
-        for path in artifact_dir.iterdir()
-        if path.is_file() and path.name in PUBLISH_ARTIFACT_ALLOWLIST
-    }
-    if not any(name.endswith(".safetensors") for name in files):
-        raise ValueError("no allowlisted safetensors model artifact found")
+    files = artifact_sha256_map(artifact_dir)
     approved_files = approval.get("artifact_sha256")
     if not isinstance(approved_files, dict) or approved_files != files:
         raise ValueError("publication approval artifact_sha256 must exactly match current allowlisted files")
+    if qualification.get("candidate_artifacts") != files:
+        raise ValueError("qualification manifest candidate_artifacts do not match current allowlisted files")
+    if qualification.get("training_run_sha256") != _sha256(training_path):
+        raise ValueError("qualification manifest does not bind the exact training receipt")
+    if qualification.get("base_model") != base_model or qualification.get("base_revision") != base_revision:
+        raise ValueError("qualification manifest base identity does not match training receipt")
     approval["license"] = license_id
-    return training, approval
+    return training, approval, qualification
 
 
 def _redact_model_metadata(value: Any, public_base_model: str) -> Any:
@@ -118,6 +139,27 @@ def _redact_model_metadata(value: Any, public_base_model: str) -> Any:
     if isinstance(value, list):
         return [_redact_model_metadata(item, public_base_model) for item in value]
     return value
+
+
+def _safe_public_token(value: Any) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:+-]{1,80}", value):
+        return value
+    return None
+
+
+def _public_numeric_map(value: Any, label: str) -> dict[str, int | float]:
+    if not isinstance(value, dict):
+        raise ValueError(f"qualification {label} must be a metrics object")
+    result: dict[str, int | float] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.:@+-]{1,100}", key):
+            raise ValueError(f"qualification {label} has an unsafe metric name")
+        if item is None:
+            continue
+        if type(item) not in {int, float} or not math.isfinite(item):
+            raise ValueError(f"qualification {label} must contain only finite numbers")
+        result[key] = item
+    return result
 
 
 def resolve_hf_token(explicit_token: str | None = None) -> str:
@@ -154,6 +196,7 @@ def generate_model_card(
     *,
     license_id: str | None = None,
     base_model_id: str | None = None,
+    qualification: dict[str, Any] | None = None,
 ) -> str:
     """Generate a clean, informative Hugging Face Model Card (README.md)."""
     p = Path(run_dir)
@@ -163,16 +206,16 @@ def generate_model_card(
     if not training_run_path.exists() and (p / "training_run.json").exists():
         training_run_path = p / "training_run.json"
 
-    after_data = json.loads(after_report_path.read_text(encoding="utf-8")) if after_report_path.exists() else {}
-    before_data = json.loads(before_report_path.read_text(encoding="utf-8")) if before_report_path.exists() else {}
+    after_data = json.loads(after_report_path.read_text(encoding="utf-8")) if qualification is None and after_report_path.exists() else {}
+    before_data = json.loads(before_report_path.read_text(encoding="utf-8")) if qualification is None and before_report_path.exists() else {}
     train_data = json.loads(training_run_path.read_text(encoding="utf-8")) if training_run_path.exists() else {}
 
     base_model = base_model_id or train_data.get("base_model")
-    if not isinstance(base_model, str) or not base_model.strip():
-        raise ValueError("model card needs exact base_model from training_run.json")
+    if not isinstance(base_model, str) or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", base_model):
+        raise ValueError("model card needs an exact public owner/repository base model ID")
     if not isinstance(license_id, str) or not license_id.strip():
         raise ValueError("model card needs explicit license from publication approval")
-    task_type = train_data.get("task_type") or ("decision_model" if is_laya else "unspecified")
+    task_type = _safe_public_token(train_data.get("task_type")) or ("decision_model" if is_laya else "unspecified")
     if task_type == "preprocess_card":
         raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
@@ -195,22 +238,35 @@ def generate_model_card(
         f"- **Base Model:** `{base_model}`",
         f"- **Task Type:** `{task_type}`",
         f"- **Architecture:** {'Laya ModernBERT router' if is_laya else 'Transformers PEFT LoRA adapter'}",
-        "- **License:** Apache 2.0",
+        f"- **License:** {license_id}",
         "",
     ]
 
     if train_data:
+        hardware = train_data.get("gpu")
+        hardware = hardware if isinstance(hardware, str) and re.fullmatch(r"[A-Za-z0-9 .()+_-]{1,120}", hardware) else "not disclosed"
+        quantization = _safe_public_token(train_data.get("quantization")) or "not disclosed"
+        epochs_value = train_data.get("epochs")
+        epochs = epochs_value if type(epochs_value) in {int, float} else (
+            len(epochs_value) if isinstance(epochs_value, list) else "N/A"
+        )
+        elapsed_value = train_data.get("elapsed_seconds")
+        elapsed_seconds = elapsed_value if type(elapsed_value) in {int, float} else "N/A"
         lines.extend([
             "## Training Details",
-            f"- **Epochs:** {train_data.get('epochs', len(train_data.get('epochs', [])) if isinstance(train_data.get('epochs'), list) else 'N/A')}",
-            f"- **Quantization:** {train_data.get('quantization', 'N/A')}",
-            f"- **GPU / Hardware:** {train_data.get('gpu', 'Local GPU')}",
-            f"- **Elapsed Seconds:** {train_data.get('elapsed_seconds', 'N/A')}",
+            f"- **Epochs:** {epochs}",
+            f"- **Quantization:** {quantization}",
+            f"- **GPU / Hardware:** {hardware}",
+            f"- **Elapsed Seconds:** {elapsed_seconds}",
             "",
         ])
 
-    after_summary = after_data.get("summary", {})
-    before_summary = before_data.get("summary", {}).get("base", {}) if "base" in before_data.get("summary", {}) else before_data.get("summary", {})
+    if qualification is not None:
+        after_summary = qualification.get("candidate", {}).get("metrics", {})
+        before_summary = qualification.get("baseline", {}).get("metrics", {})
+    else:
+        after_summary = after_data.get("summary", {})
+        before_summary = before_data.get("summary", {}).get("base", {}) if "base" in before_data.get("summary", {}) else before_data.get("summary", {})
 
     if after_summary or before_summary:
         lines.extend([
@@ -221,7 +277,9 @@ def generate_model_card(
         ])
         keys = sorted(set(list(before_summary.keys()) + list(after_summary.keys())))
         for k in keys:
-            if isinstance(before_summary.get(k), (int, float)) or isinstance(after_summary.get(k), (int, float)):
+            if re.fullmatch(r"[A-Za-z0-9_.:@+-]{1,100}", str(k)) and (
+                isinstance(before_summary.get(k), (int, float)) or isinstance(after_summary.get(k), (int, float))
+            ):
                 v_before = before_summary.get(k, "N/A")
                 v_after = after_summary.get(k, "N/A")
                 delta_str = "N/A"
@@ -270,6 +328,8 @@ def publish_run_to_hf(
     run_path = Path(run_dir).resolve()
     if not run_path.exists():
         raise FileNotFoundError(f"Run directory not found: {run_path}")
+    if not isinstance(repo_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo_id):
+        raise ValueError("repo_id must be an exact public owner/repository ID")
 
     # Determine artifact directory
     is_laya = False
@@ -294,23 +354,53 @@ def publish_run_to_hf(
         if isinstance(receipt, dict) and receipt.get("task_type") == "preprocess_card":
             raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
-    training, approval = _load_publish_approval(run_path, artifact_dir, private=private)
+    training, approval, qualification = _load_publish_approval(run_path, artifact_dir, private=private)
+    dataset = qualification["dataset"]
+    baseline_metrics = _public_numeric_map(qualification["baseline"]["metrics"], "baseline metrics")
+    candidate_metrics = _public_numeric_map(qualification["candidate"]["metrics"], "candidate metrics")
+    thresholds = _public_numeric_map(qualification["thresholds"], "thresholds")
     public_keys = (
         "schema", "name", "task_type", "base_model", "base_revision", "resolved_model_revision",
-        "run_manifest_sha256", "train_sha256", "evaluation_sha256", "runtime", "quantization",
+        "run_manifest_sha256", "train_sha256", "evaluation_sha256", "quantization",
         "quantization_format", "torch", "transformers", "peft", "seed", "epochs", "elapsed_seconds",
     )
     public_record = {key: training[key] for key in public_keys if key in training}
+    public_record["schema"] = "local-ai-hub-finetune-public-v1"
+    public_record["name"] = _safe_public_token(run_path.name) or "trained-model"
+    public_record["task_type"] = _safe_public_token(training.get("task_type")) or "unspecified"
+    for key in ("quantization", "quantization_format", "torch", "transformers", "peft"):
+        value = public_record.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._:+-]{1,80}", value):
+            public_record.pop(key, None)
+    for key in ("seed", "epochs", "elapsed_seconds"):
+        value = public_record.get(key)
+        if type(value) not in {int, float}:
+            public_record.pop(key, None)
+    for key in ("run_manifest_sha256", "train_sha256", "evaluation_sha256"):
+        value = public_record.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+            public_record.pop(key, None)
     public_record["base_model"] = approval["public_base_model"]
+    public_record["base_revision"] = approval["base_revision"]
     public_record["resolved_model_revision"] = approval["base_revision"]
     public_record["qualification_id"] = approval["qualification_id"]
-    public_record["artifact_sha256"] = approval["artifact_sha256"]
+    public_record["qualified_artifact_sha256"] = approval["artifact_sha256"]
+    public_record["training_run_sha256"] = approval["training_run_sha256"]
+    public_record["license"] = approval["license"]
+    public_record["qualification_sha256"] = approval["qualification_sha256"]
+    public_record["qualification_recommendation"] = qualification["recommendation"]
+    public_record["dataset_sha256"] = dataset["sha256"]
+    public_record["baseline_metrics"] = baseline_metrics
+    public_record["candidate_metrics"] = candidate_metrics
+    public_record["qualification_thresholds"] = thresholds
+    public_record["qualification_checks"] = qualification["checks"]
     card = generate_model_card(
         run_path,
         repo_id,
         is_laya=is_laya,
         license_id=approval["license"],
         base_model_id=approval["public_base_model"],
+        qualification=qualification,
     )
 
     with tempfile.TemporaryDirectory(prefix="local-ai-hub-publish-") as temporary_dir:
@@ -330,6 +420,7 @@ def publish_run_to_hf(
                 else:
                     shutil.copy2(source, destination)
         (stage / "README.md").write_text(card, encoding="utf-8")
+        public_record["artifact_sha256"] = artifact_sha256_map(stage)
         (stage / "training_run.public.json").write_text(json.dumps(public_record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         local_identities = [str(run_path)]
         if isinstance(training.get("base_model"), str) and Path(training["base_model"]).is_absolute():
