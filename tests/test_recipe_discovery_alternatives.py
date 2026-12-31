@@ -66,6 +66,27 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     assert result["installation_authorized"] is False
 
 
+@pytest.mark.parametrize("status", ["rejected", "retired", "blocked", None])
+def test_explicit_noncandidate_status_is_not_proposed_as_alternative(status):
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    base = {"model_id": "fixture-model", "backend_id": "llama_cpp:rev:cpu",
+            "roles": ["embedding"], "requires": ["cpu"], "recipe": {}}
+    eligible = {**base, "id": "candidate", "qualification_status": "candidate"}
+    ineligible = {**base, "id": "other", "qualification_status": status}
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cpu": True}}, candidates=[eligible, ineligible],
+        role="embedding",
+    )
+    result = plan_discovery_alternatives(plan, [eligible, ineligible])
+    assert [row["candidate_id"] for row in result["alternatives"]] == ["candidate"]
+    assert result["excluded"] == [
+        {"candidate_id": "other", "reasons": ["qualification_status_not_candidate"]}
+    ]
+    assert result["execution_authorized"] is False
+    assert result["installation_authorized"] is False
+
+
 def test_real_catalog_can_propose_cpu_qualification():
     from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 

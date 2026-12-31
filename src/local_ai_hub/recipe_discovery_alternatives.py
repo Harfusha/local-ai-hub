@@ -83,6 +83,9 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
         # A qualification gap alone is actionable. Hardware, role and unknown
         # capability failures must be resolved before proposing a run.
         blockers = [reason for reason in reasons if reason != "candidate_not_qualified"]
+        if ("candidate_not_qualified" in reasons and "qualification_status" in candidate
+                and candidate["qualification_status"] != "candidate"):
+            blockers.append("qualification_status_not_candidate")
         if "vulkan" in backend.casefold() or not backend.startswith("llama_cpp:"):
             blockers.append("backend_not_supported_for_discovery")
         if blockers:
