@@ -35,3 +35,15 @@ def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
     assert result["roles"]["decision"]["unbound_approved_examples"] == 1
     with pytest.raises(ValueError):
         readiness(database, {"embedding": True})
+
+def test_readiness_without_targets_reports_counts_only(tmp_path):
+    from local_ai_hub.model_pipeline import ModelPipelineStore
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    result = readiness(store.path)
+
+    assert result["qualification"] == "not_assessed"
+    assert result["target_status"] == "not_configured"
+    assert set(result["roles"]) == {"decision", "embedding", "preprocessing"}
+    assert all(role["approved_groups"] == 0 for role in result["roles"].values())
+    assert all("target_groups" not in role for role in result["roles"].values())
