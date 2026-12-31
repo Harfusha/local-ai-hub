@@ -9,6 +9,8 @@ from .preprocess_state import PreprocessState
 from .business_search_revision import delete_superseded_business_pages
 
 
+_LexicalRead = tuple[str, str, str | None, str, str, tuple[int, ...] | None]
+
 _SNAPSHOT_GUARD = (
     "root=? AND registered_at=? AND workspace=? AND generation=? AND phase=? "
     "AND inventory_completed_generation=?"
@@ -309,7 +311,9 @@ class PreprocessPhaseMixin(PreprocessState):
             self._set_project(root, phase="rag")
             return True
         base = services_module.Path(root)
-        def _lex_one(item: services_module.sqlite3.Row) -> tuple[str, str, str, str, str] | None:
+        from .preprocess_ingest import SinglePassIngestCache
+
+        def _lex_one(item: services_module.sqlite3.Row) -> _LexicalRead | None:
             rel = str(item["path"])
             path = (base / rel).resolve(strict=False)
             path.relative_to(base)
@@ -319,7 +323,9 @@ class PreprocessPhaseMixin(PreprocessState):
                         base, rel, self.repo_tools, parse_ast=False, expected_hash=str(item["content_hash"])
                     )
                     file_hash, text = ingested.content_hash, ingested.text
+                    signature = getattr(ingested, "source_signature", None)
                 else:
+                    signature = SinglePassIngestCache._source_signature(base, rel, self.repo_tools)
                     reader = getattr(getattr(self, "repo_tools", None), "_read_snapshot", None)
                     if callable(reader):
                         file_hash, lines = reader(path)
@@ -328,10 +334,16 @@ class PreprocessPhaseMixin(PreprocessState):
                         raw = path.read_bytes()
                         file_hash = hashlib.sha256(raw).hexdigest()
                         text = raw.decode("utf-8", errors="replace")
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
                 # The file may disappear after inventory or the earlier stale-ref
                 # cleanup. Drop that ref and let the rest of this batch proceed.
                 return None
+            except (PermissionError, IsADirectoryError):
+                # Windows may report a directory as access denied. Preserve
+                # genuine read failures, but rehash changed membership.
+                if stat.S_ISREG(path.stat().st_mode):
+                    raise
+                return rel, str(item["content_hash"]), None, "", "source", None
             text_origin = "source"
             if (file_hash == str(item["content_hash"]) and self.deterministic is not None
                     and bool(self.cfg.get("compact_lexical_for_deterministic_declarative", True))):
@@ -349,7 +361,7 @@ class PreprocessPhaseMixin(PreprocessState):
                     return None
                 except services_module.sqlite3.Error as exc:
                     services_module.logger.warning("Deterministic lexical projection unavailable (%s)", type(exc).__name__)
-            return rel, str(item["content_hash"]), str(file_hash), text, text_origin
+            return rel, str(item["content_hash"]), str(file_hash), text, text_origin, signature
 
         # A CPU-index lease admits one thread. Do not fan out this batch to
         # the shared worker pool while that lease is held.
@@ -366,7 +378,33 @@ class PreprocessPhaseMixin(PreprocessState):
         now = services_module.time.time()
         indexed_count = 0
 
-        def _write_lexical_batch(batch: list[tuple[str, str, str, str, str]]) -> int:
+        def _write_lexical_batch(batch: list[_LexicalRead]) -> int:
+            # Pool completion and projections may lag the read. Validate outside
+            # the writer lock, also on split retries and expected-hash cache hits.
+            stale = set()
+            missing = False
+            for rel, expected, digest, _, _, signature in batch:
+                if digest != expected:
+                    continue
+                current_signature = SinglePassIngestCache._source_signature(base, rel, self.repo_tools)
+                if signature is not None and signature == current_signature:
+                    continue
+                try:
+                    path = (base / rel).resolve(strict=True)
+                    path.relative_to(base)
+                    if signature is not None or not stat.S_ISREG(path.stat().st_mode):
+                        stale.add(rel)
+                    else:
+                        # Some filesystems lack a reliable change timestamp.
+                        reader = getattr(self.repo_tools, "_read_snapshot", None)
+                        actual = reader(path, force=True)[0] if callable(reader) else hashlib.sha256(path.read_bytes()).hexdigest()
+                        if actual != expected:
+                            stale.add(rel)
+                except (FileNotFoundError, NotADirectoryError):
+                    missing = True
+                    stale.add(rel)
+            if missing:
+                self._prune_missing_file_refs(root)
             try:
                 with self._db_lock, services_module.closing(self._connect()) as con:
                     with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor lexical index"):
@@ -379,10 +417,10 @@ class PreprocessPhaseMixin(PreprocessState):
                         # Recheck each bounded batch because the watcher may have
                         # changed file identity while the CPU pool read its bytes.
                         accepted = []
-                        for rel, expected_hash, file_hash, text, text_origin in batch:
+                        for rel, expected_hash, file_hash, text, text_origin, _ in batch:
                             if current.get(rel) != (expected_hash, 0):
                                 continue
-                            if file_hash != expected_hash:
+                            if rel in stale or file_hash != expected_hash:
                                 if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
                                     self.ingest_cache.invalidate(rel, root=root)
                                 inv = getattr(self.repo_tools, "invalidate_snapshot", None)

@@ -1,6 +1,111 @@
 import hashlib
+import os
+from contextlib import closing
+
+import pytest
 
 from test_preprocess_rag_projection_loop import _build,_row,_ref,_source
+
+
+def test_source_removed_after_read_is_not_published_to_lexical_index(tmp_path, monkeypatch):
+    with _build(tmp_path, monkeypatch) as (root, prep, _rag, embed):
+        path = "package.json"
+        source = root / path
+        with closing(prep._connect()) as con:
+            con.execute("DELETE FROM source_index WHERE root=? AND path=?", (str(root), path))
+            prep._delete_fts_rows(con, "root=? AND path=?", (str(root), path))
+            con.commit()
+        prep._set_project(str(root), phase="lexical", status="queued")
+        read = prep.repo_tools._read_snapshot
+        removed = []
+
+        def remove_after_read(target, *args, **kwargs):
+            result = read(target, *args, **kwargs)
+            if target == source and not removed:
+                source.unlink()
+                removed.append(True)
+            return result
+
+        with monkeypatch.context() as m:
+            m.setattr(prep, "ingest_cache", None)
+            m.setattr(prep.repo_tools, "_read_snapshot", remove_after_read)
+            prep._step_lexical(_row(prep, root))
+        assert removed
+        assert _source(prep, root, path) is None
+        with closing(prep._connect()) as con:
+            ref = con.execute(
+                "SELECT needs_hash FROM file_refs WHERE root=? AND path=?", (str(root), path)
+            ).fetchone()
+        assert ref is None
+        assert not embed.inputs
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_lexical_read_distinguishes_directory_from_access_failure(tmp_path, monkeypatch, directory):
+    with _build(tmp_path, monkeypatch) as (root, prep, _rag, embed):
+        path = "package.json"
+        source = root / path
+        with closing(prep._connect()) as con:
+            con.execute("DELETE FROM source_index WHERE root=? AND path=?", (str(root), path))
+            prep._delete_fts_rows(con, "root=? AND path=?", (str(root), path))
+            con.commit()
+        prep._set_project(str(root), phase="lexical", status="queued")
+        monkeypatch.setattr(prep, "ingest_cache", None)
+
+        def unavailable(*args, **kwargs):
+            raise PermissionError("fixture read denied")
+
+        monkeypatch.setattr(prep.repo_tools, "_read_snapshot", unavailable)
+        if directory:
+            source.unlink()
+            source.mkdir()
+            assert prep._step_lexical(_row(prep, root))
+            assert _ref(prep, root, path)[2] == 1
+            assert prep._step_lexical(_row(prep, root))
+            assert prep._step_hash(_row(prep, root)) is False
+            assert _row(prep, root)["phase"] == "inventory"
+        else:
+            with pytest.raises(PermissionError):
+                prep._step_lexical(_row(prep, root))
+            assert _ref(prep, root, path)[2] == 0
+        assert _source(prep, root, path) is None
+        assert not embed.inputs
+
+
+@pytest.mark.parametrize("signature_available", [True, False])
+def test_cached_lexical_read_rechecks_replaced_source_before_publication(tmp_path, monkeypatch, signature_available):
+    from local_ai_hub.preprocess_ingest import SinglePassIngestCache
+
+    with _build(tmp_path, monkeypatch) as (root, prep, _rag, embed):
+        path = "package.json"
+        source = root / path
+        before = source.stat()
+        original = source.read_bytes()
+        updated = original.replace(b"fixture-lib", b"changed-lib")
+        assert updated != original and len(updated) == len(original)
+        if not signature_available:
+            monkeypatch.setattr(SinglePassIngestCache, "_source_signature", staticmethod(lambda *_: None))
+        prep.ingest_cache = SinglePassIngestCache()
+        old_hash = _ref(prep, root, path)[0]
+        cached = prep.ingest_cache.get_or_ingest(root, path, prep.repo_tools, expected_hash=old_hash)
+        assert cached.content_hash == old_hash
+        with closing(prep._connect()) as con:
+            con.execute("DELETE FROM source_index WHERE root=? AND path=?", (str(root), path))
+            prep._delete_fts_rows(con, "root=? AND path=?", (str(root), path))
+            con.commit()
+        prep._set_project(str(root), phase="lexical", status="queued")
+        replacement = root / "replacement.tmp"
+        replacement.write_bytes(updated)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(source)
+        assert prep._step_lexical(_row(prep, root))
+        assert _source(prep, root, path) is None
+        assert _ref(prep, root, path)[2] == 1
+        assert prep._step_lexical(_row(prep, root))
+        assert _row(prep, root)["phase"] == "hash"
+        assert prep._step_hash(_row(prep, root))
+        assert _ref(prep, root, path)[0] == hashlib.sha256(updated).hexdigest()
+        assert not embed.inputs
 
 
 def test_actual_failed_manifest_refresh_does_not_stamp_old_dependencies_under_new_lexical_digest(tmp_path,monkeypatch):

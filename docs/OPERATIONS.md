@@ -10,6 +10,8 @@ If a source disappears or becomes a directory while the Hub hashes files or upda
 
 When a code index batch processes fewer files than expected, the Hub checks the attempted paths against the inventory, including files that disappeared from the pending list. A confirmed change returns the project to inventory with `code_index_inventory_stale`. Unchanged files with no indexing progress and temporarily inaccessible paths retain a retry delay. Files deferred by the storage budget remain deferred.
 
+Before writing lexical search results, the Hub checks the source again, including cached reads. If the filesystem cannot provide a reliable change signature, the Hub verifies the content digest. Removed files are pruned and changed files return to hashing. The filesystem and SQLite do not share a transaction, so later edits still rely on watcher notifications or a subsequent scan.
+
 While background work is suspended, a late watcher event confined to ignored directories such as `.serena` and `.local-ai-hub` does not request another scan. Moves into tracked paths and lost notifications still require reconciliation. Reattaching a watcher after an unobserved interval also triggers a check.
 
 ## Oversized files during preprocessing
