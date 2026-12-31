@@ -20,9 +20,11 @@ from .process_utils import atomic_write_file
 
 
 _STORE_SCHEMA_VERSION = 1
+_EXPERIMENT_SCHEMA_VERSION = 1
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MACHINE_KEYS = {
-    "computer_name", "device_uuid", "hostname", "machine_id", "serial_number",
+    "computer_name", "device_uuid", "host", "host_name", "hostname", "machine_id",
+    "machine_name", "serial_number",
 }
 _TRUSTED_CALLER_TOKEN = object()
 
@@ -91,6 +93,92 @@ def _identity(candidate: Mapping[str, Any]) -> dict[str, Any]:
         "model": {"id": model["id"], "revision": model["revision"], "sha256": model["sha256"]},
         "runtime": {"id": runtime["id"], "version": runtime["version"], "closure_sha256": runtime["closure_sha256"]},
     }
+
+
+def _strip_machine_identity(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_machine_identity(child)
+            for key, child in value.items()
+            if isinstance(key, str) and key.strip().lower() not in _MACHINE_KEYS
+        }
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_strip_machine_identity(child) for child in value]
+    if value is None or type(value) in (str, int, float, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise RecipeCandidateStoreError("recipe_experiment_spec_not_finite")
+        return value
+    raise RecipeCandidateStoreError("recipe_experiment_spec_not_json_serializable")
+
+
+def _resolve_experiment_role(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> str:
+    requested = spec.get("role")
+    candidate_role = candidate.get("role")
+    supported = candidate.get("roles")
+    roles: list[str] | None = None
+    if supported is not None:
+        if (not isinstance(supported, Sequence) or isinstance(supported, (str, bytes))
+                or not supported or not all(_text(role) for role in supported)):
+            raise RecipeCandidateStoreError("recipe_experiment_supported_roles_invalid")
+        roles = list(supported)
+    if requested is not None and not _text(requested):
+        raise RecipeCandidateStoreError("recipe_experiment_role_invalid")
+    role = requested if requested is not None else candidate_role
+    if role is None and roles is not None and len(roles) == 1:
+        role = roles[0]
+    if not _text(role):
+        raise RecipeCandidateStoreError("recipe_experiment_role_required_or_ambiguous")
+    if roles is not None and role not in roles:
+        raise RecipeCandidateStoreError("recipe_experiment_role_not_supported")
+    if roles is None and candidate_role is not None and role != candidate_role:
+        raise RecipeCandidateStoreError("recipe_experiment_role_not_supported")
+    return role
+
+
+def _experiment_identity_payload(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(candidate, Mapping) or candidate.get("qualification_status") != "qualified":
+        raise RecipeCandidateStoreError("recipe_experiment_qualified_candidate_required")
+    if not isinstance(spec, Mapping):
+        raise RecipeCandidateStoreError("recipe_experiment_spec_required")
+    workload = spec.get("workload")
+    method = spec.get("methodology")
+    overrides = spec.get("config", {})
+    if not isinstance(workload, Mapping) or not isinstance(method, Mapping) or not isinstance(overrides, Mapping):
+        raise RecipeCandidateStoreError("recipe_experiment_workload_method_config_required")
+    if not (_text(workload.get("suite_id")) and _SHA256_RE.fullmatch(str(workload.get("data_sha256", "")))):
+        raise RecipeCandidateStoreError("recipe_experiment_workload_identity_invalid")
+    seed = spec.get("seed")
+    if seed is None or type(seed) not in (str, int) or (isinstance(seed, str) and not seed.strip()):
+        raise RecipeCandidateStoreError("recipe_experiment_seed_required")
+    if not _text(method.get("id")):
+        raise RecipeCandidateStoreError("recipe_experiment_methodology_identity_required")
+    role = _resolve_experiment_role(candidate, spec)
+    base_config = candidate.get("recipe")
+    predicates = candidate.get("capability_predicates")
+    if not isinstance(base_config, Mapping) or not isinstance(predicates, Mapping):
+        raise RecipeCandidateStoreError("recipe_experiment_recipe_identity_required")
+    config = dict(base_config)
+    config.update(overrides)
+    payload = {
+        "schema_version": _EXPERIMENT_SCHEMA_VERSION,
+        "model_identity": _identity(candidate)["model"],
+        "runtime_identity": _identity(candidate)["runtime"],
+        "role": role,
+        "capability_predicates": _strip_machine_identity(predicates),
+        "config": _strip_machine_identity(config),
+        "workload": _strip_machine_identity(workload),
+        "seed": seed,
+        "methodology": _strip_machine_identity(method),
+    }
+    if not _portable(payload):
+        raise RecipeCandidateStoreError("recipe_experiment_identity_not_portable")
+    return payload
+
+
+def canonical_experiment_identity(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> str:
+    """Return portable SHA-256 identity for exact recipe, workload, seed, and method."""
+    payload = _experiment_identity_payload(candidate, spec)
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 
 def _validated_evidence(
@@ -206,6 +294,106 @@ class RecipeCandidateStore:
             atomic_write_file(target, _canonical_json(record))
         return record
 
+    def record_experiment(
+        self,
+        candidate: Mapping[str, Any],
+        spec: Mapping[str, Any],
+        *,
+        outcome: Mapping[str, Any] | None = None,
+        evidence: TrustedRecipeEvidence | Any | None = None,
+    ) -> dict[str, Any]:
+        """Persist experiment outcome provenance; untrusted attempts never suppress reruns."""
+        identity_payload = _experiment_identity_payload(candidate, spec)
+        experiment_id = hashlib.sha256(_canonical_json(identity_payload).encode("utf-8")).hexdigest()
+        identity = _identity(candidate)
+        verified_records: list[dict[str, Any]] = []
+        trusted = isinstance(evidence, TrustedRecipeEvidence) and evidence._token is _TRUSTED_CALLER_TOKEN
+        if trusted:
+            verified_records = _validated_evidence(candidate, identity, evidence)
+            if any(row["experiment_id"] != experiment_id for row in verified_records):
+                raise RecipeCandidateStoreError("recipe_experiment_receipt_identity_mismatch")
+        elif isinstance(evidence, TrustedRecipeEvidence):
+            raise RecipeCandidateStoreError("recipe_candidate_trusted_measurements_required")
+
+        claimed_outcome = _strip_machine_identity(outcome) if outcome is not None else None
+        if claimed_outcome is not None and not _portable(claimed_outcome):
+            raise RecipeCandidateStoreError("recipe_experiment_outcome_not_portable")
+        status = "verified_result" if trusted else "unverified_attempt"
+        record: dict[str, Any] = {
+            "schema_version": _EXPERIMENT_SCHEMA_VERSION,
+            "experiment_id": experiment_id,
+            "identity": identity_payload,
+            "candidate_id": candidate["id"],
+            "status": status,
+            "outcome_claim": claimed_outcome,
+            "evidence_provenance": {
+                "trust": "trusted_in_process_caller" if trusted else "unverified_external_or_missing",
+                "receipt_sha256": sorted(row["receipt_sha256"] for row in verified_records),
+                "measurement_ids": sorted(row["measurement_id"] for row in verified_records),
+            },
+            "verified_measurements": verified_records,
+        }
+        record_id = hashlib.sha256(_canonical_json(record).encode("utf-8")).hexdigest()
+        record["record_id"] = record_id
+        experiment_dir = self._root / "experiments" / experiment_id
+        target = experiment_dir / f"{record_id}.json"
+        self._prepare_target(experiment_dir, target)
+        if target.exists():
+            existing = self._read_experiment_record(target)
+            if existing != record:
+                raise RecipeCandidateStoreError("recipe_experiment_record_collision")
+        else:
+            atomic_write_file(target, _canonical_json(record))
+        return record
+
+    def find_experiment(self, experiment_id: str) -> dict[str, Any] | None:
+        """Return verified result when present, otherwise newest unverified attempt."""
+        if not isinstance(experiment_id, str) or not _SHA256_RE.fullmatch(experiment_id):
+            raise RecipeCandidateStoreError("recipe_experiment_identity_invalid")
+        experiment_dir = self._root / "experiments" / experiment_id
+        if not experiment_dir.exists():
+            return None
+        if experiment_dir.is_symlink() or not experiment_dir.is_dir():
+            raise RecipeCandidateStoreError("recipe_experiment_store_entry_invalid")
+        records: list[dict[str, Any]] = []
+        for path in sorted(experiment_dir.glob("*.json")):
+            if path.is_symlink() or not path.is_file():
+                raise RecipeCandidateStoreError("recipe_experiment_store_entry_invalid")
+            records.append(self._read_experiment_record(path))
+        verified = [row for row in records if row.get("status") == "verified_result"]
+        if verified:
+            return sorted(verified, key=lambda row: row["record_id"])[-1]
+        if records:
+            return sorted(records, key=lambda row: row["record_id"])[-1]
+        return None
+
+    def list_verified_experiment_ids(self) -> list[str]:
+        """List canonical identities with at least one structurally valid trusted result."""
+        experiments_root = self._root / "experiments"
+        if not experiments_root.exists():
+            return []
+        if self._root.is_symlink() or experiments_root.is_symlink() or not experiments_root.is_dir():
+            raise RecipeCandidateStoreError("recipe_experiment_store_path_invalid")
+        verified_ids: set[str] = set()
+        for directory in sorted(experiments_root.iterdir()):
+            if (directory.is_symlink() or not directory.is_dir()
+                    or not _SHA256_RE.fullmatch(directory.name)):
+                raise RecipeCandidateStoreError("recipe_experiment_store_path_invalid")
+            for path in sorted(directory.iterdir()):
+                if path.is_symlink() or not path.is_file() or path.suffix != ".json":
+                    raise RecipeCandidateStoreError("recipe_experiment_store_path_invalid")
+                record = self._read_experiment_record(path)
+                if record.get("experiment_id") != directory.name:
+                    raise RecipeCandidateStoreError("recipe_experiment_record_directory_mismatch")
+                if record.get("status") == "verified_result":
+                    verified_ids.add(directory.name)
+        return sorted(verified_ids)
+
+    def should_run_experiment(self, experiment_id: str) -> bool:
+        """Suppress only exact identities with at least one trusted completed result."""
+        result = self.find_experiment(experiment_id)
+        return result is None or result.get("status") != "verified_result"
+
     def list_versions(self, candidate_id: str | None = None) -> list[dict[str, Any]]:
         """Load persisted versions in stable order, optionally for one candidate."""
         if not self._root.exists():
@@ -262,4 +450,21 @@ class RecipeCandidateStore:
         body.pop("version", None)
         if not isinstance(version, str) or hashlib.sha256(_canonical_json(body).encode("utf-8")).hexdigest() != version:
             raise RecipeCandidateStoreError("recipe_candidate_store_version_invalid")
+        return value
+
+    @staticmethod
+    def _read_experiment_record(path: Path) -> dict[str, Any]:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise RecipeCandidateStoreError("recipe_experiment_record_invalid") from exc
+        if not isinstance(value, dict) or value.get("schema_version") != _EXPERIMENT_SCHEMA_VERSION:
+            raise RecipeCandidateStoreError("recipe_experiment_record_schema_invalid")
+        record_id = value.get("record_id")
+        body = dict(value)
+        body.pop("record_id", None)
+        if not isinstance(record_id, str) or hashlib.sha256(_canonical_json(body).encode("utf-8")).hexdigest() != record_id:
+            raise RecipeCandidateStoreError("recipe_experiment_record_identity_invalid")
+        if value.get("status") not in {"verified_result", "unverified_attempt"}:
+            raise RecipeCandidateStoreError("recipe_experiment_record_status_invalid")
         return value

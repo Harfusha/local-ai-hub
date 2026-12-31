@@ -137,7 +137,10 @@ def _resource_failures(required: Any, available: Any) -> list[str]:
     return failures
 
 
-def _candidate_failures(candidate: Mapping[str, Any], role: str, features: set[str], resources: Any) -> list[str]:
+def _candidate_failures(
+    candidate: Mapping[str, Any], role: str, features: set[str], resources: Any,
+    capability_report: Any,
+) -> list[str]:
     failures: list[str] = []
     if candidate.get("qualification_status") not in _QUALIFIED:
         failures.append("candidate_not_qualified")
@@ -146,7 +149,15 @@ def _candidate_failures(candidate: Mapping[str, Any], role: str, features: set[s
         roles = (roles,)
     if not isinstance(roles, (list, tuple, set, frozenset)) or role not in roles:
         failures.append("role_not_supported")
-    failures.extend(f"missing_capability:{name}" for name in _requirements(candidate.get("requires")) if name not in features)
+    reported = capability_report if isinstance(capability_report, Mapping) else {}
+    for name in _requirements(candidate.get("requires")):
+        if name in features:
+            continue
+        failures.append(
+            f"unsupported_capability:{name}"
+            if name in reported and reported[name] is False
+            else f"missing_capability:{name}"
+        )
     failures.extend(f"forbidden_capability:{name}" for name in _requirements(candidate.get("forbids")) if name in features)
     failures.extend(_resource_failures(candidate.get("min_resources"), resources))
     return sorted(set(failures))
@@ -256,7 +267,7 @@ def build_recipe_discovery_plan(
         if candidate_id in seen_ids:
             raise ValueError(f"duplicate candidate id: {candidate_id}")
         seen_ids.add(candidate_id)
-        failures = _candidate_failures(candidate, role, features, resources)
+        failures = _candidate_failures(candidate, role, features, resources, hardware.get("capabilities"))
         if failures:
             rejected.append({"candidate_id": candidate_id, "reasons": failures})
             continue
@@ -328,6 +339,26 @@ def build_recipe_discovery_plan(
                 "requires_approval": option.get("requires_approval") is True,
                 "execution_authorized": False,
                 "supported_by_manifest": "unverified",
+                "runtime_knob_evidence": {
+                    "proposed": sorted(option["parameters"]),
+                    "manifest_declared_supported": sorted(
+                        set(_requirements(candidate.get("runtime_supported_parameters")))
+                        & set(option["parameters"])
+                    ),
+                    "unknown": sorted(
+                        set(option["parameters"])
+                        - set(_requirements(candidate.get("runtime_supported_parameters")))
+                    ),
+                    "verification": "no-runtime-probe-or-trusted-manifest-proof",
+                },
+                "resource_estimates": {
+                    "minimum_requirements": dict(candidate.get("min_resources", {}))
+                    if isinstance(candidate.get("min_resources", {}), Mapping) else {},
+                    "estimated": dict(option.get("estimated_resources", {}))
+                    if isinstance(option.get("estimated_resources", {}), Mapping) else None,
+                    "status": "candidate-declared-unverified"
+                    if isinstance(option.get("estimated_resources"), Mapping) else "unknown",
+                },
                 "candidate_rank": candidate_rank[candidate["id"]],
             })
     experiments.sort(key=lambda item: (item["candidate_rank"], -item["expected_gain"], item["option_id"], item["id"]))
@@ -364,6 +395,17 @@ def build_recipe_discovery_plan(
         "role": role,
         "hardware": {
             "static_capabilities": sorted(features),
+            "capability_status": {
+                name: ("supported" if value is True else "unsupported" if value is False else "unknown")
+                for name, value in sorted(hardware.get("capabilities", {}).items())
+                if _text(name)
+            } if isinstance(hardware.get("capabilities"), Mapping) else {},
+            "unreported_required_capabilities": sorted({
+                name for candidate in candidates
+                for name in _requirements(candidate.get("requires"))
+                if name not in features
+                and not (isinstance(hardware.get("capabilities"), Mapping) and name in hardware["capabilities"])
+            }),
             "available_resources": dict(resources) if isinstance(resources, Mapping) else {},
             "hardware_identity_used": False,
         },
@@ -398,6 +440,18 @@ def build_recipe_discovery_plan(
             "max_experiments": max_experiments,
             "comparison_rule": "Compare only equal comparison_key groups with completed, non-truncated, non-fallback measurements.",
             "required_metrics": list(_METRICS),
+            "measurement_method": {
+                "compare_equal_suite_inputs_seed_and_context": True,
+                "include_full_task_completion_time": True,
+                "reject_truncated_and_fallback_runs": True,
+                "measure_cold_and_warm_startup_when_applicable": True,
+                "quality_floor": benchmark_suite.get("quality_floor")
+                if isinstance(benchmark_suite, Mapping) else None,
+                "thresholds_missing": [
+                    key for key in ("quality_floor", "max_task_duration_ms", "max_peak_memory_mib", "max_energy_j")
+                    if not isinstance(benchmark_suite, Mapping) or key not in benchmark_suite
+                ],
+            },
             "pareto_frontiers": _pareto_frontiers(valid_measurements),
             "measurement_evidence": {
                 "state": ("verified_measurements" if valid_measurements else

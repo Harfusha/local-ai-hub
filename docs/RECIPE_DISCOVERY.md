@@ -8,6 +8,8 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 - CLI read-only listing: `python tools/recipe_discovery.py --list-candidates --state-dir <state-dir>`
 - HTTP planning: authenticated `POST /api/recipe-discovery` with a JSON request body
 - HTTP read-only listing: authenticated `GET /api/recipe-candidates` (no query parameters)
+- MCP planning: `local_ai_recipe_candidates(action="plan", request={...})`
+- MCP read-only listing: `local_ai_recipe_candidates(action="list")`
 
 Both accept `candidates` and `role`, with optional `hardware`, `measurements`, `benchmark_suite`, and `priority`. If `hardware` is omitted, the CLI and HTTP route use the local bounded hardware adapter. Supplying `hardware` keeps deterministic simulation/replay available. CLI also accepts JSON on stdin (`--input -`) and writes to stdout unless `--output` is supplied.
 

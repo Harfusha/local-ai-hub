@@ -65,7 +65,10 @@ def _persisted_recipe_experiment_ids() -> tuple[list[str], bool]:
         from .state_paths import configured_state_dir
 
         state_dir = configured_state_dir(services_module.CFG, create=False)
-        return RecipeCandidateStore(state_dir).list_persisted_experiment_ids(), True
+        store = RecipeCandidateStore(state_dir)
+        experiment_ids = store.list_persisted_experiment_ids()
+        experiment_ids.extend(store.list_verified_experiment_ids())
+        return sorted(set(experiment_ids)), True
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
         return [], False
 

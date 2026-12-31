@@ -306,3 +306,53 @@ def test_synthetic_hardware_matrix_selects_by_capabilities_not_identity():
         assert result["hardware"]["hardware_identity_used"] is False
 
     assert results[:3] == ["cpu-generic"] * 3
+
+
+def test_unknown_and_explicitly_unsupported_capabilities_are_distinguished():
+    candidate = _candidate("cuda-only", requires=["cuda"])
+    unknown = build_recipe_discovery_plan(
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+    assert unknown["baseline"] is None
+    assert unknown["hardware"]["unreported_required_capabilities"] == ["cuda"]
+    assert unknown["rejected_candidates"][0]["reasons"] == ["missing_capability:cuda"]
+
+    unsupported = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cuda": False}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+    assert unsupported["hardware"]["capability_status"] == {"cuda": "unsupported"}
+    assert unsupported["hardware"]["unreported_required_capabilities"] == []
+    assert unsupported["rejected_candidates"][0]["reasons"] == ["unsupported_capability:cuda"]
+
+
+def test_plan_marks_runtime_knobs_and_resource_thresholds_without_claiming_support():
+    candidate = _candidate(
+        runtime_supported_parameters=["threads"],
+        min_resources={"ram_gib": 8},
+        experiment_options=[{
+            "id": "runtime-knobs",
+            "parameters": {"threads": 8, "kv_cache_type": "q8_0"},
+            "estimated_resources": {"ram_gib": 10},
+        }],
+    )
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="fast_code",
+    )
+    experiment = plan["experiments"][0]
+    assert experiment["runtime_knob_evidence"] == {
+        "proposed": ["kv_cache_type", "threads"],
+        "manifest_declared_supported": ["threads"],
+        "unknown": ["kv_cache_type"],
+        "verification": "no-runtime-probe-or-trusted-manifest-proof",
+    }
+    assert experiment["resource_estimates"] == {
+        "minimum_requirements": {"ram_gib": 8},
+        "estimated": {"ram_gib": 10},
+        "status": "candidate-declared-unverified",
+    }
+    assert plan["benchmark"]["measurement_method"]["include_full_task_completion_time"] is True
+    assert "quality_floor" in plan["benchmark"]["measurement_method"]["thresholds_missing"]
+    assert experiment["execution_authorized"] is False

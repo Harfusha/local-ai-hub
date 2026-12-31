@@ -1734,16 +1734,32 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
     ),
     "local_ai_recipe_candidates": {
         **_tool_contract(
-            "local_ai_recipe_candidates", "artifacts", "action", ("list",),
-            timeout="Hub state read; capped by configured max_request_timeout_seconds",
-            projection="artifact", read_only=("list",), selector_required=False,
+            "local_ai_recipe_candidates", "artifacts", "action", ("list", "plan"),
+            timeout="Hub state read and local hardware probe; capped by configured max_request_timeout_seconds",
+            projection="artifact", read_only=("list", "plan"), selector_required=False,
+            required={"plan": ("request",)}, non_empty={"plan": ("request",)},
+            allowed={"list": (), "plan": ("request",)},
             properties={
                 "action": {"type": "string", "default": "list"},
+                "request": {
+                    "type": "object",
+                    "properties": {
+                        "candidate_catalog": {"type": "string", "enum": ["selected_stock_models"]},
+                        "hardware": {"type": "object"},
+                        "candidates": {"type": "array", "items": {"type": "object"}},
+                        "role": {"type": "string", "minLength": 1},
+                        "measurements": {"type": "array", "items": {"type": "object"}},
+                        "benchmark_suite": {"type": "object"},
+                        "priority": {"type": "array", "items": {"type": "string"}},
+                        "attempted_experiment_ids": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": False,
+                },
                 "extra_fields": {"type": "array", "items": {"type": "string"}},
             },
         ),
         "default_action": "list",
-        "description": "List persisted portable recipe candidate versions without running or activating them.",
+        "description": "List persisted recipe candidates or build a non-executing recipe discovery plan from supplied candidates and local hardware.",
     },
     "local_ai_artifact": {
         **_tool_contract(

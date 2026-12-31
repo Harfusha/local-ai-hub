@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 import math
 from pathlib import Path
+import shutil
 import sys
 from typing import Any
 
@@ -107,6 +108,8 @@ def detect_recipe_discovery_hardware(
     memory_sampler: Callable[[], Any] | None = None,
     gpu_telemetry_sampler: Callable[[], Any] | None = None,
     cpu_isa_detector: Callable[[], Any] | None = None,
+    disk_path: str | Path | None = None,
+    disk_sampler: Callable[[Path], Any] | None = None,
 ) -> dict[str, Any]:
     """Return planner capabilities/resources, inventory, provenance, unknowns.
 
@@ -124,6 +127,8 @@ def detect_recipe_discovery_hardware(
         gpu_telemetry_sampler = get_gpu_telemetry
     if cpu_isa_detector is None:
         cpu_isa_detector = _detect_cpu_isa
+    if disk_sampler is None:
+        disk_sampler = shutil.disk_usage
 
     unknowns = [
         "device.supported_operations: not established by hardware inventory",
@@ -155,6 +160,39 @@ def detect_recipe_discovery_hardware(
         inventory["cpu"] = cpu_inventory
 
     backends = _reported_backends(inventory)
+    os_name = inventory.get("os") if isinstance(inventory.get("os"), str) else None
+    platform_name = inventory.get("platform") if isinstance(inventory.get("platform"), str) else None
+    architecture = inventory.get("arch") if isinstance(inventory.get("arch"), str) else None
+    cpu_entry = inventory.get("cpu") if isinstance(inventory.get("cpu"), Mapping) else {}
+    logical_threads = cpu_entry.get("logical_cores")
+    if type(logical_threads) is not int or logical_threads <= 0:
+        logical_threads = None
+    ram_entry = inventory.get("ram") if isinstance(inventory.get("ram"), Mapping) else {}
+    physical_gib = _number(ram_entry.get("total_gb"))
+    physical_mib = int(physical_gib * 1024) if physical_gib is not None else None
+    static_capabilities = {
+        "os": os_name,
+        "platform": platform_name,
+        "architecture": architecture,
+        "logical_cpu_threads": logical_threads,
+        "physical_memory_mib": physical_mib,
+        "cpu_isa_flags": isa_flags,
+        "reported_accelerator_backends": backends,
+    }
+    for key in ("os", "platform", "architecture", "logical_cpu_threads", "physical_memory_mib"):
+        if static_capabilities[key] is None:
+            unknowns.append(f"static_capabilities.{key}: unavailable from host inventory")
+    # Omit names, serials, driver strings, and other host/device identifiers.
+    public_inventory = {
+        "os": os_name,
+        "platform": platform_name,
+        "architecture": architecture,
+        "cpu": {"logical_threads": logical_threads, "isa_flags": isa_flags},
+        "physical_memory_mib": physical_mib,
+        "gpu_count": len(inventory.get("gpus", [])) if isinstance(inventory.get("gpus"), list) else 0,
+        "npu_count": len(inventory.get("npus", [])) if isinstance(inventory.get("npus"), list) else 0,
+        "reported_accelerator_backends": backends,
+    }
     capabilities = {
         "cpu": isinstance(inventory.get("cpu"), Mapping),
         # Explicit provider reports only; not proof runtime is installed or usable.
@@ -184,6 +222,28 @@ def detect_recipe_discovery_hardware(
     else:
         resources["ram_mib"] = int(ram_mb)
 
+    disk_error = None
+    disk_free_mib = None
+    disk_path_valid = False
+    if disk_path is not None:
+        try:
+            resolved_disk_path = Path(disk_path)
+            raw_path = str(disk_path)
+            if not resolved_disk_path.is_absolute() or raw_path.startswith(("\\\\", "//")):
+                raise ValueError("disk path must be absolute and local")
+            disk_path_valid = True
+            disk_result = disk_sampler(resolved_disk_path)
+            free_bytes = disk_result.get("free") if isinstance(disk_result, Mapping) else getattr(disk_result, "free", None)
+            free_bytes = _number(free_bytes)
+            if free_bytes is not None:
+                disk_free_mib = int(free_bytes // (1024 * 1024))
+                resources["disk_free_mib"] = disk_free_mib
+            else:
+                unknowns.append("available_resources.disk_free_mib: disk provider returned no valid free-byte sample")
+        except Exception as exc:
+            disk_error = type(exc).__name__
+            unknowns.append(f"available_resources.disk_free_mib: sample unavailable ({disk_error})")
+
     try:
         sampled = gpu_telemetry_sampler()
     except Exception as exc:
@@ -207,8 +267,9 @@ def detect_recipe_discovery_hardware(
         unknowns.append(f"available_resources.ram_mib: sampler failed ({ram_error})")
     return {
         "capabilities": capabilities,
+        "static_capabilities": static_capabilities,
         "available_resources": resources,
-        "static_inventory": _clean(inventory),
+        "static_inventory": public_inventory,
         "sample_provenance": {
             "static_inventory": {
                 "source": "local_ai_hub.hardware.detect_hardware",
@@ -221,6 +282,14 @@ def detect_recipe_discovery_hardware(
                 "short_lived_cached_sample": True,
                 "sample_age_seconds": None,
                 "error": ram_error,
+            },
+            "disk": {
+                "source": "shutil.disk_usage",
+                "path_supplied": disk_path is not None,
+                "path_accepted": disk_path_valid,
+                "sample_age_seconds": None,
+                "sampled_during_request": disk_free_mib is not None,
+                "error": disk_error,
             },
             "cpu_isa": {
                 "source": "windows.IsProcessorFeaturePresent or linux./proc/cpuinfo",

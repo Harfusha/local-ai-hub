@@ -2869,7 +2869,6 @@ def collect_inventory(root: Path | str) -> dict[str, Any]:
                         for parameter in source_tool.get("action_alias_parameters", [])
                     ) or (
                         parameter == "action"
-                        and len(variants.get(parameter, [])) == 1
                         and source_tool.get("default_action") == action
                     )
                     if parameter == "action" and not handled:

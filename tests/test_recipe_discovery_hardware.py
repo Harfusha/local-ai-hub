@@ -7,7 +7,7 @@ from local_ai_hub.recipe_discovery_hardware import (
 )
 
 
-def _providers(*, telemetry=None, detector=None, ram=8192, isa=None):
+def _providers(*, telemetry=None, detector=None, ram=8192, isa=None, disk_path=None, disk_sampler=None):
     calls = []
 
     def detect(profile, *, include_openvino=True):
@@ -28,6 +28,8 @@ def _providers(*, telemetry=None, detector=None, ram=8192, isa=None):
         memory_sampler=lambda: ram,
         gpu_telemetry_sampler=lambda: telemetry or {"available": False},
         cpu_isa_detector=lambda: isa,
+        disk_path=disk_path,
+        disk_sampler=disk_sampler,
     )
     return result, calls
 
@@ -44,7 +46,8 @@ def test_reports_explicit_backend_hints_without_inventing_operation_precision_or
     assert "cpu.isa: detector unavailable" in result["unknowns"]
     assert "device.supported_operations: not established by hardware inventory" in result["unknowns"]
     assert "device.supported_precisions: not established by hardware inventory" in result["unknowns"]
-    assert "serial" not in result["static_inventory"]["gpus"][0]
+    assert "gpus" not in result["static_inventory"]
+    assert "Example CPU" not in str(result["static_inventory"])
     assert result["available_resources"] == {"ram_mib": 8192}
 
 
@@ -59,7 +62,7 @@ def test_uses_only_one_live_dedicated_gpu_reading_and_keeps_static_inventory_sep
     })
 
     assert result["available_resources"] == {"ram_mib": 8192, "vram_mib": 1234}
-    assert len(result["static_inventory"]["gpus"]) == 3
+    assert result["static_inventory"]["gpu_count"] == 3
     assert result["sample_provenance"]["gpu_telemetry"]["selected_gpu_only"] is True
     assert result["sample_provenance"]["static_inventory"]["may_be_cached"] is True
     assert result["sample_provenance"]["ram"]["sample_age_seconds"] is None
@@ -122,8 +125,75 @@ def test_provider_failure_returns_partial_snapshot_and_explicit_unknowns():
         hardware_detector=detector,
         memory_sampler=lambda: 8192,
         gpu_telemetry_sampler=lambda: {"available": False},
+        cpu_isa_detector=lambda: None,
     )
     assert result["capabilities"]["cpu"] is False
-    assert result["static_inventory"] == {}
+    assert result["static_inventory"]["architecture"] is None
     assert result["sample_provenance"]["static_inventory"]["error"] == "RuntimeError"
     assert calls == [(("auto",), {"include_openvino": False})]
+
+
+def test_static_snapshot_is_portable_and_excludes_device_identifiers():
+    for os_name, platform_name, arch in (
+        ("windows", "win32", "amd64"),
+        ("linux", "linux", "x86_64"),
+        ("darwin", "darwin", "arm64"),
+    ):
+        inventory = {
+            "os": os_name,
+            "platform": platform_name,
+            "arch": arch,
+            "cpu": {"name": "Private CPU model", "logical_cores": 12},
+            "ram": {"total_gb": 32.0},
+            "gpus": [{"name": "Private GPU model", "backend": "cuda", "vram_mb": 1}],
+            "npus": [],
+        }
+        result, _ = _providers(detector=inventory, isa={"avx2": True})
+        snapshot = result["static_capabilities"]
+        assert snapshot["os"] == os_name
+        assert snapshot["platform"] == platform_name
+        assert snapshot["architecture"] == arch
+        assert snapshot["logical_cpu_threads"] == 12
+        assert snapshot["physical_memory_mib"] == 32768
+        assert snapshot["cpu_isa_flags"] == ["avx2"]
+        assert "Private" not in str(result["static_inventory"])
+        assert "Private" not in str(snapshot)
+
+
+def test_dynamic_disk_space_is_sampled_only_for_supplied_absolute_path():
+    seen = []
+
+    def disk_sampler(path):
+        seen.append(path)
+        return type("Usage", (), {"free": 5 * 1024 * 1024})()
+
+    result, _ = _providers(disk_path="C:/cache", disk_sampler=disk_sampler)
+    assert result["available_resources"]["disk_free_mib"] == 5
+    assert seen and seen[0].name == "cache"
+    assert result["sample_provenance"]["disk"]["path_accepted"] is True
+
+
+def test_disk_sample_failure_and_unsafe_paths_are_unknown():
+    def fail(_path):
+        raise OSError("unavailable")
+
+    result, _ = _providers(disk_path="C:/cache", disk_sampler=fail)
+    assert "disk_free_mib" not in result["available_resources"]
+    assert result["sample_provenance"]["disk"]["error"] == "OSError"
+
+    called = []
+    result, _ = _providers(
+        disk_path="//server/share/cache",
+        disk_sampler=lambda path: called.append(path),
+    )
+    assert "disk_free_mib" not in result["available_resources"]
+    assert result["sample_provenance"]["disk"]["path_accepted"] is False
+    assert called == []
+
+
+def test_missing_static_inventory_fields_are_explicitly_unknown():
+    result, _ = _providers(detector={"cpu": {}, "ram": {}})
+    assert result["static_capabilities"]["architecture"] is None
+    assert result["static_capabilities"]["logical_cpu_threads"] is None
+    assert any("static_capabilities.architecture" in item for item in result["unknowns"])
+    assert any("static_capabilities.logical_cpu_threads" in item for item in result["unknowns"])
