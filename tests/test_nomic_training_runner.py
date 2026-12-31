@@ -111,13 +111,28 @@ def test_orchestrator_registers_local_trainer_without_injected_fake(tmp_path):
     assert callable(registry.callback)
 
 
+def test_training_prefixes_are_explicit_and_manifest_bound(tmp_path):
+    row = {"query": "q", "positive": "p", "negative": "n"}
+    assert nomic_training_runner._training_triplet(row) == {
+        "anchor": "search_query: q", "positive": "search_document: p", "negative": "search_document: n"
+    }
+    manifest, dataset = _dataset(tmp_path)
+    value = json.loads(manifest.read_text(encoding="utf-8"))
+    value.pop("manifest_sha256")
+    value["task_prefixes"]["query"] = ""
+    manifest.write_text(json.dumps(_seal_manifest(value)), encoding="utf-8")
+    with pytest.raises(ValueError, match="exact retrieval prefixes"):
+        nomic_training_runner._load_inputs(manifest, dataset)
+
+
 def test_triplet_eval_reports_accuracy_and_margin_per_dimension():
     class Encoder:
         def encode(self, texts, **_kwargs):
+            assert texts == ["search_query: query", "search_document: positive", "search_document: negative"]
             vectors = {
-                "query": [1.0] + [0.0] * 255,
-                "positive": [1.0] + [0.0] * 255,
-                "negative": [0.0, 1.0] + [0.0] * 254,
+                "search_query: query": [1.0] + [0.0] * 255,
+                "search_document: positive": [1.0] + [0.0] * 255,
+                "search_document: negative": [0.0, 1.0] + [0.0] * 254,
             }
             return [vectors[text] for text in texts]
 

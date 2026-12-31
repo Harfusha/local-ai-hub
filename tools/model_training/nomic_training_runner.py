@@ -20,6 +20,14 @@ from local_ai_hub.nomic_contract import validate_nomic_embedding_dim
 _MODEL_ID = "nomic-ai/nomic-embed-text-v2-moe"
 _REVISION = re.compile(r"[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_NOMIC_PREFIXES = {"query": "search_query: ", "document": "search_document: "}
+
+
+def _training_triplet(row: Mapping[str, Any]) -> dict[str, str]:
+    """Apply the same Nomic retrieval contract in training and evaluation."""
+    return {"anchor": _NOMIC_PREFIXES["query"] + row["query"],
+            "positive": _NOMIC_PREFIXES["document"] + row["positive"],
+            "negative": _NOMIC_PREFIXES["document"] + row["negative"]}
 
 
 def _digest(path: Path) -> str:
@@ -59,6 +67,8 @@ def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str,
         raise ValueError("Nomic run manifest seal is invalid")
     if manifest.get("base_model") != _MODEL_ID:
         raise ValueError("trainer only accepts the exact Nomic Embed Text v2 MoE base")
+    if manifest.get("task_prefixes") != _NOMIC_PREFIXES:
+        raise ValueError("Nomic run manifest must declare the exact retrieval prefixes")
     revision = manifest.get("base_model_revision")
     if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
         raise ValueError("Nomic training needs an exact 40-character base revision")
@@ -103,7 +113,7 @@ def _evaluate_triplets(model: Any, rows: list[dict[str, Any]], dimensions: list[
     totals = {dimension: {"wins": 0, "ties": 0, "margin": 0.0} for dimension in dimensions}
     for start in range(0, len(rows), batch_size):
         batch = rows[start:start + batch_size]
-        texts = [text for row in batch for text in (row["query"], row["positive"], row["negative"])]
+        texts = [text for row in batch for text in _training_triplet(row).values()]
         vectors = model.encode(texts, batch_size=batch_size * 3, normalize_embeddings=False,
                                show_progress_bar=False, convert_to_numpy=True, truncate_dim=max_dimension)
         try:
@@ -303,10 +313,8 @@ def make_local_nomic_trainer(
         dimensions = sorted({int(dimension) for dimension in dimensions})
         baseline_validation = _evaluate_triplets(model, validation_rows, dimensions, int(hyper["batch_size"]))
         baseline_holdout = _evaluate_triplets(model, holdout_rows, dimensions, int(hyper["batch_size"]))
-        train_dataset = Dataset.from_list([{"anchor": row["query"], "positive": row["positive"], "negative": row["negative"]}
-                                           for row in train_rows])
-        validation_dataset = Dataset.from_list([{"anchor": row["query"], "positive": row["positive"], "negative": row["negative"]}
-                                                for row in validation_rows])
+        train_dataset = Dataset.from_list([_training_triplet(row) for row in train_rows])
+        validation_dataset = Dataset.from_list([_training_triplet(row) for row in validation_rows])
         base_loss = MultipleNegativesRankingLoss(model, scale=1.0 / float(loss_spec["temperature"]))
         loss = MatryoshkaLoss(model, base_loss, matryoshka_dims=dimensions)
         args = SentenceTransformerTrainingArguments(
