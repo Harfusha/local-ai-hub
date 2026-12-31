@@ -9,8 +9,6 @@ import pytest
 from local_ai_hub.preprocess import (
     ProjectPreprocessor, _NonRetryablePreprocessingError, _RetryablePreprocessingError,
 )
-from local_ai_hub.preprocess_controls import PreprocessControlsMixin
-from local_ai_hub.preprocess_scheduler import PreprocessSchedulerMixin
 
 
 @pytest.mark.parametrize("reason,started,delay", [
@@ -62,7 +60,7 @@ def test_due_gpu_contention_waiting_project_reenters_gpu_queue(tmp_path):
     now = time.time()
     database = tmp_path / "scheduler.sqlite"
 
-    class Scheduler(PreprocessSchedulerMixin, PreprocessControlsMixin):
+    class Scheduler(ProjectPreprocessor):
         PHASES = ("inventory", "rag", "complete")
 
         def __init__(self):
@@ -87,10 +85,11 @@ def test_due_gpu_contention_waiting_project_reenters_gpu_queue(tmp_path):
     with closing(scheduler._connect()) as connection, connection:
         connection.execute("""CREATE TABLE projects (
             root TEXT, status TEXT, phase TEXT, paused INTEGER, retry_after REAL,
-            last_requested_at REAL, updated_at REAL, force_refresh INTEGER
+            last_requested_at REAL, updated_at REAL, force_refresh INTEGER,
+            next_check_at REAL DEFAULT 0, last_error TEXT
         )""")
         connection.execute(
-            "INSERT INTO projects VALUES (?, 'waiting', 'rag', 0, ?, 0, ?, 0)",
+            "INSERT INTO projects VALUES (?, 'waiting', 'rag', 0, ?, 0, ?, 0, 0, NULL)",
             ("project", now + 10, now),
         )
 

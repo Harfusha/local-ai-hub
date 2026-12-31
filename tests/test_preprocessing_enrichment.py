@@ -4091,8 +4091,8 @@ def test_spare_enrichment_slots_promote_at_most_one_unowned_root_per_selection(t
         prep.close()
 
 
-@pytest.mark.parametrize("race", ["another_root_claims_slot", "card_becomes_blocked"])
-def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_path, race):
+@pytest.mark.parametrize("race", ["another_root_claims_slot", "card_becomes_blocked", "retry_due", "retry_deferred", "retry_expires"])
+def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_path, race, monkeypatch):
     gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
     prep, root, digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
     occupied = str(tmp_path / "occupied")
@@ -4119,6 +4119,12 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
                 with closing(prep._connect()) as con:
                     if race == "another_root_claims_slot":
                         add(con, new_root, "queued", "files")
+                    elif race in {"retry_due", "retry_deferred", "retry_expires"}:
+                        add(con, new_root, "error", "files")
+                        deadline = now - 1 if race == "retry_due" else now + 300
+                        if race == "retry_expires":
+                            monkeypatch.setattr("local_ai_hub.preprocess.time.time", lambda: deadline)
+                        con.execute("UPDATE projects SET retry_after=? WHERE root=?", (deadline, new_root))
                     else:
                         con.execute("INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,"
                             "retry_after,lease_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -4129,7 +4135,13 @@ def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_
         prep._first_unowned_project = choose_with_other_writer
         selected = prep._next_gpu_project()
         assert raced == [True]
-        assert prep._project_row(str(root))["status"] == "complete"
+        candidate = prep._project_row(str(root))
+        if race == "retry_deferred":
+            assert (candidate["status"], candidate["phase"]) == ("queued", "file_card_enrichment")
+            deferred = prep._project_row(new_root)
+            assert (deferred["status"], deferred["retry_after"]) == ("error", now + 300)
+        else:
+            assert candidate["status"] == "complete"
         assert prep._project_row(occupied)["status"] == "running"
         assert selected["root"] in {occupied, new_root} and selected["root"] != str(root)
     finally:

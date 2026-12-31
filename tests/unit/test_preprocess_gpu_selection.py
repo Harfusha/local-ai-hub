@@ -52,15 +52,17 @@ def test_locked_roots_do_not_hide_available_candidates(tmp_path):
     with closing(selector._connect()) as con, con:
         con.execute('''CREATE TABLE projects (
             root TEXT, status TEXT, phase TEXT, paused INTEGER, retry_after REAL,
-            last_requested_at REAL, updated_at REAL, force_refresh INTEGER
+            last_requested_at REAL, updated_at REAL, force_refresh INTEGER,
+            inventory_request_generation INTEGER, inventory_completed_generation INTEGER
         )''')
-        con.executemany("INSERT INTO projects VALUES (?, 'queued', ?, 0, 0, 0, ?, 0)",
+        con.executemany("INSERT INTO projects VALUES (?, 'queued', ?, 0, 0, 0, ?, 0, 0, 0)",
                         [("a", "rag", now), ("b", "rag", now)])
     lock = threading.Lock()
     lock.acquire()
     selector._step_locks["a"] = lock
     try:
-        assert selector._next_cpu_project()["root"] == "b"
+        # Exercise selection against the already admitted pair.
+        assert selector._next_cpu_project(rebalance=False)["root"] == "b"
         assert selector._next_gpu_project()["root"] == "b"
         assert selector._next_gpu_project(rag_only=True)["root"] == "b"
         selector._project_limit = lambda: 1

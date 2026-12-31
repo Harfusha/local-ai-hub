@@ -749,17 +749,20 @@ class PreprocessSchedulerMixin(PreprocessState):
             # The write actor uses another connection. Recheck spare capacity and
             # project eligibility atomically at the UPDATE, and leave due waiting
             # projects to the established slot rebalance instead of leapfrogging.
+            admission_time = services_module.time.time()
             promoted = con.execute(
                 f"""UPDATE projects AS p SET status='queued',phase='file_card_enrichment',
                    next_check_at=0,updated_at=? WHERE p.root=? AND p.status='complete' AND p.phase='complete'
                    AND p.paused=0 AND p.retry_after<=? AND {eligible_cards}
                    AND (SELECT COUNT(*) FROM projects WHERE paused=0
-                        AND status IN ('queued','running','error') AND phase<>?) < ?
+                        AND (status IN ('queued','running') OR (status='error' AND retry_after<=?))
+                        AND phase<>?) < ?
                    AND NOT EXISTS (SELECT 1 FROM projects WHERE paused=0 AND status='waiting'
                                    AND phase<>? AND retry_after<=?
                                    AND NOT (phase='inventory' AND retry_after=0
                                             AND instr(coalesce(last_error,''),'inventory_incomplete:')=1))""",
-                (now, root, now, *card_params, self.PHASES[-1], self._project_limit(), self.PHASES[-1], now),
+                (admission_time, root, admission_time, *card_params, admission_time,
+                 self.PHASES[-1], self._project_limit(), self.PHASES[-1], admission_time),
             ).rowcount
             if promoted:
                 self._rebalance_processing_slots(con, preferred_root=root)
