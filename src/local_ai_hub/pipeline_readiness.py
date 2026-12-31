@@ -15,7 +15,9 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
     if not roles or any(type(role) is not str or not role for role in roles) or len(set(roles)) != len(roles):
         raise ValueError("distinct role names required")
     uri = Path(database).resolve(strict=True).as_uri() + "?mode=ro"
-    counts = {role: {"stages": {}, "approved_groups": set(), "unbound_approved_examples": 0} for role in roles}
+    counts = {role: {
+        "stages": {}, "groups_by_stage": {}, "approved_groups": set(), "unbound_approved_examples": 0,
+    } for role in roles}
     # Select only role and review flags. Sample text and labels never leave SQLite.
     query = """
         WITH latest AS (
@@ -47,6 +49,8 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
             for role in set(json.loads(tasks)) & counts.keys():
                 entry = counts[role]
                 entry["stages"][stage] = entry["stages"].get(stage, 0) + 1
+                if type(group) is str and group.strip():
+                    entry["groups_by_stage"].setdefault(stage, set()).add(group)
                 if stage == "approved":
                     if bound and bound_task == role:
                         entry["approved_groups"].add(group)
@@ -54,4 +58,5 @@ def role_review_counts(database: Path, roles=TRAINING_ROLES) -> dict:
                         entry["unbound_approved_examples"] += 1
     for entry in counts.values():
         entry["approved_groups"] = len(entry["approved_groups"])
+        entry["groups_by_stage"] = {stage: len(groups) for stage, groups in entry["groups_by_stage"].items()}
     return counts

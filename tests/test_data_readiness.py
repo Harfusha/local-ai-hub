@@ -23,7 +23,8 @@ def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
                        (record, '{"reviewer":"fixture","reason":"checked","label":"{}"}'))
     result = readiness(database, {"embedding": 3, "decision": 2})
     assert result["roles"]["embedding"] == {
-        "stages": {"approved": 2, "raw": 1}, "approved_groups": 1, "unbound_approved_examples": 0,
+        "stages": {"approved": 2, "raw": 1}, "groups_by_stage": {"approved": 1, "raw": 1},
+        "approved_groups": 1, "unbound_approved_examples": 0,
         "target_groups": 3, "missing_groups": 2,
     }
     assert result["roles"]["decision"]["missing_groups"] == 2
@@ -32,6 +33,7 @@ def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
         db.execute("UPDATE examples SET task_types=? WHERE record_id='one'", ('["embedding","decision"]',))
     result = readiness(database, {"embedding": 3, "decision": 2})
     assert result["roles"]["decision"]["approved_groups"] == 0
+    assert result["roles"]["decision"]["groups_by_stage"]["approved"] == 1
     assert result["roles"]["decision"]["unbound_approved_examples"] == 1
     with pytest.raises(ValueError):
         readiness(database, {"embedding": True})
