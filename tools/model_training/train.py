@@ -8,7 +8,7 @@ import time
 import gc
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from .manifest import load_run_manifest, validate_dataset_pair
 from .runtime import resolve_runtime
@@ -88,8 +88,16 @@ def _git_revision() -> str | None:
 
 
 def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool = False,
-                        resume_from: Path | str | None = None) -> dict[str, Any]:
+                        resume_from: Path | str | None = None,
+                        gpu_admission_check: Callable[[], bool] | None = None,
+                        input_pins: Mapping[str, str] | None = None) -> dict[str, Any]:
+    if gpu_admission_check is not None and gpu_admission_check() is not True:
+        raise RuntimeError("training GPU admission denied")
+    if input_pins is not None and _file_sha256(Path(manifest_path)) != input_pins["manifest"]:
+        raise ValueError("training manifest changed")
     config = load_run_manifest(manifest_path)
+    if input_pins is not None and _file_sha256(Path(manifest_path)) != input_pins["manifest"]:
+        raise ValueError("training manifest changed")
     if config.get("backend") == "laya":
         if resume_from is not None:
             raise ValueError("epoch resume is not supported by this backend")
@@ -100,6 +108,9 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         config["train_file"], config["evaluation_file"],
         task_type=config["task_type"], output_schema=config["output_schema"],
     )
+    if input_pins is not None and (_file_sha256(Path(config["train_file"])) != input_pins["train"]
+            or _file_sha256(Path(config["evaluation_file"])) != input_pins["evaluation"]):
+        raise ValueError("training datasets changed")
     training = config.get("training", {})
     runtime = resolve_runtime(device=str(training.get("device", "cuda")), precision=training.get("precision"))
     quantization = str(training.get("quantization", "4bit"))
@@ -211,7 +222,10 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     )
     model = get_peft_model(model, lora_config)
     model.train()
-    train_rows = [json.loads(line) for line in Path(config["train_file"]).read_text(encoding="utf-8").splitlines() if line.strip()]
+    train_bytes = Path(config["train_file"]).read_bytes()
+    if input_pins is not None and hashlib.sha256(train_bytes).hexdigest() != input_pins["train"]:
+        raise ValueError("training dataset changed before encoding")
+    train_rows = [json.loads(line) for line in train_bytes.decode("utf-8").splitlines() if line.strip()]
     encoded = [
         _encode_example(tokenizer, row, int(training.get("max_length", 8192)))
         for row in train_rows
@@ -258,9 +272,9 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
     if epoch_checkpoints:
         from .epoch_checkpoint import load_lora_adapter, restore_epoch_checkpoint, save_epoch_checkpoint
         checkpoint_identity = {
-            "manifest_sha256": _file_sha256(Path(config["_manifest_path"])),
-            "train_sha256": _file_sha256(Path(config["train_file"])),
-            "evaluation_sha256": _file_sha256(Path(config["evaluation_file"])),
+            "manifest_sha256": input_pins["manifest"] if input_pins else _file_sha256(Path(config["_manifest_path"])),
+            "train_sha256": input_pins["train"] if input_pins else _file_sha256(Path(config["train_file"])),
+            "evaluation_sha256": input_pins["evaluation"] if input_pins else _file_sha256(Path(config["evaluation_file"])),
             "base_snapshot_sha256": base_digest, "optimizer": optimizer_type,
             "torch": str(torch.__version__), "transformers": str(transformers.__version__),
             "peft": str(__import__("peft").__version__),
@@ -291,6 +305,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         optimizer.zero_grad(set_to_none=True)
         pending = 0
         for batch_start in range(0, len(indices), batch_size):
+            if gpu_admission_check is not None and gpu_admission_check() is not True:
+                raise RuntimeError("training GPU admission revoked")
             batch = [encoded[index] for index in indices[batch_start : batch_start + batch_size]]
             width = max(len(input_ids) for input_ids, _ in batch)
             input_tensor = torch.full((len(batch), width), pad_id, dtype=torch.long)
@@ -363,10 +379,10 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
         "resolved_model_revision": getattr(model.config, "_commit_hash", None),
         "model_architectures": list(getattr(model.config, "architectures", []) or []),
         "adapter_path": str(output_dir.resolve()),
-        "run_manifest_sha256": _file_sha256(Path(config["_manifest_path"])),
+        "run_manifest_sha256": input_pins["manifest"] if input_pins else _file_sha256(Path(config["_manifest_path"])),
         "train_file": str(Path(config["train_file"]).resolve()),
-        "train_sha256": _file_sha256(Path(config["train_file"])),
-        "evaluation_sha256": _file_sha256(Path(config["evaluation_file"])),
+        "train_sha256": input_pins["train"] if input_pins else _file_sha256(Path(config["train_file"])),
+        "evaluation_sha256": input_pins["evaluation"] if input_pins else _file_sha256(Path(config["evaluation_file"])),
         "dataset": dataset_summary,
         "runtime": {key: value for key, value in runtime.items() if key != "dtype"},
         "quantization": quantization,

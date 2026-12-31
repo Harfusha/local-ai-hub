@@ -153,7 +153,8 @@ def run_epoch(model, tokenizer, rows, *, max_length, device, optimizer=None, acc
     return total / len(indices)
 
 
-def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]) -> str:
+def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool],
+                               model_store: Path = MODEL_STORE) -> str:
     """Register a durable job handler. Admission must be supplied by the GPU owner."""
     def run(job):
         recipe = job.get("recipe")
@@ -174,7 +175,7 @@ def register_gemma_qat_trainer(orchestrator, *, admitted: Callable[[dict], bool]
             rank=training["rank"], alpha=training["alpha"], epochs=training["epochs"],
             learning_rate=training["learning_rate"], accumulation=training["gradient_accumulation_steps"],
             max_length=training["max_length"], seed=training["seed"], data_class=training["data_class"], admitted=admitted,
-            resume_from=Path(recipe["resume_from"]) if recipe.get("resume_from") else None)
+            resume_from=Path(recipe["resume_from"]) if recipe.get("resume_from") else None, model_store=model_store)
 
     name = "preprocessing_gemma_qat"
     orchestrator.register(name, run)

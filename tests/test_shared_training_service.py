@@ -1,0 +1,91 @@
+import json
+
+import pytest
+
+from tools.model_training.artifact_identity import sha256_file
+from tools.model_training.epoch_checkpoint import base_snapshot_digest
+from tools.model_training.pipeline_export import write_preprocessing_sft_dataset
+from tools.model_training.shared_training_service import SharedTrainingService, enqueue_shared_preprocessing
+
+
+@pytest.fixture
+def job(tmp_path):
+    store = tmp_path / "models"
+    base = store / "base"
+    base.mkdir(parents=True)
+    (base / "model.fixture").write_bytes(b"base")
+    examples = []
+    for split in ("train", "dev", "test"):
+        source = f"Synthetic {split} module defines a field."
+        examples.append({"record_id": split, "group_id": split, "split": split,
+            "sample": {"input": {"source": source}, "contract_version": "card-v1", "model_version": "fixture",
+                       "provenance": {"source": "synthetic-fixture"}},
+            "events": [{"stage": "candidate", "teacher_verified": True, "validator_version": "fixture-v1",
+                "teacher": {"model": "fixture-teacher", "revision": "fixture-r1"}, "confidence": .9,
+                "evidence": [{"start": 0, "end": len(source), "quote": source}],
+                "ideal_output": '{"name":"card"}'}, {"stage": "approved", "reviewer": "fixture"}]})
+    approved = tmp_path / "approved.json"
+    approved.write_text(json.dumps({"task_type": "preprocessing", "examples": examples}), encoding="utf-8")
+    splits = tmp_path / "splits"
+    write_preprocessing_sft_dataset(json.loads(approved.read_text()), splits)
+    manifest = tmp_path / "run.json"
+    manifest.write_text(json.dumps({"schema_version": 1, "name": "fixture", "task_type": "preprocessing_sft",
+        "base_model": str(base), "revision": "a" * 40, "train_file": str(splits / "train.jsonl"),
+        "evaluation_file": str(splits / "dev.jsonl"), "output_dir": str(store / "output"),
+        "system_prompt": "Return JSON", "output_schema": {"type": "object", "required": ["name"]},
+        "approved_manifest_sha256": sha256_file(approved),
+        "preprocessing_target": {"model_family": "qwen3.5-4b", "base_model": "Qwen/Qwen3.5-4B",
+            "deployment_quantization": "Q4_K_M", "base_model_revision": "a" * 40,
+            "base_snapshot_sha256": base_snapshot_digest(base)},
+        "training": {"device": "cuda", "quantization": "4bit", "epoch_checkpoints": True,
+                     "data_class": "synthetic-fixture"}}), encoding="utf-8")
+    return store, manifest, approved, splits
+
+
+def test_shared_dispatch_pins_approved_data_and_gpu_admission(job, tmp_path, monkeypatch):
+    store, manifest, approved, _ = job
+    phases = []
+
+    def admit(request):
+        phases.append(request["phase"])
+        return True
+
+    def train(path, *, allow_model_download, gpu_admission_check, input_pins, resume_from):
+        assert path == manifest and allow_model_download is False and gpu_admission_check() is True
+        assert resume_from is None
+        assert input_pins["manifest"] == sha256_file(manifest)
+        return {"task_type": "preprocessing_sft", "fixture": True}
+
+    monkeypatch.setattr("tools.model_training.train.train_from_manifest", train)
+    service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=admit, model_store=store)
+    enqueue_shared_preprocessing(service.orchestrator, "fixture", target="qwen", manifest=manifest,
+                                 approved=approved, model_store=store)
+    result = service.run("fixture")
+    assert result["state"] == "complete" and result["activated"] is False
+    assert phases == ["dispatch", "gpu"]
+    assert service.run("fixture")["reused"] is True
+
+
+def test_rejects_split_changed_after_enqueue(job, tmp_path, monkeypatch):
+    store, manifest, approved, splits = job
+    service = SharedTrainingService(tmp_path / "jobs.sqlite", admit=lambda _: True, model_store=store)
+    enqueue_shared_preprocessing(service.orchestrator, "fixture", target="qwen", manifest=manifest,
+                                 approved=approved, model_store=store)
+    (splits / "train.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr("tools.model_training.train.train_from_manifest", lambda *a, **k: pytest.fail("training started"))
+    with pytest.raises(ValueError, match="approved train split"):
+        service.run("fixture")
+
+
+def test_rejects_holdout_group_leak_even_when_train_files_match(job):
+    store, manifest, approved, _ = job
+    data = json.loads(approved.read_text())
+    data["examples"][2]["group_id"] = data["examples"][0]["group_id"]
+    approved.write_text(json.dumps(data), encoding="utf-8")
+    config = json.loads(manifest.read_text())
+    config["approved_manifest_sha256"] = sha256_file(approved)
+    manifest.write_text(json.dumps(config), encoding="utf-8")
+    service = SharedTrainingService(store / "jobs.sqlite", admit=lambda _: True, model_store=store)
+    with pytest.raises(ValueError, match="group_id leaks"):
+        enqueue_shared_preprocessing(service.orchestrator, "bad", target="qwen", manifest=manifest,
+                                     approved=approved, model_store=store)

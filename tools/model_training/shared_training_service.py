@@ -1,0 +1,134 @@
+"""Composition and sealed-data dispatch for the shared training orchestrator."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+from typing import Callable, Mapping
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.training_orchestrator import TrainingOrchestrator
+
+from .artifact_identity import sha256_file
+from .epoch_checkpoint import base_snapshot_digest
+from .export_nomic_q5 import MODEL_STORE, _pinned, _within
+from .manifest import load_run_manifest, validate_dataset_pair
+from .orchestrator_adapters import register_classical_decision_trainer, register_nomic_contrastive_trainer
+from .pipeline_export import export_preprocessing_sft_rows
+from .train_gemma_qat import register_gemma_qat_trainer
+
+QWEN_TRAINER = "preprocessing_qwen_shared"
+GEMMA_TRAINER = "preprocessing_gemma_qat"
+
+
+def _preprocessing_inputs(manifest_path: Path, approved_path: Path, target: str) -> tuple[dict, str]:
+    manifest_path = manifest_path.resolve(strict=True)
+    approved_path = approved_path.resolve(strict=True)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("task_type") != "preprocessing_sft":
+        raise ValueError("expected preprocessing SFT manifest")
+    meta = manifest.get("preprocessing_target")
+    expected = {"qwen": ("qwen3.5-4b", "Q4_K_M"), "gemma": ("gemma4-e2b", "QAT-Q4_0")}[target]
+    if not isinstance(meta, dict) or (meta.get("model_family"), meta.get("deployment_quantization")) != expected:
+        raise ValueError("preprocessing target mismatch")
+    _pinned(approved_path, manifest.get("approved_manifest_sha256", ""))
+    rows = export_preprocessing_sft_rows(json.loads(approved_path.read_text(encoding="utf-8")))
+    seen = {key: {} for key in ("id", "group_id", "source_sha256")}
+    for split, examples in rows.items():
+        for example in examples:
+            for key, owners in seen.items():
+                value = example[key]
+                if value in owners and owners[value] != split:
+                    raise ValueError(f"{key} leaks across preprocessing splits")
+                owners[value] = split
+    return {"manifest": manifest, "rows": rows, "manifest_path": manifest_path,
+            "approved_path": approved_path}, sha256_file(manifest_path)
+
+
+def validate_qwen_shared_job(manifest_path: Path, approved_path: Path, *, model_store: Path = MODEL_STORE) -> dict:
+    bound, digest = _preprocessing_inputs(manifest_path, approved_path, "qwen")
+    manifest, meta = bound["manifest"], bound["manifest"]["preprocessing_target"]
+    config = load_run_manifest(bound["manifest_path"])
+    training = manifest.get("training", {})
+    revision = meta.get("base_model_revision")
+    if (manifest.get("backend", "transformers_lora") != "transformers_lora"
+            or not isinstance(training, dict) or training.get("epoch_checkpoints") is not True
+            or training.get("data_class") not in ("synthetic-fixture", "operator-reviewed-local")
+            or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or manifest.get("revision") != revision or meta.get("base_model") != "Qwen/Qwen3.5-4B"
+            or not Path(manifest["base_model"]).is_absolute()):
+        raise ValueError("Qwen requires pinned revision, data class and epoch checkpoints")
+    base = _within(Path(manifest["base_model"]), model_store)
+    output = _within(Path(config["output_dir"]), model_store)
+    if output.is_relative_to(base) or base_snapshot_digest(base) != meta.get("base_snapshot_sha256"):
+        raise ValueError("Qwen base snapshot or output identity mismatch")
+    pins = {"manifest": digest}
+    for key, split in (("train_file", "train"), ("evaluation_file", "dev")):
+        path = Path(config[key])
+        expected = "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in bound["rows"][split])
+        expected_hash = hashlib.sha256(expected.encode("utf-8")).hexdigest()
+        if sha256_file(path) != expected_hash:
+            raise ValueError(f"{key} differs from approved {split} split")
+        pins["train" if split == "train" else "evaluation"] = expected_hash
+    validate_dataset_pair(config["train_file"], config["evaluation_file"], task_type="preprocessing_sft",
+                          output_schema=config["output_schema"])
+    return pins
+
+
+def enqueue_shared_preprocessing(orchestrator, job_id: str, *, target: str, manifest: Path,
+                                 approved: Path, model_store: Path = MODEL_STORE,
+                                 resume_from: Path | None = None) -> dict:
+    if target not in ("qwen", "gemma"):
+        raise ValueError("unknown preprocessing target")
+    if target == "qwen":
+        digest = validate_qwen_shared_job(manifest, approved, model_store=model_store)["manifest"]
+    else:
+        _, digest = _preprocessing_inputs(manifest, approved, target)
+    recipe = {"trainer": QWEN_TRAINER if target == "qwen" else GEMMA_TRAINER,
+              "task_type": "preprocessing_sft", "run_manifest_path": str(manifest.resolve()),
+              "approved_manifest_path": str(approved.resolve())}
+    if resume_from is not None:
+        checkpoint = _within(resume_from, model_store)
+        if not checkpoint.is_dir() or checkpoint.parent.name != ".checkpoints":
+            raise ValueError("resume requires an existing epoch checkpoint")
+        recipe["resume_from"] = str(checkpoint)
+    return orchestrator.enqueue(job_id, recipe, digest)
+
+
+class SharedTrainingService:
+    """Explicitly composed workers. The operator owns all resource admission."""
+    def __init__(self, state_path: Path, *, admit: Callable[[dict], bool],
+                 decision_specs: tuple[dict, ...] = (), model_store: Path = MODEL_STORE,
+                 nomic_device: str = "cpu"):
+        if not callable(admit):
+            raise ValueError("resource admission callback required")
+        self.admit, self.model_store = admit, model_store
+        self.orchestrator = TrainingOrchestrator(ModelPipelineStore(state_path))
+        for spec in decision_specs:
+            register_classical_decision_trainer(self.orchestrator, **spec)
+        register_nomic_contrastive_trainer(self.orchestrator, device=nomic_device, model_store_root=model_store,
+            gpu_admission_check=lambda: self.admit({"phase": "gpu", "trainer": "embedding_nomic_contrastive"}) is True)
+        register_gemma_qat_trainer(self.orchestrator,
+            admitted=lambda identity: self.admit({"phase": "gpu", "trainer": GEMMA_TRAINER, "identity": identity}) is True,
+            model_store=model_store)
+
+        def qwen(job):
+            recipe = job["recipe"]
+            if recipe.get("task_type") != "preprocessing_sft":
+                raise ValueError("invalid Qwen job")
+            manifest, approved = Path(recipe["run_manifest_path"]), Path(recipe["approved_manifest_path"])
+            pins = validate_qwen_shared_job(manifest, approved, model_store=model_store)
+            digest = pins["manifest"]
+            if digest != job["manifest_sha256"]:
+                raise ValueError("queued Qwen manifest changed")
+            from .train import train_from_manifest
+            check = lambda: self.admit({"phase": "gpu", "trainer": QWEN_TRAINER, "manifest_sha256": digest}) is True
+            receipt = train_from_manifest(manifest, allow_model_download=False, gpu_admission_check=check, input_pins=pins,
+                resume_from=Path(recipe["resume_from"]) if recipe.get("resume_from") else None)
+            return {"run_manifest_sha256": digest, "training_receipt": receipt, "qualified": False, "activated": False}
+
+        self.orchestrator.register(QWEN_TRAINER, qwen)
+
+    def run(self, job_id: str) -> dict:
+        return self.orchestrator.run(job_id, admit=lambda recipe: self.admit({"phase": "dispatch", "recipe": dict(recipe)}) is True)
