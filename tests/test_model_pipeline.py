@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 
 import pytest
 
@@ -75,6 +76,113 @@ def test_manifest_keeps_exact_content_duplicates_in_one_split_across_groups(tmp_
         if row["sample"]["input"] == first_input
     }
     assert len(duplicate_splits) == 1
+
+
+def test_manifest_keeps_near_duplicate_text_groups_in_one_split(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    requests = [
+        "Find the precise project task that handles typed context budget routing in source.",
+        "Find the precise project task that handles typed context budget route in source.",
+        "Explain SQLite transaction locking behavior in this data service.",
+        "Locate the function that normalizes Windows volume paths safely.",
+        "Summarize how GPU capacity leases expire after worker crashes.",
+        "Describe the JSON schema required for preprocessing file cards.",
+        "Which telemetry counters report completed embedding retrievals?",
+        "Find the installer logic that selects the desktop release package.",
+    ]
+    for index, request in enumerate(requests):
+        sample = _sample(index)
+        sample["input"] = {"request": request}
+        record = store.record(sample, capture_authorized=True)
+        store.transition(record["record_id"], "normalized", {"normalizer": "v1"})
+        store.transition(record["record_id"], "candidate", {"selection": "fixture"})
+        store.transition(record["record_id"], "approved", {
+            "reviewer": "fixture-reviewer", "reason": "fuzzy split fixture",
+            "label": "fast" if index % 2 == 0 else "quality",
+        })
+
+    manifest = store.build_manifest(task_type="routing", dev_fraction=0.2, test_fraction=0.2)
+    near_splits = {
+        row["split"] for row in manifest["examples"]
+        if row["sample"]["input"]["request"] in requests[:2]
+    }
+    assert len(near_splits) == 1
+
+
+def test_durable_teacher_queue_recovers_expired_worker_and_waits_for_human_review(tmp_path):
+    db_path = tmp_path / "pipeline.sqlite"
+    store = ModelPipelineStore(db_path)
+    sample = {**_sample(20), "role": "routing"}
+    inserted = store.record(sample, capture_authorized=True)
+    queued = store.enqueue_teacher(inserted["record_id"], "decision", capture_authorized=True)
+    assert store.enqueue_teacher(inserted["record_id"], "decision", capture_authorized=True)["duplicate"]
+    claimed = store.claim_teacher_job(queued["queue_id"], "teacher-a", lease_seconds=60)
+
+    # Simulate host crash after durable claim; lease expiry lets a new worker resume.
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute("UPDATE teacher_queue SET lease_expires=0 WHERE queue_id=?", (queued["queue_id"],))
+        db.commit()
+    finally:
+        db.close()
+    restarted_store = ModelPipelineStore(db_path)
+    resumed = restarted_store.claim_teacher_job(queued["queue_id"], "teacher-b", lease_seconds=60)
+    assert resumed["attempts"] == 2 and resumed["revision"] > claimed["revision"]
+
+    proposal = {
+        "schema_version": 1,
+        "example_id": inserted["record_id"],
+        "task": "decision",
+        "input": {"request": sample["input"]["request"],
+                  "options": sample["allowed_options"],
+                  "contract_version": sample["contract_version"]},
+        "raw_output": {"selected": "fast"},
+        "ideal_output": {"selected": "fast"},
+        "label": {"selected": "fast", "abstain": False},
+        "reason": "Fixture teacher selected legal option from captured contract.",
+        "confidence": 0.8,
+        "teacher": {"model": "synthetic-teacher", "revision": "fixture-v1"},
+        "evidence": [],
+    }
+    proposal["label"]["selected"] = "not-legal"
+
+    def repair(last, errors, attempt):
+        assert errors and attempt == 1
+        return {**last, "label": {"selected": "fast", "abstain": False}}
+
+    completed = restarted_store.submit_teacher_response(
+        queued["queue_id"], "teacher-b", resumed["revision"], proposal,
+        repair=repair, max_repairs=1,
+    )
+    assert completed["status"] == "verified"
+    assert completed["attempts"] == 2
+    assert completed["events"][-1]["repair_attempts"] == 1
+    stored = restarted_store.get_record(inserted["record_id"], retrieval_authorized=True)
+    assert stored["stage"] == "candidate"
+    assert stored["events"][-1]["human_approved"] is False
+    with pytest.raises(ValueError, match="no approved examples"):
+        restarted_store.build_manifest(task_type="routing")
+
+    restarted_store.transition(inserted["record_id"], "approved", {
+        "reviewer": "fixture-reviewer", "reason": "Reviewed teacher candidate", "label": "fast",
+    })
+    assert restarted_store.summary()["by_stage"]["approved"] == 1
+
+    second = restarted_store.record({**_sample(21), "role": "routing"}, capture_authorized=True)
+    second_queue = restarted_store.enqueue_teacher(second["record_id"], "decision", capture_authorized=True)
+    second_claim = restarted_store.claim_teacher_job(second_queue["queue_id"], "teacher-a")
+    paused_revision = restarted_store.pause_teacher_job(
+        second_queue["queue_id"], "teacher-a", expected_revision=second_claim["revision"],
+    )
+    resumed_claim = restarted_store.claim_teacher_job(second_queue["queue_id"], "teacher-b")
+    assert resumed_claim["revision"] > paused_revision
+    cancelled_revision = restarted_store.cancel_teacher_job(
+        second_queue["queue_id"], expected_revision=resumed_claim["revision"], worker_id="teacher-b",
+    )
+    final = restarted_store.get_teacher_job(second_queue["queue_id"], retrieval_authorized=True)
+    assert final["status"] == "cancelled" and final["revision"] == cancelled_revision
+    with pytest.raises(ValueError, match="not available for claim"):
+        restarted_store.claim_teacher_job(second_queue["queue_id"], "teacher-c")
 
 
 def test_rejected_example_cannot_be_promoted_and_is_not_exported(tmp_path):

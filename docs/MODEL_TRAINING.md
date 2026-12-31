@@ -19,7 +19,7 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 
 ## Compact Decision candidate training
 
-`ModelPipelineStore.build_manifest(task_type=...)` includes only human-approved examples and keeps each `group_id` inside one deterministic train/dev/test split. It also unions groups that share the same exact task input, allowed options, and contract version, preventing exact-content leakage across splits. Near-duplicate fuzzy detection remains unimplemented. The standalone CPU trainer checks the manifest hash, exact role/option contract, provenance and final human approval event before fitting. Example invocation:
+`ModelPipelineStore.build_manifest(task_type=...)` includes only human-approved examples and keeps each `group_id` inside one deterministic train/dev/test split. It also unions groups that share the same exact task input, allowed options, and contract version. Text-bearing `request`, `query`, `prompt`, `source`, `text`, and `candidate_texts` fields receive bounded character 4-gram Jaccard clustering at 0.80, preventing near-duplicate leakage across splits. Scans stop at 1,000,000 shingles or 250,000 comparisons and fail closed beyond those limits. The standalone CPU trainer checks the manifest hash, exact role/option contract, provenance and final human approval event before fitting. Example invocation:
 
 ```powershell
 python -m tools.model_training.train_decision_classical `
@@ -40,7 +40,11 @@ Decision capture is also opt-in: set `training_capture.enabled=true`, `training_
 
 The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher or infer labels. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
 
-`train-decision` runs the classical CPU trainer synchronously from the store's human-approved manifest and writes its candidate and report under `model_training/jobs/<job-id>`. Its shared job receipt starts as `queued`, then records `running` and `complete` or `failed`. Reruns verify deterministic existing outputs; recipe and manifest digest stay immutable for that job ID. This is not a background scheduler or teacher queue. `complete` and `cancelled` are terminal.
+`train-decision` runs the classical CPU trainer synchronously from the store's human-approved manifest and writes its candidate and report under `model_training/jobs/<job-id>`. Its shared job receipt starts as `queued`, then records `running` and `complete` or `failed`. Reruns verify deterministic existing outputs; recipe and manifest digest stay immutable for that job ID. Decision training remains a synchronous CLI, not a background scheduler. `complete` and `cancelled` are terminal.
+
+`TrainingOrchestrator` dispatches a registered role-specific adapter through this same receipt lifecycle and calls its resource-admission hook before entering `running`. Current production registration includes classical Decision only. Nomic has a strict manifest validator but no executable trainer adapter; preprocessing fine-tuning remains retired. Their jobs can be durably queued, but dispatch fails closed until those real adapters and acceptance gates exist. Fixture adapter tests prove lifecycle routing only, never model training.
+
+Teacher proposals use a durable SQLite queue keyed by captured record and task. `teacher-claim` obtains a fenced lease; after worker crash, another worker can reclaim it once lease expires. `teacher-submit` validates proposal schema and binds decision options, contract and request to captured data; verified proposals move only to `candidate`. Human approval still requires the separate `approve` command. Proposal JSON must stay under `state_dir`; the CLI does not invoke a model.
 
 ```powershell
 python -m tools.model_training.pipeline_cli --state-dir $stateDir summary
@@ -50,6 +54,14 @@ python -m tools.model_training.pipeline_cli --state-dir $stateDir approve RECORD
 python -m tools.model_training.pipeline_cli --state-dir $stateDir reject RECORD_ID --reason "Insufficient evidence"
 python -m tools.model_training.pipeline_cli --state-dir $stateDir build-manifest --task-type context_budget
 python -m tools.model_training.pipeline_cli --state-dir $stateDir train-decision --task-type context_budget --job-id context-budget-seed-17 --seed 17
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-enqueue RECORD_ID --task decision
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-list --status queued
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-claim QUEUE_ID --worker-id local-teacher
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-submit QUEUE_ID --worker-id local-teacher --expected-revision 2 --proposal-json model_training\proposals\response.json
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-show QUEUE_ID
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-requeue QUEUE_ID --expected-revision 3
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-pause QUEUE_ID --worker-id local-teacher --expected-revision 2
+python -m tools.model_training.pipeline_cli --state-dir $stateDir teacher-cancel QUEUE_ID --expected-revision 3
 python -m tools.model_training.pipeline_cli --state-dir $stateDir delete RECORD_ID --confirm-record-id RECORD_ID
 python -m tools.model_training.pipeline_cli --state-dir $stateDir activate --role context_budget --artifact candidate.json --qualification qualification.json --contract-version laya-decision-v1 --expected-revision 0 --reason "Paired qualification passed" --confirm-role context_budget
 python -m tools.model_training.pipeline_cli --state-dir $stateDir rollback --role context_budget --target-revision 1 --expected-revision 2 --reason "Restore prior qualified artifact" --confirm-role context_budget

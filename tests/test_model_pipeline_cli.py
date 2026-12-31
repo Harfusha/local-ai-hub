@@ -87,6 +87,37 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
     assert code == 0 and reused["reused"] is True
 
 
+def test_teacher_queue_cli_persists_claim_and_grounded_response_in_state_dir(tmp_path, capsys):
+    store = _store(tmp_path)
+    sample = {**_sample(12), "role": "routing"}
+    record = store.record(sample, capture_authorized=True)
+    code, queued = _run(tmp_path, capsys, "teacher-enqueue", record["record_id"], "--task", "decision")
+    assert code == 0 and queued["status"] == "queued"
+    code, claimed = _run(tmp_path, capsys, "teacher-claim", queued["queue_id"], "--worker-id", "local-teacher")
+    assert code == 0 and claimed["status"] == "running"
+    proposal = {
+        "schema_version": 1, "example_id": record["record_id"], "task": "decision",
+        "input": {"request": "Review the captured routing request.", "options": sample["allowed_options"],
+                  "contract_version": sample["contract_version"]},
+        "raw_output": {"selected": "compact"}, "ideal_output": {"selected": "compact"},
+        "label": {"selected": "compact", "abstain": False},
+        "reason": "Select legal option from captured contract.", "confidence": 0.7,
+        "teacher": {"model": "synthetic-teacher", "revision": "fixture-v1"}, "evidence": [],
+    }
+    proposal_path = tmp_path / "model_training" / "proposals" / "reply.json"
+    proposal_path.parent.mkdir(parents=True)
+    proposal_path.write_text(json.dumps(proposal), encoding="utf-8")
+    code, submitted = _run(
+        tmp_path, capsys, "teacher-submit", queued["queue_id"], "--worker-id", "local-teacher",
+        "--expected-revision", str(claimed["revision"]), "--proposal-json", str(proposal_path),
+    )
+    assert code == 0 and submitted["status"] == "verified", submitted
+    assert store.get_record(record["record_id"], retrieval_authorized=True)["stage"] == "candidate"
+
+    code, listed = _run(tmp_path, capsys, "teacher-list", "--status", "verified")
+    assert code == 0 and listed["jobs"][0]["queue_id"] == queued["queue_id"]
+
+
 def test_cli_approve_valid_label_then_build_immutable_manifest(tmp_path, capsys, monkeypatch):
     store = _store(tmp_path)
     for index in range(40):

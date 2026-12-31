@@ -19,6 +19,9 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
             "rejected": 0,
         },
         "by_task_type": {},
+        "teacher_queue_count": 0,
+        "teacher_queue_by_status": {"queued": 0, "running": 0, "paused": 0,
+                                    "verified": 0, "abstained": 0, "cancelled": 0},
     }
 
 
@@ -26,12 +29,15 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
     row = store.record({
         "task_types": ["decision", "retrieval"],
+        "role": "context_budget",
         "input": {"typed": True},
+        "allowed_options": ["compact", "standard"],
         "contract_version": "v1",
         "group_id": "group-1",
         "provenance": {"source": "authorized-local"},
     }, capture_authorized=True)
     store.transition(row["record_id"], "normalized", {"normalizer": "v1"})
+    store.enqueue_teacher(row["record_id"], "decision", capture_authorized=True)
     app = AppStatusMixin()
     app.model_pipeline = store
 
@@ -41,6 +47,9 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
         "example_count": 1,
         "by_stage": {"raw": 0, "normalized": 1, "candidate": 0, "approved": 0, "rejected": 0},
         "by_task_type": {"decision": 1, "retrieval": 1},
+        "teacher_queue_count": 1,
+        "teacher_queue_by_status": {"queued": 1, "running": 0, "paused": 0,
+                                    "verified": 0, "abstained": 0, "cancelled": 0},
     }
     assert "sample" not in result
 

@@ -14,6 +14,7 @@ import re
 import sqlite3
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager
 from typing import Any, Mapping
 
@@ -36,6 +37,11 @@ _JOB_STATE_EDGES = {
 }
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _RECORD_ID = re.compile(r"[0-9a-f]{32}\Z")
+_NEAR_DUPLICATE_JACCARD = 0.80
+_MAX_SPLIT_SHINGLES = 1_000_000
+_MAX_DUPLICATE_COMPARISONS = 250_000
+_NEAR_TEXT_FIELDS = frozenset({"request", "query", "prompt", "source", "text", "candidate_texts"})
+_TEACHER_TASKS = frozenset({"decision", "embedding", "preprocessing"})
 
 
 def _json(value: Any) -> str:
@@ -44,6 +50,32 @@ def _json(value: Any) -> str:
 
 def _sha256(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+def _near_duplicate_text(value: Any, field: str = "") -> str:
+    parts: list[str] = []
+
+    def visit(item: Any, key: str) -> None:
+        if isinstance(item, Mapping):
+            for child_key in sorted(item):
+                if isinstance(child_key, str):
+                    visit(item[child_key], child_key.casefold())
+        elif isinstance(item, list):
+            for child in item:
+                visit(child, key)
+        elif isinstance(item, str) and key in _NEAR_TEXT_FIELDS and len(item) >= 32:
+            normalized = " ".join(unicodedata.normalize("NFKC", item).split())
+            if key != "source":
+                normalized = normalized.casefold()
+            if normalized:
+                parts.append(f"{key}:{normalized}")
+
+    visit(value, field.casefold())
+    return "\n".join(parts)
+
+
+def _char_shingles(text: str) -> set[str]:
+    return {text[index:index + 4] for index in range(max(0, len(text) - 3))}
 
 
 class ModelPipelineStore:
@@ -85,6 +117,28 @@ class ModelPipelineStore:
                 CREATE TABLE IF NOT EXISTS job_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     job_id TEXT NOT NULL REFERENCES jobs(job_id),
+                    revision INTEGER NOT NULL,
+                    event_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS teacher_queue (
+                    queue_id TEXT PRIMARY KEY,
+                    record_id TEXT NOT NULL REFERENCES examples(record_id),
+                    task TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    revision INTEGER NOT NULL,
+                    worker_id TEXT,
+                    lease_expires REAL,
+                    proposal_json TEXT,
+                    errors_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    UNIQUE(record_id, task)
+                );
+                CREATE TABLE IF NOT EXISTS teacher_queue_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    queue_id TEXT NOT NULL REFERENCES teacher_queue(queue_id),
                     revision INTEGER NOT NULL,
                     event_json TEXT NOT NULL,
                     created_at REAL NOT NULL
@@ -180,15 +234,21 @@ class ModelPipelineStore:
         """Return aggregate stage and role counts without exposing example content."""
         stages = {stage: 0 for stage in _STAGE_EDGES}
         task_counts: dict[str, int] = {}
+        teacher_statuses = {status: 0 for status in ("queued", "running", "paused", "verified", "abstained", "cancelled")}
         with self._connect() as db:
             for row in db.execute("SELECT stage, task_types FROM examples ORDER BY record_id"):
                 stages[row["stage"]] += 1
                 for task in json.loads(row["task_types"]):
                     task_counts[task] = task_counts.get(task, 0) + 1
+            for row in db.execute("SELECT status, COUNT(*) AS count FROM teacher_queue GROUP BY status"):
+                if row["status"] in teacher_statuses:
+                    teacher_statuses[row["status"]] = row["count"]
         return {
             "example_count": sum(stages.values()),
             "by_stage": stages,
             "by_task_type": dict(sorted(task_counts.items())),
+            "teacher_queue_count": sum(teacher_statuses.values()),
+            "teacher_queue_by_status": teacher_statuses,
         }
 
     def get_record(self, record_id: str, *, retrieval_authorized: bool) -> dict[str, Any] | None:
@@ -273,6 +333,9 @@ class ModelPipelineStore:
             found = db.execute("SELECT 1 FROM examples WHERE record_id=?", (record_id,)).fetchone()
             if found is None:
                 return False
+            db.execute("DELETE FROM teacher_queue_events WHERE queue_id IN (SELECT queue_id FROM teacher_queue WHERE record_id=?)",
+                       (record_id,))
+            db.execute("DELETE FROM teacher_queue WHERE record_id=?", (record_id,))
             db.execute("DELETE FROM example_events WHERE record_id=?", (record_id,))
             db.execute("DELETE FROM examples WHERE record_id=?", (record_id,))
             return True
@@ -315,6 +378,39 @@ class ModelPipelineStore:
             left, right = find(group), find(previous)
             if left != right:
                 parent[max(left, right)] = min(left, right)
+        shingle_buckets: dict[str, list[int]] = {}
+        record_shingles: list[set[str]] = []
+        record_groups: list[str] = []
+        shingle_count = 0
+        comparisons = 0
+        for index, row in enumerate(selected):
+            sample = json.loads(row["sample_json"])
+            shingles = _char_shingles(_near_duplicate_text(sample.get("input")))
+            shingle_count += len(shingles)
+            if shingle_count > _MAX_SPLIT_SHINGLES:
+                raise ValueError("split duplicate scan exceeds bounded shingle limit")
+            candidates: set[int] = set()
+            for shingle in shingles:
+                candidates.update(shingle_buckets.get(shingle, ()))
+            group = row["group_id"]
+            for previous_index in sorted(candidates):
+                previous_group = record_groups[previous_index]
+                if find(group) == find(previous_group):
+                    continue
+                comparisons += 1
+                if comparisons > _MAX_DUPLICATE_COMPARISONS:
+                    raise ValueError("split duplicate scan exceeds comparison limit; review examples before retry")
+                previous_shingles = record_shingles[previous_index]
+                union_size = len(shingles | previous_shingles)
+                similarity = len(shingles & previous_shingles) / union_size if union_size else 1.0
+                if similarity >= _NEAR_DUPLICATE_JACCARD:
+                    left, right = find(group), find(previous_group)
+                    if left != right:
+                        parent[max(left, right)] = min(left, right)
+            record_shingles.append(shingles)
+            record_groups.append(group)
+            for shingle in sorted(shingles):
+                shingle_buckets.setdefault(shingle, []).append(index)
         independent_groups = sorted({find(group) for group in group_ids},
                                     key=lambda group: _sha256(group.encode("utf-8")))
         test_count = max(1, round(len(independent_groups) * test_fraction))
@@ -405,3 +501,259 @@ class ModelPipelineStore:
         return {"job_id": row["job_id"], "recipe": json.loads(row["recipe"]),
                 "manifest_sha256": row["manifest_sha256"], "state": row["state"],
                 "revision": row["revision"], "checkpoint": json.loads(row["checkpoint_json"])}
+
+    def enqueue_teacher(self, record_id: str, task: str, *, capture_authorized: bool) -> dict[str, Any]:
+        """Idempotently queue one teacher proposal for an already captured record."""
+        if capture_authorized is not True:
+            raise PermissionError("explicit authorized local capture is required")
+        if task not in _TEACHER_TASKS:
+            raise ValueError("unsupported teacher task")
+        now = time.time()
+        queue_id = _sha256(f"{record_id}\0{task}".encode("utf-8"))[:32]
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            record = db.execute("SELECT stage, sample_json FROM examples WHERE record_id=?", (record_id,)).fetchone()
+            if record is None:
+                raise KeyError(record_id)
+            if record["stage"] not in {"raw", "normalized"}:
+                raise ValueError("teacher queue accepts only unreviewed examples")
+            sample = json.loads(record["sample_json"])
+            source_input = sample.get("input")
+            if task == "decision" and (not isinstance(sample.get("allowed_options"), list)
+                                        or not isinstance(sample.get("role"), str)):
+                raise ValueError("decision teacher queue needs a typed role and allowed_options")
+            if task == "embedding" and (not isinstance(source_input, Mapping)
+                                        or not isinstance(source_input.get("query"), str)):
+                raise ValueError("embedding teacher queue needs a recorded query")
+            if task == "preprocessing" and (not isinstance(source_input, Mapping)
+                                            or not isinstance(source_input.get("source"), str)):
+                raise ValueError("preprocessing teacher queue needs a recorded source")
+            existing = db.execute("SELECT queue_id, status, revision FROM teacher_queue WHERE queue_id=?",
+                                  (queue_id,)).fetchone()
+            if existing:
+                return {"queue_id": existing["queue_id"], "status": existing["status"],
+                        "revision": existing["revision"], "duplicate": True}
+            db.execute("INSERT INTO teacher_queue VALUES (?, ?, ?, 'queued', 0, 1, NULL, NULL, NULL, '[]', ?, ?)",
+                       (queue_id, record_id, task, now, now))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, 1, ?, ?)",
+                       (queue_id, _json({"status": "queued", "event": "enqueued"}), now))
+        return {"queue_id": queue_id, "status": "queued", "revision": 1, "duplicate": False}
+
+    def list_teacher_queue(self, *, status: str | None = None, limit: int = 100,
+                           offset: int = 0) -> list[dict[str, Any]]:
+        if status is not None and status not in {"queued", "running", "paused", "verified", "abstained", "cancelled"}:
+            raise ValueError("unsupported teacher queue status")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("limit must be an integer from 1 through 500")
+        if type(offset) is not int or not 0 <= offset <= 1_000_000:
+            raise ValueError("offset must be an integer from 0 through 1000000")
+        query = "SELECT queue_id, record_id, task, status, attempts, revision, lease_expires, created_at, updated_at FROM teacher_queue"
+        parameters: list[Any] = []
+        if status is not None:
+            query += " WHERE status=?"
+            parameters.append(status)
+        query += " ORDER BY created_at, queue_id LIMIT ? OFFSET ?"
+        parameters.extend((limit, offset))
+        with self._connect() as db:
+            rows = db.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_teacher_job(self, queue_id: str, *, retrieval_authorized: bool) -> dict[str, Any] | None:
+        if retrieval_authorized is not True:
+            raise PermissionError("explicit authorized local retrieval is required")
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
+            if row is None:
+                return None
+            events = db.execute("SELECT revision, event_json, created_at FROM teacher_queue_events WHERE queue_id=? ORDER BY revision",
+                                (queue_id,)).fetchall()
+        return {
+            "queue_id": row["queue_id"], "record_id": row["record_id"], "task": row["task"],
+            "status": row["status"], "attempts": row["attempts"], "revision": row["revision"],
+            "worker_id": row["worker_id"], "lease_expires": row["lease_expires"],
+            "proposal": json.loads(row["proposal_json"]) if row["proposal_json"] else None,
+            "errors": json.loads(row["errors_json"]),
+            "events": [{"revision": event["revision"], **json.loads(event["event_json"]),
+                        "created_at": event["created_at"]} for event in events],
+        }
+
+    def claim_teacher_job(self, queue_id: str, worker_id: str, *, lease_seconds: int = 300) -> dict[str, Any]:
+        if not isinstance(worker_id, str) or not _ID.fullmatch(worker_id):
+            raise ValueError("worker_id must be a valid identifier")
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be an integer from 10 through 3600")
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
+            if row is None:
+                raise KeyError(queue_id)
+            recoverable = row["status"] in {"queued", "paused"} or (
+                row["status"] == "running" and isinstance(row["lease_expires"], (int, float))
+                and row["lease_expires"] <= now
+            )
+            if not recoverable:
+                raise ValueError("teacher job is not available for claim")
+            revision, attempts, expiry = row["revision"] + 1, row["attempts"] + 1, now + lease_seconds
+            db.execute("UPDATE teacher_queue SET status='running', attempts=?, revision=?, worker_id=?, lease_expires=?, updated_at=? WHERE queue_id=?",
+                       (attempts, revision, worker_id, expiry, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, revision, _json({"status": "running", "worker_id": worker_id,
+                                                  "attempt": attempts, "lease_expires": expiry}), now))
+        return {"queue_id": queue_id, "record_id": row["record_id"], "task": row["task"],
+                "status": "running", "attempts": attempts, "revision": revision,
+                "lease_expires": expiry}
+
+    def submit_teacher_response(self, queue_id: str, worker_id: str, expected_revision: int,
+                                proposal: Mapping[str, Any], *,
+                                repair: Any = None, max_repairs: int = 2) -> dict[str, Any]:
+        """Validate and persist teacher output under the active queue lease."""
+        from .training_teacher import TeacherRepairResult, TeacherValidation, validate_with_repair
+
+        queued = self.get_teacher_job(queue_id, retrieval_authorized=True)
+        if queued is None:
+            raise KeyError(queue_id)
+        if queued["status"] != "running" or queued["worker_id"] != worker_id or queued["revision"] != expected_revision:
+            raise ValueError("teacher queue claim changed; reload before submitting")
+        record = self.get_record(queued["record_id"], retrieval_authorized=True)
+        if record is None:
+            raise KeyError(queued["record_id"])
+        input_value = record["sample"].get("input")
+        source_text = input_value.get("source") if isinstance(input_value, Mapping) else None
+        if repair is None:
+            repair = lambda _proposal, _errors, _attempt: None
+            max_repairs = 0
+        result = validate_with_repair(proposal, repair=repair, source_text=source_text,
+                                      max_repairs=max_repairs)
+        validation = result.validation
+        mismatches: list[str] = []
+        candidate = validation.proposal
+        if candidate.get("example_id") != queued["record_id"]:
+            mismatches.append("proposal example_id does not match queued record")
+        if candidate.get("task") != queued["task"]:
+            mismatches.append("proposal task does not match queued task")
+        candidate_input = candidate.get("input")
+        if queued["task"] == "decision" and isinstance(candidate_input, Mapping):
+            sample = record["sample"]
+            if candidate_input.get("options") != sample.get("allowed_options"):
+                mismatches.append("proposal options do not match captured allowed_options")
+            if candidate_input.get("contract_version") != sample.get("contract_version"):
+                mismatches.append("proposal contract_version does not match captured contract")
+            if isinstance(input_value, Mapping) and "request" in input_value and candidate_input.get("request") != input_value.get("request"):
+                mismatches.append("proposal request does not match captured request")
+        elif queued["task"] == "embedding" and isinstance(candidate_input, Mapping) and isinstance(input_value, Mapping):
+            for key in ("query", "candidate_ids", "candidate_texts"):
+                if key in input_value and candidate_input.get(key) != input_value.get(key):
+                    mismatches.append(f"proposal {key} does not match captured input")
+        elif queued["task"] == "preprocessing" and isinstance(candidate_input, Mapping) and isinstance(input_value, Mapping):
+            if candidate_input.get("source") != input_value.get("source"):
+                mismatches.append("proposal source does not match captured source")
+        if mismatches:
+            validation = TeacherValidation("abstained", candidate, (*validation.errors, *mismatches))
+            result = TeacherRepairResult(validation, result.attempts)
+        now = time.time()
+        proposal_json = _json(dict(validation.proposal)) if validation.proposal else None
+        errors_json = _json(list(validation.errors))
+        status = "verified" if validation.verified else "abstained"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
+            if (row is None or row["status"] != "running" or row["worker_id"] != worker_id
+                    or row["revision"] != expected_revision or row["lease_expires"] is None
+                    or row["lease_expires"] <= now):
+                raise ValueError("teacher queue claim expired or changed before submission")
+            revision = row["revision"] + 1
+            if validation.verified:
+                example = db.execute("SELECT stage FROM examples WHERE record_id=?", (row["record_id"],)).fetchone()
+                if example is None or example["stage"] not in {"raw", "normalized"}:
+                    raise ValueError("queued example changed before teacher result submission")
+                if example["stage"] == "raw":
+                    db.execute("UPDATE examples SET stage='normalized', updated_at=? WHERE record_id=?",
+                               (now, row["record_id"]))
+                    db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, 'normalized', ?, ?)",
+                               (row["record_id"], _json({"normalizer": "teacher-response-validation-v1"}), now))
+                event = {
+                    "teacher_proposal_id": queue_id,
+                    "teacher": validation.proposal.get("teacher"),
+                    "label": validation.proposal.get("label"),
+                    "reason": validation.proposal.get("reason"),
+                    "confidence": validation.proposal.get("confidence"),
+                    "evidence": validation.proposal.get("evidence"),
+                    "teacher_verified": True,
+                    "human_approved": False,
+                }
+                db.execute("UPDATE examples SET stage='candidate', updated_at=? WHERE record_id=?",
+                           (now, row["record_id"]))
+                db.execute("INSERT INTO example_events(record_id, stage, event_json, created_at) VALUES (?, 'candidate', ?, ?)",
+                           (row["record_id"], _json(event), now))
+            event = {"status": status, "errors": list(validation.errors),
+                     "repair_attempts": len(result.attempts) - 1,
+                     "validation_history": [{"status": attempt.status,
+                                             "errors": list(attempt.errors)}
+                                            for attempt in result.attempts],
+                     "proposal_sha256": _sha256(proposal_json.encode("utf-8")) if proposal_json else None}
+            db.execute("UPDATE teacher_queue SET status=?, revision=?, worker_id=NULL, lease_expires=NULL, proposal_json=?, errors_json=?, updated_at=? WHERE queue_id=?",
+                       (status, revision, proposal_json, errors_json, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, revision, _json(event), now))
+        return self.get_teacher_job(queue_id, retrieval_authorized=True) or {}
+
+    def requeue_teacher_job(self, queue_id: str, *, expected_revision: int) -> int:
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status, revision FROM teacher_queue WHERE queue_id=?", (queue_id,)).fetchone()
+            if row is None:
+                raise KeyError(queue_id)
+            if row["revision"] != expected_revision:
+                raise ValueError("teacher queue revision changed; reload before retrying")
+            if row["status"] != "abstained":
+                raise ValueError("only an abstained teacher job can be requeued")
+            revision = expected_revision + 1
+            db.execute("UPDATE teacher_queue SET status='queued', revision=?, worker_id=NULL, lease_expires=NULL, updated_at=? WHERE queue_id=?",
+                       (revision, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, revision, _json({"status": "queued", "event": "requeued"}), now))
+        return revision
+
+    def pause_teacher_job(self, queue_id: str, worker_id: str, *, expected_revision: int) -> int:
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status, revision, worker_id, lease_expires FROM teacher_queue WHERE queue_id=?",
+                             (queue_id,)).fetchone()
+            if row is None:
+                raise KeyError(queue_id)
+            if (row["status"] != "running" or row["worker_id"] != worker_id
+                    or row["revision"] != expected_revision or row["lease_expires"] is None
+                    or row["lease_expires"] <= now):
+                raise ValueError("teacher queue claim expired or changed before pause")
+            revision = expected_revision + 1
+            db.execute("UPDATE teacher_queue SET status='paused', revision=?, worker_id=NULL, lease_expires=NULL, updated_at=? WHERE queue_id=?",
+                       (revision, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, revision, _json({"status": "paused", "worker_id": worker_id}), now))
+        return revision
+
+    def cancel_teacher_job(self, queue_id: str, *, expected_revision: int,
+                           worker_id: str | None = None) -> int:
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status, revision, worker_id, lease_expires FROM teacher_queue WHERE queue_id=?",
+                             (queue_id,)).fetchone()
+            if row is None:
+                raise KeyError(queue_id)
+            if row["revision"] != expected_revision:
+                raise ValueError("teacher queue revision changed; reload before cancelling")
+            if row["status"] not in {"queued", "paused", "running", "abstained"}:
+                raise ValueError("teacher job cannot be cancelled from its current state")
+            if row["status"] == "running" and (worker_id != row["worker_id"]
+                    or row["lease_expires"] is None or row["lease_expires"] <= now):
+                raise ValueError("active teacher lease is required to cancel a running job")
+            revision = expected_revision + 1
+            db.execute("UPDATE teacher_queue SET status='cancelled', revision=?, worker_id=NULL, lease_expires=NULL, updated_at=? WHERE queue_id=?",
+                       (revision, now, queue_id))
+            db.execute("INSERT INTO teacher_queue_events(queue_id, revision, event_json, created_at) VALUES (?, ?, ?, ?)",
+                       (queue_id, revision, _json({"status": "cancelled"}), now))
+        return revision

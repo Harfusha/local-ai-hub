@@ -28,6 +28,9 @@ def test_summary_counts_stages_and_shared_task_types_without_sample_payload(tmp_
         "example_count": 2,
         "by_stage": {"raw": 1, "normalized": 1, "candidate": 0, "approved": 0, "rejected": 0},
         "by_task_type": {"decision": 2, "retrieval": 1},
+        "teacher_queue_count": 0,
+        "teacher_queue_by_status": {"queued": 0, "running": 0, "paused": 0,
+                                    "verified": 0, "abstained": 0, "cancelled": 0},
     }
     assert "sample" not in store.summary()
     assert second["record_id"] != first["record_id"]
@@ -51,7 +54,8 @@ def test_get_record_requires_authorization_and_returns_exact_event_history(tmp_p
 
 def test_delete_removes_exact_record_and_events_and_is_idempotent(tmp_path):
     store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
-    first = store.record(_sample(4), capture_authorized=True)
+    first = store.record({**_sample(4), "role": "decision"}, capture_authorized=True)
+    queued = store.enqueue_teacher(first["record_id"], "decision", capture_authorized=True)
     second = store.record(_sample(5), capture_authorized=True)
     with pytest.raises(PermissionError, match="authorized local deletion"):
         store.delete_record(first["record_id"], deletion_authorized=False)
@@ -61,8 +65,10 @@ def test_delete_removes_exact_record_and_events_and_is_idempotent(tmp_path):
     assert store.delete_record(first["record_id"], deletion_authorized=True) is True
     assert store.delete_record(first["record_id"], deletion_authorized=True) is False
     assert store.get_record(first["record_id"], retrieval_authorized=True) is None
+    assert store.get_teacher_job(queued["queue_id"], retrieval_authorized=True) is None
     assert store.get_record(second["record_id"], retrieval_authorized=True) is not None
     assert store.summary()["example_count"] == 1
+    assert store.summary()["teacher_queue_count"] == 0
 
 
 def test_list_records_is_authorized_metadata_only_and_filters_before_paging(tmp_path):

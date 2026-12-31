@@ -19,11 +19,13 @@ try:
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
     from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
+    from local_ai_hub.training_orchestrator import TrainingOrchestrator
 except ImportError:  # Running the module from a source checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
     from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
+    from local_ai_hub.training_orchestrator import TrainingOrchestrator
 
 
 def _state_dir(raw: str) -> Path:
@@ -65,6 +67,28 @@ def _manifest_target(state_dir: Path, raw: str | None, task_type: str, digest: s
     except ValueError as exc:
         raise ValueError("manifest output must stay under state_dir") from exc
     return resolved
+
+
+def _read_state_json(state_dir: Path, raw: str) -> dict[str, Any]:
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = state_dir / candidate
+    target = Path(os.path.abspath(os.path.normpath(str(candidate))))
+    try:
+        parts = target.relative_to(state_dir).parts
+    except ValueError as exc:
+        raise ValueError("JSON input must stay under state_dir") from exc
+    current = state_dir
+    for part in parts:
+        current = current / part
+        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+            raise ValueError("JSON input cannot traverse a symlink or junction")
+    if not target.is_file() or target.stat().st_size > 1_000_000:
+        raise ValueError("JSON input must be an existing file no larger than 1000000 bytes")
+    value = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("JSON input must contain an object")
+    return value
 
 
 def _reviewer() -> str:
@@ -142,34 +166,14 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
     if job_dir.is_symlink() or (hasattr(job_dir, "is_junction") and job_dir.is_junction()):
         raise ValueError("job output directory cannot be a symlink or junction")
     job_dir.mkdir(parents=True, exist_ok=True)
-    recipe = {"kind": "decision_classical", "role": task_type, "seed": seed, "trainer_version": 1}
-    current = store.get_job(job_id)
-    if current is not None and (current["recipe"] != recipe or current["manifest_sha256"] != manifest_sha):
-        raise ValueError("job recipe and manifest are immutable; create a new job ID")
-    if current is None:
-        revision = store.save_job(job_id, recipe, manifest_sha, "queued")
-    else:
-        if current["state"] == "complete":
-            return {"job_id": job_id, "state": "complete", "revision": current["revision"],
-                    "checkpoint": current["checkpoint"], "reused": True}
-        if current["state"] == "running":
-            raise ValueError("job is already running; inspect its receipt before retrying")
-        if current["state"] == "failed":
-            revision = store.save_job(job_id, recipe, manifest_sha, "queued",
-                                      current["checkpoint"], expected_revision=current["revision"])
-        elif current["state"] == "paused":
-            revision = current["revision"]
-        elif current["state"] == "queued":
-            revision = current["revision"]
-        else:
-            raise ValueError(f"job cannot run from state {current['state']}")
-    revision = store.save_job(job_id, recipe, manifest_sha, "running", expected_revision=revision)
+    recipe = {"trainer": "decision_classical", "kind": "decision_classical",
+              "role": task_type, "seed": seed, "trainer_version": 1}
     artifact_path = job_dir / "candidate.json"
     report_path = job_dir / "training-report.json"
     if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
            for path in (artifact_path, report_path)):
         raise ValueError("job artifacts cannot be symlinks or junctions")
-    try:
+    def run_decision(job: Mapping[str, Any]) -> Mapping[str, Any]:
         artifact, report = train_manifest(manifest, role=task_type, seed=seed)
         if artifact_path.exists():
             existing_artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
@@ -185,7 +189,7 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
                 raise ValueError("existing job report does not match deterministic rerun")
         else:
             write_report(report_path, report)
-        checkpoint = {
+        return {
             "artifact": str(artifact_path.relative_to(state_dir)),
             "artifact_sha256": artifact_sha,
             "report": str(report_path.relative_to(state_dir)),
@@ -193,14 +197,11 @@ def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_t
             "qualification": report.get("qualification"),
             "example_count": sum(report.get("split_counts", {}).values()),
         }
-        revision = store.save_job(job_id, recipe, manifest_sha, "complete", checkpoint,
-                                  expected_revision=revision)
-    except Exception as exc:
-        store.save_job(job_id, recipe, manifest_sha, "failed",
-                       {"error_type": type(exc).__name__}, expected_revision=revision)
-        raise
-    return {"job_id": job_id, "state": "complete", "revision": revision,
-            "manifest_sha256": manifest_sha, **checkpoint}
+
+    orchestrator = TrainingOrchestrator(store)
+    orchestrator.register("decision_classical", run_decision)
+    orchestrator.enqueue(job_id, recipe, manifest_sha)
+    return {"manifest_sha256": manifest_sha, **orchestrator.run(job_id)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -232,6 +233,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     train.add_argument("--task-type", required=True)
     train.add_argument("--job-id", required=True)
     train.add_argument("--seed", type=int, default=17)
+    enqueue = sub.add_parser("teacher-enqueue")
+    enqueue.add_argument("record_id")
+    enqueue.add_argument("--task", choices=("decision", "embedding", "preprocessing"), required=True)
+    teacher_list = sub.add_parser("teacher-list")
+    teacher_list.add_argument("--status", choices=("queued", "running", "paused", "verified", "abstained", "cancelled"))
+    teacher_list.add_argument("--limit", type=int, default=100)
+    teacher_list.add_argument("--offset", type=int, default=0)
+    teacher_show = sub.add_parser("teacher-show")
+    teacher_show.add_argument("queue_id")
+    claim = sub.add_parser("teacher-claim")
+    claim.add_argument("queue_id")
+    claim.add_argument("--worker-id", required=True)
+    claim.add_argument("--lease-seconds", type=int, default=300)
+    submit = sub.add_parser("teacher-submit")
+    submit.add_argument("queue_id")
+    submit.add_argument("--worker-id", required=True)
+    submit.add_argument("--expected-revision", type=int, required=True)
+    submit.add_argument("--proposal-json", required=True)
+    requeue = sub.add_parser("teacher-requeue")
+    requeue.add_argument("queue_id")
+    requeue.add_argument("--expected-revision", type=int, required=True)
+    pause = sub.add_parser("teacher-pause")
+    pause.add_argument("queue_id")
+    pause.add_argument("--worker-id", required=True)
+    pause.add_argument("--expected-revision", type=int, required=True)
+    cancel = sub.add_parser("teacher-cancel")
+    cancel.add_argument("queue_id")
+    cancel.add_argument("--expected-revision", type=int, required=True)
+    cancel.add_argument("--worker-id")
     activate = sub.add_parser("activate")
     activate.add_argument("--role", required=True)
     activate.add_argument("--artifact", required=True)
@@ -280,6 +310,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "train-decision":
             result = _run_decision_training(store, state_dir, task_type=args.task_type,
                                             job_id=args.job_id, seed=args.seed)
+        elif args.command == "teacher-enqueue":
+            result = store.enqueue_teacher(args.record_id, args.task, capture_authorized=True)
+        elif args.command == "teacher-list":
+            result = {"jobs": store.list_teacher_queue(status=args.status,
+                        limit=args.limit, offset=args.offset)}
+        elif args.command == "teacher-show":
+            result = store.get_teacher_job(args.queue_id, retrieval_authorized=True)
+            if result is None:
+                raise KeyError(args.queue_id)
+        elif args.command == "teacher-claim":
+            result = store.claim_teacher_job(args.queue_id, args.worker_id,
+                                              lease_seconds=args.lease_seconds)
+        elif args.command == "teacher-submit":
+            proposal = _read_state_json(state_dir, args.proposal_json)
+            result = store.submit_teacher_response(args.queue_id, args.worker_id,
+                args.expected_revision, proposal)
+        elif args.command == "teacher-requeue":
+            result = {"queue_id": args.queue_id, "revision": store.requeue_teacher_job(
+                args.queue_id, expected_revision=args.expected_revision)}
+        elif args.command == "teacher-pause":
+            result = {"queue_id": args.queue_id, "revision": store.pause_teacher_job(
+                args.queue_id, args.worker_id, expected_revision=args.expected_revision)}
+        elif args.command == "teacher-cancel":
+            result = {"queue_id": args.queue_id, "revision": store.cancel_teacher_job(
+                args.queue_id, expected_revision=args.expected_revision, worker_id=args.worker_id)}
         elif args.command == "activate":
             if args.confirm_role != args.role:
                 raise ValueError("--confirm-role must exactly match role")
