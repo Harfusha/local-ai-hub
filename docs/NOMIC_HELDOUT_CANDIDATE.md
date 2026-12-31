@@ -210,7 +210,11 @@ with `--dataset`, `--review-policy` and `--output`. Bind the exact saved bytes.
 Use all three hashes in `candidate_measurement.producer` as policy bindings
 alongside the run, host, dataset, model and report hashes. These identify
 the execution, ranking and service files on disk around the measurement.
-They do not attest the installed process.
+Managed installations also compare the package fingerprint captured at
+startup with disk before admitting the owner and before accepting results.
+Missing or changed sources block measurement or invalidate the result.
+Unmanaged development runs have no startup binding. These disk comparisons
+cannot attest the code loaded in memory.
 
 For both devices, independently check and bind `terminal_sha256`,
 `operator_attestation_sha256` and `runtime_manifest_sha256` from

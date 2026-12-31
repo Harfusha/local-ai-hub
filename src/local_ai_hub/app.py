@@ -562,6 +562,8 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
                     self.runtime_source_sha256 = package_source_fingerprint()
                 except (OSError, ValueError):
                     pass
+                # Even a failed capture must distinguish managed from development runs.
+                self.services._managed_startup_source_sha256 = self.runtime_source_sha256
         except BaseException as startup_error:
             if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
                 try:

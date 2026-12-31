@@ -34,7 +34,8 @@ def _holdout_bytes(per_language=20) -> bytes:
 
 @pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest",
                                            "wrong_input", "duplicate_request", "wrong_expiry", "wrong_item_count",
-                                           "reordered", "partial", "cleanup_unknown", "failure_vectors"])
+                                           "reordered", "partial", "cleanup_unknown", "failure_vectors",
+                                           "stale_startup", "unknown_startup", "source_changed", "unreadable"])
 def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case, tmp_path):
     class FakeEmbeddingModel:
         def __init__(self, config):
@@ -45,6 +46,13 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     service = object.__new__(service_repository.ServiceRepositoryMixin)
     service.config = config
     service.embeddings = owner
+    if producer_case in {"valid", "stale_startup", "unknown_startup", "source_changed", "unreadable"}:
+        service._managed_startup_source_sha256 = None if producer_case == "unknown_startup" else "a" * 64
+    fingerprints = {
+        "stale_startup": ["b" * 64],
+        "source_changed": ["a" * 64, "b" * 64],
+        "unreadable": [OSError("unavailable")],
+    }.get(producer_case, ["a" * 64, "a" * 64])
     route_calls = []
 
     def run_route(actual_owner, callback, *, wait_timeout, require_current_owner):
@@ -176,7 +184,8 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
                     "operator_attestation": producer},
                 "rankings_vectors": returned_vectors}
 
-    with (patch.object(service_repository, "current_execution_budget", return_value=object()),
+    with (patch("local_ai_hub.runtime_source_identity.package_source_fingerprint", side_effect=fingerprints),
+          patch.object(service_repository, "current_execution_budget", return_value=object()),
           patch("local_ai_hub.embeddings.EmbeddingModel", FakeEmbeddingModel),
           patch("local_ai_hub.model_capability_matrix.host_fingerprint", return_value="c" * 64),
           patch("local_ai_hub.nomic_candidate_execution.run_nomic_heldout_candidate", side_effect=run_owner)):
@@ -185,6 +194,13 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
             approved_runtime_manifest_sha256=RUNTIME_ROSTER_SHA, runtime_manifest_raw=b"manifest",
             heldout_attestation=attestation, valid_until=attestation["valid_until"])
 
+    if producer_case in {"stale_startup", "unknown_startup", "unreadable"}:
+        assert result["success"] is False and result["operation_not_started"] is True
+        assert result["error_code"] == "nomic_holdout_startup_source_unverified"
+        assert not route_calls
+        return
+    if producer_case == "source_changed":
+        assert len(route_calls) == 1 and returned_vectors
     if producer_case == "failure_vectors":
         assert result["success"] is False and result["outcome_unknown"] is True
         assert "rankings_vectors" not in result and "metadata" not in result
@@ -326,6 +342,35 @@ def test_holdout_rejects_wire_alias_before_owner_lookup(device):
     fingerprint.assert_not_called()
     assert result["operation_not_started"] is True
     assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
+
+
+@pytest.mark.parametrize("capture", ["a" * 64, OSError("missing")])
+def test_managed_app_binds_cpu_holdout_to_startup_sources(capture):
+    from types import SimpleNamespace
+    from local_ai_hub.app import LocalAIApp, AppRuntimeMixin
+
+    service = object.__new__(service_repository.ServiceRepositoryMixin)
+    service.config = {}
+    raw = _holdout_bytes()
+    attestation = {
+        "schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(), "held_out_confirmed": True,
+        "valid_until": "2030-01-01T00:00:00+00:00",
+    }
+    with (patch.object(AppRuntimeMixin, "__init__", lambda app, path: setattr(app, "services", service)),
+          patch("local_ai_hub.install_identity.runtime_install_root", return_value="managed"),
+          patch("local_ai_hub.install_identity.read_install_identity", return_value=SimpleNamespace(install_id="id")),
+          patch("local_ai_hub.runtime_source_identity.package_source_fingerprint", side_effect=[capture, "b" * 64]),
+          patch.object(service_repository, "current_execution_budget", return_value=object()),
+          patch("local_ai_hub.model_capability_matrix.host_fingerprint", return_value="c" * 64)):
+        app = LocalAIApp()
+        assert app.runtime_source_sha256 == (capture if isinstance(capture, str) else None)
+        result = app.services.evaluate_nomic_embedding_candidate_holdout(
+            raw, expected_device="cpu", run_id="a" * 32,
+            approved_runtime_manifest_sha256="1" * 64, runtime_manifest_raw=b"manifest",
+            heldout_attestation=attestation, valid_until=attestation["valid_until"])
+    assert result["operation_not_started"] is True
+    assert result["error_code"] == "nomic_holdout_startup_source_unverified"
 
 
 def test_cpu_holdout_rejects_bad_attestation_before_owner_route():

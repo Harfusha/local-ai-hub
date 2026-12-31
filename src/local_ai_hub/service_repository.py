@@ -580,6 +580,23 @@ class ServiceRepositoryMixin:
                     "candidate_only": True, "production_authorized": False,
                     "operation_not_started": True, "terminal": True, "retryable": False}
 
+        def matches_startup_source() -> bool:
+            if not hasattr(self, "_managed_startup_source_sha256"):
+                return True  # Unmanaged development service.
+            from .runtime_source_identity import package_source_fingerprint
+            startup = self._managed_startup_source_sha256
+            if type(startup) is not str or not re.fullmatch(r"[a-f0-9]{64}", startup):
+                return False
+            try:
+                return package_source_fingerprint() == startup
+            except (OSError, ValueError):
+                return False
+
+        if not matches_startup_source():
+            return {"success": False, "error_code": "nomic_holdout_startup_source_unverified",
+                    "candidate_only": True, "production_authorized": False,
+                    "operation_not_started": True, "terminal": True, "retryable": False}
+
         owner = getattr(self, "embeddings", None)
         run_route = getattr(self, "_run_embedding_route", None)
         if not isinstance(owner, EmbeddingModel) or owner.config is not self.config or not callable(run_route):
@@ -763,7 +780,7 @@ class ServiceRepositoryMixin:
                 if row["role"] == "query" and identities[row["request_id"]] == case["case_id"])]
                 for case in cases}
             evaluation = evaluate_retrieval_vectors(documents, doc_vectors, cases, query_vectors, full_relevance=True)
-            if producer_hashes() != producer:
+            if producer_hashes() != producer or not matches_startup_source():
                 raise ValueError("Measurement source changed")
             owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
             cleanup_receipt_id = (metadata["owner_receipt"]["cleanup_receipt_id"]
