@@ -62,6 +62,17 @@ fn overall_label(locale: crate::settings::Locale, snapshot: &Value) -> &'static 
     }
 }
 
+// Error receipts may report the selected model even when no backend request was sent.
+fn same_reported_model(snapshot: &Value) -> Option<&str> {
+    let auto = &snapshot["auto"];
+    let high = &snapshot["high"];
+    if state(auto) != "succeeded" || state(high) != "succeeded" {
+        return None;
+    }
+    let model = auto["result"]["model"].as_str().filter(|model| !model.trim().is_empty())?;
+    (high["result"]["model"].as_str() == Some(model)).then_some(model)
+}
+
 fn nonnegative(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -347,20 +358,15 @@ impl Desktop {
             ),
         );
         ui.add(egui::Label::new(theme::title(overall_label(self.locale, snapshot), 17.0)).wrap());
-        if let Some(model) = snapshot["auto"]["result"]["model"]
-            .as_str()
-            .filter(|model| !model.is_empty())
-        {
-            if snapshot["high"]["result"]["model"].as_str() == Some(model) {
-                ui.small(format!(
-                    "{} {model}. {}",
-                    translations::text(self.locale, "Both routes used"),
-                    translations::text(
-                        self.locale,
-                        "Compare the reported cache and timing details alongside the outputs."
-                    )
-                ));
-            }
+        if let Some(model) = same_reported_model(snapshot) {
+            ui.small(format!(
+                "{} {model}. {}",
+                translations::text(self.locale, "Both responses report model"),
+                translations::text(
+                    self.locale,
+                    "Compare the reported cache and timing details alongside the outputs."
+                )
+            ));
         }
         if let Some(prompt) = snapshot["prompt"].as_str() {
             ui.collapsing(translations::text(self.locale, "Comparison prompt"), |ui| {
@@ -465,6 +471,30 @@ mod tests {
     }
 
     #[test]
+    fn same_reported_model_requires_both_completed_responses() {
+        let mut snapshot = fixture();
+        // An explicitly not-sent response can still name the selected model.
+        for result in [
+            json!({"success": false, "model": "small-model", "request_not_sent": true}),
+            json!({"success": false, "model": "small-model"}),
+            json!({"success": false, "model": "small-model", "outcome_unknown": true}),
+            json!({"success": true, "model": "small-model", "output_truncated": true}),
+            json!({"success": true, "model": "different-model"}),
+            json!({"success": true, "model": null}),
+        ] {
+            snapshot["high"] = json!({"result": result});
+            assert_eq!(same_reported_model(&snapshot), None);
+        }
+        snapshot["high"] = snapshot["auto"].clone();
+        assert_eq!(same_reported_model(&snapshot), Some("small-model"));
+        snapshot["high"]["result"]["cache_hit"] = json!(true);
+        assert_eq!(same_reported_model(&snapshot), Some("small-model"));
+        snapshot["auto"]["result"]["model"] = json!(" ");
+        snapshot["high"]["result"]["model"] = json!(" ");
+        assert_eq!(same_reported_model(&snapshot), None);
+    }
+
+    #[test]
     fn generation_rate_uses_nanoseconds_and_never_grades_cached_or_missing_measurements() {
         let mut result = fixture()["auto"]["result"].clone();
         assert_eq!(generation_speed(&result), Some(20.0));
@@ -520,7 +550,11 @@ mod tests {
             app.auto_probe = false;
             (app.page, app.view) = view_destination("Benchmark").unwrap();
             app.snapshot_view = "Compare two model routes".into();
-            app.snapshot = Some(fixture());
+            let mut snapshot = fixture();
+            snapshot["high"]["result"]["model"] = json!("small-model");
+            snapshot["high"]["result"]["request_not_sent"] = json!(true);
+            snapshot["high"]["state"] = json!("not_sent");
+            app.snapshot = Some(snapshot);
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -554,6 +588,9 @@ mod tests {
                     "Missing comparison result {label} at width {width}"
                 );
             }
+            assert!(text.contains("Not sent"));
+            assert!(!text.contains("Both routes used"));
+            assert!(!text.contains("Both responses report model"));
             for (_, node) in &output.platform_output.accesskit_update.unwrap().nodes {
                 if node.role() == egui::accesskit::Role::Button {
                     let bounds = node.bounds().unwrap();

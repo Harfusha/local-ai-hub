@@ -65,7 +65,7 @@ const CATALOG: &[(&str, &str)] = &[
         "The same prompt, run through two routes in sequence",
         "Stejný prompt spuštěný postupně dvěma cestami",
     ),
-    ("Both routes used", "Obě cesty použily"),
+    ("Both responses report model", "Obě odpovědi uvádějí model"),
     (
         "Compare the reported cache and timing details alongside the outputs.",
         "Porovnejte výstupy a uvedené údaje o mezipaměti a časech.",
