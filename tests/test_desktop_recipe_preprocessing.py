@@ -30,6 +30,20 @@ def test_request_requires_confirmation_and_exact_file(tmp_path):
         m.prepare_request(args, root=tmp_path / "missing")
 
 
+def test_smoke_request_requires_its_own_pinned_fields(tmp_path):
+    data = {"expected_plan_sha256": "a" * 64, "stage_receipt_sha256": "b" * 64, "memory_limit_mib": 4096}
+    raw = json.dumps(data).encode()
+    path = tmp_path / "smoke.json"
+    path.write_bytes(raw)
+    args = {"action": "smoke_staged_cpu_preprocessing", "confirmed": True,
+            "request_path": str(path), "request_sha256": hashlib.sha256(raw).hexdigest()}
+    payload = m.prepare_request(args, root=tmp_path)
+    assert payload["action"] == args["action"] and payload["confirm"] is True
+    assert payload["expected_plan_sha256"] == data["expected_plan_sha256"]
+    with pytest.raises(ValueError):
+        m.prepare_request({**args, "action": "evaluate_cpu_preprocessing_recipes"}, root=tmp_path)
+
+
 def test_transport_uncertainty_never_retries(monkeypatch, tmp_path):
     args = request_file(tmp_path)
     prepare = m.prepare_request

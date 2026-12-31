@@ -13,7 +13,8 @@ import uuid
 
 def prepare_request(args: dict, *, root: Path) -> dict:
     if (type(args) is not dict or set(args) != {"action", "confirmed", "request_path", "request_sha256"}
-            or args["action"] != "evaluate_cpu_preprocessing_recipes" or args["confirmed"] is not True
+            or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing"}
+            or args["confirmed"] is not True
             or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
         raise ValueError("Explicit confirmation and a pinned request file are required.")
@@ -31,10 +32,12 @@ def prepare_request(args: dict, *, root: Path) -> dict:
         raise ValueError("Request size or SHA-256 does not match.")
     from local_ai_hub.preprocessing_paired_benchmark import _strict_json
     data = _strict_json(raw.decode("utf-8"))
-    fields = {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
-              "stage_receipt_b64", "stage_receipt_sha256"}
+    fields = ({"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
+              if args["action"] == "smoke_staged_cpu_preprocessing" else
+              {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
+               "stage_receipt_b64", "stage_receipt_sha256"})
     if type(data) is not dict or set(data) != fields:
-        raise ValueError("Invalid comparison request fields.")
+        raise ValueError("Invalid preprocessing request fields.")
     return {**data, "action": args["action"], "confirm": True, "run_id": uuid.uuid4().hex,
             "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
 

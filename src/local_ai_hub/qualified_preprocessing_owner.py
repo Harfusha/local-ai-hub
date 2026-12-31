@@ -35,8 +35,9 @@ class QualifiedPreprocessingOwner:
         # The existing native CPU owner currently supports this exact stock pack.
         if binding["profile_id"] != "gemma-cpu-short-4k":
             raise ValueError("qualified_preprocessing_owner_profile_unsupported")
-        receipt = json.loads(_read_evidence(state, "install", install_receipt_sha256))
-        stage_sha = receipt["stage_receipt_sha256"]
+        if binding.get("smoke_memory_limit_mib") not in (None, memory_limit_mib):
+            raise ValueError("qualified_preprocessing_smoke_memory_mismatch")
+        stage_sha = binding["stage_receipt_sha256"]
         stage = parse_stage_receipt(_read_evidence(state, "stage", stage_sha), expected_sha256=stage_sha)
         base = next(c for c in selected_stock_recipe_candidates("preprocessing") if c["id"] == binding["profile_id"])
         candidate = {**base, "recipe": binding["recipe"], "experiment_options": []}

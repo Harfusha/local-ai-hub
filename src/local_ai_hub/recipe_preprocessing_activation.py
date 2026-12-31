@@ -43,6 +43,8 @@ def preview_preprocessing_activation(config_path: Path, state: Path, *, expected
         install_receipt_sha256=install_receipt_sha256, trusted_public_keys=trusted_public_keys)
     if runtime_override_revision(config_path) != revision:
         raise ValueError("qualified_preprocessing_config_changed")
+    if binding.get("smoke_memory_limit_mib") not in (None, memory_limit_mib):
+        raise ValueError("qualified_preprocessing_smoke_memory_mismatch")
     marker = {"enabled": True, "plan_sha256": expected_plan_sha256,
               "install_receipt_sha256": install_receipt_sha256, "memory_limit_mib": memory_limit_mib}
     projection = {"schema": "hub-preprocessing-activation-projection/1", "status": "pending_activation",

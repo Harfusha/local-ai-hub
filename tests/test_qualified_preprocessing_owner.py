@@ -16,9 +16,8 @@ def owner(monkeypatch, tmp_path):
                 if c["id"] == "gemma-cpu-short-4k")
     recipe = {**base["recipe"], "threads": 2}
     monkeypatch.setattr(module, "preprocessing_install_binding", lambda *_a, **_: {
-        "profile_id": base["id"], "recipe": recipe})
-    monkeypatch.setattr(module, "_read_evidence", lambda _state, kind, _sha:
-                        b'{"stage_receipt_sha256":"stage"}' if kind == "install" else b"stage")
+        "profile_id": base["id"], "recipe": recipe, "stage_receipt_sha256": "stage"})
+    monkeypatch.setattr(module, "_read_evidence", lambda *_a: b"stage")
     monkeypatch.setattr(module, "parse_stage_receipt", lambda *a, **k: "stage")
 
     class FakeOwner:

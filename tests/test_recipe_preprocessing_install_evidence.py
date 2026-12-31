@@ -54,6 +54,23 @@ def test_install_binding_checks_smoked_variant_and_all_files(tmp_path, monkeypat
     assert result["recipe"]["threads"] == 2
     assert result["runtime_root"] == str(roots["runtime"])
     assert result["activation_authorized"] is False
+    from local_ai_hub import recipe_preprocessing_smoke as smoke
+    import base64
+    hardware = {"static_capabilities": {"installed_physical_ram_bytes": 8 * 1024**3}}
+    proof = {"schema": "hub-preprocessing-native-smoke/1", "plan_sha256": plan["plan_sha256"],
+        "stage_receipt_sha256": stage_sha, "qualified_version": plan["qualified_version"],
+        "profile_id": plan["profile_id"], "manifest_sha256": plan["manifest_sha256"],
+        "recipe_sha256": recipe_sha, "hardware_sha256": smoke._digest(hardware["static_capabilities"]),
+        "experiment_id": "d" * 64, "memory_limit_mib": 4096, "status": "passed",
+        "cleanup_confirmed": True, "output_sha256": smoke._digest("OK")}
+    signature = base64.b64encode(smoke._key(tmp_path, create=True).sign(smoke._canonical(proof))).decode("ascii")
+    signed = smoke._canonical({"body": proof, "signature": signature})
+    signed_sha = hashlib.sha256(signed).hexdigest()
+    installation._record_evidence(tmp_path, "install", signed, signed_sha)
+    signed_binding = binding.preprocessing_install_binding(tmp_path, **{**args, "hardware": hardware},
+                                                             install_receipt_sha256=signed_sha)
+    assert signed_binding["stage_receipt_sha256"] == stage_sha
+    assert signed_binding["smoke_memory_limit_mib"] == 4096
     with pytest.raises(packs.PortablePackError, match="binding_mismatch"):
         binding.preprocessing_install_binding(tmp_path, **args, install_receipt_sha256=store_install("c" * 64))
     monkeypatch.setattr(packs, "_observe_file", lambda _path: (0, "0" * 64))

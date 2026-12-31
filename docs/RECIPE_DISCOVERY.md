@@ -216,3 +216,19 @@ The result records a stage receipt and reports `staged_pending_smoke`.
 Staging verifies bytes and creates immutable files. It does not run native
 smoke, register a runtime, change settings, or activate a model. Retain the
 receipt if evidence persistence fails and inspect the stage before retrying.
+
+## Native smoke for staged CPU preprocessing
+
+The local Hub can check a staged `gemma-cpu-short-4k` pack using its shared
+scheduler and contained CPU owner. The request file contains
+`expected_plan_sha256`, `stage_receipt_sha256`, and `memory_limit_mib`.
+For a reviewed file under `C:/AI/benchmarks`, use
+`python tools/recipe_preprocessing_execute.py --request <absolute-json> --sha256 <sha256> --smoke-staged --confirm`.
+The desktop dispatch requires a live local Hub, a durable request ID, an
+exclusive resource slot and explicit confirmation. The stage must be under
+`C:/AI/models` and the Hub state directory's `runtime` tree.
+The operation verifies the exact staged files, checks a bounded native response,
+and records signed evidence only after confirmed cleanup. It returns an
+`install_receipt_sha256` for the settings preview. Settings application and
+runtime activation remain separate authorized operations. Do not retry an
+unconfirmed request before inspecting its journal and resource state.
