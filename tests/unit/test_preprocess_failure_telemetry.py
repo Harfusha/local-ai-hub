@@ -1,4 +1,4 @@
-"""Deferred F36 error-reporting regressions; SQLite is in-memory only."""
+"""Deferred F36 error-reporting regressions with isolated SQLite fixtures."""
 
 import hashlib
 import sqlite3
@@ -77,8 +77,9 @@ def test_failure_telemetry_preserves_structured_error_code():
 def test_rag_step_preserves_structured_error_code_from_indexer(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    (root / "source.py").write_text("value = 1\n", encoding="utf-8")
-    content_hash = hashlib.sha256(b"value = 1\n").hexdigest()
+    source = b"value = 1\n"
+    (root / "source.py").write_bytes(source)
+    content_hash = hashlib.sha256(source).hexdigest()
 
     class FailingRAG:
         def paths_needing_reindex(self, *_args, **_kwargs):
@@ -114,7 +115,7 @@ def test_rag_step_preserves_structured_error_code_from_indexer(tmp_path):
         )
         connection.execute(
             "INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at,needs_hash) VALUES(?,?,?,?,?,?,0)",
-            (str(root), "source.py", content_hash, 11, 0, 1.0),
+            (str(root), "source.py", content_hash, len(source), 0, 1.0),
         )
         connection.commit()
 
@@ -123,6 +124,13 @@ def test_rag_step_preserves_structured_error_code_from_indexer(tmp_path):
 
     assert raised.value.error_code == "gpu_reserved"
     assert raised.value.retryable is True
+
+
+def _run_cpu_worker(processor):
+    for name in ("_record_project_step_failure", "_record_project_step_failure_owned",
+                 "_wait_after_state_write_failure"):
+        setattr(processor, name, MethodType(getattr(ProjectPreprocessor, name), processor))
+    ProjectPreprocessor._cpu_loop(processor)
 
 
 def test_cpu_worker_pauses_terminal_preprocessing_failure(monkeypatch):
@@ -153,9 +161,7 @@ def test_cpu_worker_pauses_terminal_preprocessing_failure(monkeypatch):
         _cpu_wakeup=SimpleNamespace(wait=wakeup_wait, clear=Mock()),
     )
 
-    processor._record_project_step_failure = MethodType(ProjectPreprocessor._record_project_step_failure, processor)
-    processor._wait_after_state_write_failure = MethodType(ProjectPreprocessor._wait_after_state_write_failure, processor)
-    ProjectPreprocessor._cpu_loop(processor)
+    _run_cpu_worker(processor)
 
     processor._set_project.assert_called_once()
     saved = processor._set_project.call_args.kwargs
@@ -190,9 +196,7 @@ def test_cpu_worker_backs_off_if_error_state_cannot_be_written(monkeypatch):
         _record_failure_telemetry=Mock(),
     )
 
-    processor._record_project_step_failure = MethodType(ProjectPreprocessor._record_project_step_failure, processor)
-    processor._wait_after_state_write_failure = MethodType(ProjectPreprocessor._wait_after_state_write_failure, processor)
-    ProjectPreprocessor._cpu_loop(processor)
+    _run_cpu_worker(processor)
 
     wait.assert_called_once_with(0.3)
     processor._next_cpu_project.assert_called_once_with(rebalance=True)

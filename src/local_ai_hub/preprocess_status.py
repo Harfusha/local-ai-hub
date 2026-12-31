@@ -80,7 +80,7 @@ def _project_recovery_action(status: str, paused: bool, error_code: str | None,
     if unknown_cards or error_code in {"project_stats_unreadable", "project_retry_state_unreadable"} or (error_code and "outcome_unknown" in error_code):
         return "inspect_unknown_outcome"
     if error_code == "inventory_incomplete":
-        return "preprocess_refresh"
+        return "wait_for_retry" if not paused and retry_after > 0 else "preprocess_refresh"
     if status == "stale":
         return "restore_project_access"
     if status == "waiting" and not paused and retry_after > 0:
@@ -1553,7 +1553,7 @@ def _derive_preprocess_status(
             inventory_blocked = str(row["last_error"] or "").startswith("inventory_incomplete:")
             if inventory_blocked:
                 reasons = str(row["last_error"]).partition(":")[2]
-                action = ("automatic retry scheduled" if row["retry_after"]
+                action = ("automatic retry scheduled" if retry_after_val > 0 and not is_paused_row
                           else "check limits and refresh preprocessing")
                 waiting_reason = active_detail = f"Inventory incomplete ({reasons}); {action}"
                 speed_str, eta_str = "idle", "—"
@@ -1613,6 +1613,10 @@ def _derive_preprocess_status(
             if inventory_incomplete or inventory_blocked:
                 error_code = "inventory_incomplete"
             error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
+            if inventory_blocked:
+                # The inventory worker writes a limit marker directly. Any
+                # exception metadata left in stats belongs to an earlier step.
+                error_class = error_age_seconds = None
 
             progress_index_known = not ((phase_str == "code_index" and not code_index_known)
                                         or (phase_str == "deterministic" and not deterministic_known))
