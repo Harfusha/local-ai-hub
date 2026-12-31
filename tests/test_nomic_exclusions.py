@@ -47,6 +47,7 @@ def test_v2_projection_screen_reports_missing_groups_as_inconclusive():
                     hashlib.sha256(history).hexdigest())
     assert result["status"] == "overlap"
     assert result["projection_historical_overlaps"]["source_sha256"] == 1
+    assert result["projection_historical_overlap_digests"]["source_sha256"] == ["3" * 64]
     with pytest.raises(ValueError, match="lacks row identities"):
         screen(dataset_raw, json.dumps(projection).encode(), history,
                hashlib.sha256(history).hexdigest(), training_manifest=b"{}",

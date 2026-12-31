@@ -223,6 +223,11 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             "query_group_id_sha256": len(set(sets["query_group_id_sha256"]) & groups),
             "group_id_sha256": len(set(sets["group_id_sha256"]) & groups),
         }
+        overlap_values = {
+            "source_sha256": sorted(set(sets["source_sha256"]) & sources),
+            "query_group_id_sha256": sorted(set(sets["query_group_id_sha256"]) & groups),
+            "group_id_sha256": sorted(set(sets["group_id_sha256"]) & groups),
+        }
         text_checks = {}
         if text_history is not None:
             text_checks = _text_screen(corpus, roster, history_sha, text_history,
@@ -240,6 +245,7 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             "projection_identity_counts": {key: len(value) for key, value in sets.items()
                                             if isinstance(value, list)},
             "projection_historical_overlaps": overlaps,
+            "projection_historical_overlap_digests": overlap_values,
             **text_checks,
             "missing_metadata_counts": missing,
             "independence_verified": False,
