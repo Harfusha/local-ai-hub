@@ -680,7 +680,7 @@ class ManagedRetrievalTests(unittest.TestCase):
         text = "synthetic source " * 60
         result = self.managed_call(case, evidence, texts=[text, "short"],
                                    splitter=RAGIndexMixin._split_chunks_by_fit)
-        self.assertTrue(result["success"], result)
+        self.assertTrue(result["success"], (result, case.events))
         self.assertEqual("".join(result["chunks"][0]), text)
         self.assertTrue(all(len(part) + 2 <= 512 for group in result["chunks"] for part in group))
         self.assertEqual(case.events.count("session_enter"), 1)
@@ -1349,7 +1349,7 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
             "operator_id":"operator-1", "dataset_role":"holdout", "label_scope":"document",
             "documents":documents, "cases":cases}, separators=(",", ":")).encode()
 
-    def test_cpu_holdout_is_rejected_before_owner_admission(self):
+    def test_cpu_holdout_rejects_invalid_attestation_before_owner_admission(self):
         from local_ai_hub import service_repository as repository
         service = object.__new__(repository.ServiceRepositoryMixin)
         calls = []
@@ -1362,7 +1362,7 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
                 heldout_attestation={}, valid_until="")
         self.assertFalse(result["success"])
         self.assertTrue(result["operation_not_started"])
-        self.assertEqual(result["error_code"], "nomic_holdout_candidate_input_invalid")
+        self.assertEqual(result["error_code"], "nomic_holdout_dataset_or_attestation_invalid")
         self.assertEqual(calls, [])
         self.assertTrue(result["candidate_only"])
         self.assertFalse(result["production_authorized"])
@@ -1380,6 +1380,217 @@ class NomicHeldoutCandidateTests(unittest.TestCase):
         self.assertTrue(result["operation_not_started"])
         self.assertFalse(result.get("outcome_unknown", False))
         self.assertTrue(result["terminal"])
+
+    def test_cpu_heldout_runner_forwards_one_candidate_only_workload_to_registered_owner(self):
+        import hashlib
+        from datetime import datetime, timedelta, timezone
+        from local_ai_hub.nomic_candidate_measurements import NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(minutes=10)
+        dataset = "d" * 64
+        requests = [{"request_id": f"{ordinal:064x}", "role": role, "language": language,
+                     "text": f"{role} {language} heldout {ordinal}"}
+                    for ordinal, (role, language) in enumerate(
+                        (role, language) for role in ("document", "query")
+                        for language in ("cs", "en") for _ in range(20))]
+        attestation = {"schema":"nomic_operator_heldout_attestation.v1", "operator_id":"operator-1",
+                       "dataset_sha256":dataset, "held_out_confirmed":True,
+                       "label_provenance":"operator-reviewed records", "attested_at":now.isoformat(),
+                       "valid_until":expiry.isoformat()}
+        raw_manifest = b"pinned manifest bytes"
+        raw_manifest_sha = hashlib.sha256(raw_manifest).hexdigest()
+        runtime = {"schema":"hub-nomic-cpu-runtime-receipt/1", "receipt_id":"receipt-1",
+                   "runtime_manifest_sha256":raw_manifest_sha,
+                   "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                   "runtime_fingerprint":"f" * 64, "cleanup_confirmed":True}
+        terminal = {"schema":"nomic_cpu_heldout_terminal.v1", "run_id":"cpu-heldout",
+                    "dataset_sha256":dataset, "cpu_runtime_receipt":runtime,
+                    "runtime_manifest_sha256":raw_manifest_sha,
+                    "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                    "runtime_fingerprint":"f" * 64,
+                    "candidate_only":True, "production_authorized":False,
+                    "qualification_receipt_issued":False, "activation_allowed":False}
+        vector_rows = [{"request_id":row["request_id"], "role":row["role"],
+                        "language":row["language"], "embedding":[1.0] * 256} for row in requests]
+        calls = []
+
+        def fake_owner(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {"success":True, "owner_receipt":runtime, "cpu_terminal_receipt":terminal,
+                    "rankings_vectors":vector_rows}
+
+        with patch.object(c, "_run_owned_nomic", fake_owner):
+            result = c.run_nomic_cpu_heldout_candidate(
+                object(), approved_runtime_manifest_sha256=raw_manifest_sha,
+                runtime_manifest_raw=raw_manifest, heldout_attestation=attestation,
+                dataset_sha256=dataset, requests=requests, run_id="cpu-heldout",
+                valid_until=expiry.isoformat(), priority=3, wait_timeout_seconds=120,
+                cancel_event=None, measurement_model_dir="unused", measurement_url="unused")
+
+        self.assertTrue(result["success"])
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["metadata"]["cpu_terminal_receipt"]["activation_allowed"])
+        self.assertEqual(len(result["rankings_vectors"]), 80)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["expected_device"], "cpu")
+        self.assertTrue(calls[0][1]["runtime_candidate_only"])
+        workload = calls[0][1]["cpu_heldout_workload"]
+        self.assertNotEqual(raw_manifest_sha, NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA)
+        self.assertEqual(workload["approved_runtime_manifest_sha256"], raw_manifest_sha)
+        self.assertEqual(workload["runtime_manifest_raw_sha256"], raw_manifest_sha)
+        self.assertEqual(len(workload["requests"]), 80)
+
+    def test_cpu_heldout_runner_rejects_unpinned_runtime_bytes_before_owner_admission(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from local_ai_hub.nomic_candidate_measurements import NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(minutes=10)
+        dataset = "e" * 64
+        requests = [{"request_id": f"{ordinal:064x}", "role": role, "language": language,
+                     "text": f"{role} {language} heldout {ordinal}"}
+                    for ordinal, (role, language) in enumerate(
+                        (role, language) for role in ("document", "query")
+                        for language in ("cs", "en") for _ in range(20))]
+        attestation = {"schema":"nomic_operator_heldout_attestation.v1", "operator_id":"operator-1",
+                       "dataset_sha256":dataset, "held_out_confirmed":True,
+                       "label_provenance":"operator-reviewed records", "attested_at":now.isoformat(),
+                       "valid_until":expiry.isoformat()}
+        called = []
+        with patch.object(c, "_run_owned_nomic", lambda *a, **k: called.append(True)):
+            result = c.run_nomic_cpu_heldout_candidate(
+                SimpleNamespace(), approved_runtime_manifest_sha256=NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                runtime_manifest_raw=b"not the pinned manifest", heldout_attestation=attestation,
+                dataset_sha256=dataset, requests=requests, run_id="cpu-heldout",
+                valid_until=expiry.isoformat(), priority=3, wait_timeout_seconds=120,
+                cancel_event=None, measurement_model_dir="unused", measurement_url="unused")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error_code"], "nomic_cpu_runtime_manifest_unavailable")
+        self.assertEqual(called, [])
+
+    def test_cpu_heldout_uses_one_retained_fake_owner_and_samples_before_close(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timedelta, timezone
+        from local_ai_hub.nomic_candidate_measurements import (
+            NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, nomic_cpu_capability_fingerprint)
+
+        embedder = VirtualEmbedder()
+        embedder.backend, embedder.device = "llama_cpp", "cpu"
+        embedder._cpu_gate = CooperativePriorityGate()
+        embedder._nomic_cpu_scheduler = object()
+        embedder._nomic_candidate_active = False
+        embedder._nomic_candidate_hold = False
+        embedder._nomic_candidate_owner = None
+        runtime_fingerprint, host_fingerprint, engine_sha = "a" * 64, "b" * 64, "c" * 64
+        capabilities = {"arch":"amd64", "isa_features":["avx2", "fma"], "logical_cores":16,
+                        "physical_ram_bytes":32 * 1024**3,
+                        "runtime_manifest_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                        "model_sha256":DIGEST}
+        capability_sha = nomic_cpu_capability_fingerprint(capabilities)
+        runtime = {"runtime_fingerprint":runtime_fingerprint,
+                   "runtime_manifest_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                   "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                   "host_fingerprint":host_fingerprint, "engine_sha256":engine_sha,
+                   "cpu_capabilities":capabilities, "cpu_capabilities_sha256":capability_sha}
+
+        class Lease:
+            generation = "2" * 32
+            lease_id = "c" * 32
+            def __init__(self): self.lost = threading.Event()
+            def current(self): return not self.lost.is_set()
+            def release(self, cleanup_confirmed=True): self.lost.set(); return True
+        lease = Lease()
+        owner_receipt = {"schema":"hub-nomic-cpu-runtime-receipt/1", "receipt_id":"r" * 32,
+            "model_digest":DIGEST, "backend":"llama_cpp", "device":"cpu",
+            "runtime_manifest_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+            "runtime_roster_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+            "runtime_fingerprint":runtime_fingerprint, "host_fingerprint":host_fingerprint,
+            "engine_sha256":engine_sha, "owner_pid":42, "process_generation":lease.generation,
+            "launch_receipt_id":"l" * 32, "capacity_lease_receipt_id":lease.lease_id,
+            "cpu_capabilities_sha256":capability_sha, "cleanup_receipt_id":"z" * 32,
+            "cleanup_confirmed":True}
+        receipt = {"device":"cpu", "model_digest":DIGEST,
+                   "embedding_execution_protocol":native.NOMIC_OWNED_EXECUTION_PROTOCOL,
+                   "build_info":"cpu-fixture"}
+        events = []
+
+        class CpuOwner:
+            def __init__(self, _config, active_lease):
+                self.lease = active_lease
+                self._capacity_lease = {"launch_id":owner_receipt["launch_receipt_id"]}
+                self._owned_job = 123
+                self._job_closed = False
+                self._marker_cleaned = False
+                self._receipt = receipt
+                self.cpu_runtime_receipt = None
+                self.embed_count = 0
+            @contextmanager
+            def admitted_session(self, _deadline, _stop):
+                events.append("session_open")
+                self._owner_identity = (42, 123.0)
+                try:
+                    yield self
+                finally:
+                    if events[-1] != "memory_snapshot":
+                        events.append("snapshot_missing_before_close")
+                    self._job_closed = self._marker_cleaned = True
+                    self.cpu_runtime_receipt = owner_receipt
+                    self.lease.lost.set()
+                    events.append("session_closed")
+            def process_identity(self): return (42, 123.0)
+            def embed(self, texts, *, query, deadline, should_stop):
+                self.embed_count += 1
+                events.append("embed")
+                return {"success":True, **receipt, "embedding_backend":"llama_cpp",
+                        "embedding_device":"cpu", "embeddings":[[1.0] + [0.0] * 255]}
+            def cpu_heldout_memory_snapshot(self, _deadline, _stop):
+                events.append("memory_snapshot")
+                return {"process_identity":(42, 123.0), "preclose_peak_rss_bytes":123456,
+                        "retained_job_peak_bytes":234567}
+
+        section = {"model_dir":"C:\\AI\\models", "runtime_fingerprint":runtime_fingerprint}
+        projected = {"llama_cpp":{"models":{MODEL:{}}}, "nomic_cpu_retrieval":section}
+        embedder.config["nomic_cpu_retrieval"] = dict(section)
+        requests = [{"request_id":f"{index:064x}", "role":role, "language":language,
+                     "text":f"{role} {language} heldout {index}"}
+                    for index, (role, language) in enumerate(
+                        (role, language) for role in ("document", "query")
+                        for language in ("cs", "en") for _ in range(20))]
+        started = datetime.now(timezone.utc)
+        workload = {"run_id":"cpu-fake", "dataset_sha256":"d" * 64,
+            "valid_until":(started + timedelta(minutes=10)).isoformat(),
+            "started_at":started.isoformat(),
+            "approved_runtime_manifest_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+            "runtime_manifest_raw_sha256":NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, "requests":requests}
+        with (patch.object(native.NomicCpuCapacityLease, "acquire", return_value=lease),
+              patch.object(native, "NomicManagedOwner", CpuOwner),
+              patch.object(native, "observe_nomic_cpu_runtime", return_value=runtime),
+              patch.object(native, "nomic_cpu_runtime_files_current", return_value=True),
+              patch("local_ai_hub.nomic_retrieval_config.nomic_cpu_owner_config", return_value=projected),
+              patch.object(c, "managed_nomic_preset", return_value=SimpleNamespace(alias="nomic-fixture")),
+              patch.object(c, "nomic_tokenize_payload", return_value={"content":"prefixed"}),
+              patch("local_ai_hub.nomic_candidate_observer.nomic_tokenize_payload", return_value={"content":"prefixed"}),
+              patch.object(c, "validate_managed_nomic_space"), patch.object(c.os, "stat", return_value=SimpleNamespace(st_size=1)),
+              patch("local_ai_hub.auxiliary_execution.auxiliary_preflight"),
+              patch("local_ai_hub.auxiliary_execution.admit_auxiliary"),
+              patch("local_ai_hub.auxiliary_execution.auxiliary_call")):
+            with rb.execution_budget_scope(budget(calls=80, tokens=40960)):
+                result = c._run_owned_nomic(
+                    embedder, [requests[0]["text"]], expected_model_digest=DIGEST,
+                    expected_backend="llama_cpp", expected_device="cpu", query=False,
+                    priority=3, wait_timeout_seconds=120, cancel_event=None,
+                    language="cs", runtime_candidate_only=True, cpu_heldout_workload=workload)
+
+        self.assertTrue(result["success"], (result, events))
+        self.assertEqual(len(result["rankings_vectors"]), 80)
+        self.assertEqual(result["cpu_terminal_receipt"]["request_count"], 80)
+        self.assertEqual(events.count("session_open"), 1)
+        self.assertEqual(events.count("embed"), 80)
+        self.assertEqual(events[-2:], ["memory_snapshot", "session_closed"])
+        self.assertFalse(result["production_authorized"])
+        self.assertFalse(result["cpu_terminal_receipt"]["activation_allowed"])
 
 
 class NomicMeasurementAdminTests(unittest.TestCase):

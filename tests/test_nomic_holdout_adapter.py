@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from local_ai_hub import service_repository
@@ -124,7 +125,7 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors():
     assert all(not row["embedding"] for row in returned_vectors)
 
 
-def test_cpu_holdout_is_rejected_before_owner_route():
+def test_cpu_holdout_rejects_bad_attestation_before_owner_route():
     service = object.__new__(service_repository.ServiceRepositoryMixin)
     service.config = {}
     service.embeddings = None
@@ -137,4 +138,151 @@ def test_cpu_holdout_is_rejected_before_owner_route():
     assert result["success"] is False
     assert result["operation_not_started"] is True
     assert result["terminal"] is True
-    assert result["error_code"] == "nomic_holdout_candidate_input_invalid"
+    assert result["error_code"] == "nomic_holdout_dataset_or_attestation_invalid"
+
+
+def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster():
+    from local_ai_hub.nomic_candidate_measurements import (
+        NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA, cpu_heldout_owner_identity,
+        cpu_heldout_terminal_receipt, nomic_cpu_capability_fingerprint,
+    )
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
+    from local_ai_hub.nomic_retrieval_config import (
+        NOMIC_CPU_PROFILE, nomic_cpu_runtime_fingerprint,
+    )
+    from local_ai_hub.nomic_contract import nomic_input_protocol_id
+
+    class FakeEmbeddingModel:
+        def __init__(self, config):
+            self.config = config
+
+    config = {"_hardware": {"fixture": True}}
+    owner = FakeEmbeddingModel(config)
+    service = object.__new__(service_repository.ServiceRepositoryMixin)
+    service.config = config
+    service.embeddings = owner
+    route_calls = []
+
+    def run_route(actual_owner, callback, *, wait_timeout, require_current_owner):
+        route_calls.append((actual_owner, wait_timeout, require_current_owner))
+        return callback(threading.Event())
+
+    service._run_embedding_route = run_route
+    raw = _holdout_bytes()
+    dataset_sha = hashlib.sha256(raw).hexdigest()
+    cpu_manifest = b"cpu manifest bytes differ from roster"
+    raw_manifest_sha = hashlib.sha256(cpu_manifest).hexdigest()
+    assert raw_manifest_sha != NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+    now = datetime.now(timezone.utc)
+    valid_until = (now + timedelta(minutes=10)).isoformat()
+    attestation = {
+        "schema": "nomic_operator_heldout_attestation.v1", "operator_id": "operator-1",
+        "dataset_sha256": dataset_sha, "held_out_confirmed": True,
+        "label_provenance": "Synthetic adapter contract fixture",
+        "attested_at": now.isoformat(), "valid_until": valid_until,
+    }
+    host = "c" * 64
+    engine, build = "1" * 64, "b1384000"
+    loaded_modules = [{"filename": "libomp.dll", "sha256": "2" * 64}]
+    closure_sha = hashlib.sha256(json.dumps(
+        loaded_modules, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        allow_nan=False).encode("utf-8")).hexdigest()
+    runtime_fingerprint = nomic_cpu_runtime_fingerprint(
+        engine, build, closure_sha, raw_manifest_sha)
+    capabilities = {
+        "arch": "amd64", "isa_features": ["avx2", "fma", "bmi2"],
+        "logical_cores": 16, "physical_ram_bytes": 32 * (1024 ** 3),
+        "runtime_manifest_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+        "model_sha256": NOMIC_Q5_SHA256,
+    }
+    capabilities_sha = nomic_cpu_capability_fingerprint(capabilities, host_fingerprint=host)
+    runtime_receipt = {
+        "schema": "hub-nomic-cpu-runtime-receipt/1", "receipt_id": "cpu-runtime-1",
+        "model_digest": NOMIC_Q5_SHA256, "engine_sha256": engine, "build": build,
+        "loaded_modules": loaded_modules, "runtime_closure_sha256": closure_sha,
+        "runtime_manifest_sha256": raw_manifest_sha,
+        "runtime_roster_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+        "runtime_fingerprint": runtime_fingerprint, "host_fingerprint": host,
+        "cpu_capabilities_sha256": capabilities_sha, "owner_pid": 42,
+        "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
+        "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
+        "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
+        "dimension": 256, "normalized": True, "input_protocol": nomic_input_protocol_id(256),
+        "owner_started": True, "cleanup_confirmed": True,
+    }
+    owner_sha = cpu_heldout_owner_identity(runtime_receipt, (42, 123.0))
+    run_capture = {}
+
+    def run_cpu_owner(actual_owner, **kwargs):
+        run_capture.update(kwargs)
+        if hashlib.sha256(kwargs["runtime_manifest_raw"]).hexdigest() != kwargs["approved_runtime_manifest_sha256"]:
+            return {"success": False, "error_code": "nomic_cpu_runtime_manifest_unavailable",
+                    "operation_not_started": True, "terminal": True, "retryable": False,
+                    "candidate_only": True, "production_authorized": False}
+        assert kwargs["approved_runtime_manifest_sha256"] == raw_manifest_sha
+        assert kwargs["runtime_manifest_raw"] != NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA.encode()
+        rows = []
+        vectors = []
+        for index, request in enumerate(kwargs["requests"]):
+            start = (index + 1) * 2_000_000
+            rows.append({
+                "request_id": request["request_id"], "role": request["role"],
+                "language": request["language"],
+                "input_sha256": hashlib.sha256(request["text"].encode()).hexdigest(),
+                "started_ns": start, "completed_ns": start + 1_000_000,
+                "latency_ms": 1.0, "owner_identity_sha256": owner_sha,
+                "result_verified": True,
+            })
+            if request["role"] == "document":
+                dimension = int(request["text"].rsplit(" ", 1)[-1])
+            else:
+                dimension = int(request["text"].rsplit(" ", 1)[-1])
+            vector = [0.0] * 256
+            vector[dimension] = 1.0
+            vectors.append({"request_id": request["request_id"], "role": request["role"],
+                            "language": request["language"], "embedding": vector})
+        terminal = cpu_heldout_terminal_receipt(
+            run_id=kwargs["run_id"], dataset_sha256=kwargs["dataset_sha256"],
+            runtime_receipt=runtime_receipt, process_identity=(42, 123.0),
+            cpu_capabilities=capabilities, cpu_capabilities_sha256=capabilities_sha,
+            measured_at=now.isoformat(), valid_until=kwargs["valid_until"],
+            now=now.isoformat(), request_rows=rows, preclose_peak_rss_bytes=900_000_000,
+            retained_job_peak_bytes=950_000_000, cold_started_ns=0, ready_ns=1,
+            terminal_ns=(len(rows) + 2) * 2_000_000)
+        return {"success": True, "candidate_only": True, "production_authorized": False,
+                "device": "cpu", "cleanup_confirmed": True,
+                "metadata": {"run_id": kwargs["run_id"], "dataset_sha256": kwargs["dataset_sha256"],
+                    "device": "cpu", "host_fingerprint": host, "owner_receipt": runtime_receipt,
+                    "cpu_terminal_receipt": terminal}, "rankings_vectors": vectors}
+
+    with (patch.object(service_repository, "current_execution_budget", return_value=object()),
+          patch("local_ai_hub.embeddings.EmbeddingModel", FakeEmbeddingModel),
+          patch("local_ai_hub.model_capability_matrix.host_fingerprint", return_value=host),
+          patch("local_ai_hub.nomic_candidate_execution.run_nomic_cpu_heldout_candidate",
+                side_effect=run_cpu_owner)):
+        result = service.evaluate_nomic_embedding_candidate_holdout(
+            raw, expected_device="cpu", run_id="a" * 32,
+            approved_runtime_manifest_sha256=raw_manifest_sha, runtime_manifest_raw=cpu_manifest,
+            heldout_attestation=attestation, valid_until=valid_until)
+
+    assert result["success"] is True
+    assert result["device"] == "cpu"
+    assert result["candidate_only"] is True
+    assert result["production_authorized"] is False
+    assert result["qualification_receipt_issued"] is False
+    assert result["activation_allowed"] is False
+    assert result["request_count"] == 80
+    assert result["retrieval_metrics"]["recall_at_5"] == 1.0
+    assert result["candidate_measurement"]["runtime_manifest_sha256"] == raw_manifest_sha
+    assert result["candidate_measurement"]["preclose_peak_rss_bytes"] == 900_000_000
+    assert route_calls == [(owner, 600.0, True)]
+    assert all(not request["text"] for request in run_capture["requests"])
+
+    wrong_manifest = service.evaluate_nomic_embedding_candidate_holdout(
+        raw, expected_device="cpu", run_id="b" * 32,
+        approved_runtime_manifest_sha256=NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+        runtime_manifest_raw=cpu_manifest, heldout_attestation=attestation, valid_until=valid_until)
+    assert wrong_manifest["success"] is False
+    assert wrong_manifest["operation_not_started"] is True
+    assert wrong_manifest["error_code"] == "nomic_holdout_candidate_input_invalid"
+    assert route_calls == [(owner, 600.0, True)]

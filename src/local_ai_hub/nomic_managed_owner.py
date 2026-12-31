@@ -184,7 +184,7 @@ def observe_nomic_cpu_runtime(config: dict[str, Any]) -> dict[str, Any] | None:
             return None
         from .model_capability_matrix import host_fingerprint
         current_host = host_fingerprint(config.get("_hardware", {}))
-        if (not current_host or current_host != section.get("host_fingerprint")):
+        if not current_host:
             return None
         root = Path(server["state_dir"]) / "runtime" / "llama.cpp-nomic-cpu"
         manifest_path = root / "runtime-manifest.json"
@@ -229,6 +229,14 @@ def observe_nomic_cpu_runtime(config: dict[str, Any]) -> dict[str, Any] | None:
             return None
         closure = _digest(rows)
         manifest_sha = hashlib.sha256(raw_bytes).hexdigest()
+        from .nomic_candidate_measurements import (NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                                                   observe_nomic_cpu_capabilities)
+        # Portable profile identity is the pinned roster; raw manifest bytes stay
+        # bound separately in runtime_fingerprint and the owner runtime receipt.
+        cpu_capabilities, cpu_capabilities_sha256 = observe_nomic_cpu_capabilities(
+            runtime_manifest_sha256=NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA)
+        if cpu_capabilities_sha256 != section.get("cpu_capabilities_sha256"):
+            return None
         fingerprint = nomic_cpu_runtime_fingerprint(manifest["engine_sha256"], manifest["build"],
                                                     closure, manifest_sha)
         if fingerprint != section["runtime_fingerprint"]:
@@ -236,8 +244,11 @@ def observe_nomic_cpu_runtime(config: dict[str, Any]) -> dict[str, Any] | None:
         return {"root": root, "engine_path": root / manifest["engine"],
                 "engine_sha256": manifest["engine_sha256"], "build": manifest["build"],
                 "loaded_modules": rows, "runtime_closure_sha256": closure,
-                "runtime_manifest_sha256": manifest_sha, "runtime_fingerprint": fingerprint,
-                "host_fingerprint": current_host,
+                "runtime_manifest_sha256": manifest_sha,
+                "runtime_roster_sha256": cpu_capabilities["runtime_manifest_sha256"],
+                "runtime_fingerprint": fingerprint,
+                "host_fingerprint": current_host, "cpu_capabilities": cpu_capabilities,
+                "cpu_capabilities_sha256": cpu_capabilities_sha256,
                 "manifest_stat": model_file_stat_identity(manifest_path), "file_stats": file_stats}
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError, OverflowError):
         return None
@@ -566,6 +577,36 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
             raise NomicOwnerError("Nomic native owner changed during observation")
         self._active(deadline, should_stop)
 
+    def cpu_heldout_memory_snapshot(self, deadline: float, should_stop: Any) -> dict[str, Any]:
+        """Capture process and retained Job peaks while CPU owner handle stays live."""
+        if not self.cpu_selected or not isinstance(self.lease, NomicCpuCapacityLease):
+            raise NomicOwnerError("Nomic CPU measurement owner unavailable")
+        self._current(deadline, should_stop)
+        process = self._managed_process
+        job = self._owned_job
+        identity = self.process_identity()
+        if (process is None or process.poll() is not None or identity is None
+                or identity != self._owner_identity or job is None or not self.lease.current()):
+            raise NomicOwnerError("Nomic CPU measurement owner changed")
+        try:
+            import psutil
+            info = psutil.Process(identity[0]).memory_info()
+            process_peak = getattr(info, "peak_wset", None)
+            if type(process_peak) is not int or process_peak <= 0:
+                raise NomicOwnerError("Nomic CPU process peak unavailable")
+            from .nomic_candidate_observer import _peak_job_memory
+            job_peak = _peak_job_memory(job)
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError) as exc:
+            if isinstance(exc, NomicOwnerError):
+                raise
+            raise NomicOwnerError("Nomic CPU retained memory evidence unavailable") from exc
+        self._current(deadline, should_stop)
+        if (process.poll() is not None or self.process_identity() != identity
+                or self._owned_job is not job or not self.lease.current()):
+            raise NomicOwnerError("Nomic CPU measurement owner changed")
+        return {"process_identity": identity, "preclose_peak_rss_bytes": process_peak,
+                "retained_job_peak_bytes": job_peak}
+
     @property
     def cpu_runtime_receipt(self) -> dict[str, Any] | None:
         value = self._cpu_runtime_receipt
@@ -649,8 +690,10 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
                 "loaded_modules": self.runtime_observation["loaded_modules"],
                 "runtime_closure_sha256": self.runtime_observation["runtime_closure_sha256"],
                 "runtime_manifest_sha256": self.runtime_observation["runtime_manifest_sha256"],
+                "runtime_roster_sha256": self.runtime_observation["runtime_roster_sha256"],
                 "runtime_fingerprint": self.runtime_observation["runtime_fingerprint"],
-                "host_fingerprint": self.config["nomic_cpu_retrieval"]["host_fingerprint"],
+                "host_fingerprint": self.runtime_observation["host_fingerprint"],
+                "cpu_capabilities_sha256": self.runtime_observation["cpu_capabilities_sha256"],
                 "owner_pid": self._owner_identity[0], "process_generation": self.lease.generation,
                 "launch_receipt_id": self._capacity_lease["launch_id"],
                 "capacity_lease_receipt_id": self.lease.lease_id,

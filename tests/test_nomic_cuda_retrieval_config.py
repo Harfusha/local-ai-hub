@@ -13,6 +13,7 @@ from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
 from local_ai_hub.nomic_retrieval_config import (
     NOMIC_CPU_PROFILE,
     NOMIC_CPU_RECEIPT_SCHEMA,
+    NOMIC_CPU_RUNTIME_ROSTER_SHA,
     nomic_cuda_index_filename,
     nomic_cuda_owner_config,
     nomic_cuda_retrieval_declared,
@@ -105,6 +106,7 @@ def cpu_config():
     config["nomic_cpu_retrieval"] = {
         "enabled": True, "model_dir": r"C:\AI\synthetic-models",
         "url": "http://127.0.0.1:19005", "runtime_fingerprint": "a" * 64,
+        "cpu_capabilities_sha256": "c" * 64,
         "host_fingerprint": "b" * 64,
     }
     return config
@@ -120,6 +122,8 @@ def test_cpu_profile_has_separate_namespace_and_measured_cpu_only_settings():
     assert "flash_attention" not in entry
     cpu_space = nomic_cpu_retrieval_space_id(config)
     config["nomic_cpu_retrieval"]["host_fingerprint"] = "c" * 64
+    assert nomic_cpu_retrieval_space_id(config) == cpu_space
+    config["nomic_cpu_retrieval"]["cpu_capabilities_sha256"] = "d" * 64
     assert nomic_cpu_retrieval_space_id(config) != cpu_space
     with pytest.raises(ValueError):
         nomic_cuda_owner_config(config)
@@ -134,9 +138,10 @@ def _cpu_runtime_receipt():
         "schema": NOMIC_CPU_RECEIPT_SCHEMA, "receipt_id": "runtime-receipt-1",
         "model_digest": NOMIC_Q5_SHA256, "engine_sha256": engine, "build": build,
         "loaded_modules": modules, "runtime_closure_sha256": closure,
-        "runtime_manifest_sha256": manifest,
+        "runtime_manifest_sha256": manifest, "runtime_roster_sha256": NOMIC_CPU_RUNTIME_ROSTER_SHA,
         "runtime_fingerprint": nomic_cpu_runtime_fingerprint(engine, build, closure, manifest),
-        "host_fingerprint": "4" * 64, "owner_pid": 1234,
+        "host_fingerprint": "4" * 64, "cpu_capabilities_sha256": "c" * 64,
+        "owner_pid": 1234,
         "process_generation": "5" * 32, "launch_receipt_id": "launch-1",
         "capacity_lease_receipt_id": "lease-1", "cleanup_receipt_id": "cleanup-1",
         "backend": "llama_cpp", "device": "cpu", "profile": NOMIC_CPU_PROFILE,
@@ -151,7 +156,8 @@ def test_cpu_runtime_receipt_requires_complete_runtime_owner_generation_and_clea
     parsed = parse_nomic_cpu_runtime_receipt(raw)
     assert parsed.process_generation == raw["process_generation"]
     assert parsed.runtime_manifest_sha256 == raw["runtime_manifest_sha256"]
-    for key in ("runtime_manifest_sha256", "owner_pid", "process_generation", "launch_receipt_id",
+    assert parsed.runtime_roster_sha256 == raw["runtime_roster_sha256"]
+    for key in ("runtime_manifest_sha256", "runtime_roster_sha256", "cpu_capabilities_sha256", "owner_pid", "process_generation", "launch_receipt_id",
                 "capacity_lease_receipt_id", "cleanup_receipt_id"):
         invalid = deepcopy(raw)
         del invalid[key]
@@ -160,6 +166,10 @@ def test_cpu_runtime_receipt_requires_complete_runtime_owner_generation_and_clea
     invalid = deepcopy(raw)
     invalid["cleanup_confirmed"] = False
     with pytest.raises(ValueError):
+        parse_nomic_cpu_runtime_receipt(invalid)
+    invalid = deepcopy(raw)
+    invalid["runtime_roster_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="runtime roster"):
         parse_nomic_cpu_runtime_receipt(invalid)
 
 

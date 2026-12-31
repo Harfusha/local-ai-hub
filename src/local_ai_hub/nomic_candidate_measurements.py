@@ -7,9 +7,12 @@ evidence, or turn a candidate runtime result into production authority.
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import math
+import os
+import platform
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -17,14 +20,13 @@ from typing import Any
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import NOMIC_Q5_SHA256
 from .nomic_managed_owner import NOMIC_CUDA_ENGINE_SHA256, NOMIC_CUDA_BUILD, NOMIC_OWNED_EXECUTION_PROTOCOL
-from .nomic_retrieval_config import nomic_cuda_runtime_fingerprint
+from .nomic_retrieval_config import (NOMIC_CPU_RUNTIME_ROSTER_SHA as NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                                     nomic_cuda_runtime_fingerprint)
 from .model_capability_matrix import EMBEDDING_RETRIEVAL_PURPOSES
 
 # Existing exact stock CUDA reference roster, not a loaded-module observation.
 RUNTIME_ROSTER_SHA = "edd94067afd63cc66a514c60c33b8d815b4f41f70e7eb96f7482d892bc966d96"
-# Exact NTB native CPU runtime roster from the verified profile package. This
-# is a device-specific pin, not a generic CPU compatibility declaration.
-NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA = "15c4a82d3a06d061d77de3d47bceaf0c038cfc7c090cfb83635122431be18cc6"
+# Exact NTB native CPU runtime roster comes from the strict CPU receipt contract.
 NOMIC_CPU_HELDOUT_RUNNER_VERSION = "nomic_cpu_heldout_runner.v1"
 PEAK_BASIS = "retained_windows_job_peak_memory_used_bytes"
 CPU_PEAK_RSS_BASIS = "retained_process_peak_working_set_bytes"
@@ -104,6 +106,53 @@ def nomic_cpu_capability_fingerprint(snapshot: Any, *, host_fingerprint: Any = N
         "runtime_manifest_sha256": snapshot["runtime_manifest_sha256"],
         "model_sha256": snapshot["model_sha256"],
     })
+
+
+def _installed_physical_ram_bytes() -> int:
+    """Read installed RAM on the Windows CPU profile target; never substitute OS-visible RAM."""
+    if platform.system().casefold() != "windows":
+        raise MeasurementHold("physical_ram_installed_measurement_unavailable")
+    try:
+        installed_kib = ctypes.c_ulonglong()
+        if not ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(installed_kib)):
+            raise MeasurementHold("physical_ram_installed_measurement_unavailable")
+        physical_ram_bytes = installed_kib.value * 1024
+    except (AttributeError, OSError, TypeError, ValueError, RuntimeError, OverflowError) as exc:
+        raise MeasurementHold("physical_ram_installed_measurement_unavailable") from exc
+    if type(physical_ram_bytes) is not int or physical_ram_bytes <= 0:
+        raise MeasurementHold("physical_ram_installed_measurement_unavailable")
+    return physical_ram_bytes
+
+
+def observe_nomic_cpu_capabilities(*, runtime_manifest_sha256: str,
+                                   model_sha256: str = NOMIC_Q5_SHA256) -> tuple[dict[str, Any], str]:
+    """Observe portable CPU capabilities locally; host identity stays separate.
+
+    In this capability schema, runtime_manifest_sha256 is the pinned portable
+    runtime roster identity. The managed runtime receipt separately records the
+    raw local manifest file digest in its runtime fingerprint.
+    """
+    from .recipe_discovery_hardware import _detect_cpu_isa
+
+    machine = platform.machine().strip().casefold()
+    arch = {"x86_64": "amd64", "x64": "amd64", "amd64": "amd64"}.get(machine, machine)
+    features = _detect_cpu_isa()
+    try:
+        logical_cores = os.cpu_count()
+        physical_ram_bytes = _installed_physical_ram_bytes()
+    except (AttributeError, OSError, TypeError, ValueError, RuntimeError, MeasurementHold) as exc:
+        raise MeasurementHold("cpu_capability_observation_unavailable") from exc
+    if type(features) is not dict:
+        raise MeasurementHold("cpu_capability_isa_unavailable")
+    snapshot = {
+        "arch": arch,
+        "isa_features": sorted(key.casefold() for key, enabled in features.items() if enabled is True),
+        "logical_cores": logical_cores,
+        "physical_ram_bytes": physical_ram_bytes,
+        "runtime_manifest_sha256": runtime_manifest_sha256,
+        "model_sha256": model_sha256,
+    }
+    return snapshot, nomic_cpu_capability_fingerprint(snapshot)
 
 
 def _ns(value: Any) -> bool:
@@ -351,7 +400,8 @@ def cpu_heldout_owner_identity(runtime_receipt: Any, process_identity: Any) -> s
           and runtime_receipt.get("model_digest") == NOMIC_Q5_SHA256
           and runtime_receipt.get("backend") == "llama_cpp"
           and runtime_receipt.get("device") == "cpu"
-          and runtime_receipt.get("runtime_manifest_sha256") == NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
+          and _hex(runtime_receipt.get("runtime_manifest_sha256"))
+          and runtime_receipt.get("runtime_roster_sha256") == NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA
           and _hex(runtime_receipt.get("runtime_fingerprint"))
           and _hex(runtime_receipt.get("host_fingerprint"))
           and _hex(runtime_receipt.get("engine_sha256"))
@@ -369,6 +419,7 @@ def cpu_heldout_owner_identity(runtime_receipt: Any, process_identity: Any) -> s
         "backend": "llama_cpp", "device": "cpu", "model_digest": NOMIC_Q5_SHA256,
         "engine_sha256": runtime_receipt["engine_sha256"],
         "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
+        "runtime_roster_sha256": runtime_receipt["runtime_roster_sha256"],
         "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
         "host_fingerprint": runtime_receipt["host_fingerprint"],
         "owner_pid": process_identity[0], "process_created": process_identity[1],
@@ -405,6 +456,9 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
     seen: set[str] = set()
     counts = {(role, lang): 0 for role in ("query", "document") for lang in ("cs", "en")}
     clean_requests = []
+    _need(_ns(cold_started_ns) and _ns(ready_ns) and _ns(terminal_ns)
+          and cold_started_ns <= ready_ns <= terminal_ns,
+          "cpu_heldout_peak_or_timing_invalid")
     previous_completed_ns = None
     for row in request_rows:
         _need(type(row) is dict and set(row) == {
@@ -414,6 +468,7 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
           and (row.get("role"), row.get("language")) in counts
           and _hex(row.get("input_sha256")) and _ns(row.get("started_ns"))
           and _ns(row.get("completed_ns")) and row["completed_ns"] >= row["started_ns"]
+          and row["started_ns"] >= ready_ns
           and type(row.get("latency_ms")) is float and math.isfinite(row["latency_ms"])
           and abs(row["latency_ms"] - (row["completed_ns"] - row["started_ns"]) / 1e6) <= 0.001
           and (previous_completed_ns is None or row["started_ns"] >= previous_completed_ns)
@@ -427,9 +482,7 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
         clean_requests.append(dict(row))
     _need(all(count >= 20 for count in counts.values()), "cpu_heldout_request_coverage_invalid")
     _need(_positive_int(preclose_peak_rss_bytes)
-          and _positive_int(retained_job_peak_bytes)
-          and _ns(cold_started_ns) and _ns(ready_ns) and _ns(terminal_ns)
-          and cold_started_ns <= ready_ns <= terminal_ns,
+          and _positive_int(retained_job_peak_bytes),
           "cpu_heldout_peak_or_timing_invalid")
     evidence = {
         "schema": "nomic_cpu_heldout_terminal.v1", "runner_version": NOMIC_CPU_HELDOUT_RUNNER_VERSION,
@@ -441,6 +494,7 @@ def cpu_heldout_terminal_receipt(*, run_id: str, dataset_sha256: str,
         "host_fingerprint": runtime_receipt["host_fingerprint"],
         "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
         "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
+        "runtime_roster_sha256": runtime_receipt["runtime_roster_sha256"],
         "owner_identity_sha256": owner_sha, "cpu_runtime_receipt": dict(runtime_receipt),
         "cold_started_ns": cold_started_ns, "ready_ns": ready_ns, "terminal_ns": terminal_ns,
         "preclose_peak_rss_bytes": preclose_peak_rss_bytes,

@@ -508,7 +508,7 @@ class ServiceRepositoryMixin:
         priority: int = 3, wait_timeout: float = 600.0,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
-        """Run held-out retrieval in one retained, registered CUDA owner job."""
+        """Run held-out retrieval in one retained, registered CPU or CUDA owner job."""
         import hashlib
         import json
         import re
@@ -523,7 +523,7 @@ class ServiceRepositoryMixin:
         from .nomic_candidate_measurements import collect_candidate_session
 
         budget = current_execution_budget()
-        if (budget is None or expected_device != "cuda:0"
+        if (budget is None or expected_device not in {"cuda:0", "cpu"}
                 or type(run_id) is not str or re.fullmatch(r"[a-f0-9]{32}", run_id) is None
                 or type(priority) is not int or not 0 <= priority <= 5
                 or type(approved_runtime_manifest_sha256) is not str
@@ -590,14 +590,24 @@ class ServiceRepositoryMixin:
                     or (cancel_event is not None and cancel_event.is_set())
                     or (inherited is not None and inherited.is_set())
                     or (job_stop is not None and job_stop())))
-                return run_nomic_heldout_candidate(
-                    owner, device="cuda:0",
-                    approved_runtime_manifest_sha256=approved_runtime_manifest_sha256,
-                    runtime_manifest_raw=runtime_manifest_raw, heldout_attestation=heldout_attestation,
-                    dataset_sha256=dataset_sha256, requests=requests, run_id=run_id,
-                    valid_until=valid_until, priority=priority, wait_timeout_seconds=wait_timeout,
-                    cancel_event=linked, measurement_model_dir=r"C:\AI\models\research\moe-20261222",
-                    measurement_url="http://127.0.0.1:12675")
+                if expected_device == "cpu":
+                    from .nomic_candidate_execution import run_nomic_cpu_heldout_candidate
+                    runner = run_nomic_cpu_heldout_candidate
+                else:
+                    runner = run_nomic_heldout_candidate
+                runner_kwargs = {
+                    "approved_runtime_manifest_sha256": approved_runtime_manifest_sha256,
+                    "runtime_manifest_raw": runtime_manifest_raw,
+                    "heldout_attestation": heldout_attestation,
+                    "dataset_sha256": dataset_sha256, "requests": requests, "run_id": run_id,
+                    "valid_until": valid_until, "priority": priority,
+                    "wait_timeout_seconds": wait_timeout, "cancel_event": linked,
+                    "measurement_model_dir": r"C:\AI\models\research\moe-20261222",
+                    "measurement_url": "http://127.0.0.1:12675",
+                }
+                if expected_device == "cuda:0":
+                    runner_kwargs["device"] = "cuda:0"
+                return runner(owner, **runner_kwargs)
             result = run_route(owner, run_candidate, wait_timeout=wait_timeout, require_current_owner=True)
         finally:
             for row in requests:
@@ -613,17 +623,60 @@ class ServiceRepositoryMixin:
         try:
             now = datetime.now(timezone.utc).isoformat()
             if (type(metadata) is not dict or metadata.get("dataset_sha256") != dataset_sha256
-                    or metadata.get("run_id") != run_id or metadata.get("device") != "cuda:0"
+                    or metadata.get("run_id") != run_id or metadata.get("device") != expected_device
                     or metadata.get("host_fingerprint") != runtime_identity
                     or type(vector_rows) is not list or len(vector_rows) != len(identities)):
                 raise ValueError("held-out owner result identity mismatch")
-            measured = collect_candidate_session(
-                owner_receipt=metadata["owner_receipt"], planned_requests=metadata["planned_requests"],
-                observation=metadata["observation"], terminal=metadata["terminal"],
-                expected_observation_sha256=metadata["observation_sha256"],
-                expected_terminal_sha256=metadata["terminal_sha256"],
-                expected_host_fingerprint=runtime_identity, dataset_sha256=dataset_sha256,
-                run_id=run_id, started_at=metadata["started_at"], valid_until=metadata["valid_until"], now=now)
+            if expected_device == "cpu":
+                from .nomic_candidate_measurements import canonical_digest
+                from .nomic_retrieval_config import parse_nomic_cpu_runtime_receipt
+                terminal = metadata["cpu_terminal_receipt"]
+                runtime_receipt = metadata["owner_receipt"]
+                if (type(terminal) is not dict
+                        or terminal.get("schema") != "nomic_cpu_heldout_terminal.v1"
+                        or terminal.get("runner_version") != "nomic_cpu_heldout_runner.v1"
+                        or terminal.get("terminal_sha256") != canonical_digest(
+                            {key: value for key, value in terminal.items() if key != "terminal_sha256"})
+                        or terminal.get("run_id") != run_id or terminal.get("dataset_sha256") != dataset_sha256
+                        or terminal.get("device") != "cpu" or terminal.get("host_fingerprint") != runtime_identity
+                        or terminal.get("runtime_manifest_sha256") != approved_runtime_manifest_sha256
+                        or terminal.get("model_digest") != NOMIC_Q5_SHA256
+                        or terminal.get("candidate_only") is not True
+                        or terminal.get("production_authorized") is not False
+                        or terminal.get("qualification_receipt_issued") is not False
+                        or terminal.get("activation_allowed") is not False
+                        or terminal.get("fallback") is not False
+                        or terminal.get("cleanup_confirmed") is not True
+                        or terminal.get("cpu_runtime_receipt") != runtime_receipt):
+                    raise ValueError("CPU held-out terminal receipt invalid")
+                parsed_runtime = parse_nomic_cpu_runtime_receipt(
+                    runtime_receipt, expected_host_fingerprint=runtime_identity)
+                if (parsed_runtime.runtime_fingerprint != terminal.get("runtime_fingerprint")
+                        or parsed_runtime.runtime_manifest_sha256 != terminal.get("runtime_manifest_sha256")
+                        or parsed_runtime.runtime_manifest_sha256 != approved_runtime_manifest_sha256
+                        or parsed_runtime.runtime_roster_sha256 != terminal.get("runtime_roster_sha256")
+                        or parsed_runtime.cpu_capabilities_sha256 != terminal.get("cpu_capabilities_sha256")):
+                    raise ValueError("CPU held-out runtime receipt identity mismatch")
+                planned = [{**row, "total_ms": row["latency_ms"]} for row in terminal["requests"]]
+                measured = {
+                    "owner_identity_sha256": terminal["owner_identity_sha256"],
+                    "runtime_fingerprint": terminal["runtime_fingerprint"],
+                    "host_fingerprint": terminal["host_fingerprint"],
+                    "cold_load_ms": (terminal["ready_ns"] - terminal["cold_started_ns"]) / 1e6,
+                    "peak_memory_bytes": terminal["retained_job_peak_bytes"],
+                    "peak_memory_basis": terminal["retained_job_peak_basis"],
+                    "preclose_peak_rss_bytes": terminal["preclose_peak_rss_bytes"],
+                    "requests": planned,
+                }
+            else:
+                measured = collect_candidate_session(
+                    owner_receipt=metadata["owner_receipt"], planned_requests=metadata["planned_requests"],
+                    observation=metadata["observation"], terminal=metadata["terminal"],
+                    expected_observation_sha256=metadata["observation_sha256"],
+                    expected_terminal_sha256=metadata["terminal_sha256"],
+                    expected_host_fingerprint=runtime_identity, dataset_sha256=dataset_sha256,
+                    run_id=run_id, started_at=metadata["started_at"], valid_until=metadata["valid_until"], now=now)
+                planned = measured["requests"]
             expected_requests = {
                 row["request_id"]: (row["role"], row["language"]) for row in requests
             }
@@ -653,11 +706,13 @@ class ServiceRepositoryMixin:
                 for case in cases}
             evaluation = evaluate_retrieval_vectors(documents, doc_vectors, cases, query_vectors, full_relevance=True)
             owner_hash, runtime = measured["owner_identity_sha256"], measured["runtime_fingerprint"]
+            cleanup_receipt_id = (metadata["owner_receipt"]["cleanup_receipt_id"]
+                                  if expected_device == "cpu" else None)
             public_requests = [{
                 "request_id": row["request_id"], "input_sha256": row["input_sha256"],
                 "role": row["role"], "language": row["language"], "latency_ms": row["total_ms"],
                 "owner_identity_sha256": owner_hash, "runtime_fingerprint": runtime,
-                "cleanup_confirmed": True, "cleanup_receipt_id": None,
+                "cleanup_confirmed": True, "cleanup_receipt_id": cleanup_receipt_id,
             } for row in planned]
         except (AttributeError, KeyError, StopIteration, TypeError, ValueError, OverflowError):
             return {"success": False, "error_code": "nomic_holdout_candidate_receipt_invalid",
@@ -676,20 +731,41 @@ class ServiceRepositoryMixin:
                     vector.clear()
             vector_by_id.clear()
 
+        operator_attestation = metadata.get("operator_attestation")
+        if expected_device == "cpu":
+            from .nomic_candidate_measurements import canonical_digest
+            operator_attestation = {
+                "schema": heldout_attestation["schema"],
+                "operator_id": heldout_attestation["operator_id"],
+                "attestation_sha256": canonical_digest(heldout_attestation),
+                "provenance_status": "unverified_operator_assertion",
+            }
+        candidate_measurement = {
+            "cold_load_ms": measured["cold_load_ms"], "peak_memory_bytes": measured["peak_memory_bytes"],
+            "peak_memory_basis": measured["peak_memory_basis"] if expected_device == "cpu"
+                                else "retained_windows_job_peak_memory_used_bytes",
+            "runtime_manifest_sha256": (metadata["cpu_terminal_receipt"]["runtime_manifest_sha256"]
+                                         if expected_device == "cpu" else approved_runtime_manifest_sha256),
+            "owner_identity_sha256": owner_hash,
+            "terminal_sha256": (metadata["cpu_terminal_receipt"]["terminal_sha256"]
+                                if expected_device == "cpu" else metadata["terminal_sha256"]),
+            "operator_attestation_sha256": operator_attestation["attestation_sha256"],
+            "provenance_status": operator_attestation["provenance_status"],
+        }
+        if expected_device == "cpu":
+            candidate_measurement.update({
+                "cpu_capabilities_sha256": metadata["cpu_terminal_receipt"]["cpu_capabilities_sha256"],
+                "preclose_peak_rss_bytes": measured["preclose_peak_rss_bytes"],
+            })
+        else:
+            candidate_measurement["observation_sha256"] = metadata["observation_sha256"]
         return {"success": True, "schema": "nomic_embedding_retrieval_candidate.v1",
                 "dataset_sha256": dataset_sha256, "operator_id": dataset["operator_id"],
                 "held_out_claimed_by_operator": True, "host_fingerprint": measured["host_fingerprint"],
-                "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": "cuda:0",
+                "model_digest": NOMIC_Q5_SHA256, "backend": "llama_cpp", "device": expected_device,
                 "runtime_fingerprint": runtime, "request_count": len(public_requests),
                 "requests": public_requests, "total_elapsed_ms": (time.perf_counter_ns() - started_all) / 1e6,
-                "candidate_measurement": {
-                    "cold_load_ms": measured["cold_load_ms"], "peak_memory_bytes": measured["peak_memory_bytes"],
-                    "peak_memory_basis": "retained_windows_job_peak_memory_used_bytes",
-                    "runtime_manifest_sha256": approved_runtime_manifest_sha256,
-                    "owner_identity_sha256": owner_hash, "observation_sha256": metadata["observation_sha256"],
-                    "terminal_sha256": metadata["terminal_sha256"],
-                    "operator_attestation_sha256": metadata["operator_attestation"]["attestation_sha256"],
-                    "provenance_status": metadata["operator_attestation"]["provenance_status"]},
+                "candidate_measurement": candidate_measurement,
                 **evaluation, "cleanup_confirmed": True, "candidate_only": True,
                 "production_authorized": False, "qualification_receipt_issued": False, "activation_allowed": False}
 

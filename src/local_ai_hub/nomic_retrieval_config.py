@@ -30,9 +30,12 @@ _ENGINE = "1a67aa96bbe7d7bf1f3803f8bf754089b3a5bce6d4fa32f297febc4795e31eeb"
 _BUILD = "30b3543c"
 _PROTOCOL = "llama-cpp-managed-nomic-q5-direct-v1"
 _CONFIG_KEYS = frozenset({"enabled", "model_dir", "url"})
-_CPU_CONFIG_KEYS = frozenset({"enabled", "model_dir", "url", "runtime_fingerprint", "host_fingerprint"})
+_CPU_CONFIG_KEYS = frozenset({"enabled", "model_dir", "url", "runtime_fingerprint",
+                              "cpu_capabilities_sha256", "host_fingerprint"})
+_CPU_REQUIRED_CONFIG_KEYS = _CPU_CONFIG_KEYS - {"host_fingerprint"}
 _ENDPOINT_KEYS = frozenset({"url", "ollama_url", "cpu_ollama_url", "base_url", "endpoint"})
 NOMIC_CPU_RECEIPT_SCHEMA = "hub-nomic-cpu-runtime-receipt/1"
+NOMIC_CPU_RUNTIME_ROSTER_SHA = "15c4a82d3a06d061d77de3d47bceaf0c038cfc7c090cfb83635122431be18cc6"
 NOMIC_CPU_PROFILE = {
     "backend": "llama_cpp", "device": "cpu", "context": 512, "parallel": 1,
     "batch": 512, "ubatch": 512, "threads": 4, "threads_batch": 4,
@@ -49,8 +52,10 @@ class NomicCpuRuntimeReceipt:
     loaded_modules: tuple[tuple[str, str], ...]
     runtime_closure_sha256: str
     runtime_manifest_sha256: str
+    runtime_roster_sha256: str
     runtime_fingerprint: str
     host_fingerprint: str
+    cpu_capabilities_sha256: str
     owner_pid: int
     process_generation: str
     launch_receipt_id: str
@@ -81,7 +86,9 @@ def parse_nomic_cpu_runtime_receipt(raw: Any, *, expected_host_fingerprint: str 
                                     ) -> NomicCpuRuntimeReceipt:
     """Parse strict live CPU owner evidence; candidate metrics are not receipts."""
     keys = {"schema", "receipt_id", "model_digest", "engine_sha256", "build", "loaded_modules",
-            "runtime_closure_sha256", "runtime_manifest_sha256", "runtime_fingerprint", "host_fingerprint",
+            "runtime_closure_sha256", "runtime_manifest_sha256", "runtime_roster_sha256",
+            "runtime_fingerprint", "host_fingerprint",
+            "cpu_capabilities_sha256",
             "owner_pid", "process_generation", "launch_receipt_id",
             "capacity_lease_receipt_id", "cleanup_receipt_id", "backend", "device", "profile",
             "dimension", "normalized", "input_protocol", "owner_started", "cleanup_confirmed"}
@@ -103,8 +110,12 @@ def parse_nomic_cpu_runtime_receipt(raw: Any, *, expected_host_fingerprint: str 
     build = text("build", r"[0-9a-f]{8,40}")
     closure = text("runtime_closure_sha256", r"[0-9a-f]{64}")
     manifest = text("runtime_manifest_sha256", r"[0-9a-f]{64}")
+    roster = text("runtime_roster_sha256", r"[0-9a-f]{64}")
+    if roster != NOMIC_CPU_RUNTIME_ROSTER_SHA:
+        raise ValueError("Nomic CPU runtime roster does not match the pinned profile")
     fingerprint = text("runtime_fingerprint", r"[0-9a-f]{64}")
     host = text("host_fingerprint", r"[0-9a-f]{64}")
+    capabilities = text("cpu_capabilities_sha256", r"[0-9a-f]{64}")
     owner_pid = raw["owner_pid"]
     if type(owner_pid) is not int or owner_pid < 1:
         raise ValueError("Nomic CPU owner process identity invalid")
@@ -132,8 +143,8 @@ def parse_nomic_cpu_runtime_receipt(raw: Any, *, expected_host_fingerprint: str 
     if expected_host_fingerprint is not None and host != expected_host_fingerprint:
         raise ValueError("Nomic CPU runtime host mismatch")
     return NomicCpuRuntimeReceipt(receipt_id, NOMIC_Q5_SHA256, engine, build,
-                                  tuple(normalized_modules), closure, manifest, fingerprint,
-                                  host, owner_pid, generation, launch_receipt,
+                                  tuple(normalized_modules), closure, manifest, roster, fingerprint,
+                                  host, capabilities, owner_pid, generation, launch_receipt,
                                   lease_receipt, cleanup_receipt)
 
 
@@ -157,13 +168,16 @@ def nomic_cpu_retrieval_declared(config: dict[str, Any]) -> bool:
     section = config["nomic_cpu_retrieval"]
     if type(section) is not dict or set(section) - _CPU_CONFIG_KEYS or type(section.get("enabled")) is not bool:
         raise ValueError("Invalid [nomic_cpu_retrieval] declaration")
-    if section["enabled"] and section.keys() != _CPU_CONFIG_KEYS:
+    if section["enabled"] and not _CPU_REQUIRED_CONFIG_KEYS.issubset(section):
         raise ValueError("Nomic CPU retrieval declaration is incomplete")
     if section["enabled"] and (type(section.get("runtime_fingerprint")) is not str
                                 or re.fullmatch(r"[0-9a-f]{64}", section["runtime_fingerprint"]) is None
-                                or type(section.get("host_fingerprint")) is not str
-                                or re.fullmatch(r"[0-9a-f]{64}", section["host_fingerprint"]) is None):
-        raise ValueError("Nomic CPU host or runtime fingerprint is invalid")
+                                or type(section.get("cpu_capabilities_sha256")) is not str
+                                or re.fullmatch(r"[0-9a-f]{64}", section["cpu_capabilities_sha256"]) is None
+                                or ("host_fingerprint" in section
+                                    and (type(section["host_fingerprint"]) is not str
+                                         or re.fullmatch(r"[0-9a-f]{64}", section["host_fingerprint"]) is None))):
+        raise ValueError("Nomic CPU capability or runtime fingerprint is invalid")
     return section["enabled"]
 
 
@@ -362,14 +376,14 @@ def nomic_cuda_retrieval_space_id(config: dict[str, Any]) -> str:
 
 
 def nomic_cpu_retrieval_space_id(config: dict[str, Any]) -> str:
-    """Separate Nomic CPU index identity, bound to runtime and host fingerprints."""
+    """Separate Nomic CPU vector space, bound to portable capabilities and runtime."""
     nomic_cpu_owner_config(config)
     section = config["nomic_cpu_retrieval"]
     return _digest({"model": NOMIC_V2_MOE_MODEL, "model_sha256": NOMIC_Q5_SHA256,
                     "backend": "llama_cpp", "device": "cpu", "dimension": 256,
                     "normalized": True, "input_protocol": nomic_input_protocol_id(256),
                     "runtime_fingerprint": section["runtime_fingerprint"],
-                    "host_fingerprint": section["host_fingerprint"],
+                    "cpu_capabilities_sha256": section["cpu_capabilities_sha256"],
                     "profile": NOMIC_CPU_PROFILE})
 
 

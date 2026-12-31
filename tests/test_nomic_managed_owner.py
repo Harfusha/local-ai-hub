@@ -112,6 +112,10 @@ def test_cpu_owner_mock_launch_uses_cpu_lease_then_drains_before_release(monkeyp
 
 
 def test_cpu_runtime_resolver_requires_observed_exact_manifest(tmp_path, monkeypatch):
+    from local_ai_hub.nomic_candidate_measurements import (
+        nomic_cpu_capability_fingerprint,
+    )
+    from local_ai_hub.nomic_managed_preset import NOMIC_Q5_SHA256
     from local_ai_hub.nomic_retrieval_config import _digest, nomic_cpu_runtime_fingerprint
     root = tmp_path / "runtime" / "llama.cpp-nomic-cpu"
     root.mkdir(parents=True)
@@ -130,13 +134,26 @@ def test_cpu_runtime_resolver_requires_observed_exact_manifest(tmp_path, monkeyp
     (root / "runtime-manifest.json").write_bytes(raw)
     manifest_sha = hashlib.sha256(raw).hexdigest()
     fingerprint = nomic_cpu_runtime_fingerprint(manifest["engine_sha256"], manifest["build"], closure, manifest_sha)
+    capabilities = {"arch": "amd64", "isa_features": ["avx2", "fma"], "logical_cores": 16,
+                    "physical_ram_bytes": 32 * (1024 ** 3), "runtime_manifest_sha256": manifest_sha,
+                    "model_sha256": NOMIC_Q5_SHA256}
+    # Test fixture uses synthetic runtime bytes, so replace the runtime roster
+    # pin in this test only. Capability digest still excludes host identity.
+    monkeypatch.setattr("local_ai_hub.nomic_candidate_measurements.NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA",
+                        manifest_sha)
+    cap_sha = nomic_cpu_capability_fingerprint(capabilities)
     config = {"server": {"state_dir": str(tmp_path)},
               "_hardware": {"fixture": True},
-              "nomic_cpu_retrieval": {"runtime_fingerprint": fingerprint, "host_fingerprint": "f" * 64}}
+              "nomic_cpu_retrieval": {"runtime_fingerprint": fingerprint,
+                                      "cpu_capabilities_sha256": cap_sha, "host_fingerprint": "e" * 64}}
     monkeypatch.setattr("local_ai_hub.model_capability_matrix.host_fingerprint", lambda _hardware: "f" * 64)
+    monkeypatch.setattr("local_ai_hub.nomic_candidate_measurements.observe_nomic_cpu_capabilities",
+                        lambda *, runtime_manifest_sha256: (capabilities, cap_sha))
     observed = m.observe_nomic_cpu_runtime(config)
     assert observed is not None
     assert observed["runtime_fingerprint"] == fingerprint
+    assert observed["host_fingerprint"] == "f" * 64
+    assert observed["cpu_capabilities_sha256"] == cap_sha
     (root / "ggml-cpu.dll").write_bytes(b"changed module")
     assert m.observe_nomic_cpu_runtime(config) is None
 
@@ -1223,7 +1240,8 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
         runtime = {"schema": "hub-nomic-cpu-runtime-receipt/1", "receipt_id": "runtime-1",
                    "model_digest": caps["model_sha256"], "engine_sha256": "1" * 64,
                    "build": "b1384000", "loaded_modules": [], "runtime_closure_sha256": "2" * 64,
-                   "runtime_manifest_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
+                   "runtime_manifest_sha256": "7" * 64,
+                   "runtime_roster_sha256": NOMIC_NTB_CPU_RUNTIME_ROSTER_SHA,
                    "runtime_fingerprint": "3" * 64, "host_fingerprint": "4" * 64,
                    "owner_pid": 42, "process_generation": "5" * 32,
                    "launch_receipt_id": "launch-1", "capacity_lease_receipt_id": "lease-1",
@@ -1255,6 +1273,33 @@ class NomicCandidateMeasurementTests(unittest.TestCase):
         self.assertTrue(receipt["cleanup_confirmed"])
         self.assertEqual(receipt["cleanup_receipt_id"], "cleanup-1")
         self.assertFalse(receipt["activation_allowed"])
+        invalid_clock_cases = (
+            ("pre_cold", 2_500_000, 2_600_000, 200_000_000),
+            ("pre_ready", 0, 3_500_000, 200_000_000),
+            ("crossing_ready", 0, 2_500_000, 200_000_000),
+        )
+        for case, cold, ready, terminal in invalid_clock_cases:
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValueError, "cpu_heldout_request_receipt_invalid"):
+                    cpu_heldout_terminal_receipt(
+                        run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+                        process_identity=(42, 123.0), cpu_capabilities=caps,
+                        cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+                        measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+                        now="2026-12-31T12:01:00+00:00", request_rows=rows,
+                        preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+                        cold_started_ns=cold, ready_ns=ready, terminal_ns=terminal)
+        for malformed_terminal in (None, "200000000"):
+            with self.subTest(terminal_ns=malformed_terminal):
+                with self.assertRaisesRegex(ValueError, "cpu_heldout_peak_or_timing_invalid"):
+                    cpu_heldout_terminal_receipt(
+                        run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
+                        process_identity=(42, 123.0), cpu_capabilities=caps,
+                        cpu_capabilities_sha256=nomic_cpu_capability_fingerprint(caps),
+                        measured_at=measured_at, valid_until="2026-12-31T12:10:00+00:00",
+                        now="2026-12-31T12:01:00+00:00", request_rows=rows,
+                        preclose_peak_rss_bytes=900_000_000, retained_job_peak_bytes=950_000_000,
+                        cold_started_ns=0, ready_ns=1, terminal_ns=malformed_terminal)
         with self.assertRaisesRegex(ValueError, "cpu_heldout_freshness_invalid"):
             cpu_heldout_terminal_receipt(
                 run_id="run-1", dataset_sha256="6" * 64, runtime_receipt=runtime,
