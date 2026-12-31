@@ -46,6 +46,9 @@ def test_file_card_rejects_unknown_versions_extra_fields_and_duplicate_json_keys
     p = proposal()
     p["input"]["contract_version"] = "file-card:unknown"
     assert not validate_teacher_proposal(p, source_text=SOURCE).verified
+    for unsupported in ("file-card-v1", "unknown", "preprocessing-v1"):
+        p["input"]["contract_version"] = unsupported
+        assert not validate_teacher_proposal(p, source_text=SOURCE).verified
     p = proposal()
     p["label"]["confidence"] = .9
     p["ideal_output"] = json.dumps(p["label"])

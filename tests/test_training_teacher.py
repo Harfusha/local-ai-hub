@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from local_ai_hub.training_teacher import record_human_review, validate_teacher_proposal, validate_with_repair
+from file_card_fixture import CONTRACT, file_card_response
 
 
 def _proposal(task: str = "decision") -> dict:
@@ -22,9 +23,8 @@ def _proposal(task: str = "decision") -> dict:
         "evidence": [],
     }
     if task == "preprocessing":
-        proposal["input"] = {"source": "class A {}", "contract_version": "card-v1"}
-        proposal["label"] = {"name": "A"}
-        proposal["evidence"] = [{"start": 6, "end": 7, "quote": "A"}]
+        proposal["input"] = {"source": "class A {}", "contract_version": CONTRACT}
+        proposal.update(file_card_response("class A {}"))
     return proposal
 
 
@@ -65,7 +65,7 @@ def test_bounded_repair_revalidates_response_and_never_approves_label() -> None:
     def repair(last, errors, number):
         calls.append((number, errors))
         fixed = dict(last)
-        fixed["evidence"] = [{"start": 6, "end": 7, "quote": "A"}]
+        fixed["evidence"] = file_card_response("class A {}")["evidence"]
         return fixed
 
     result = validate_with_repair(proposal, repair=repair, source_text="class A {}", max_repairs=2)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from file_card_fixture import CONTRACT, file_card_response
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 
@@ -10,14 +11,12 @@ def _proposal(record_id: str, source: str) -> dict[str, object]:
         "schema_version": 1,
         "example_id": record_id,
         "task": "preprocessing",
-        "input": {"source": source, "contract_version": "file-card-v1"},
+        "input": {"source": source, "contract_version": CONTRACT},
         "raw_output": "malformed card",
-        "ideal_output": '{"cards":[{"name":"Correct"}]}',
-        "label": {"name": "Correct"},
+        **file_card_response(source),
         "reason": "Grounded in source definition.",
         "confidence": 0.96,
         "teacher": {"model": "local-teacher", "revision": "teacher-rev-1"},
-        "evidence": [{"start": 0, "end": len(source), "quote": source}],
     }
 
 
@@ -34,7 +33,7 @@ def test_approved_preprocessing_manifest_keeps_raw_and_ideal_teacher_outputs(tmp
         captured = store.record({
             "input": {"source": source},
             "result": {"raw_output": "malformed card"},
-            "contract_version": "file-card-v1",
+            "contract_version": CONTRACT,
             "model_version": "candidate-v1",
             "provenance": {"source": "authorized-local-fixture", "source_sha256": source_hash},
             "group_id": f"project-{index}",
@@ -60,7 +59,7 @@ def test_approved_preprocessing_manifest_keeps_raw_and_ideal_teacher_outputs(tmp
     for example in manifest["examples"]:
         teacher_event = next(event for event in example["events"] if event.get("teacher_verified") is True)
         assert teacher_event["raw_output"] == "malformed card"
-        assert teacher_event["ideal_output"] == '{"cards":[{"name":"Correct"}]}'
+        assert teacher_event["ideal_output"] == file_card_response(example["sample"]["input"]["source"])["ideal_output"]
         assert teacher_event["teacher"]["revision"] == "teacher-rev-1"
         assert teacher_event["validator_version"] == "teacher-validation-v1"
         assert teacher_event["created_at"] > 0

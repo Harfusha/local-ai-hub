@@ -4,6 +4,7 @@ import json
 import pytest
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
+from file_card_fixture import CONTRACT, file_card_response
 from local_ai_hub.training_teacher_worker import TeacherQueueWorker
 from tools.model_training.evaluate_teacher_holdout import evaluate_teacher_holdout
 
@@ -73,9 +74,7 @@ def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
             label = {"positive_ids": [inputs["candidate_ids"][0]], "negative_ids": [inputs["candidate_ids"][1]]}
             evidence = []
         else:
-            label = {"name": "Alpha"}
-            source = inputs["source"]
-            evidence = [{"start": 0, "end": 5, "quote": "Alpha"}]
+            return {**file_card_response(inputs["source"]), "reason": "Synthetic fixture", "confidence": .9}
         return {"ideal_output": label, "label": label, "reason": "Synthetic fixture",
                 "confidence": .9, "evidence": evidence}
 
@@ -86,14 +85,15 @@ def test_other_roles_use_bound_inputs_and_independent_labels(tmp_path, task):
         inputs = ({"query": f"query {index}", "candidate_ids": ["p", "n"],
                    "candidate_texts": ["positive", "negative"]} if task == "embedding"
                   else {"source": f"Alpha {index}"})
-        record = store.record({"task_types": [task], "input": inputs, "contract_version": "v1",
+        record = store.record({"task_types": [task], "input": inputs, "contract_version": CONTRACT if task == "preprocessing" else "v1",
             "group_id": f"group-{index}", "provenance": {"source": "synthetic-fixture"}},
             capture_authorized=True)
         rid = record["record_id"]
         queue = store.enqueue_teacher(rid, task, capture_authorized=True)
         assert worker.run_one(queue["queue_id"])["status"] == "verified"
         store.transition(rid, "approved", {"reviewer": "fixture", "reason": "synthetic", "label": "fixture"})
-        labels[rid] = ({"positive_ids": ["p"], "negative_ids": ["n"]} if task == "embedding" else {"name": "Alpha"})
+        labels[rid] = ({"positive_ids": ["p"], "negative_ids": ["n"]} if task == "embedding"
+                       else file_card_response(inputs["source"])["label"])
     manifest = store.build_manifest(task_type=task)
     gold = [{"record_id": row["record_id"], "group_id": row["group_id"],
              "input_sha256": digest(row["sample"]["input"]), "independent_of_teacher": True,

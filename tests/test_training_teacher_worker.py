@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import pytest
+from file_card_fixture import CONTRACT, file_card_response
 
 from local_ai_hub.model_pipeline import ModelPipelineStore
 from local_ai_hub.training_teacher_worker import OllamaTeacherGenerator, TeacherQueueWorker
@@ -15,7 +16,7 @@ def _queued_store(tmp_path):
     record = store.record({
         "input": {"source": source},
         "result": {"raw_output": "malformed card"},
-        "contract_version": "file-card-v1",
+        "contract_version": CONTRACT,
         "model_version": "preprocessor-v1",
         "provenance": {
             "source": "authorized-local-fixture",
@@ -29,13 +30,8 @@ def _queued_store(tmp_path):
 
 
 def _proposal(source: str) -> dict[str, object]:
-    return {
-        "ideal_output": '{"name":"Alpha","kind":"class"}',
-        "label": {"name": "Alpha", "kind": "class"},
-        "reason": "Source declaration explicitly names Alpha as a class.",
-        "confidence": 0.94,
-        "evidence": [{"start": 0, "end": len(source), "quote": source}],
-    }
+    return {**file_card_response(source), "reason": "Source declaration explicitly names Alpha as a class.",
+            "confidence": 0.94}
 
 
 def _worker(store, generator, *, admit=lambda _task: True):

@@ -1,4 +1,5 @@
 import hashlib
+from file_card_fixture import CONTRACT, file_card_response
 import threading
 from types import SimpleNamespace
 
@@ -15,16 +16,14 @@ def fixture(tmp_path, suffix=""):
     source = "class Alpha: source defines Alpha." + suffix
     record = store.record({
         "input": {"source": source}, "result": {"raw_output": "private original"},
-        "contract_version": "card-v1", "model_version": "base",
+        "contract_version": CONTRACT, "model_version": "base",
         "provenance": {"source": "fixture", "source_sha256": hashlib.sha256(source.encode()).hexdigest()},
         "group_id": "fixture-alpha" + suffix, "task_types": ["preprocessing"],
     }, capture_authorized=True)
     queue = store.enqueue_teacher(record["record_id"], "preprocessing", capture_authorized=True)
 
     def generate(_task, _prompt):
-        return {"ideal_output": '{"name":"Alpha"}', "label": {"name": "Alpha"},
-                "reason": "Source names Alpha.", "confidence": .9,
-                "evidence": [{"start": 6, "end": 11, "quote": "Alpha"}]}
+        return {**file_card_response(source), "reason": "Source names Alpha.", "confidence": .9}
 
     worker = TeacherQueueWorker(store, "fixture-worker", generate, model_id="primary",
                                 model_revision="r1", admit=lambda _: True)
@@ -62,7 +61,7 @@ def test_disagreement_and_invalid_results_are_not_approval(tmp_path):
 
     def disagree(task, prompt):
         proposal = generate(task, prompt)
-        proposal["label"] = {"name": "Other"}
+        proposal.update(file_card_response(proposal["label"]["evidence"][0]["quote"], "Defines Alpha."))
         return proposal
 
     assert run_review(store, handle, disagree)["status"] == "disagreement"
@@ -79,8 +78,7 @@ def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
 
     def disagree(task, prompt):
         proposal = generate(task, prompt)
-        proposal["label"] = {"name": "Other"}
-        proposal["ideal_output"] = '{"name":"Other"}'
+        proposal.update(file_card_response(proposal["label"]["evidence"][0]["quote"], "Defines Alpha."))
         return proposal
 
     assert run_review(store, handle, disagree)["status"] == "disagreement"
@@ -99,7 +97,7 @@ def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
     record = store.get_record(rid, retrieval_authorized=True)
     event = record["events"][-1]
     assert event["stage"] == "approved"
-    assert event["approved_proposal"]["label"] == {"name": "Other"}
+    assert event["approved_proposal"]["label"]["purpose"] == "Defines Alpha."
     from tools.model_training.pipeline_export import export_preprocessing_sft_rows
 
     example = {"record_id": rid, "group_id": record["group_id"], "split": "train",
@@ -118,7 +116,7 @@ def test_human_adjudication_binds_exact_review_and_selected_proposal(tmp_path):
                          "sample": other_record["sample"], "events": other_record["events"]})
     exported = export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": examples})
     row = exported["train"][0]
-    assert row["messages"][-1]["content"] == '{"name":"Other"}'
+    assert row["messages"][-1]["content"] == event["approved_proposal"]["ideal_output"]
     assert row["label_provenance"]["teacher"]["model_id"] == "secondary"
     with pytest.raises(ValueError):
         adjudicate_review(store, *key, **kwargs, human_confirmed=True)

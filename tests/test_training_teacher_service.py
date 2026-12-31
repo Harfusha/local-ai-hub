@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from types import SimpleNamespace
+from file_card_fixture import CONTRACT, file_card_response
 
 import pytest
 
@@ -19,7 +20,7 @@ def _queued_store(tmp_path):
         "task_types": ["preprocessing"],
         "input": {"source": source},
         "result": {"raw_output": "malformed card"},
-        "contract_version": "file-card-v1",
+        "contract_version": CONTRACT,
         "model_version": "preprocessor-v1",
         "group_id": "fixture-project-alpha",
         "provenance": {"source": "authorized-local-fixture", "source_sha256": hashlib.sha256(source.encode()).hexdigest()},
@@ -29,13 +30,7 @@ def _queued_store(tmp_path):
 
 
 def _proposal(source):
-    return {
-        "ideal_output": '{"name":"Alpha"}',
-        "label": {"name": "Alpha"},
-        "reason": "The source declaration names Alpha.",
-        "confidence": 0.9,
-        "evidence": [{"start": 0, "end": len(source), "quote": source}],
-    }
+    return {**file_card_response(source), "reason": "The source declaration names Alpha.", "confidence": 0.9}
 
 
 def test_service_schedules_low_priority_and_runs_only_inside_scheduler_callback(tmp_path) -> None:

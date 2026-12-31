@@ -1,4 +1,5 @@
 from copy import deepcopy
+from file_card_fixture import CONTRACT, file_card_response
 
 from local_ai_hub.teacher_independent_review import compare_teacher_proposals
 
@@ -79,11 +80,10 @@ def test_embedding_comparison_ignores_order_but_checks_membership():
 def test_preprocessing_requires_source_grounding_and_same_output():
     first = proposal()
     first["task"] = "preprocessing"
-    first["input"] = {"source": "class A {}", "contract_version": "card-v1"}
-    first["label"] = {"name": "A"}
-    first["evidence"] = [{"start": 6, "end": 7, "quote": "A"}]
+    first["input"] = {"source": "class A {}", "contract_version": CONTRACT}
+    first.update(file_card_response("class A {}"))
     second = independent(first)
     assert compare_teacher_proposals(first, second)["status"] == "invalid"
     assert compare_teacher_proposals(first, second, source_text="class A {}")["status"] == "agreement"
-    second["ideal_output"] = {"name": "B"}
+    second.update(file_card_response("class A {}", "Defines A."))
     assert compare_teacher_proposals(first, second, source_text="class A {}")["status"] == "disagreement"

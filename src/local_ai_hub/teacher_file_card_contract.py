@@ -31,7 +31,7 @@ def validate_file_card_proposal(contract: str, ideal_output: Any, label: Any,
     except ValueError:
         return ("unsupported file-card contract version",)
     if schema is None:
-        return ()
+        return ("unsupported file-card contract version",)
     if (not isinstance(source, str) or not source or not isinstance(ideal_output, str)
             or len(ideal_output) > 1_000_000):
         return ("file-card requires exact source and JSON output text",)
