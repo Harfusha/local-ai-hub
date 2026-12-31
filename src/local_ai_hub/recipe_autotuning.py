@@ -60,7 +60,8 @@ def plan_recipe_tuning(
 
     def valid(overrides: dict) -> bool:
         config = {**recipe, **overrides}
-        return (all(type(v) is int and v > 0 and recipe.get(k) != v for k, v in overrides.items())
+        return (all(type(v) is int and v > 0 for v in overrides.values())
+                and any(recipe.get(k) != v for k, v in overrides.items())
                 and (type(config.get("ubatch_size")) is not int or type(config.get("batch_size")) is not int
                      or config["ubatch_size"] <= config["batch_size"]))
 
