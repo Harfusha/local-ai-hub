@@ -84,6 +84,7 @@ def main() -> int:
     publish_visibility.add_argument("--private", dest="private", action="store_true", help="publish as private repository (default)")
     publish_visibility.add_argument("--public", dest="private", action="store_false", help="publish publicly with matching explicit approval")
     publish.set_defaults(private=True)
+    publish.add_argument("--dry-run", action="store_true", help="validate the allowlisted export without token lookup or Hub calls")
 
     benchmark = subparsers.add_parser("benchmark", help="run baseline or paired model evaluation")
     benchmark.add_argument("--manifest", required=True, type=Path)
@@ -140,11 +141,15 @@ def main() -> int:
             prefix = args.repo_prefix or args.repo_id
             if not prefix:
                 parser.error("--repo-prefix or --repo-id required for matrix publishing")
-            _print(publish_matrix_to_hf(args.run_dir, prefix, token=args.token, private=args.private))
+            _print(publish_matrix_to_hf(
+                args.run_dir, prefix, token=args.token, private=args.private, dry_run=args.dry_run,
+            ))
             return 0
         if not args.repo_id:
             parser.error("--repo-id required for publishing a single run")
-        _print(publish_run_to_hf(args.run_dir, args.repo_id, token=args.token, private=args.private))
+        _print(publish_run_to_hf(
+            args.run_dir, args.repo_id, token=args.token, private=args.private, dry_run=args.dry_run,
+        ))
         return 0
     if args.command == "train":
         _print(train_from_manifest(args.manifest, allow_model_download=args.allow_model_download))

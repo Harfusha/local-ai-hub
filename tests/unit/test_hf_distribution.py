@@ -18,7 +18,12 @@ from tools.model_training.publish_hf import (
     resolve_hf_token,
     PUBLISH_ARTIFACT_ALLOWLIST,
 )
-from tools.model_training.qualification import bind_artifact_identity
+from tools.model_training.artifact_identity import artifact_sha256_map
+from tools.model_training.qualification import (
+    bind_artifact_identity,
+    main as qualification_main,
+    validate_splits,
+)
 
 
 def _write_publish_approval(run_dir: Path, artifact_dir: Path, *, private: bool = True) -> None:
@@ -245,6 +250,85 @@ def test_publish_dry_run_validates_export_without_hub_or_token(tmp_path: Path) -
     assert "training_run.public.json" in result["files"]
 
 
+def test_synthetic_qualification_to_private_export_dry_run(tmp_path: Path, capsys) -> None:
+    run_dir = tmp_path / "qualified-synthetic-run"
+    artifact_dir = run_dir / "adapter"
+    artifact_dir.mkdir(parents=True)
+    weights = artifact_dir / "adapter_model.safetensors"
+    weights.write_bytes(b"synthetic qualified weights")
+    (artifact_dir / "adapter_config.json").write_text(json.dumps({
+        "base_model_name_or_path": "C:/private/base",
+    }), encoding="utf-8")
+    training_run = artifact_dir / "training_run.json"
+    training_run.write_text(json.dumps({
+        "base_model": "Qwen/Qwen3.5-4B",
+        "resolved_model_revision": "a" * 40,
+        "task_type": "synthetic_role",
+        "train_file": "C:/private/train.jsonl",
+        "runtime": {"model_path": "C:/private/base"},
+    }), encoding="utf-8")
+    split_paths = {}
+    for split in ("train", "dev", "test"):
+        path = tmp_path / f"{split}.jsonl"
+        path.write_text(json.dumps({
+            "id": f"{split}-1",
+            "group_id": f"{split}-group",
+            "source_sha256": hashlib.sha256(split.encode()).hexdigest(),
+        }) + "\n", encoding="utf-8")
+        split_paths[split] = path
+    dataset_sha256 = validate_splits(split_paths)["sha256"]
+    candidate_sha256 = hashlib.sha256(weights.read_bytes()).hexdigest()
+    baseline_report = {
+        "model": {"name": "baseline", "revision": "baseline-r1", "artifact_sha256": "b" * 64},
+        "dataset_sha256": dataset_sha256,
+        "cases": [{"id": "heldout-1", "expected": "yes", "prediction": "no", "confidence": 0.6}],
+    }
+    candidate_report = {
+        "model": {"name": "candidate", "revision": "candidate-r1", "artifact_sha256": candidate_sha256},
+        "dataset_sha256": dataset_sha256,
+        "cases": [{"id": "heldout-1", "expected": "yes", "prediction": "yes", "confidence": 0.9}],
+    }
+    qualification_input = tmp_path / "qualification-input.json"
+    qualification_input.write_text(json.dumps({
+        "role": "synthetic_role",
+        "splits": {key: value.name for key, value in split_paths.items()},
+        "baseline": baseline_report,
+        "candidate": candidate_report,
+        "thresholds": {"accuracy_delta_min": 1.0, "coverage": 1.0, "false_accepts": 0},
+        "candidate_artifact_dir": "qualified-synthetic-run/adapter",
+        "training_run": "qualified-synthetic-run/adapter/training_run.json",
+    }), encoding="utf-8")
+    qualification_path = run_dir / "qualification.json"
+    assert qualification_main(["--input", str(qualification_input), "--output", str(qualification_path)]) == 0
+    capsys.readouterr()
+    qualification = json.loads(qualification_path.read_text(encoding="utf-8"))
+    artifact_hashes = artifact_sha256_map(artifact_dir)
+    (run_dir / "publish_approval.json").write_text(json.dumps({
+        "schema_version": 1,
+        "approved": True,
+        "qualification_id": qualification["qualification_id"],
+        "qualification_sha256": hashlib.sha256(qualification_path.read_bytes()).hexdigest(),
+        "training_run_sha256": hashlib.sha256(training_run.read_bytes()).hexdigest(),
+        "visibility": "private",
+        "base_model": "Qwen/Qwen3.5-4B",
+        "public_base_model": "Qwen/Qwen3.5-4B",
+        "base_revision": "a" * 40,
+        "license": "MIT",
+        "artifact_sha256": artifact_hashes,
+    }), encoding="utf-8")
+
+    with patch("huggingface_hub.HfApi", side_effect=AssertionError("dry-run must not contact Hugging Face")), patch(
+        "tools.model_training.publish_hf.resolve_hf_token", side_effect=AssertionError("dry-run must not resolve tokens")
+    ):
+        result = publish_run_to_hf(run_dir, "fixture/synthetic-model", dry_run=True)
+
+    assert result["success"] is True
+    assert result["private"] is True
+    assert result["qualification_id"] == qualification["qualification_id"]
+    assert "qualification.json" not in result["files"]
+    assert result["files"] == ["README.md", "adapter_config.json", "adapter_model.safetensors", "training_run.public.json"]
+
+
 def test_publish_rejects_approval_for_different_base_revision(tmp_path: Path) -> None:
     run_dir = tmp_path / "wrong-base"
     adapter_dir = run_dir / "adapter"
@@ -325,6 +409,24 @@ def test_model_training_cli_requires_public_as_explicit_visibility_choice(monkey
     ])
     assert cli.main() == 0
     assert calls[0]["private"] is False
+
+
+def test_model_training_cli_dry_run_passes_without_external_publish(monkeypatch, tmp_path: Path) -> None:
+    import sys
+
+    from tools.model_training import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "publish_run_to_hf", lambda *args, **kwargs: calls.append(kwargs) or {
+        "success": True, "dry_run": kwargs["dry_run"],
+    })
+    monkeypatch.setattr(sys, "argv", [
+        "model-training", "publish", "--run-dir", str(tmp_path / "run"),
+        "--repo-id", "owner/model", "--dry-run",
+    ])
+
+    assert cli.main() == 0
+    assert calls == [{"token": None, "private": True, "dry_run": True}]
 
 
 def test_run_matrix_auto_publish_defaults_to_private_without_training(monkeypatch) -> None:
