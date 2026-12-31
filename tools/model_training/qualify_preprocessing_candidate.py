@@ -1,0 +1,259 @@
+"""Check paired preprocessing evidence without activating a model."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+
+_SHA = re.compile(r"[0-9a-f]{64}\Z")
+_IDENTITY = {"artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256"}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _number(value, name, *, positive=False):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
+        raise ValueError(f"invalid {name}")
+    return value
+
+
+def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipeline_sha256,
+                                    contract_version, schema_sha256, target, limits,
+                                    export_manifest, export_manifest_sha256,
+                                    draft_receipt=None, draft_receipt_sha256=None):
+    """Recompute paired metrics from pinned local evidence. Never activates.
+
+    Pins and identities must come from the operator's reviewed runtime records.
+    Content hashes detect changes and do not authenticate the measurement owner.
+    """
+    if target not in ("qwen35_4b_q4_dflash2", "gemma4_e2b_qat_q4"):
+        raise ValueError("unsupported target")
+    if not isinstance(contract_version, str) or not contract_version.strip():
+        raise ValueError("contract version required")
+    if any(not isinstance(value, str) or not _SHA.fullmatch(value)
+           for value in (pipeline_sha256, schema_sha256)):
+        raise ValueError("exact pipeline and schema identities required")
+    if not isinstance(identities, dict) or set(identities) != {"baseline", "candidate"}:
+        raise ValueError("paired identities required")
+    for identity in identities.values():
+        if (not isinstance(identity, dict) or set(identity) != _IDENTITY
+                or any(not isinstance(v, str) or not _SHA.fullmatch(v) for v in identity.values())):
+            raise ValueError("invalid runtime identity")
+    expected_export = {"qwen35_4b_q4_dflash2": ("qwen_preprocessing_q4_export.v1", "Q4_K_M"),
+                       "gemma4_e2b_qat_q4": ("gemma_qat_q4_export.v1", "Q4_0")}[target]
+    if (not isinstance(export_manifest, dict) or not isinstance(export_manifest_sha256, str)
+            or not _SHA.fullmatch(export_manifest_sha256) or _digest(export_manifest) != export_manifest_sha256
+            or export_manifest.get("schema") != expected_export[0]
+            or export_manifest.get("status") != "exported_unqualified"
+            or export_manifest.get("data_class") not in ("synthetic-fixture", "operator-reviewed-local")
+            or export_manifest.get("gguf_sha256") != identities["candidate"]["artifact_sha256"]
+            or not isinstance(export_manifest.get("tensor_inspection"), dict)
+            or export_manifest["tensor_inspection"].get("target") != expected_export[1]
+            or not export_manifest["tensor_inspection"].get("decoder_types")
+            or export_manifest.get("qualified") is not False or export_manifest.get("activated") is not False
+            or not isinstance(export_manifest.get("training_receipt_sha256"), str)
+            or not _SHA.fullmatch(export_manifest["training_receipt_sha256"])):
+        raise ValueError("export manifest must bind the exact unqualified quantized candidate")
+    decoder_types = set(export_manifest["tensor_inspection"]["decoder_types"])
+    allowed, required = ({"12", "14"}, "12") if expected_export[1] == "Q4_K_M" else ({"2"}, "2")
+    if not decoder_types <= allowed or required not in decoder_types:
+        raise ValueError("export decoder tensors do not match target quantization")
+    if identities["baseline"]["hardware_sha256"] != identities["candidate"]["hardware_sha256"]:
+        raise ValueError("hardware must match")
+    if (not isinstance(reports, list) or not reports or not isinstance(report_sha256, list)
+            or len(reports) != len(report_sha256)):
+        raise ValueError("pinned paired reports required")
+    names = ("min_exact_rate", "min_schema_rate", "min_completion_rate", "min_fact_recall",
+             "max_exact_regression", "max_fact_regression", "max_p95_ms", "max_ram_bytes",
+             "max_vram_bytes", "min_cases_per_language_phase")
+    if not isinstance(limits, dict) or any(name not in limits for name in names):
+        raise ValueError("explicit quality and resource limits required")
+    for name in names:
+        _number(limits[name], name, positive=name in ("min_exact_rate", "min_schema_rate",
+            "min_completion_rate", "min_fact_recall", "max_p95_ms", "max_ram_bytes", "min_cases_per_language_phase"))
+    if (any(limits[name] > 1 for name in names[:6])
+            or type(limits["min_cases_per_language_phase"]) is not int):
+        raise ValueError("invalid quality limits")
+    arms = {"baseline": {}, "candidate": {}}
+    for report, pin in zip(reports, report_sha256, strict=True):
+        if not isinstance(pin, str) or not _SHA.fullmatch(pin) or _digest(report) != pin:
+            raise ValueError("paired report digest mismatch")
+        if (not isinstance(report, dict) or report.get("schema") != "local-ai-hub-preprocessing-paired-v1"
+                or report.get("identities") != identities or report.get("pipeline_manifest_sha256") != pipeline_sha256
+                or report.get("contract_version") != contract_version
+                or report.get("output_schema_sha256") != schema_sha256
+                or report.get("evidence_class") not in ("synthetic-fixture", "operator-reviewed-local")
+                or report.get("activation_eligible") is not False):
+            raise ValueError("paired report identity mismatch")
+        cases = report.get("cases")
+        if not isinstance(cases, dict) or set(cases) != set(arms):
+            raise ValueError("paired cases required")
+        left, right = cases["baseline"], cases["candidate"]
+        if not isinstance(left, list) or not isinstance(right, list) or not left or len(left) != len(right):
+            raise ValueError("paired cases must align")
+        test_count = report.get("split_counts", {}).get("test")
+        if type(test_count) is not int or test_count < 1 or len({c.get("id") for c in left if isinstance(c, dict)}) != test_count:
+            raise ValueError("report must cover the entire approved test split")
+        for baseline, candidate in zip(left, right, strict=True):
+            if not isinstance(baseline, dict) or not isinstance(candidate, dict):
+                raise ValueError("invalid paired case")
+            for key in ("id", "language", "phase", "input_sha256", "required_fact_count"):
+                if baseline.get(key) != candidate.get(key):
+                    raise ValueError("paired case inputs differ")
+            for arm, case in (("baseline", baseline), ("candidate", candidate)):
+                if (not isinstance(case.get("id"), str) or not case["id"]
+                        or case.get("language") not in ("cs", "en", "other")
+                        or case.get("phase") not in ("cold", "warm")
+                        or any(not isinstance(case.get(key), str) or not _SHA.fullmatch(case[key])
+                               for key in ("input_sha256", "output_sha256"))
+                        or any(type(case.get(key)) is not bool for key in ("complete", "schema_pass", "exact_match"))
+                        or type(case.get("required_fact_count")) is not int or case["required_fact_count"] < 1
+                        or type(case.get("required_fact_hits")) is not int
+                        or not 0 <= case["required_fact_hits"] <= case["required_fact_count"]):
+                    raise ValueError("invalid case measurements")
+                for key in ("elapsed_ms", "ram_bytes", "vram_bytes", "output_tokens"):
+                    _number(case.get(key), key, positive=key == "elapsed_ms")
+                key = (case["id"], case["phase"])
+                if key in arms[arm]:
+                    raise ValueError("duplicate measured case")
+                arms[arm][key] = case
+    keys = set(arms["baseline"])
+    if not keys or keys != set(arms["candidate"]):
+        raise ValueError("paired case coverage mismatch")
+    cold = {rid for rid, phase in keys if phase == "cold"}
+    warm = {rid for rid, phase in keys if phase == "warm"}
+    if not cold or cold != warm:
+        raise ValueError("cold and warm measurements must cover identical cases")
+    if any(arms["candidate"][(rid, "cold")]["language"] != arms["candidate"][(rid, "warm")]["language"]
+           for rid in cold):
+        raise ValueError("case language changed between phases")
+    for language in ("cs", "en"):
+        for phase in ("cold", "warm"):
+            count = sum(c["language"] == language and c["phase"] == phase for c in arms["candidate"].values())
+            if count < limits["min_cases_per_language_phase"]:
+                raise ValueError("insufficient language or phase coverage")
+    metrics = {}
+    for arm, values in arms.items():
+        rows = list(values.values())
+        elapsed = sorted(c["elapsed_ms"] for c in rows)
+        metrics[arm] = {
+            "cases": len(rows),
+            "schema_rate": sum(c["schema_pass"] for c in rows) / len(rows),
+            "completion_rate": sum(c["complete"] for c in rows) / len(rows),
+            "exact_rate": sum(c["complete"] and c["schema_pass"] and c["exact_match"] for c in rows) / len(rows),
+            "fact_recall": sum(c["required_fact_hits"] for c in rows if c["complete"] and c["schema_pass"]) /
+                           sum(c["required_fact_count"] for c in rows),
+            "p95_ms": elapsed[math.ceil(.95 * len(elapsed)) - 1],
+            "peak_ram_bytes": max(c["ram_bytes"] for c in rows),
+            "peak_vram_bytes": max(c["vram_bytes"] for c in rows),
+        }
+    b, c = metrics["baseline"], metrics["candidate"]
+    checks = {"exact": c["exact_rate"] >= limits["min_exact_rate"],
+              "schema": c["schema_rate"] >= limits["min_schema_rate"],
+              "completion": c["completion_rate"] >= limits["min_completion_rate"],
+              "facts": c["fact_recall"] >= limits["min_fact_recall"],
+              "exact_regression": b["exact_rate"] - c["exact_rate"] <= limits["max_exact_regression"],
+              "fact_regression": b["fact_recall"] - c["fact_recall"] <= limits["max_fact_regression"],
+              "latency": c["p95_ms"] <= limits["max_p95_ms"],
+              "ram": c["peak_ram_bytes"] <= limits["max_ram_bytes"],
+              "vram": c["peak_vram_bytes"] <= limits["max_vram_bytes"]}
+    subgroup = {}
+    for language in ("cs", "en"):
+        for phase in ("cold", "warm"):
+            key = f"{language}/{phase}"
+            group_metrics = {}
+            for arm, values in arms.items():
+                rows = [c for c in values.values() if c["language"] == language and c["phase"] == phase]
+                group_metrics[arm] = {
+                    "exact_rate": sum(c["complete"] and c["schema_pass"] and c["exact_match"] for c in rows) / len(rows),
+                    "fact_recall": sum(c["required_fact_hits"] for c in rows if c["complete"] and c["schema_pass"]) /
+                                   sum(c["required_fact_count"] for c in rows),
+                    "p95_ms": sorted(c["elapsed_ms"] for c in rows)[math.ceil(.95 * len(rows)) - 1]}
+            subgroup[key] = group_metrics
+            gb, gc = group_metrics["baseline"], group_metrics["candidate"]
+            checks[f"{key}/exact"] = (gc["exact_rate"] >= limits["min_exact_rate"]
+                and gb["exact_rate"] - gc["exact_rate"] <= limits["max_exact_regression"])
+            checks[f"{key}/facts"] = (gc["fact_recall"] >= limits["min_fact_recall"]
+                and gb["fact_recall"] - gc["fact_recall"] <= limits["max_fact_regression"])
+            checks[f"{key}/latency"] = gc["p95_ms"] <= limits["max_p95_ms"]
+    if target == "qwen35_4b_q4_dflash2":
+        if (not isinstance(draft_receipt, dict) or not isinstance(draft_receipt_sha256, str)
+                or not _SHA.fullmatch(draft_receipt_sha256) or _digest(draft_receipt) != draft_receipt_sha256
+                or draft_receipt.get("schema") != "dflash2-measurement-v1"
+                or draft_receipt.get("draft_family") != "DFlash2"
+                or draft_receipt.get("candidate_identity") != identities["candidate"]
+                or draft_receipt.get("pipeline_sha256") != pipeline_sha256
+                or draft_receipt.get("case_ids_sha256") != _digest(sorted(cold))
+                or not isinstance(draft_receipt.get("draft_sha256"), str)
+                or not _SHA.fullmatch(draft_receipt["draft_sha256"])):
+            raise ValueError("DFlash2 measurement must bind the exact candidate and dataset")
+        proposed = _number(draft_receipt.get("proposed_tokens"), "proposed_tokens", positive=True)
+        accepted = _number(draft_receipt.get("accepted_tokens"), "accepted_tokens")
+        if type(proposed) is not int or type(accepted) is not int or accepted > proposed:
+            raise ValueError("invalid draft token counts")
+        acceptance = accepted / proposed
+        speedup = (_number(draft_receipt.get("draft_tokens_per_second"), "draft speed", positive=True) /
+                   _number(draft_receipt.get("no_draft_tokens_per_second"), "no-draft speed", positive=True))
+        minimum = _number(limits.get("min_draft_acceptance"), "min_draft_acceptance", positive=True)
+        speed_min = _number(limits.get("min_draft_speedup"), "min_draft_speedup", positive=True)
+        if minimum > 1 or speed_min < 1:
+            raise ValueError("invalid draft acceptance limit")
+        checks["draft_acceptance"] = acceptance >= minimum
+        checks["draft_speedup"] = speedup >= speed_min
+        checks["draft_vram"] = _number(draft_receipt.get("peak_vram_bytes"), "draft VRAM") <= limits["max_vram_bytes"]
+        draft = {"acceptance": acceptance, "speedup": speedup, "receipt_sha256": draft_receipt_sha256}
+    else:
+        if draft_receipt is not None or draft_receipt_sha256 is not None:
+            raise ValueError("Gemma does not use a DFlash2 draft")
+        draft = None
+    reviewed = (export_manifest["data_class"] == "operator-reviewed-local"
+                and all(report["evidence_class"] == "operator-reviewed-local" for report in reports))
+    if draft_receipt is not None:
+        reviewed = reviewed and draft_receipt.get("evidence_class") == "operator-reviewed-local"
+    return {"schema": "preprocessing-candidate-qualification-v1", "target": target,
+            "pipeline_sha256": pipeline_sha256, "contract_version": contract_version,
+            "schema_sha256": schema_sha256, "export_manifest_sha256": export_manifest_sha256,
+            "identities": identities, "report_sha256": report_sha256,
+            "metrics": metrics, "by_language_phase": subgroup, "checks": checks, "draft": draft,
+            "recommendation": "shadow_candidate" if reviewed and all(checks.values()) else "retain_baseline",
+            "activation_eligible": False, "activation": "not_performed",
+            "trust_class": "local-content-bound-not-authenticated"}
+
+
+def main():
+    """Evaluate an operator-supplied local qualification request."""
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("request", type=Path, help="Local JSON qualification request")
+    args = parser.parse_args()
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError("non-finite JSON number")
+
+    try:
+        request = json.loads(args.request.read_text(encoding="utf-8"),
+                             object_pairs_hook=unique_object, parse_constant=reject_constant)
+        if not isinstance(request, dict):
+            raise ValueError("qualification request must be an object")
+        result = qualify_preprocessing_candidate(**request)
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.exit(2, f"qualification failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

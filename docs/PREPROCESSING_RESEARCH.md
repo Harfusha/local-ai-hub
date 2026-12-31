@@ -62,3 +62,26 @@ execution callbacks. They receive prompts without expected answers. The report
 binds the manifest, annotations, schema and runtime identities. Use separate
 runs for cold and warm phases. Synthetic evidence cannot be marked
 operator-reviewed. The report remains unqualified for activation.
+
+## Candidate qualification
+
+Run `python -m tools.model_training.qualify_preprocessing_candidate request.json`
+on a local JSON object containing the keyword arguments of
+`qualify_preprocessing_candidate`. Supply the export manifest, paired cold/warm
+reports, exact runtime identities, pipeline and schema identities, explicit
+limits, and their SHA-256 pins. For Qwen also supply the measured DFlash2
+receipt and pin. Pins for this command use SHA-256 of UTF-8 canonical JSON
+(sorted keys, compact separators, Unicode preserved), not the file bytes.
+Training input and worker receipts retain their own file-byte pins.
+
+The command recomputes paired quality, language/phase coverage, latency and
+memory checks. Qwen additionally checks draft acceptance, speed and memory
+against the exact exported candidate. Synthetic evidence can exercise the
+checks but cannot recommend a shadow candidate. Operator-reviewed evidence
+can recommend shadow evaluation only. Content hashes do not authenticate the
+operator or measurements. No command here installs or activates a model.
+
+Qwen run manifests must carry the explicit `data_class` from the approved
+research contract. The exporter propagates it to the unqualified manifest.
+A real qualification still requires authorized reviewed holdouts and actual
+hardware measurements.

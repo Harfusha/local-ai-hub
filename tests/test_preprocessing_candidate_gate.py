@@ -1,0 +1,128 @@
+from copy import deepcopy
+
+import pytest
+
+from local_ai_hub.preprocessing_paired_benchmark import _digest, run_paired_preprocessing
+from tools.model_training.qualify_preprocessing_candidate import qualify_preprocessing_candidate
+
+
+def fixture(target="qwen35_4b_q4_dflash2", evidence_class="synthetic-fixture"):
+    identities = {arm: {key: digit * 64 for key in
+                  ("artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256")}
+                  for arm, digit in (("baseline", "a"), ("candidate", "b"))}
+    identities["candidate"]["hardware_sha256"] = identities["baseline"]["hardware_sha256"]
+    reports = []
+    for phase in ("cold", "warm"):
+        cases = [{"id": language, "language": language, "phase": phase, "source": "Alpha source",
+                  "messages": [{"role": "user", "content": "Alpha source"}], "expected": {"name": "Alpha"},
+                  "evidence": [{"field": "name", "start": 0, "end": 5, "quote": "Alpha"}]}
+                 for language in ("cs", "en")]
+
+        def execute(prompt, arm):
+            return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"Alpha"}',
+                    "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 50}
+
+        result = run_paired_preprocessing(cases=cases, output_schema={"type": "object"},
+            identities=identities, admitted=lambda *_: True, execute=execute, evidence_class=evidence_class)
+        reports.append({**result, "pipeline_manifest_sha256": "c" * 64, "contract_version": "card-v1",
+                        "split_counts": {"train": 2, "dev": 2, "test": 2}})
+    draft = {"schema": "dflash2-measurement-v1", "draft_family": "DFlash2",
+             "candidate_identity": identities["candidate"], "pipeline_sha256": "c" * 64,
+             "case_ids_sha256": _digest(["cs", "en"]), "draft_sha256": "d" * 64,
+             "proposed_tokens": 100, "accepted_tokens": 60, "no_draft_tokens_per_second": 10,
+             "draft_tokens_per_second": 12, "peak_vram_bytes": 50, "evidence_class": evidence_class}
+    limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
+              "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
+              "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
+              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1}
+    qwen = target == "qwen35_4b_q4_dflash2"
+    export = {"schema": "qwen_preprocessing_q4_export.v1" if qwen else "gemma_qat_q4_export.v1",
+              "status": "exported_unqualified", "data_class": evidence_class,
+              "gguf_sha256": identities["candidate"]["artifact_sha256"],
+              "tensor_inspection": {"target": "Q4_K_M" if qwen else "Q4_0", "decoder_types": {"12" if qwen else "2": 1}},
+              "training_receipt_sha256": "e" * 64, "qualified": False, "activated": False}
+    args = {"export_manifest": export, "export_manifest_sha256": _digest(export),
+            "reports": reports, "report_sha256": [_digest(report) for report in reports],
+            "identities": identities, "pipeline_sha256": "c" * 64, "contract_version": "card-v1",
+            "schema_sha256": _digest({"type": "object"}), "target": target, "limits": limits}
+    if target == "qwen35_4b_q4_dflash2":
+        args.update(draft_receipt=draft, draft_receipt_sha256=_digest(draft))
+    return args
+
+
+def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only():
+    synthetic = qualify_preprocessing_candidate(**fixture())
+    assert synthetic["recommendation"] == "retain_baseline"
+    mixed = fixture(evidence_class="operator-reviewed-local")
+    mixed["export_manifest"]["data_class"] = "synthetic-fixture"
+    mixed["export_manifest_sha256"] = _digest(mixed["export_manifest"])
+    assert qualify_preprocessing_candidate(**mixed)["recommendation"] == "retain_baseline"
+    # Simulate reviewed evidence to exercise the qualification policy.
+    reviewed = qualify_preprocessing_candidate(**fixture(evidence_class="operator-reviewed-local"))
+    assert reviewed["recommendation"] == "shadow_candidate"
+    assert reviewed["activation_eligible"] is False
+    assert reviewed["draft"]["acceptance"] == .6
+    gemma = qualify_preprocessing_candidate(**fixture("gemma4_e2b_qat_q4", "operator-reviewed-local"))
+    assert gemma["draft"] is None and gemma["recommendation"] == "shadow_candidate"
+
+
+def test_export_must_identify_the_measured_quantized_weights():
+    args = fixture()
+    args["export_manifest"]["gguf_sha256"] = "f" * 64
+    args["export_manifest_sha256"] = _digest(args["export_manifest"])
+    with pytest.raises(ValueError, match="quantized candidate"):
+        qualify_preprocessing_candidate(**args)
+
+
+def test_changed_weights_and_incomplete_phases_fail_closed():
+    args = fixture()
+    draft = deepcopy(args["draft_receipt"])
+    draft["candidate_identity"]["artifact_sha256"] = "e" * 64
+    args.update(draft_receipt=draft, draft_receipt_sha256=_digest(draft))
+    with pytest.raises(ValueError, match="exact candidate"):
+        qualify_preprocessing_candidate(**args)
+    args = fixture()
+    args["reports"].pop()
+    args["report_sha256"].pop()
+    with pytest.raises(ValueError, match="cold and warm"):
+        qualify_preprocessing_candidate(**args)
+    args = fixture()
+    args["reports"][0]["cases"]["candidate"][0]["complete"] = False
+    with pytest.raises(ValueError, match="digest mismatch"):
+        qualify_preprocessing_candidate(**args)
+
+
+def test_draft_speed_and_memory_regression_blocks_shadow():
+    args = fixture(evidence_class="operator-reviewed-local")
+    args["draft_receipt"]["draft_tokens_per_second"] = 5
+    args["draft_receipt"]["peak_vram_bytes"] = 101
+    args["draft_receipt_sha256"] = _digest(args["draft_receipt"])
+    result = qualify_preprocessing_candidate(**args)
+    assert not result["checks"]["draft_speedup"]
+    assert not result["checks"]["draft_vram"]
+    assert result["recommendation"] == "retain_baseline"
+
+
+def test_quality_regression_blocks_shadow():
+    args = fixture(evidence_class="operator-reviewed-local")
+    args["reports"][0]["cases"]["candidate"][0]["exact_match"] = False
+    args["report_sha256"][0] = _digest(args["reports"][0])
+    result = qualify_preprocessing_candidate(**args)
+    assert result["checks"]["cs/cold/exact"] is False
+    assert result["recommendation"] == "retain_baseline"
+
+
+def test_qualification_cli_rejects_ambiguous_json(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(fixture()), encoding="utf-8")
+    command = [sys.executable, "-m", "tools.model_training.qualify_preprocessing_candidate", str(request)]
+    result = subprocess.run(command, capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout)["recommendation"] == "retain_baseline"
+    for invalid in ('{"target":"a","target":"b"}', '{"value":NaN}'):
+        request.write_text(invalid, encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 2 and "qualification failed" in result.stderr
