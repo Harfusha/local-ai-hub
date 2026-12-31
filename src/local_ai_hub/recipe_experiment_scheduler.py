@@ -328,9 +328,15 @@ def plan_recipe_discovery_experiments(
             if (item.get("kind") != "optimization" or item.get("depends_on_experiment_id") != schedule[0].get("experiment_id")
                     or item.get("candidate_id") != schedule[0].get("candidate_id")):
                 raise RecipeExperimentScheduleError("recipe_discovery_baseline_dependency_invalid")
-            deferred[index] = {"experiment_id": item.get("experiment_id"), "candidate_id": item.get("candidate_id"),
-                               "baseline": False, "status": "baseline_required",
-                               "depends_on_experiment_id": item.get("depends_on_experiment_id")}
+            deferred[index] = {
+                "experiment_id": item.get("experiment_id"), "candidate_id": item.get("candidate_id"),
+                "baseline": False, "status": "baseline_required", "kind": item.get("kind"),
+                "parameters": deepcopy(item.get("parameters")),
+                "candidate_qualification_status": item.get("candidate_qualification_status"),
+                "requires_approval": item.get("requires_approval", False),
+                "expected_gain": item.get("expected_gain"),
+                "depends_on_experiment_id": item.get("depends_on_experiment_id"),
+            }
             continue
         scheduler_input = item.get("scheduler_input")
         candidate = scheduler_input.get("candidate") if isinstance(scheduler_input, Mapping) else None
