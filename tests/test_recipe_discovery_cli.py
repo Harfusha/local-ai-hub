@@ -234,6 +234,28 @@ def test_cli_discovery_binds_generated_schedule_to_portable_store(tmp_path: Path
     assert [row["parameters"] for row in planned["results"]] == [{"threads": 4}, {"threads": 8}]
 
 
+def test_cli_discovery_uses_selected_stock_catalog_without_caller_candidate_json(monkeypatch):
+    spec = importlib.util.spec_from_file_location("recipe_discovery_cli_catalog_test", _CLI)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "role": "embedding",
+        "candidate_catalog": "selected_stock_models",
+        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32}},
+    })))
+
+    result = cli._read_input("-")
+
+    assert result["catalog_sources"]["catalog"] == "selected_stock_models"
+    assert result["catalog_sources"]["availability_verified"] is False
+    assert result["catalog_sources"]["activation_authorized"] is False
+    assert {profile["candidate_id"] for profile in result["catalog_sources"]["profiles"]} == {
+        "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
+    }
+    assert result["execution"]["performed"] is False
+
+
 def test_cli_requires_explicit_state_directory_for_listing():
     result = _run("--list-candidates")
 

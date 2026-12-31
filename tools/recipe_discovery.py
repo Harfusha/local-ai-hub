@@ -32,12 +32,19 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         hardware = detected_hardware
     elif not isinstance(hardware, dict):
         raise ValueError("hardware must be a JSON object")
-    candidates = value.get("candidates")
-    if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
-        raise ValueError("candidates must be a list of JSON objects")
     role = value.get("role")
     if not isinstance(role, str) or not role.strip():
         raise ValueError("role must be a non-empty string")
+    candidate_catalog = value.get("candidate_catalog")
+    if candidate_catalog is not None:
+        if candidate_catalog != "selected_stock_models" or value.get("candidates") is not None:
+            raise ValueError("candidate_catalog must be selected_stock_models and cannot be combined with caller candidates")
+        from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
+        candidates = selected_stock_recipe_candidates(role.strip())
+    else:
+        candidates = value.get("candidates")
+        if not isinstance(candidates, list) or not all(isinstance(item, dict) for item in candidates):
+            raise ValueError("candidates must be a list of JSON objects")
     measurements = value.get("measurements", [])
     if not isinstance(measurements, list) or not all(isinstance(item, dict) for item in measurements):
         raise ValueError("measurements must be a list of JSON objects")
@@ -70,6 +77,24 @@ def _read_input(path: str, *, hardware_detector=None, state_dir: str | None = No
         priority=priority,
         attempted_experiment_ids=attempted_experiment_ids,
     )
+    if candidate_catalog == "selected_stock_models":
+        result["catalog_sources"] = {
+            "catalog": "selected_stock_models",
+            "state": "source_declarations_only",
+            "availability_verified": False,
+            "activation_authorized": False,
+            "external_distribution_allowed": False,
+            "profiles": [
+                {
+                    "candidate_id": candidate["id"],
+                    "artifact_set_sha256": candidate["artifact_set_sha256"],
+                    "artifact_provenance": candidate["artifact_provenance"],
+                    "runtime_identity": candidate.get("runtime_identity"),
+                    "runtime_distribution_manifest": candidate["runtime_distribution_manifest"],
+                }
+                for candidate in candidates
+            ],
+        }
     from local_ai_hub.recipe_candidate_store import RecipeCandidateStore
     from local_ai_hub.recipe_experiment_scheduler import plan_recipe_discovery_experiments
 
