@@ -157,10 +157,11 @@ class StockPackTests(unittest.TestCase):
         raw, sha, value = local(profile)
         # The real verifier is independently tested on small files. Here use
         # exact large stock metadata and attest its invocation, not huge files.
-        locations = {row["sha256"]: str(Path("C:/fixture") / ("model" + str(i)) / row["filename"])
+        fixture_root = Path.cwd() / "__stock_pack_fixture__"
+        locations = {row["sha256"]: str(fixture_root / ("model" + str(i)) / row["filename"])
                      for i, row in enumerate(value["artifacts"])}
         args = dict(expected_sha256=sha, profile_id=profile, hardware_fingerprint=HW,
-                    locations=locations, runtime_root=str(Path("C:/fixture/runtime")))
+                    locations=locations, runtime_root=str(fixture_root / "runtime"))
         trace, verified = [], []
         def observe(root, member):
             trace.append(("observe", str(root), member.sha256))
@@ -180,7 +181,7 @@ class StockPackTests(unittest.TestCase):
             self.assertEqual(verified[-1][1], tuple(tuple(r) for r in value["runtime_files"]))
             # Both GGUFs are re-observed *after* verifying the runtime.
             self.assertEqual([x[2] for x in trace[-2:]], [m["sha256"] for m in value["artifacts"]])
-            args["locations"] = {m["sha256"]: str(Path("C:/fixture/common") / m["filename"])
+            args["locations"] = {m["sha256"]: str(fixture_root / "common" / m["filename"])
                                  for m in value["artifacts"]}
             self.assertEqual(pack.inspect_local_stock_pack(raw, **args).layout_state,
                              "verified_local_references_owner_required")
