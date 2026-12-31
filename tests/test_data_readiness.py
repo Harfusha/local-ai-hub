@@ -9,18 +9,29 @@ from tools.model_training.data_readiness import readiness
 def test_readiness_counts_approved_groups_without_exposing_samples(tmp_path):
     database = tmp_path / "pipeline.sqlite3"
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("CREATE TABLE examples(stage TEXT, task_types TEXT, group_id TEXT)")
-        db.executemany("INSERT INTO examples VALUES (?, ?, ?)", [
-            ("approved", '["embedding"]', "a"),
-            ("approved", '["embedding"]', "a"),
-            ("raw", '["embedding", "decision"]', "b"),
+        db.execute("CREATE TABLE examples(record_id TEXT, stage TEXT, task_types TEXT, group_id TEXT)")
+        db.execute("CREATE TABLE example_events(seq INTEGER PRIMARY KEY, record_id TEXT, stage TEXT, event_json TEXT)")
+        db.executemany("INSERT INTO examples VALUES (?, ?, ?, ?)", [
+            ("one", "approved", '["embedding"]', "a"),
+            ("two", "approved", '["embedding"]', "a"),
+            ("three", "raw", '["embedding", "decision"]', "b"),
         ])
+        for record in ("one", "two"):
+            db.execute("INSERT INTO example_events(record_id, stage, event_json) VALUES (?, 'candidate', ?)",
+                       (record, '{"task":"embedding","teacher_verified":true}'))
+            db.execute("INSERT INTO example_events(record_id, stage, event_json) VALUES (?, 'approved', ?)",
+                       (record, '{"reviewer":"fixture","reason":"checked","label":"{}"}'))
     result = readiness(database, {"embedding": 3, "decision": 2})
     assert result["roles"]["embedding"] == {
-        "stages": {"approved": 2, "raw": 1}, "approved_groups": 1,
+        "stages": {"approved": 2, "raw": 1}, "approved_groups": 1, "unbound_approved_examples": 0,
         "target_groups": 3, "missing_groups": 2,
     }
     assert result["roles"]["decision"]["missing_groups"] == 2
     assert result["qualification"] == "not_assessed"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE examples SET task_types=? WHERE record_id='one'", ('["embedding","decision"]',))
+    result = readiness(database, {"embedding": 3, "decision": 2})
+    assert result["roles"]["decision"]["approved_groups"] == 0
+    assert result["roles"]["decision"]["unbound_approved_examples"] == 1
     with pytest.raises(ValueError):
         readiness(database, {"embedding": True})

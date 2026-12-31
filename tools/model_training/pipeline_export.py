@@ -68,6 +68,8 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
                     or not validate_teacher_proposal(chosen, source_text=source_text).verified):
                 raise ValueError(f"{prefix} approved proposal is not bound to verified review")
             candidate = {**chosen, "validator_version": candidate.get("validator_version")}
+        if candidate.get("task") != "preprocessing":
+            raise ValueError(f"{prefix} teacher correction belongs to another task or lacks task identity")
         if candidate.get("label") != approved_label:
             raise ValueError(f"{prefix} approved label differs from selected proposal")
         if isinstance(candidate.get("input"), Mapping) and candidate["input"].get("source") != source_text:

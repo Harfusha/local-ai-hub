@@ -34,6 +34,7 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
         "events": [
             {
                 "stage": "candidate",
+                "task": "preprocessing",
                 "teacher_verified": True,
                 "validator_version": "teacher-validation-v1",
                 "teacher": {"model": "local-teacher", "revision": "teacher-r1"},
@@ -46,6 +47,18 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
              "label": '{"name":"card"}'},
         ],
     }
+
+
+@pytest.mark.parametrize("task", ["embedding", "decision", None])
+def test_preprocessing_export_rejects_other_or_missing_teacher_task(task):
+    example = _example("rec", "train", "Source contains the approved card fields.")
+    candidate = example["events"][0]
+    if task is None:
+        del candidate["task"]
+    else:
+        candidate["task"] = task
+    with pytest.raises(ValueError, match="another task or lacks task identity"):
+        export_preprocessing_sft_rows({"task_type": "preprocessing", "examples": [example]})
 
 
 def test_file_card_capture_provenance_preserves_original_byte_hash():
