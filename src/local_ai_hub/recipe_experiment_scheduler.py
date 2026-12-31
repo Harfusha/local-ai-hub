@@ -1,0 +1,180 @@
+"""Explicit, callback-driven scheduler for recipe qualification experiments.
+
+This module never downloads weights, installs artifacts, activates routes, or
+starts work on its own. A caller must explicitly supply the exact experiment
+identities it authorizes. The admission callback must confirm that exact model
+and runtime artifacts are already installed and available. Runner output stays
+unverified unless a trusted in-process receipt verifier authenticates
+measurements; the candidate store then checks their identity and structure.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence, Set
+from copy import deepcopy
+import re
+from typing import Any
+
+from .recipe_candidate_store import (
+    RecipeCandidateStore,
+    RecipeCandidateStoreError,
+    TrustedRecipeEvidence,
+    canonical_experiment_identity,
+)
+
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class RecipeExperimentScheduleError(ValueError):
+    """Malformed schedule or caller authorization contract."""
+
+
+def run_recipe_experiment_schedule(
+    store: RecipeCandidateStore,
+    experiments: Sequence[Mapping[str, Any]],
+    *,
+    authorized_experiment_ids: Set[str] | Sequence[str],
+    max_experiments: int,
+    is_installed_and_admitted: Callable[[Mapping[str, Any], Mapping[str, Any], str], bool],
+    runner: Callable[[Mapping[str, Any], Mapping[str, Any], str], Mapping[str, Any]],
+    verify_receipts: Callable[
+        [Mapping[str, Any], Mapping[str, Any], str, Mapping[str, Any]],
+        Sequence[Mapping[str, Any]] | None,
+    ],
+) -> dict[str, Any]:
+    """Run explicitly authorized exact experiments in baseline-first order.
+
+    Each item must be ``{"candidate": ..., "spec": ..., "baseline": bool}``.
+    Exactly one baseline is required and must be first. ``max_experiments``
+    bounds runner invocations (including failed invocations). Verified identities
+    are skipped; an unverified prior attempt remains eligible for retry.
+
+    The admission callback is called before each runner invocation and must
+    return the literal ``True``. The runner receives no install or activation
+    callback. A receipt verifier must authenticate its own provenance before
+    returning measurements; this function wraps only those returned records in
+    the store's trusted in-process evidence envelope. Passing a verifier callback
+    is an integration trust boundary, not a cryptographic proof by itself.
+    """
+    if not isinstance(store, RecipeCandidateStore):
+        raise RecipeExperimentScheduleError("recipe_experiment_store_required")
+    if not isinstance(experiments, Sequence) or isinstance(experiments, (str, bytes)) or not experiments:
+        raise RecipeExperimentScheduleError("recipe_experiment_schedule_required")
+    if type(max_experiments) is not int or max_experiments <= 0:
+        raise RecipeExperimentScheduleError("recipe_experiment_budget_invalid")
+    if not callable(is_installed_and_admitted) or not callable(runner) or not callable(verify_receipts):
+        raise RecipeExperimentScheduleError("recipe_experiment_callbacks_required")
+    if not isinstance(authorized_experiment_ids, (Set, Sequence)) or isinstance(
+        authorized_experiment_ids, (str, bytes)
+    ):
+        raise RecipeExperimentScheduleError("recipe_experiment_authorization_invalid")
+    authorized = set(authorized_experiment_ids)
+    if any(type(identity) is not str or _SHA256.fullmatch(identity) is None for identity in authorized):
+        raise RecipeExperimentScheduleError("recipe_experiment_authorization_invalid")
+
+    prepared: list[tuple[Mapping[str, Any], Mapping[str, Any], bool, str]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(experiments):
+        if not isinstance(item, Mapping):
+            raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
+        candidate, spec, baseline = item.get("candidate"), item.get("spec"), item.get("baseline")
+        if not isinstance(candidate, Mapping) or not isinstance(spec, Mapping) or type(baseline) is not bool:
+            raise RecipeExperimentScheduleError("recipe_experiment_item_invalid")
+        if baseline is not (index == 0):
+            raise RecipeExperimentScheduleError("recipe_experiment_baseline_order_invalid")
+        try:
+            identity = canonical_experiment_identity(candidate, spec)
+        except RecipeCandidateStoreError as exc:
+            raise RecipeExperimentScheduleError(str(exc)) from exc
+        if identity in seen:
+            raise RecipeExperimentScheduleError("recipe_experiment_duplicate_identity")
+        seen.add(identity)
+        prepared.append((candidate, spec, baseline, identity))
+
+    results: list[dict[str, Any]] = []
+    run_count = 0
+    for candidate, spec, baseline, identity in prepared:
+        row: dict[str, Any] = {"experiment_id": identity, "baseline": baseline}
+        if not store.should_run_experiment(identity):
+            row["status"] = "verified_result_exists"
+            results.append(row)
+            continue
+        if identity not in authorized:
+            row["status"] = "not_authorized"
+            results.append(row)
+            continue
+        if run_count >= max_experiments:
+            row["status"] = "budget_exhausted"
+            results.append(row)
+            continue
+        try:
+            admitted = is_installed_and_admitted(deepcopy(candidate), deepcopy(spec), identity)
+        except Exception as exc:
+            row.update(status="admission_denied", reason=f"admission_error:{type(exc).__name__}")
+            results.append(row)
+            continue
+        if admitted is not True:
+            row["status"] = "admission_denied"
+            results.append(row)
+            continue
+
+        run_count += 1
+        try:
+            run_result = runner(deepcopy(candidate), deepcopy(spec), identity)
+        except Exception as exc:
+            store.record_experiment(
+                candidate, spec, outcome={"status": "runner_error", "error_type": type(exc).__name__},
+            )
+            row.update(status="runner_error", error_type=type(exc).__name__)
+            results.append(row)
+            continue
+        if not isinstance(run_result, Mapping):
+            store.record_experiment(candidate, spec, outcome={"status": "runner_result_invalid"})
+            row["status"] = "runner_result_invalid"
+            results.append(row)
+            continue
+
+        outcome = run_result.get("outcome")
+        try:
+            measurements = verify_receipts(deepcopy(candidate), deepcopy(spec), identity, deepcopy(run_result))
+        except Exception as exc:
+            store.record_experiment(
+                candidate,
+                spec,
+                outcome={"status": "receipt_verifier_error", "error_type": type(exc).__name__},
+            )
+            row.update(status="receipt_verifier_error", error_type=type(exc).__name__)
+            results.append(row)
+            continue
+        if not isinstance(measurements, Sequence) or isinstance(measurements, (str, bytes)) or not measurements:
+            record = store.record_experiment(candidate, spec, outcome=outcome)
+            row.update(status=record["status"], record_id=record["record_id"])
+            results.append(row)
+            continue
+
+        try:
+            evidence = TrustedRecipeEvidence._from_trusted_caller(measurements)
+            record = store.record_experiment(candidate, spec, outcome=outcome, evidence=evidence)
+        except (RecipeCandidateStoreError, TypeError) as exc:
+            record = store.record_experiment(
+                candidate,
+                spec,
+                outcome={"status": "receipt_rejected", "error_type": type(exc).__name__},
+            )
+            row.update(status="receipt_rejected", record_id=record["record_id"])
+            results.append(row)
+            continue
+        row.update(status=record["status"], record_id=record["record_id"])
+        results.append(row)
+
+    return {
+        "schema": "hub-recipe-experiment-schedule/1",
+        "run_count": run_count,
+        "execution": {
+            "performed": run_count > 0,
+            "install_performed": False,
+            "activation_performed": False,
+        },
+        "results": results,
+    }

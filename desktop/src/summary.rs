@@ -20,6 +20,66 @@ fn metric_display_value(value: &str, locale: crate::settings::Locale) -> String 
     }
 }
 
+#[cfg(test)]
+mod training_pipeline_status_ui_tests {
+    use super::render_training_pipeline;
+    use crate::settings::Locale;
+    use eframe::egui;
+    use serde_json::json;
+
+    fn labels(snapshot: &serde_json::Value, locale: Locale) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let output = crate::run_ui_frame(&ctx, Default::default(), |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                render_training_pipeline(ui, snapshot, locale);
+            });
+        });
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn training_pipeline_view_renders_only_aggregate_status_counts() {
+        let snapshot = json!({"model_training_pipeline": {
+            "storage_status": "available",
+            "example_count": 7,
+            "by_stage": {"approved": 2},
+            "teacher_queue_count": 2,
+            "teacher_queue_by_status": {"queued": 1, "running": 1, "paused": 0, "verified": 0, "abstained": 0, "cancelled": 0},
+            "training_job_count": 3,
+            "training_jobs_by_status": {"queued": 1, "running": 1, "paused": 0, "failed": 0, "complete": 1, "cancelled": 0}
+        }});
+        let rendered = labels(&snapshot, Locale::English);
+        for expected in [
+            "Training pipeline",
+            "Examples: 7",
+            "Approved: 2",
+            "Teacher queue: 2",
+            "Training jobs: 3",
+            "Queued: 1",
+            "Complete: 1",
+        ] {
+            assert!(rendered.iter().any(|label| label == expected), "missing {expected:?} in {rendered:?}");
+        }
+        assert!(!rendered.iter().any(|label| label.contains("job-")));
+    }
+
+    #[test]
+    fn unavailable_pipeline_status_does_not_render_zero_counts() {
+        let rendered = labels(&json!({}), Locale::English);
+        assert!(rendered.iter().any(|label| label == "Pipeline status unavailable; counts are not verified."));
+        assert!(!rendered.iter().any(|label| label.contains(": 0")));
+    }
+}
+
 fn metric_grid(
     ui: &mut egui::Ui,
     values: &[(&'static str, String, &'static str)],
@@ -3432,6 +3492,65 @@ fn render_briefing(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
     );
 }
 
+fn render_training_pipeline(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
+    let czech = locale == crate::settings::Locale::Czech;
+    let pipeline = &snapshot["model_training_pipeline"];
+    let title = if czech { "Trénovací pipeline" } else { "Training pipeline" };
+    let caption = if czech {
+        "Příklady · fronta učitele · trénovací úlohy"
+    } else {
+        "Examples · teacher queue · training jobs"
+    };
+    section_card(ui, locale, title, caption, |ui| {
+        if pipeline["storage_status"] != "available" {
+            ui.label(if czech {
+                "Stav pipeline není dostupný; počty nejsou ověřené."
+            } else {
+                "Pipeline status unavailable; counts are not verified."
+            });
+            return;
+        }
+        let count = |object: &Value, key: &str| {
+            object[key]
+                .as_u64()
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| if czech { "Neověřeno" } else { "Not verified" }.to_owned())
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [
+                (if czech { "Příklady" } else { "Examples" }, count(pipeline, "example_count")),
+                (if czech { "Schválené" } else { "Approved" }, count(&pipeline["by_stage"], "approved")),
+                (if czech { "Fronta učitele" } else { "Teacher queue" }, count(pipeline, "teacher_queue_count")),
+                (if czech { "Trénovací úlohy" } else { "Training jobs" }, count(pipeline, "training_job_count")),
+            ] {
+                ui.label(format!("{label}: {value}"));
+            }
+        });
+        let statuses = [
+            ("queued", if czech { "Ve frontě" } else { "Queued" }),
+            ("running", if czech { "Běží" } else { "Running" }),
+            ("paused", if czech { "Pozastaveno" } else { "Paused" }),
+            ("verified", if czech { "Ověřeno" } else { "Verified" }),
+            ("abstained", if czech { "Zdrželo se" } else { "Abstained" }),
+            ("failed", if czech { "Selhalo" } else { "Failed" }),
+            ("complete", if czech { "Dokončeno" } else { "Complete" }),
+            ("cancelled", if czech { "Zrušeno" } else { "Cancelled" }),
+        ];
+        ui.small(if czech { "Fronta učitele podle stavu" } else { "Teacher queue by status" });
+        ui.horizontal_wrapped(|ui| {
+            for (key, label) in statuses.iter().take(5) {
+                ui.label(format!("{label}: {}", count(&pipeline["teacher_queue_by_status"], key)));
+            }
+        });
+        ui.small(if czech { "Trénovací úlohy podle stavu" } else { "Training jobs by status" });
+        ui.horizontal_wrapped(|ui| {
+            for (key, label) in statuses.iter().filter(|(key, _)| !matches!(*key, "verified" | "abstained")) {
+                ui.label(format!("{label}: {}", count(&pipeline["training_jobs_by_status"], key)));
+            }
+        });
+    });
+}
+
 pub fn render(
     ui: &mut egui::Ui,
     view: &str,
@@ -3468,6 +3587,9 @@ pub fn render(
         render_health_workload(ui, snapshot, view == "Overview", locale);
         open_filtered_requests = render_request_durations(ui, snapshot, request_period, locale);
         render_hardware(ui, snapshot, locale);
+    }
+    if view == "Overview" {
+        render_training_pipeline(ui, snapshot, locale);
     }
     // The reservation endpoint can return only ownership, without host telemetry.
     if view == "Hardware" || (view == "GPU" && (
