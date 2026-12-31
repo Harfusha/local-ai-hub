@@ -208,6 +208,7 @@ def build_recipe_discovery_plan(
     benchmark_suite: Mapping[str, Any] | None = None,
     priority: Sequence[str] = ("quality", "speed", "energy"),
     trusted_measurements: bool = False,
+    attempted_experiment_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Return a serializable qualification plan. Never executes or activates a recipe.
 
@@ -227,6 +228,10 @@ def build_recipe_discovery_plan(
         raise ValueError("benchmark_suite must be a mapping")
     if type(trusted_measurements) is not bool:
         raise ValueError("trusted_measurements must be boolean")
+    if (not isinstance(attempted_experiment_ids, Sequence)
+            or isinstance(attempted_experiment_ids, (str, bytes))
+            or any(not _text(item) for item in attempted_experiment_ids)):
+        raise ValueError("attempted_experiment_ids must be a sequence of non-empty strings")
     max_experiments = benchmark_suite.get("max_experiments", 10) if isinstance(benchmark_suite, Mapping) else 10
     if type(max_experiments) is not int or not 1 <= max_experiments <= 100:
         raise ValueError("benchmark_suite.max_experiments must be an integer from 1 through 100")
@@ -293,10 +298,8 @@ def build_recipe_discovery_plan(
     compatible.sort(key=rank)
     chosen = compatible[0][0] if compatible else None
     candidate_rank = {candidate["id"]: index for index, (candidate, _) in enumerate(compatible)}
-    completed_experiment_ids = {
-        item.get("experiment_id") for item in measurements
-        if item.get("completed") is True and _text(item.get("experiment_id"))
-    }
+    completed_experiment_ids = set(attempted_experiment_ids)
+    completed_experiment_ids.update(item["experiment_id"] for item in valid_measurements)
     qualified_experiment_ids = {item["experiment_id"] for item in valid_measurements}
     experiments: list[dict[str, Any]] = []
     for candidate, _ in compatible:
@@ -309,7 +312,7 @@ def build_recipe_discovery_plan(
             if any(name not in features for name in _requirements(option.get("requires"))):
                 continue
             experiment_id = _experiment_id(candidate, option)
-            if experiment_id in qualified_experiment_ids:
+            if experiment_id in completed_experiment_ids:
                 continue
             risks = option.get("risks", ())
             experiments.append({

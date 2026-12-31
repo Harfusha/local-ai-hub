@@ -108,6 +108,7 @@ def test_untrusted_or_incomplete_attempts_never_satisfy_baseline_receipt():
     attempt = {"experiment_id": baseline_id, "completed": True}
     untrusted = build_recipe_discovery_plan(
         hardware=hardware, candidates=[candidate], role="fast_code", measurements=[attempt],
+        attempted_experiment_ids=[baseline_id],
     )
     assert untrusted["benchmark"]["baseline_required"] is True
     assert untrusted["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"
@@ -119,6 +120,11 @@ def test_untrusted_or_incomplete_attempts_never_satisfy_baseline_receipt():
         measurements=[{"experiment_id": tuning_id, "completed": True}],
     )
     assert tuning_id in {item["experiment_id"] for item in unverified_tuning["benchmark"]["schedule"]}
+    deduped_tuning = build_recipe_discovery_plan(
+        hardware=hardware, candidates=[candidate], role="fast_code",
+        attempted_experiment_ids=[tuning_id],
+    )
+    assert tuning_id not in {item["experiment_id"] for item in deduped_tuning["benchmark"]["schedule"]}
 
     incomplete = _measurement("baseline", candidate["id"], "same", quality_score=0.9, duration_ms=80)
     incomplete["experiment_id"] = baseline_id
