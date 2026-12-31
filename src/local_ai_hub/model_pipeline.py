@@ -646,22 +646,17 @@ class ModelPipelineStore:
             mismatches.append("proposal example_id does not match queued record")
         if candidate.get("task") != queued["task"]:
             mismatches.append("proposal task does not match queued task")
-        candidate_input = candidate.get("input")
-        if queued["task"] == "decision" and isinstance(candidate_input, Mapping):
-            sample = record["sample"]
-            if candidate_input.get("options") != sample.get("allowed_options"):
-                mismatches.append("proposal options do not match captured allowed_options")
-            if candidate_input.get("contract_version") != sample.get("contract_version"):
-                mismatches.append("proposal contract_version does not match captured contract")
-            if isinstance(input_value, Mapping) and "request" in input_value and candidate_input.get("request") != input_value.get("request"):
-                mismatches.append("proposal request does not match captured request")
-        elif queued["task"] == "embedding" and isinstance(candidate_input, Mapping) and isinstance(input_value, Mapping):
-            for key in ("query", "candidate_ids", "candidate_texts"):
-                if key in input_value and candidate_input.get(key) != input_value.get(key):
-                    mismatches.append(f"proposal {key} does not match captured input")
-        elif queued["task"] == "preprocessing" and isinstance(candidate_input, Mapping) and isinstance(input_value, Mapping):
-            if candidate_input.get("source") != input_value.get("source"):
-                mismatches.append("proposal source does not match captured source")
+        from .training_teacher_worker import TeacherQueueWorker
+
+        # Use the same canonical input as the worker, including typed-only
+        # Decision requests and the contract version for every task.
+        try:
+            expected_input = TeacherQueueWorker._captured_input(queued["task"], record["sample"])
+        except ValueError:
+            mismatches.append("captured teacher input is invalid")
+        else:
+            if candidate.get("input") != expected_input:
+                mismatches.append("proposal input does not match captured input")
         if mismatches:
             validation = TeacherValidation("abstained", candidate, (*validation.errors, *mismatches))
             result = TeacherRepairResult(validation, result.attempts)
