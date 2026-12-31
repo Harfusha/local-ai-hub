@@ -19,8 +19,13 @@ def score_business_logic_cases(cases: Sequence[Mapping[str, Any]]) -> dict[str, 
         if not isinstance(case_id, str) or not case_id or case_id in seen or not isinstance(language, str) or not language:
             raise ValueError("unique case identity and language required")
         seen.add(case_id)
+        # Coverage belongs to every supplied language, even when review is pending.
+        row = totals.setdefault(language, dict(cases=0, unscored_cases=0, no_match_cases=0,
+                                               true_positive=0, false_positive=0, false_negative=0,
+                                               correct_no_match=0))
         if case.get("label_reviewed") is not True or case.get("mapping_reviewed") is not True:
             unscored += 1
+            row["unscored_cases"] += 1
             continue
         gold, predictions, matches = (case.get(key) for key in ("gold_ids", "prediction_ids", "matches"))
         def ids(value: Any) -> set[str]:
@@ -42,8 +47,6 @@ def score_business_logic_cases(cases: Sequence[Mapping[str, Any]]) -> dict[str, 
                 raise ValueError("claim mappings must be one-to-one and reference known IDs")
             matched_gold.add(g)
             matched_predictions.add(p)
-        row = totals.setdefault(language, dict(cases=0, no_match_cases=0, true_positive=0,
-                                               false_positive=0, false_negative=0, correct_no_match=0))
         row["cases"] += 1
         row["no_match_cases"] += int(not gold_ids)
         row["correct_no_match"] += int(not gold_ids and not prediction_ids)
