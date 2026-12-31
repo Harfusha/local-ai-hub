@@ -990,3 +990,42 @@ def test_cuda_full_weight_admission_never_uses_target_only_bound_for_drafts(
         assert worker._plan_partial_shared_cuda("prep", {
             "state": "rejected", "reason": "model_memory_unknown",
         }) is None
+
+
+def test_cuda_dflash_admission_counts_target_and_draft_at_named_context(monkeypatch, tmp_path):
+    from local_ai_hub import backend_execution_identity, hardware
+    from local_ai_hub.preprocessing_speculative_presets import short_speculation_parameters
+
+    params = short_speculation_parameters("qwen3.5:4b-q4_K_M", profile="long-q4")
+    entry = {
+        **params,
+        "model_filename": "Qwen3.5-4B-Q4_K_M.gguf",
+        "model_sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+        "spec_draft_model_filename": "qwen3.5-4b-dflash2-Q4_K_M.gguf",
+        "spec_draft_model_sha256": "1f9d639423cf61dc38ced018e6ba37c9549859ef4832240304c506e2a4653636",
+    }
+    estimates = []
+
+    def estimate(path, context, *, slots):
+        estimates.append((path.name, context, slots))
+        return {"required_memory_bytes": 2 * 1024**3 if path.name.startswith("Qwen") else 512 * 1024**2}
+
+    monkeypatch.setattr(backend_execution_identity, "inspect_gguf_cpu_memory", estimate)
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [{"name": "sample", "vram_free_mb": 8192}])
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._bg_config = {
+        "_preprocessing_cuda": {"name": "sample", "model_dir": str(tmp_path)},
+        "llama_cpp": {"models": {"qwen3.5:4b-q4_K_M": entry}},
+    }
+
+    assert worker._cuda_preprocessing_required_bytes("qwen3.5:4b-q4_K_M") == 3584 * 1024**2
+    assert worker._cuda_preprocessing_fit("qwen3.5:4b-q4_K_M") is True
+    assert estimates == [
+        ("Qwen3.5-4B-Q4_K_M.gguf", 65536, 1),
+        ("qwen3.5-4b-dflash2-Q4_K_M.gguf", 65536, 1),
+        ("Qwen3.5-4B-Q4_K_M.gguf", 65536, 1),
+        ("qwen3.5-4b-dflash2-Q4_K_M.gguf", 65536, 1),
+    ]
+
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [{"name": "sample", "vram_free_mb": 3500}])
+    assert worker._cuda_preprocessing_fit("qwen3.5:4b-q4_K_M") is False

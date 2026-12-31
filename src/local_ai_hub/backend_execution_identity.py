@@ -336,6 +336,7 @@ class _GGUFMemoryMetadata:
     kv_heads: int
     key_dimension: int | float
     value_dimension: int | float
+    recurrent_state_bytes: int = 0
 
     def estimate(self, context_tokens: int, slots: int) -> dict[str, int] | None:
         if context_tokens > self.model_context:
@@ -343,9 +344,13 @@ class _GGUFMemoryMetadata:
         allocated_context = context_tokens * slots
         kv_bytes = math.ceil(allocated_context * self.layers * self.kv_heads * 2
                              * (self.key_dimension + self.value_dimension))
-        return {"size_bytes": self.size_bytes, "context_tokens": context_tokens,
-                "context_slots": slots, "kv_cache_bytes": kv_bytes,
-                "required_memory_bytes": math.ceil(self.size_bytes * 1.25) + kv_bytes}
+        state_bytes = self.recurrent_state_bytes * slots
+        result = {"size_bytes": self.size_bytes, "context_tokens": context_tokens,
+                  "context_slots": slots, "kv_cache_bytes": kv_bytes,
+                  "required_memory_bytes": math.ceil(self.size_bytes * 1.25) + kv_bytes + state_bytes}
+        if state_bytes:
+            result["recurrent_state_bytes"] = state_bytes
+        return result
 
 
 def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
@@ -368,6 +373,8 @@ def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
             ".attention.head_count", ".attention.head_count_kv",
             ".attention.key_length", ".attention.value_length",
             ".attention.key_length_swa", ".attention.value_length_swa",
+            ".attention.recurrent_layers", ".full_attention_interval",
+            ".ssm.conv_kernel", ".ssm.state_size", ".ssm.group_count", ".ssm.inner_size",
         )
         for _ in range(count):
             key = reader.string(maximum=65535)
@@ -383,9 +390,12 @@ def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
         prefix = f"{architecture}." if isinstance(architecture, str) else ""
         # The bound below covers ordinary attention KV storage only. Hybrid
         # recurrent state and auxiliary indexers need their own memory bounds.
-        if prefix and any(key.startswith(prefix + feature) for key in keys for feature in (
-            "ssm.", "attention.indexer.", "hyper_connection.", "recurrent.",
-        )):
+        qwen35 = architecture == "qwen35"
+        unbounded_hybrid = any(key.startswith(prefix + feature) for key in keys for feature in (
+            "attention.indexer.", "hyper_connection.", "recurrent.",
+        ))
+        has_ssm = any(key.startswith(prefix + "ssm.") for key in keys)
+        if prefix and (unbounded_hybrid or has_ssm and not qwen35):
             return None
         model_context = metadata.get(prefix + "context_length")
         layers = metadata.get(prefix + "block_count")
@@ -412,7 +422,30 @@ def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
             if type(dim) is not int or dim <= 0:
                 return None
             dims.append(dim)
-    return _GGUFMemoryMetadata(info.st_size, model_context, layers, kv_heads, max(key_dims), max(value_dims))
+    recurrent_state_bytes = 0
+    kv_layers = layers
+    if qwen35:
+        interval = metadata.get(prefix + "full_attention_interval")
+        recurrent_layers = metadata.get(prefix + "attention.recurrent_layers")
+        conv = metadata.get(prefix + "ssm.conv_kernel")
+        state = metadata.get(prefix + "ssm.state_size")
+        groups = metadata.get(prefix + "ssm.group_count")
+        inner = metadata.get(prefix + "ssm.inner_size")
+        if (type(interval) is not int or interval <= 0 or type(recurrent_layers) is not dict
+                or recurrent_layers.get("elements") != layers or any(type(value) is not int or value <= 0
+                for value in (conv, state, groups, inner))):
+            return None
+        # Qwen35 marks every interval-th layer as full attention. Bound every
+        # other layer as a recurrent state, using FP32 and the larger of the
+        # convolution and gated-delta state footprints. This is intentionally
+        # an upper bound; it does not depend on host-specific compiled caches.
+        kv_layers = (layers + interval - 1) // interval
+        recurrent_count = layers - kv_layers
+        recurrent_state_bytes = recurrent_count * 4 * (
+            inner * state + 3 * (inner + 2 * groups * state + conv * inner)
+        )
+    return _GGUFMemoryMetadata(info.st_size, model_context, kv_layers, kv_heads,
+                               max(key_dims), max(value_dims), recurrent_state_bytes)
 
 
 def inspect_gguf_cpu_memory(

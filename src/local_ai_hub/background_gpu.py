@@ -735,21 +735,38 @@ class IdleGPUWorker:
         entry = config["llama_cpp"]["models"].get(model)
         if not isinstance(entry, dict):
             return None
-        # The full-weight estimate below covers a single target only. The
-        # native partial-fit planner also rejects speculation; its plan
-        # explicitly selects non-speculative placement. Never admit a draft
-        # route using a target-only bound or silently fall back to that plan.
-        if (entry.get("spec_type", "none") != "none"
-                or entry.get("spec_draft_model_filename") is not None
-                or entry.get("spec_draft_model_sha256") is not None):
+        draft = entry.get("spec_draft_model_filename")
+        if draft is not None:
+            # Validate the exact pinned route before reading either model file.
+            from .preprocessing_speculative_presets import short_speculation_options
+            try:
+                options = short_speculation_options(model, entry)
+            except ValueError:
+                return None
+            if (model != "qwen3.5:4b-q4_K_M" or options is None
+                    or entry.get("spec_type") != "draft-dflash2"
+                    or entry.get("spec_draft_n_max") != 7
+                    or entry.get("spec_draft_cache_type_k") != "q4_0"
+                    or entry.get("spec_draft_cache_type_v") != "q4_0"):
+                return None
+        elif entry.get("spec_type", "none") != "none" or entry.get("spec_draft_model_sha256") is not None:
             return None
-        # Conservative full-weight + fp16 KV upper bound using actual current
-        # configured context; the scheduler measures fresh available VRAM.
         from .backend_execution_identity import inspect_gguf_cpu_memory
         path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
         estimate = inspect_gguf_cpu_memory(path, entry["context_length"], slots=1)
         required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
-        return required + 1024**3 if type(required) is int and required > 0 else None
+        if type(required) is not int or required <= 0:
+            return None
+        if draft is None:
+            # Conservative full-weight + fp16 KV bound; admission measures
+            # current free VRAM and keeps the existing 1 GiB reserve.
+            return required + 1024**3
+        # A DFlash route needs a bound for both loaded GGUFs. Never admit it
+        # with the target-only estimate used by ordinary preprocessing.
+        draft_path = (Path(marker["model_dir"]) / draft).resolve()
+        draft_estimate = inspect_gguf_cpu_memory(draft_path, entry["context_length"], slots=1)
+        draft_required = draft_estimate.get("required_memory_bytes") if isinstance(draft_estimate, dict) else None
+        return required + draft_required + 1024**3 if type(draft_required) is int and draft_required > 0 else None
 
     def _reconcile_cuda_residency(self, model: str, row: dict[str, Any]) -> None:
         """Reduce a cold bound only for exact measured, explicitly loaded CUDA residency."""

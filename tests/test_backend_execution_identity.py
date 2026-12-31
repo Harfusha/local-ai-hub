@@ -80,6 +80,40 @@ def test_cpu_memory_estimate_rejects_unbounded_hybrid_state(tmp_path, feature):
     assert module.inspect_gguf_cpu_memory(model, 4096) is None
 
 
+def test_cpu_memory_estimate_bounds_qwen35_hybrid_state_and_attention(tmp_path):
+    model = tmp_path / "qwen35.gguf"
+    entries = [
+        ("general.architecture", 8, string("qwen35")),
+        ("general.file_type", 4, struct.pack("<I", 15)),
+        ("qwen35.context_length", 4, struct.pack("<I", 262144)),
+        ("qwen35.block_count", 4, struct.pack("<I", 32)),
+        ("qwen35.embedding_length", 4, struct.pack("<I", 2560)),
+        ("qwen35.attention.head_count", 4, struct.pack("<I", 16)),
+        ("qwen35.attention.head_count_kv", 4, struct.pack("<I", 4)),
+        ("qwen35.attention.key_length", 4, struct.pack("<I", 256)),
+        ("qwen35.attention.value_length", 4, struct.pack("<I", 256)),
+        ("qwen35.attention.recurrent_layers", 9,
+         struct.pack("<IQ", 7, 32) + bytes([1] * 32)),
+        ("qwen35.full_attention_interval", 4, struct.pack("<I", 4)),
+        ("qwen35.ssm.conv_kernel", 4, struct.pack("<I", 4)),
+        ("qwen35.ssm.state_size", 4, struct.pack("<I", 128)),
+        ("qwen35.ssm.group_count", 4, struct.pack("<I", 16)),
+        ("qwen35.ssm.inner_size", 4, struct.pack("<I", 4096)),
+    ]
+    model.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(
+        string(key) + struct.pack("<I", kind) + value for key, kind, value in entries
+    ) + b"test-only-tensor-bytes")
+
+    estimate = module.inspect_gguf_cpu_memory(model, 65536, slots=1)
+
+    assert estimate is not None
+    assert estimate["kv_cache_bytes"] == 65536 * 8 * 4 * 2 * (256 + 256)
+    state_bytes = 24 * 4 * (4096 * 128 + 3 * (4096 + 2 * 16 * 128 + 4 * 4096))
+    assert estimate["recurrent_state_bytes"] == state_bytes
+    assert estimate["required_memory_bytes"] == math.ceil(model.stat().st_size * 1.25) + estimate["kv_cache_bytes"] + state_bytes
+    assert module.inspect_gguf_cpu_memory(model, 262145) is None
+
+
 def test_cpu_memory_estimate_cold_header_budget_and_cache(tmp_path, monkeypatch):
     model = tmp_path / "cold-header.gguf"
     model.write_bytes(gguf_bytes())
