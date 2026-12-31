@@ -23,6 +23,16 @@ admission. The evaluator does not launch a server.
 Reports retain hashes, per-case scores and aggregate metrics without raw
 prompts or outputs. Split checks reject shared IDs, groups and exact source
 hashes. Prepare grouped near-duplicate-safe splits upstream. Synthetic reports
-remain explicitly marked. Measurements alone cannot qualify or activate a
-model. Review the real holdout, runtime provenance, resource measurements and
-training receipt before any separate qualification or activation.
+remain explicitly marked. For `file-card:<analyzer-version>` contracts, use
+`run_reviewed_file_card_holdout`. It applies the repository's exact file-card
+schema and adds a `file_card_grounding` report. The scorer checks that every
+emitted claim has a source quotation, then reports precision and recall against
+human-reviewed reference claims. A matching quotation proves source provenance,
+not that the source entails the claim. Candidate qualification requires explicit
+minimum grounding, reference precision and recall limits for each language.
+The report binds these scores to the paired case output hashes and reviewed
+holdout. Unsupported contract versions fail closed.
+
+Measurements alone cannot qualify or activate a model. Review the real holdout,
+runtime provenance, resource measurements and training receipt before any
+separate qualification or activation.
