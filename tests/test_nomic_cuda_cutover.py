@@ -89,6 +89,7 @@ def test_same_sources_allow_different_nomic_chunk_counts_no_activation():
         before = (list(old.iterdump()), list(new.iterdump()))
         out = _check(old, new)
         assert out["coverage_verified"] is True and out["activation_allowed"] is False
+        assert out["lexical_rows_verified"] is False
         assert out["retrieval_quality_verified"] is False
         assert (out["workspaces"], out["files"], out["legacy_chunks"],
                 out["candidate_chunks"], out["qualified_languages"]) == (1, 2, 2, 3, 1)
@@ -160,6 +161,48 @@ def test_shadow_coverage_rejects_tampered_content_without_mutation(device, sql):
         with pytest.raises(ValueError):
             _check(old, new, route)
         assert snapshots == (list(old.iterdump()), list(new.iterdump()))
+
+
+def _add_fts(con):
+    con.executescript("""
+        CREATE VIRTUAL TABLE chunk_fts USING fts5(workspace UNINDEXED, path UNINDEXED, chunk_no UNINDEXED, text);
+        CREATE TABLE chunk_fts_path_rows(fts_rowid INTEGER PRIMARY KEY, workspace TEXT, path TEXT);
+        INSERT INTO chunk_fts SELECT workspace,path,chunk_no,text FROM chunks;
+        INSERT INTO chunk_fts_path_rows SELECT rowid,workspace,path FROM chunk_fts;
+        INSERT INTO rag_meta VALUES('chunk_fts_path_rows_version','1');
+    """)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+@pytest.mark.parametrize("damage", [
+    "DELETE FROM chunk_fts WHERE path='manual:note'",
+    "UPDATE chunk_fts SET text='other' WHERE path='a.py'",
+    "UPDATE chunk_fts SET chunk_no=0,text='a.py chunk 0' WHERE path='a.py'",
+    "UPDATE chunk_fts_path_rows SET path='elsewhere'",
+    "DELETE FROM chunk_fts_path_rows",
+    "INSERT INTO chunk_fts_path_rows VALUES(99,'extra','extra')",
+    "DELETE FROM rag_meta WHERE key='chunk_fts_path_rows_version'",
+    "DROP TABLE chunk_fts",
+    "rehashed",
+])
+def test_shadow_requires_consistent_lexical_rows(device, damage):
+    with closing(_db(False, device)) as old, closing(_db(True, device)) as new:
+        route = _cpu_route if device == "cpu" else _route
+        _add_fts(old)
+        _add_fts(new)
+        assert _check(old, new, route)["lexical_rows_verified"]
+        if damage == "rehashed":
+            route_id = RAGIndexMixin._document_route_id(route("en"))
+            digest = stable_hash({"chunk_hash": _fragment_hash("replacement"),
+                                  "language": "en", "route_id": route_id})
+            new.execute("UPDATE chunks SET text=?,content_hash=? WHERE path='a.py' AND chunk_no=0",
+                        ("replacement", digest))
+        else:
+            new.execute(damage)
+        old.execute("PRAGMA query_only=ON")
+        new.execute("PRAGMA query_only=ON")
+        with pytest.raises(ValueError, match="lexical"):
+            _check(old, new, route)
 
 
 def test_shadow_coverage_requires_dense_integer_ordinals_and_canonical_publication():

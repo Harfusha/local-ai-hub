@@ -61,6 +61,34 @@ def _require_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, sql: st
         raise ValueError("Nomic shadow source ownership differs from retained index")
 
 
+def _verify_lexical_rows(old: sqlite3.Connection, new: sqlite3.Connection, count: int) -> bool:
+    """Preserve optional FTS coverage and check the scoped search row mapping."""
+    lookup = "SELECT sql FROM sqlite_master WHERE type='table' AND name='chunk_fts'"
+    schema = new.execute(lookup).fetchone()
+    version = _meta(new, "chunk_fts_path_rows_version")
+    if not schema and version is None and not old.execute(lookup).fetchone():
+        return False
+    if not schema or "using fts5" not in schema[0].lower() or version != "1":
+        raise ValueError("Nomic shadow lexical index or path mapping unavailable")
+    # Drive indexed lookups from FTS. Distinct chunk rowids catch a duplicate
+    # replacing another ordinal even when all row counts still match.
+    try:
+        matched = new.execute("""
+            SELECT COUNT(DISTINCT c.rowid)
+            FROM chunk_fts f
+            CROSS JOIN chunk_fts_path_rows m ON m.fts_rowid=f.rowid
+            CROSS JOIN chunks c ON c.workspace=f.workspace AND c.path=f.path AND c.chunk_no=f.chunk_no
+            WHERE m.workspace=f.workspace AND m.path=f.path AND c.text=f.text
+              AND typeof(f.chunk_no)='integer'
+        """).fetchone()[0]
+        if (matched != count or new.execute("SELECT COUNT(*) FROM chunk_fts").fetchone()[0] != count
+                or new.execute("SELECT COUNT(*) FROM chunk_fts_path_rows").fetchone()[0] != count):
+            raise ValueError("Nomic shadow lexical rows differ from candidate chunks")
+    except sqlite3.Error as exc:
+        raise ValueError("Nomic shadow lexical index unreadable") from exc
+    return True
+
+
 def _matches_declared_namespace(route: Any, *, language: str, space: str, device: str) -> bool:
     return (type(route) is dict and route.get("operation") == "document"
             and route.get("language") == language and route.get("backend") == "llama_cpp"
@@ -175,7 +203,9 @@ def _verify_connections(old: sqlite3.Connection, new: sqlite3.Connection, *,
             raise ValueError("Nomic shadow chunk content hash differs from stored text")
         if actual_space != space or not _unit256(raw):
             raise ValueError("Nomic shadow contains incomplete or invalid 256D vectors")
-    return {"coverage_verified": True, "workspaces": len(workspaces), "files": files,
+    lexical = _verify_lexical_rows(old, new, candidate_chunks)
+    return {"coverage_verified": True, "lexical_rows_verified": lexical,
+            "workspaces": len(workspaces), "files": files,
             "legacy_chunks": old_chunks, "candidate_chunks": candidate_chunks,
             "qualified_languages": len(routes), "legacy_fingerprint": legacy_fingerprint,
             "candidate_fingerprint": candidate_fingerprint, "embedding_space_id": space,

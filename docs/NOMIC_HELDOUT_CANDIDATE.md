@@ -114,7 +114,12 @@ allowed because the tokenizers can split the same source differently. For
 nonempty candidate files it recomputes the file identity from the source
 digest, language and route. It checks each stored chunk against the canonical
 fragment digest and, for project chunks, its language and route. It also checks
-the embedding space, vector dimension and normalization.
+the embedding space, vector dimension and normalization. If the retained
+index has full-text search, the candidate must preserve it. Candidate FTS5
+rows must match every candidate chunk and its scoped path mapping exactly.
+When both databases omit optional full-text search, `lexical_rows_verified`
+is false. Row checks do not prove that the inverted index returns correct
+matches.
 
 Matching database records cannot establish that the source files are current
 or that a particular vector came from the stored text. Verify the live source
