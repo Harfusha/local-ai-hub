@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .model_release_bundle import (
     BundleError, BundleMember, _canonical, _check, _sha, _verify_members,
@@ -27,6 +27,9 @@ from .nomic_managed_preset import NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256
 from .preprocessing_speculative_presets import RUNNER_SHA256, short_speculation_parameters
 
 SCHEMA = "hub-selected-stock-local-pack/1"
+MODEL_MANIFEST_SCHEMA = "hub-stock-model-manifest/1"
+RUNTIME_MANIFEST_SCHEMA = "hub-stock-runtime-manifest/1"
+RECIPE_MANIFEST_SCHEMA = "hub-stock-recipe-manifest/1"
 RUNTIME_REVISION = "30b3543c9438d7a05f3e085a2e232e2b071ad974"
 NOMIC = NOMIC_V2_MOE_MODEL
 QWEN = "qwen3.5:4b-q4_K_M"
@@ -194,7 +197,10 @@ def _artifact(filename: str, size: int, sha: str, kind: str,
 
 def _artifacts(model: str) -> list[dict[str, Any]]:
     if model == NOMIC:
-        return [_artifact(NOMIC_Q5_FILENAME, 370828256, NOMIC_Q5_SHA256, "model")]
+        return [_artifact(
+            NOMIC_Q5_FILENAME, 370828256, NOMIC_Q5_SHA256, "model",
+            "nomic-ai/nomic-embed-text-v2-moe-GGUF", "ffbcf4c99e5d617dda10ec8c0e9f75754b0cbb80",
+        )]
     if model == QWEN_VISION:
         return [
             _artifact("Qwen3.5-9B-NVFP4.gguf", 8462014912,
@@ -217,13 +223,10 @@ def _artifacts(model: str) -> list[dict[str, Any]]:
 
 
 def _runtime(accel: str) -> tuple[dict[str, Any], tuple[tuple[str, int, str], ...]]:
-    rows = {"cuda": _CUDA_FILES, "cpu": _CPU_FILES, "openvino": _ARC_FILES}[accel]
-    kind, device = {"cuda": ("gpu", "cuda:0"), "cpu": ("cpu", "cpu:amd64"),
-                    "openvino": ("unified", "openvino:1")}[accel]
-    return ({"backend": "llama_cpp", "revision": RUNTIME_REVISION,
-             "executable_sha256": RUNNER_SHA256,
-             "runtime_artifact_sha256": _digest(rows),
-             "accelerator": accel, "device_kind": kind, "device": device}, rows)
+    manifest = RUNTIME_MANIFESTS.get(accel)
+    if manifest is None:
+        raise BundleError("stock_pack_runtime_unknown")
+    return manifest.compose()
 
 
 def _nomic_settings(cuda: bool) -> dict[str, Any]:
@@ -240,140 +243,235 @@ def _nomic_settings(cuda: bool) -> dict[str, Any]:
     return settings
 
 
+@dataclass(frozen=True, slots=True)
+class StockModelManifest:
+    schema: str
+    model_id: str
+    artifacts_factory: Callable[[], list[dict[str, Any]]]
+
+
+@dataclass(frozen=True, slots=True)
+class StockRuntimeManifest:
+    schema: str
+    runtime_id: str
+    accelerator: str
+    device_kind: str
+    device: str
+    files: tuple[tuple[str, int, str], ...]
+
+    def compose(self) -> tuple[dict[str, Any], tuple[tuple[str, int, str], ...]]:
+        return ({"backend": "llama_cpp", "revision": RUNTIME_REVISION,
+                 "executable_sha256": RUNNER_SHA256,
+                 "runtime_artifact_sha256": _digest(self.files),
+                 "accelerator": self.accelerator, "device_kind": self.device_kind,
+                 "device": self.device}, self.files)
+
+
+@dataclass(frozen=True, slots=True)
+class StockRecipeManifest:
+    schema: str
+    profile_id: str
+    model_id: str
+    runtime_id: str
+    role: str
+    scope: str
+    selection_state: str
+    builder: str
+    options: Mapping[str, Any]
+    historical_evidence_scope: str
+    historical_receipt_sha256: str | None
+    runtime_archive_sha256: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _RecipeSettings:
+    route: dict[str, Any]
+    execution: dict[str, Any]
+
+
+def _build_vision_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    del options
+    artifacts = model.artifacts_factory()
+    route = {
+        "model_filename": artifacts[0]["filename"], "model_sha256": artifacts[0]["sha256"],
+        "mmproj_filename": artifacts[1]["filename"], "mmproj_sha256": artifacts[1]["sha256"],
+        "context_length": 8192, "parallel": 1, "threads": 4, "threads_batch": 4,
+        "batch_size": 128, "ubatch_size": 32, "gpu_layers": 99, "fit": "off",
+        "cache_type_k": "q4_0", "cache_type_v": "q4_0", "flash_attention": "on",
+        "image_min_tokens": 1024, "load_mode": "mmap",
+    }
+    execution = {
+        "native_device": "CUDA0", "managed_alias": "high-qwen35-nvfp4-vision",
+        "managed_url": "http://127.0.0.1:12438", "load_on_startup": False,
+        "models_max": 1, "fallback_to_ollama": False, "allow_cpu_fallback": False,
+        "input_modality": "text+image", "output_limit_policy": "consumer-specific bounded request",
+        "relative_visual_estimates_are_calibrated_geometry": False,
+        "historical_commit": "cad091d8bf3338b9d45f2e4116c2b42a19b59223",
+        "historical_evidence_files": {
+            "source.json": "4085bf35247b361d6ab772e8d1f8ab482b6306956f368e388bb27f551d8e0408",
+            "result.json": "5d15aef04ee3a8ce097713be12aaee3fc5a7ce1362609b08f66409b94a9b74e6",
+        },
+        "historical_quality": {"http_200": "7/7", "visual_fields": "18/19",
+                               "known_case": "plate-top height expected 68 mm, actual 88 mm"},
+    }
+    return _RecipeSettings(route, execution)
+
+
+def _build_nomic_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    del model
+    cuda = bool(options["cuda"])
+    route = _nomic_settings(cuda)
+    execution = {
+        "native_device": "CUDA0" if cuda else "none",
+        "embedding_input_protocol": nomic_input_protocol_id(256),
+        "raw_dimensions": 768, "dimensions": 256, "pooling": "mean",
+        "normalization": "slice_l2", "truncate": False,
+        "max_input_tokens": 512, "http_batch": 64 if cuda else 8,
+        "managed_wire_default": "float",
+        "base64_historical_comparison_only": cuda,
+        "process_local_env": {"KMP_BLOCKTIME": "0"} if cuda else {},
+        "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift"],
+        "cross_device_same_space": False,
+    }
+    return _RecipeSettings(route, execution)
+
+
+def _build_qwen_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    del model
+    long = bool(options["long"])
+    route = short_speculation_parameters(QWEN, profile="long-q4" if long else "short-q4")
+    execution = {"native_device": "CUDA0", "prompt_cache_mib": 0, "temperature": 0,
+                 "seed": 310, "historical_request_output_cap": 128 if long else 512,
+                 "historical_cache_prompt": "explicit_per_request_boolean" if long else False,
+                 "native_args": ["--no-context-shift", "--no-mmproj", "--no-slots",
+                                 "--log-verbosity", "4"] + ([] if long else ["--no-cache-prompt"]),
+                 "target_draft_common_root_required": True, "exclusive_admission_required": True,
+                 "require_local_artifacts": True, "shared_resource_upper_bound": False}
+    return _RecipeSettings(route, execution)
+
+
+def _build_gemma_openvino_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    artifacts = model.artifacts_factory()
+    long = bool(options["long"])
+    route = {"model_filename": artifacts[0]["filename"],
+             "model_sha256": artifacts[0]["sha256"], "context_length": 16384 if long else 4096,
+             "parallel": 1, "threads": 12, "threads_batch": 12, "batch_size": 256,
+             "ubatch_size": 256, "gpu_layers": 99, "fit": "off", "cache_type_k": "f16",
+             "cache_type_v": "f16", "flash_attention": "auto", "spec_type": "none",
+             "reasoning": "off", "reasoning_budget": 0, "context_shift": False}
+    execution = {"native_device": "OPENVINO1", "openvino_version": "2026.5.1",
+                 "prompt_cache_mib": 0, "cache_compilation_policy": "host_local_cold_then_cache_only_warm",
+                 "ship_compiled_cache": False, "cache_files": [],
+                 "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
+                                 "--no-warmup", "--no-mmproj"],
+                 "process_local_env": {
+                     "GGML_OPENVINO_DEVICE": "GPU", "GGML_OPENVINO_REDUCE_COMPILE_MEM": "1",
+                     "GGML_OPENVINO_COMPILE_MEM_SPILL": "0",
+                     "GGML_OPENVINO_GPU_CONFIG": "COMPILATION_NUM_THREADS=2"},
+                 "warm_env": {"GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY": "1"},
+                 "max_output_tokens": 3072 if long else None,
+                 "input_reserve_tokens": 2048 if long else None,
+                 "mmap_override": None, "strict_schema": True, "truncate": False}
+    if long:
+        execution["process_local_env"]["GGML_OPENVINO_ENABLE_FALLBACK"] = "0"
+    return _RecipeSettings(route, execution)
+
+
+def _build_gemma_cpu_recipe(model: StockModelManifest, options: Mapping[str, Any]) -> _RecipeSettings:
+    del options
+    artifact = model.artifacts_factory()[0]
+    route = {"model_filename": artifact["filename"], "model_sha256": artifact["sha256"],
+             "context_length": 4096, "parallel": 1, "threads": 4, "threads_batch": 4,
+             "batch_size": 256, "ubatch_size": 256, "gpu_layers": 0, "fit": "off",
+             "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "auto",
+             "spec_type": "none", "reasoning": "off", "reasoning_budget": 0,
+             "context_shift": False}
+    execution = {"native_device": "none", "prompt_cache_mib": 0,
+                 "cache_compilation_policy": "none", "ship_compiled_cache": False,
+                 "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
+                                 "--no-warmup", "--no-mmproj"],
+                 "max_output_tokens": 512, "input_reserve_tokens": 512,
+                 "strict_schema": True, "truncate": False,
+                 "cross_device_same_space": False}
+    return _RecipeSettings(route, execution)
+
+
+RecipeBuilder = Callable[[StockModelManifest, Mapping[str, Any]], _RecipeSettings]
+MODEL_MANIFESTS: Mapping[str, StockModelManifest] = {
+    NOMIC: StockModelManifest(MODEL_MANIFEST_SCHEMA, NOMIC, lambda: _artifacts(NOMIC)),
+    QWEN: StockModelManifest(MODEL_MANIFEST_SCHEMA, QWEN, lambda: _artifacts(QWEN)),
+    QWEN_VISION: StockModelManifest(MODEL_MANIFEST_SCHEMA, QWEN_VISION, lambda: _artifacts(QWEN_VISION)),
+    GEMMA: StockModelManifest(MODEL_MANIFEST_SCHEMA, GEMMA, lambda: _artifacts(GEMMA)),
+}
+RUNTIME_MANIFESTS: Mapping[str, StockRuntimeManifest] = {
+    "cuda": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cuda-b13584", "cuda", "gpu", "cuda:0", _CUDA_FILES),
+    "cpu": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-cpu-b13584", "cpu", "cpu", "cpu:amd64", _CPU_FILES),
+    "openvino": StockRuntimeManifest(RUNTIME_MANIFEST_SCHEMA, "llama_cpp-openvino-2026.5.1", "openvino", "unified", "openvino:1", _ARC_FILES),
+}
+RECIPE_BUILDERS: Mapping[str, RecipeBuilder] = {
+    "vision": _build_vision_recipe,
+    "nomic": _build_nomic_recipe,
+    "qwen": _build_qwen_recipe,
+    "gemma_openvino": _build_gemma_openvino_recipe,
+    "gemma_cpu": _build_gemma_cpu_recipe,
+}
+RECIPE_MANIFESTS: Mapping[str, StockRecipeManifest] = {
+    "qwen-vision-nvfp4-b13584-cuda": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "qwen-vision-nvfp4-b13584-cuda", QWEN_VISION, "cuda", "vision",
+        "specialist_visual_tasks", "candidate_partial_quality_gap", "vision", {},
+        "managed_red_cold_warm_and_5_visual_cases_partial_not_qualified", None, None),
+    "nomic-cuda-batch64-t2": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "nomic-cuda-batch64-t2", NOMIC, "cuda", "embedding", "retrieval_256d",
+        "preferred_native_reference", "nomic", {"cuda": True}, "historical_native_retrieval_102_queries_scope",
+        "0d0726c4a491f7189319fb68227112bad203287dddc5f50adf1ffa1a219c1756", None),
+    "nomic-notebook-cpu-batch8-t4": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "nomic-notebook-cpu-batch8-t4", NOMIC, "cpu", "embedding", "retrieval_256d",
+        "preferred_native_reference", "nomic", {"cuda": False}, "native_frozen24_cpu_batch8_t4_reference",
+        "9818cc4c5de144f07ed6452396db4b7b5b95ad6bfc17ef3a3f609b06e3bb1166", None),
+    "qwen-cuda-short-q4-dflash2-n7": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "qwen-cuda-short-q4-dflash2-n7", QWEN, "cuda", "preprocessing", "file_card",
+        "preferred_candidate_exclusive_owner_hold", "qwen", {"long": False},
+        "native_broad44_structural_prior_gold_citation_diagnostic",
+        "0549c318ae2463453459284870468282000bba3d767384087109e254f59d09ae", None),
+    "qwen-cuda-long-q4-dflash2-n7": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "qwen-cuda-long-q4-dflash2-n7", QWEN, "cuda", "preprocessing", "file_card",
+        "preferred_candidate_exclusive_owner_hold", "qwen", {"long": True}, "native_long4_paired_screen",
+        "77b5fcfaf085aeafaeb1f573b0b0c493a746640946be1e79c97833cccbbb44a7", None),
+    "gemma-notebook-arc-ov-4096": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "gemma-notebook-arc-ov-4096", GEMMA, "openvino", "preprocessing", "file_card",
+        "preferred_candidate_managed_owner_hold", "gemma_openvino", {"long": False},
+        "native_4096_short3_exact_long_strict_hold", "586e9ff23d993e4317247a6711b9bdace94b730073b3d2452d72b155fceeec18", _ARC_ARCHIVE),
+    "gemma-notebook-arc-ov-16384": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "gemma-notebook-arc-ov-16384", GEMMA, "openvino", "preprocessing", "file_card",
+        "preferred_candidate_managed_owner_hold", "gemma_openvino", {"long": True},
+        "16384_not_native_qualified", "586e9ff23d993e4317247a6711b9bdace94b730073b3d2452d72b155fceeec18", _ARC_ARCHIVE),
+    "gemma-cpu-short-4k": StockRecipeManifest(
+        RECIPE_MANIFEST_SCHEMA, "gemma-cpu-short-4k", GEMMA, "cpu", "preprocessing", "file_card",
+        "candidate_cpu_qualification_required", "gemma_cpu", {}, "cpu_runtime_candidate_no_native_receipt", None, None),
+}
+
+
 def _profile(profile_id: str) -> dict[str, Any]:
-    """The ID selects one exact local recipe; no silent substitute or fallback."""
-    if profile_id == "qwen-vision-nvfp4-b13584-cuda":
-        model, accel = QWEN_VISION, "cuda"
-        artifacts = _artifacts(model)
-        route = {
-            "model_filename": artifacts[0]["filename"], "model_sha256": artifacts[0]["sha256"],
-            "mmproj_filename": artifacts[1]["filename"], "mmproj_sha256": artifacts[1]["sha256"],
-            "context_length": 8192, "parallel": 1, "threads": 4, "threads_batch": 4,
-            "batch_size": 128, "ubatch_size": 32, "gpu_layers": 99, "fit": "off",
-            "cache_type_k": "q4_0", "cache_type_v": "q4_0", "flash_attention": "on",
-            "image_min_tokens": 1024, "load_mode": "mmap",
-        }
-        execution = {
-            "native_device": "CUDA0", "managed_alias": "high-qwen35-nvfp4-vision",
-            "managed_url": "http://127.0.0.1:12438", "load_on_startup": False,
-            "models_max": 1, "fallback_to_ollama": False, "allow_cpu_fallback": False,
-            "input_modality": "text+image", "output_limit_policy": "consumer-specific bounded request",
-            "relative_visual_estimates_are_calibrated_geometry": False,
-            "historical_commit": "cad091d8bf3338b9d45f2e4116c2b42a19b59223",
-            "historical_evidence_files": {
-                "source.json": "4085bf35247b361d6ab772e8d1f8ab482b6306956f368e388bb27f551d8e0408",
-                "result.json": "5d15aef04ee3a8ce097713be12aaee3fc5a7ce1362609b08f66409b94a9b74e6",
-            },
-            "historical_quality": {"http_200": "7/7", "visual_fields": "18/19",
-                                   "known_case": "plate-top height expected 68 mm, actual 88 mm"},
-        }
-        receipt = None
-        evidence = "managed_red_cold_warm_and_5_visual_cases_partial_not_qualified"
-        role, scope, status = "vision", "specialist_visual_tasks", "candidate_partial_quality_gap"
-        archive = None
-    elif profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"):
-        cuda = profile_id == "nomic-cuda-batch64-t2"
-        model, accel = NOMIC, "cuda" if cuda else "cpu"
-        route = _nomic_settings(cuda)
-        execution = {
-            "native_device": "CUDA0" if cuda else "none",
-            "embedding_input_protocol": nomic_input_protocol_id(256),
-            "raw_dimensions": 768, "dimensions": 256, "pooling": "mean",
-            "normalization": "slice_l2", "truncate": False,
-            "max_input_tokens": 512, "http_batch": 64 if cuda else 8,
-            "managed_wire_default": "float",
-            "base64_historical_comparison_only": cuda,
-            "process_local_env": {"KMP_BLOCKTIME": "0"} if cuda else {},
-            "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift"],
-            "cross_device_same_space": False,
-        }
-        receipt = ("0d0726c4a491f7189319fb68227112bad203287dddc5f50adf1ffa1a219c1756" if cuda
-                   else "9818cc4c5de144f07ed6452396db4b7b5b95ad6bfc17ef3a3f609b06e3bb1166")
-        evidence = ("historical_native_retrieval_102_queries_scope" if cuda else
-                    "native_frozen24_cpu_batch8_t4_reference")
-        role, scope, status = "embedding", "retrieval_256d", "preferred_native_reference"
-        archive = None
-    elif profile_id in ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7"):
-        long = profile_id == "qwen-cuda-long-q4-dflash2-n7"
-        model, accel = QWEN, "cuda"
-        route = short_speculation_parameters(model, profile="long-q4" if long else "short-q4")
-        # Exact historical cache policy differs between the two native
-        # screens: --cache-ram 0 in both; only short disables cache_prompt
-        # in argv, while long explicitly selects it on each request.
-        execution = {"native_device": "CUDA0", "prompt_cache_mib": 0, "temperature": 0,
-                     "seed": 310, "historical_request_output_cap": 128 if long else 512,
-                     "historical_cache_prompt": "explicit_per_request_boolean" if long else False,
-                     "native_args": ["--no-context-shift", "--no-mmproj", "--no-slots",
-                                     "--log-verbosity", "4"] + ([] if long else ["--no-cache-prompt"]),
-                     "target_draft_common_root_required": True, "exclusive_admission_required": True,
-                     "require_local_artifacts": True, "shared_resource_upper_bound": False}
-        receipt = ("77b5fcfaf085aeafaeb1f573b0b0c493a746640946be1e79c97833cccbbb44a7" if long
-                   else "0549c318ae2463453459284870468282000bba3d767384087109e254f59d09ae")
-        evidence = "native_long4_paired_screen" if long else "native_broad44_structural_prior_gold_citation_diagnostic"
-        role, scope, status = "preprocessing", "file_card", "preferred_candidate_exclusive_owner_hold"
-        archive = None
-    elif profile_id in ("gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384"):
-        model, accel = GEMMA, "openvino"
-        long = profile_id == "gemma-notebook-arc-ov-16384"
-        route = {"model_filename": _artifacts(model)[0]["filename"],
-                 "model_sha256": _artifacts(model)[0]["sha256"], "context_length": 16384 if long else 4096,
-                 "parallel": 1, "threads": 12, "threads_batch": 12, "batch_size": 256,
-                 "ubatch_size": 256, "gpu_layers": 99, "fit": "off", "cache_type_k": "f16",
-                 "cache_type_v": "f16", "flash_attention": "auto", "spec_type": "none",
-                 "reasoning": "off", "reasoning_budget": 0, "context_shift": False}
-        execution = {"native_device": "OPENVINO1", "openvino_version": "2026.5.1",
-                     "prompt_cache_mib": 0, "cache_compilation_policy": "host_local_cold_then_cache_only_warm",
-                     "ship_compiled_cache": False, "cache_files": [],
-                     "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
-                                     "--no-warmup", "--no-mmproj"],
-                     "process_local_env": {
-                         "GGML_OPENVINO_DEVICE": "GPU", "GGML_OPENVINO_REDUCE_COMPILE_MEM": "1",
-                         "GGML_OPENVINO_COMPILE_MEM_SPILL": "0",
-                         "GGML_OPENVINO_GPU_CONFIG": "COMPILATION_NUM_THREADS=2"},
-                     "warm_env": {"GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY": "1"},
-                     "max_output_tokens": 3072 if long else None,
-                     "input_reserve_tokens": 2048 if long else None,
-                     "mmap_override": None, "strict_schema": True, "truncate": False}
-        if long:
-            execution["process_local_env"]["GGML_OPENVINO_ENABLE_FALLBACK"] = "0"
-        receipt = "586e9ff23d993e4317247a6711b9bdace94b730073b3d2452d72b155fceeec18"
-        evidence = "native_4096_short3_exact_long_strict_hold" if not long else "16384_not_native_qualified"
-        role, scope, status = "preprocessing", "file_card", "preferred_candidate_managed_owner_hold"
-        archive = _ARC_ARCHIVE
-    elif profile_id == "gemma-cpu-short-4k":
-        model, accel = GEMMA, "cpu"
-        artifact = _artifacts(model)[0]
-        route = {"model_filename": artifact["filename"], "model_sha256": artifact["sha256"],
-                 "context_length": 4096, "parallel": 1, "threads": 4, "threads_batch": 4,
-                 "batch_size": 256, "ubatch_size": 256, "gpu_layers": 0, "fit": "off",
-                 "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "auto",
-                 "spec_type": "none", "reasoning": "off", "reasoning_budget": 0,
-                 "context_shift": False}
-        execution = {"native_device": "none", "prompt_cache_mib": 0,
-                     "cache_compilation_policy": "none", "ship_compiled_cache": False,
-                     "native_args": ["--offline", "--no-cache-prompt", "--no-context-shift",
-                                     "--no-warmup", "--no-mmproj"],
-                     "max_output_tokens": 512, "input_reserve_tokens": 512,
-                     "strict_schema": True, "truncate": False,
-                     "cross_device_same_space": False}
-        # A local reproducible package is useful before CPU qualification is
-        # complete, but there is deliberately no synthetic receipt or activation.
-        receipt = None
-        evidence = "cpu_runtime_candidate_no_native_receipt"
-        role, scope, status = "preprocessing", "file_card", "candidate_cpu_qualification_required"
-        archive = None
-    else:
+    """Compose one exact local recipe from independent model/runtime/recipe manifests."""
+    recipe = RECIPE_MANIFESTS.get(profile_id)
+    if recipe is None:
         raise BundleError("stock_pack_profile_unknown")
-    runtime, files = _runtime(accel)
+    model_manifest = MODEL_MANIFESTS[recipe.model_id]
+    runtime_manifest = RUNTIME_MANIFESTS[recipe.runtime_id]
+    artifacts = model_manifest.artifacts_factory()
+    settings = RECIPE_BUILDERS[recipe.builder](model_manifest, recipe.options)
+    runtime, files = runtime_manifest.compose()
     return {
-        "profile_id": profile_id, "model": model, "role": role, "scope": scope,
-        "artifacts": _artifacts(model), "runtime": runtime,
-        "runtime_files": files, "runtime_archive_sha256": archive,
-        "route_settings": route, "execution": execution, "selection_state": status,
-        "historical_evidence_scope": evidence, "historical_receipt_sha256": receipt,
+        "profile_id": recipe.profile_id, "model": model_manifest.model_id, "role": recipe.role,
+        "scope": recipe.scope, "artifacts": artifacts, "runtime": runtime,
+        "runtime_files": files, "runtime_archive_sha256": recipe.runtime_archive_sha256,
+        "route_settings": settings.route, "execution": settings.execution,
+        "selection_state": recipe.selection_state,
+        "historical_evidence_scope": recipe.historical_evidence_scope,
+        "historical_receipt_sha256": recipe.historical_receipt_sha256,
         "production_qualified": False, "activation_allowed": False,
         "other_backends": ({"arc-sycl": "experimental_not_same_space", "npu-openvino-direct-graph":
-                            "experimental_not_same_space"} if model == NOMIC else {}),
+                            "experimental_not_same_space"} if model_manifest.model_id == NOMIC else {}),
     }
 
 

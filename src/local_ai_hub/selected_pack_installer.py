@@ -1,9 +1,10 @@
-"""Portable, content-pinned staging for selected local model packs.
+"""Portable, content-pinned staging and transaction for selected stock packs.
 
-This module stages model/runtime files only. It never downloads, launches a
-runtime, activates a route, grants capability, or bypasses owner admission.
-Portable manifests describe normalized hardware requirements; local owner
-qualification still checks actual driver, memory, process and lease state.
+Source URLs are supplied by verified manifest metadata; this module never
+chooses a source or grants capability. Runtime launch, activation, and owner
+admission remain explicit callbacks. Portable manifests describe normalized
+hardware requirements; local qualification checks driver, memory, process,
+and lease state.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Mapping
+from urllib.parse import quote
 
 from . import selected_stock_packs as stock
 
@@ -603,6 +605,12 @@ def install_managed_stock_pack(
         raise PortablePackError("managed_install_callback_invalid")
     if type(smoke_timeout_seconds) is not int or not 1 <= smoke_timeout_seconds <= 60:
         raise PortablePackError("managed_install_smoke_budget_invalid")
+    try:
+        idle = owner_idle()
+    except Exception as exc:
+        raise PortablePackError("managed_install_owner_check_failed") from exc
+    if idle is not True:
+        raise PortablePackError("managed_install_owner_busy")
 
     stage = stage_portable_stock_pack(
         raw, expected_sha256=expected_sha256, profile_id=profile_id,
@@ -697,4 +705,165 @@ def install_managed_stock_pack(
         prior_active_revision=prior_active_revision,
         active_revision=active_revision,
         smoke_record=dict(smoke_record),
+    )
+
+
+def install_managed_stock_pack_from_store(
+    raw: bytes,
+    *,
+    expected_sha256: str,
+    profile_id: str,
+    actual_capability: Mapping[str, Any],
+    artifact_store: Any,
+    artifact_paths: Mapping[str, str] | None = None,
+    artifact_urls: Mapping[str, str] | None = None,
+    model_root: str,
+    runtime_root: str,
+    prior_active_revision: str | None,
+    owner_idle: Callable[[], bool],
+    register: Callable[[PortableStageReceipt], Mapping[str, str]],
+    unregister: Callable[[Mapping[str, str]], bool],
+    activate: Callable[[Mapping[str, str], str | None], str],
+    restore_active: Callable[[str | None], bool],
+    smoke: Callable[[PortableStageReceipt, int], Mapping[str, Any]] | None = None,
+    smoke_timeout_seconds: int = 30,
+) -> ManagedInstallReceipt:
+    """Resolve exact pack members through shared CAS, then use normal transaction.
+
+    Keys in ``artifact_paths`` and ``artifact_urls`` are ``kind:filename``.
+    Each member must have one explicit source. URLs are never inferred from a
+    repository name or mutable branch. Existing CAS entries are reused without
+    network access; downloaded bytes still must match manifest size and SHA.
+    """
+    from .managed_artifact_store import ManagedArtifactStore
+
+    if not isinstance(artifact_store, ManagedArtifactStore):
+        raise PortablePackError("managed_artifact_store_invalid")
+    local_paths = dict(artifact_paths or {})
+    remote_urls = dict(artifact_urls or {})
+    if (not all(type(key) is str and type(value) is str for key, value in local_paths.items())
+            or not all(type(key) is str and type(value) is str for key, value in remote_urls.items())):
+        raise PortablePackError("managed_artifact_sources_invalid")
+    if set(local_paths) & set(remote_urls):
+        raise PortablePackError("managed_artifact_sources_ambiguous")
+
+    pack = _read_manifest(raw, expected_sha256, profile_id)
+    required_keys = {f"{member.kind}:{member.name}" for member in pack.members}
+    manifest_value = json.loads(raw)
+    if not _capability_matches(manifest_value["capability"], actual_capability):
+        raise PortablePackError("portable_capability_mismatch")
+    if prior_active_revision is not None and (type(prior_active_revision) is not str
+            or not 1 <= len(prior_active_revision) <= 128 or "\x00" in prior_active_revision):
+        raise PortablePackError("portable_prior_revision_invalid")
+    roots: list[Path] = []
+    for raw_root in (model_root, runtime_root):
+        if type(raw_root) is not str or not raw_root or "\x00" in raw_root:
+            raise PortablePackError("portable_destination_invalid")
+        root = Path(raw_root)
+        if not root.is_absolute() or (root.exists() and (root.is_symlink() or not root.is_dir())):
+            raise PortablePackError("portable_destination_invalid")
+        cursor = root
+        while not cursor.exists():
+            if cursor == cursor.parent:
+                raise PortablePackError("portable_destination_invalid")
+            cursor = cursor.parent
+        if cursor.is_symlink() or not cursor.is_dir():
+            raise PortablePackError("portable_destination_invalid")
+        roots.append(cursor.resolve())
+    try:
+        store_device = artifact_store.root.stat().st_dev
+        if any(root.stat().st_dev != store_device for root in roots):
+            raise PortablePackError("managed_artifact_store_volume_mismatch")
+    except OSError as exc:
+        raise PortablePackError("managed_artifact_store_volume_unavailable") from exc
+    manifest_body = manifest_value
+    by_name = {member.name: member for member in pack.members if member.kind == "model"}
+    pinned_model_urls: dict[str, str] = {}
+    provenance = manifest_body.get("artifact_provenance")
+    if type(provenance) is not list:
+        raise PortablePackError("managed_artifact_provenance_invalid")
+    seen_provenance: set[str] = set()
+    for row in provenance:
+        if type(row) is not dict:
+            raise PortablePackError("managed_artifact_provenance_invalid")
+        filename = row.get("filename")
+        repository = row.get("repository")
+        revision = row.get("revision")
+        member = by_name.get(filename) if type(filename) is str else None
+        if member is None or filename in seen_provenance:
+            raise PortablePackError("managed_artifact_provenance_member_mismatch")
+        seen_provenance.add(filename)
+        if row.get("sha256") != member.sha256 or row.get("size_bytes") != member.size_bytes:
+            raise PortablePackError("managed_artifact_source_provenance_invalid")
+        if repository is None and revision is None:
+            continue
+        if (type(repository) is not str or re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repository) is None
+                or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+            raise PortablePackError("managed_artifact_source_provenance_invalid")
+        key = f"model:{filename}"
+        pinned_model_urls[key] = (
+            "https://huggingface.co/" + quote(repository, safe="/")
+            + "/resolve/" + revision + "/" + quote(filename, safe="") + "?download=true"
+        )
+    for key, pinned_url in pinned_model_urls.items():
+        if key in remote_urls and remote_urls[key] != pinned_url:
+            raise PortablePackError("managed_artifact_source_mismatch")
+        remote_urls.setdefault(key, pinned_url)
+    if set(local_paths) | set(remote_urls) != required_keys:
+        raise PortablePackError("managed_artifact_source_roster_mismatch")
+    unpinned_model_urls = {key for key in remote_urls if key.startswith("model:")} - set(pinned_model_urls)
+    if unpinned_model_urls:
+        raise PortablePackError("managed_artifact_source_unpinned")
+    try:
+        idle = owner_idle()
+    except Exception as exc:
+        raise PortablePackError("managed_install_owner_check_failed") from exc
+    if idle is not True:
+        raise PortablePackError("managed_install_owner_busy")
+    if smoke is None:
+        supported_smoke_profiles = {
+            "nomic-cuda-batch64-t2",
+            "nomic-notebook-cpu-batch8-t4",
+            "qwen-cuda-short-q4-dflash2-n7",
+        }
+        if profile_id not in supported_smoke_profiles:
+            raise PortablePackError("managed_install_native_smoke_adapter_required")
+        from .managed_stock_smoke import create_selected_stock_pack_smoke
+        smoke = create_selected_stock_pack_smoke(Path(runtime_root) / "llama-server.exe")
+    source_locations: dict[str, str] = {}
+    try:
+        for member in pack.members:
+            key = f"{member.kind}:{member.name}"
+            if key in local_paths:
+                stored = artifact_store.import_file(
+                    local_paths[key], member.name,
+                    expected_sha256=member.sha256, size_bytes=member.size_bytes,
+                )
+            else:
+                stored = artifact_store.ensure_artifact(
+                    member.name,
+                    expected_sha256=member.sha256,
+                    size_bytes=member.size_bytes,
+                    source_url=remote_urls[key],
+                )
+            source_locations[key] = str(stored.path)
+    except Exception as exc:
+        raise PortablePackError(f"managed_artifact_prepare_failed:{type(exc).__name__}") from exc
+
+    return install_managed_stock_pack(
+        raw,
+        expected_sha256=expected_sha256,
+        profile_id=profile_id,
+        actual_capability=actual_capability,
+        source_locations=source_locations,
+        model_root=model_root,
+        runtime_root=runtime_root,
+        prior_active_revision=prior_active_revision,
+        owner_idle=owner_idle,
+        smoke=smoke,
+        register=register,
+        unregister=unregister,
+        activate=activate,
+        restore_active=restore_active,
+        smoke_timeout_seconds=smoke_timeout_seconds,
     )
