@@ -34,6 +34,25 @@ def _input_ids(value: Any) -> list[int]:
     return [int(item) for item in value]
 
 
+def _left_pad_causal_batch(batch: list[tuple[list[int], list[int]]], pad_id: int) -> tuple[list, list, list]:
+    """Align assistant suffixes before requesting only their final logits."""
+    if not batch:
+        raise ValueError("empty causal batch")
+    width = max(len(ids) for ids, _ in batch)
+    inputs, targets, attention = [], [], []
+    for ids, labels in batch:
+        if len(ids) != len(labels) or not ids or labels[0] != -100:
+            raise ValueError("causal batch requires aligned prompt and target")
+        first_target = next((i for i, label in enumerate(labels) if label != -100), None)
+        if first_target is None or any(label != token for token, label in zip(ids[first_target:], labels[first_target:])):
+            raise ValueError("causal target must be a nonempty contiguous token suffix")
+        padding = width - len(ids)
+        inputs.append([pad_id] * padding + ids)
+        targets.append([-100] * padding + labels)
+        attention.append([0] * padding + [1] * len(ids))
+    return inputs, targets, attention
+
+
 def _encode_example(tokenizer: Any, row: dict[str, Any], max_length: int) -> tuple[list[int], list[int]]:
     messages = row["messages"]
     prefix = _input_ids(tokenizer.apply_chat_template(messages[:-1], tokenize=True, add_generation_prompt=True))
@@ -308,14 +327,10 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
             if gpu_admission_check is not None and gpu_admission_check() is not True:
                 raise RuntimeError("training GPU admission revoked")
             batch = [encoded[index] for index in indices[batch_start : batch_start + batch_size]]
-            width = max(len(input_ids) for input_ids, _ in batch)
-            input_tensor = torch.full((len(batch), width), pad_id, dtype=torch.long)
-            labels_tensor = torch.full((len(batch), width), -100, dtype=torch.long)
-            attention = torch.zeros((len(batch), width), dtype=torch.long)
-            for index, (input_ids, labels) in enumerate(batch):
-                input_tensor[index, : len(input_ids)] = torch.tensor(input_ids, dtype=torch.long)
-                labels_tensor[index, : len(labels)] = torch.tensor(labels, dtype=torch.long)
-                attention[index, : len(input_ids)] = 1
+            input_rows, target_rows, attention_rows = _left_pad_causal_batch(batch, pad_id)
+            input_tensor = torch.tensor(input_rows, dtype=torch.long)
+            labels_tensor = torch.tensor(target_rows, dtype=torch.long)
+            attention = torch.tensor(attention_rows, dtype=torch.long)
             if runtime["device"] == "cuda":
                 input_tensor = input_tensor.pin_memory().to("cuda", non_blocking=True)
                 labels_tensor = labels_tensor.pin_memory().to("cuda", non_blocking=True)
@@ -338,6 +353,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
                     shift_labels.view(-1),
                     ignore_index=-100,
                 )
+            if not torch.isfinite(loss).item():
+                raise ValueError("non-finite QLoRA training loss")
             scaler.scale(loss).backward()
             loss_total += float(loss.detach().float().cpu())
             loss_count += 1
@@ -348,7 +365,8 @@ def train_from_manifest(manifest_path: Path | str, *, allow_model_download: bool
                 for parameter in trainable:
                     if parameter.grad is not None:
                         parameter.grad.div_(pending)
-                torch.nn.utils.clip_grad_norm_(trainable, float(training.get("max_grad_norm", 1.0)))
+                torch.nn.utils.clip_grad_norm_(trainable, float(training.get("max_grad_norm", 1.0)),
+                                                error_if_nonfinite=True)
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
