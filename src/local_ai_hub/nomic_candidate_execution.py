@@ -4,13 +4,14 @@ from __future__ import annotations
 import math
 import os
 import re
+import secrets
 import threading
 import time
 from typing import Any
 
 from .nomic_contract import NOMIC_V2_MOE_MODEL, is_nomic_v2_moe_model
 from .nomic_managed_preset import (
-    NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE,
+    NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE,
     managed_nomic_preset, nomic_tokenize_payload, validate_managed_nomic_space,
 )
 
@@ -86,7 +87,7 @@ def run_nomic_runtime_candidate(embedder: Any, texts: list[str], *, expected_mod
     return _run_owned_nomic(embedder, texts, expected_model_digest=expected_model_digest,
                             expected_backend=expected_backend, expected_device=expected_device,
                             query=query, priority=priority, wait_timeout_seconds=wait_timeout_seconds,
-                            cancel_event=cancel_event, language=language)
+                            cancel_event=cancel_event, language=language, runtime_candidate_only=True)
 
 
 def run_nomic_measurement_candidate(
@@ -124,7 +125,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                      retrieval_route: dict[str, Any] | None = None,
                      document_splitter: Any = None,
                      measurement_workload: Any = None,
-                     measurement_target: tuple[str, str] | None = None) -> dict[str, Any]:
+                     measurement_target: tuple[str, str] | None = None,
+                     runtime_candidate_only: bool = False) -> dict[str, Any]:
     """One actual owner session shared by distinct candidate and admitted retrieval calls.
 
     The caller cannot manufacture a production route by changing a result flag.
@@ -136,7 +138,8 @@ def _run_owned_nomic(embedder: Any, texts: list[str], *, expected_model_digest: 
                                     expected_backend=expected_backend, query=query, priority=priority,
                                     wait_timeout_seconds=wait_timeout_seconds, cancel_event=cancel_event,
                                     language=language, retrieval_route=retrieval_route,
-                                    document_splitter=document_splitter)
+                                    document_splitter=document_splitter,
+                                    runtime_candidate_only=runtime_candidate_only)
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight, check_auxiliary_budget)
     from .model_lifecycle import acquire_locks
@@ -584,7 +587,8 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                          expected_backend: Any, query: bool, priority: int,
                          wait_timeout_seconds: Any, cancel_event: Any, language: str,
                          retrieval_route: dict[str, Any] | None,
-                         document_splitter: Any = None) -> dict[str, Any]:
+                         document_splitter: Any = None,
+                         runtime_candidate_only: bool = False) -> dict[str, Any]:
     """CPU route through same owner session with scheduler capacity lease only."""
     from .auxiliary_execution import (AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call,
                                       auxiliary_identity, auxiliary_preflight)
@@ -595,10 +599,14 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
     from .nomic_managed_retrieval import production_embedding_result
     from .nomic_retrieval_config import nomic_cpu_owner_config
     from .request_budget import BudgetExceededError, current_execution_budget
-    if (retrieval_route is None
+    if (type(runtime_candidate_only) is not bool
+            or (retrieval_route is None and not runtime_candidate_only)
+            or (retrieval_route is not None and runtime_candidate_only)
+            or (runtime_candidate_only and document_splitter is not None)
             or (document_splitter is not None and (query is not False or not callable(document_splitter)))
             or expected_backend != "llama_cpp" or expected_model_digest != NOMIC_Q5_SHA256
-            or retrieval_route.get("backend") != "llama_cpp" or retrieval_route.get("device") != "cpu"
+            or (retrieval_route is not None and
+                (retrieval_route.get("backend") != "llama_cpp" or retrieval_route.get("device") != "cpu"))
             or type(query) is not bool or type(priority) is not int or type(texts) is not list
             or not 1 <= len(texts) <= 1024 or type(language) is not str or not language
             or type(wait_timeout_seconds) not in (int, float) or not 0 < wait_timeout_seconds <= 30
@@ -610,12 +618,15 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                or len(text.encode("utf-8")) > 65536 for text in texts):
             return _rejection("nomic_candidate_invalid_input")
         config = nomic_cpu_owner_config(embedder.config)
-        if retrieval_route != __import__("local_ai_hub.nomic_managed_retrieval", fromlist=[
-                "qualified_nomic_retrieval_route"]).qualified_nomic_retrieval_route(
-                    embedder.config, operation="query" if query else "document", language=language):
-            return _rejection("nomic_retrieval_qualification_unavailable")
+        if not runtime_candidate_only:
+            if retrieval_route != __import__("local_ai_hub.nomic_managed_retrieval", fromlist=[
+                    "qualified_nomic_retrieval_route"]).qualified_nomic_retrieval_route(
+                        embedder.config, operation="query" if query else "document", language=language):
+                return _rejection("nomic_retrieval_qualification_unavailable")
         runtime = observe_nomic_cpu_runtime(config)
-        if (runtime is None or runtime["runtime_fingerprint"] != retrieval_route["runtime_fingerprint"]
+        if (runtime is None
+                or (retrieval_route is not None
+                    and runtime["runtime_fingerprint"] != retrieval_route["runtime_fingerprint"])
                 or runtime["runtime_fingerprint"] != config["nomic_cpu_retrieval"]["runtime_fingerprint"]):
             return _rejection("nomic_cpu_runtime_manifest_unavailable")
         settings = config["llama_cpp"]
@@ -702,7 +713,16 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                 runtime_receipt = owner.cpu_runtime_receipt
                 if runtime_receipt is None or not lease.lost.is_set():
                     raise NomicOwnerError("Nomic CPU cleanup receipt unavailable")
-                if chunks is not None:
+                if runtime_candidate_only:
+                    result = {"success": True, **receipt, "embeddings": vectors,
+                              "backend": "llama_cpp", "device": "cpu",
+                              "runtime_fingerprint": runtime_receipt["runtime_fingerprint"],
+                              "runtime_manifest_sha256": runtime_receipt["runtime_manifest_sha256"],
+                              "cpu_runtime_receipt": runtime_receipt,
+                              "candidate_only": True, "production_authorized": False,
+                              "qualification": False, "embedding_space_id": None,
+                              "cleanup_confirmed": True, "cache_hits": 0, "computed": len(texts)}
+                elif chunks is not None:
                     result = {"success": True,
                               "embedding_space_id": retrieval_route["embedding_space_id"],
                               "runtime_fingerprint": retrieval_route["runtime_fingerprint"],

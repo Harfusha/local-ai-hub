@@ -161,6 +161,115 @@ class Case:
 
 
 class CandidateTests(unittest.TestCase):
+    def test_explicit_cpu_runtime_candidate_uses_cpu_owner_without_qualification(self):
+        owner = VirtualEmbedder()
+        owner.device = "cpu"
+        owner.config["models"]["embedding_device"] = "cpu"
+        calls = []
+
+        def cpu_owner(active, texts, **kwargs):
+            calls.append((active, texts, kwargs))
+            return {"success": True, "candidate_only": True, "production_authorized": False}
+
+        with patch.object(c, "_run_owned_nomic_cpu", cpu_owner):
+            result = c.run_nomic_runtime_candidate(
+                owner, ["synthetic query"], expected_model_digest=DIGEST,
+                expected_backend="llama_cpp", expected_device="cpu", query=True,
+                priority=3, wait_timeout_seconds=10.0, cancel_event=threading.Event(), language="en")
+
+        self.assertIs(result["candidate_only"], True)
+        self.assertIs(result["production_authorized"], False)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][0], owner)
+        self.assertEqual(calls[0][1], ["synthetic query"])
+        self.assertIsNone(calls[0][2]["retrieval_route"])
+        self.assertIs(calls[0][2]["runtime_candidate_only"], True)
+
+    def test_cpu_candidate_returns_vectors_only_after_typed_owner_cleanup(self):
+        owner = VirtualEmbedder()
+        owner.backend, owner.device = "llama_cpp", "cpu"
+        owner._model = None
+        owner._cpu_gate = CooperativePriorityGate()
+        owner._nomic_cpu_scheduler = object()
+        owner._nomic_candidate_active = False
+        owner._nomic_candidate_hold = False
+        owner._nomic_candidate_owner = None
+        runtime_fingerprint = "a" * 64
+        manifest_sha256 = "b" * 64
+
+        class Lease:
+            def __init__(self):
+                self.lost = threading.Event()
+
+            def current(self):
+                return not self.lost.is_set()
+
+        lease = Lease()
+        receipt = {"device": "cpu", "model_digest": DIGEST,
+                   "embedding_execution_protocol": native.NOMIC_OWNED_EXECUTION_PROTOCOL,
+                   "embedding_dimension": 256, "embedding_normalized": True,
+                   "build_info": "cpu-fixture"}
+        cpu_runtime_receipt = {"runtime_fingerprint": runtime_fingerprint,
+                               "runtime_manifest_sha256": manifest_sha256,
+                               "cleanup_receipt_id": "c" * 64}
+
+        class CpuOwner:
+            def __init__(self, _config, _lease):
+                self._receipt = receipt
+                self.cpu_runtime_receipt = None
+
+            @contextmanager
+            def admitted_session(self, _deadline, _stop):
+                yield self
+                self.cpu_runtime_receipt = cpu_runtime_receipt
+                lease.lost.set()
+
+            def embed(self, texts, *, query, deadline, should_stop):
+                assert query is True
+                assert not should_stop()
+                return {"success": True, **receipt, "embedding_backend": "llama_cpp",
+                        "embedding_device": "cpu", "embeddings": [[1.0] + [0.0] * 255 for _ in texts]}
+
+        projected = {"llama_cpp": {"models": {MODEL: {"model_dir": "C:\\AI\\models"}}},
+                     "nomic_cpu_retrieval": {"model_dir": "C:\\AI\\models",
+                                             "runtime_fingerprint": runtime_fingerprint}}
+        owner.config["nomic_cpu_retrieval"] = {"enabled": True,
+            "runtime_fingerprint": runtime_fingerprint, "host_fingerprint": "d" * 64,
+            "model_dir": "C:\\AI\\models", "url": "http://127.0.0.1:18777"}
+        owner.config["models"].update(embedding=MODEL, embedding_backend="llama_cpp",
+            embedding_device="cpu", embedding_digest=DIGEST, embedding_dimension=256,
+            embedding_normalized=True, embedding_input_protocol=nomic_input_protocol_id(256),
+            allow_hf_downloads=False)
+        owner.config["nomic_cpu_retrieval"].update(host_fingerprint="d" * 64)
+
+        with (patch.object(native.NomicCpuCapacityLease, "acquire", return_value=lease),
+              patch.object(native, "NomicManagedOwner", CpuOwner),
+              patch.object(native, "observe_nomic_cpu_runtime", return_value={
+                  "runtime_fingerprint": runtime_fingerprint,
+                  "runtime_manifest_sha256": manifest_sha256}),
+              patch("local_ai_hub.nomic_retrieval_config.nomic_cpu_owner_config", return_value=projected),
+              patch.object(c, "managed_nomic_preset", return_value=SimpleNamespace(alias="nomic-fixture")),
+              patch.object(c, "nomic_tokenize_payload", return_value={"content": "query fixture"}),
+              patch.object(c, "validate_managed_nomic_space"),
+              patch.object(c.os, "stat", return_value=SimpleNamespace(st_size=1)),
+              patch("local_ai_hub.auxiliary_execution.auxiliary_preflight"),
+              patch("local_ai_hub.auxiliary_execution.admit_auxiliary"),
+              patch("local_ai_hub.auxiliary_execution.auxiliary_call")):
+            with rb.execution_budget_scope(budget()):
+                result = c.run_nomic_runtime_candidate(
+                    owner, ["synthetic query"], expected_model_digest=DIGEST,
+                    expected_backend="llama_cpp", expected_device="cpu", query=True,
+                    priority=3, wait_timeout_seconds=10.0, cancel_event=threading.Event(), language="en")
+
+        self.assertIs(result["success"], True, result)
+        self.assertIs(result["candidate_only"], True)
+        self.assertIs(result["production_authorized"], False)
+        self.assertIs(result["qualification"], False)
+        self.assertIsNone(result["embedding_space_id"])
+        self.assertIs(result["cleanup_confirmed"], True)
+        self.assertEqual(result["runtime_fingerprint"], runtime_fingerprint)
+        self.assertEqual(result["embeddings"], [[1.0] + [0.0] * 255])
+
     def test_explicit_owned_candidate_64_plus_1_and_budget(self):
         case=Case()
         b=budget()
