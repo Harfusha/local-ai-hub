@@ -6,7 +6,9 @@ Recipe discovery returns a deterministic qualification plan when supplied hardwa
 
 When the selected stock catalog has no qualified path, `discovery_next_steps` ranks
 hardware-compatible candidates, lists exclusion reasons and links the upstream
-runtime documentation. Artifact sizes are not peak RAM or VRAM estimates.
+runtime documentation. `preferred_model_ids` can prioritize reuse in this list.
+It is a ranking hint and does not establish approval, compatibility, or
+qualification. Artifact sizes are not peak RAM or VRAM estimates.
 The optional `local_model_paths` object maps candidate IDs to absolute GGUF
 paths under `C:/AI/models`. For CPU candidates the planner may inspect bounded
 GGUF metadata to estimate RAM and FP16 KV cache. Matching filename and size
