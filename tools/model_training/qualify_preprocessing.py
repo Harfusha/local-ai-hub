@@ -126,8 +126,10 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                     or type(response.get("complete")) is not bool):
                 raise ValueError("runtime response identity or format mismatch")
             timing = {key: _number(response.get(key), key) for key in
-                      ("elapsed_ms", "ttft_ms", "prefill_ms", "output_tokens", "ram_bytes", "vram_bytes")}
-            if timing["ttft_ms"] > timing["elapsed_ms"] or timing["prefill_ms"] > timing["elapsed_ms"]:
+                      ("elapsed_ms", "output_tokens", "ram_bytes", "vram_bytes")}
+            for key in ("ttft_ms", "prefill_ms"):
+                timing[key] = None if response.get(key) is None else _number(response[key], key)
+            if any(timing[key] is not None and timing[key] > timing["elapsed_ms"] for key in ("ttft_ms", "prefill_ms")):
                 raise ValueError("inconsistent runtime timing")
             if not timing["output_tokens"].is_integer():
                 raise ValueError("output_tokens must be an integer")
@@ -158,8 +160,8 @@ def run_paired_preprocessing(*, cases: list[dict], output_schema: dict, identiti
                                     sum(r["required_fact_count"] for r in rows),
             "elapsed_p50_ms": statistics.median(elapsed),
             "elapsed_p95_ms": elapsed[math.ceil(0.95 * len(elapsed)) - 1],
-            "ttft_p50_ms": statistics.median(r["ttft_ms"] for r in rows),
-            "prefill_p50_ms": statistics.median(r["prefill_ms"] for r in rows),
+            "ttft_p50_ms": statistics.median(values) if (values := [r["ttft_ms"] for r in rows if r["ttft_ms"] is not None]) else None,
+            "prefill_p50_ms": statistics.median(values) if (values := [r["prefill_ms"] for r in rows if r["prefill_ms"] is not None]) else None,
             "peak_ram_bytes": max(r["ram_bytes"] for r in rows),
             "peak_vram_bytes": max(r["vram_bytes"] for r in rows),
             "output_tokens_per_second": (sum(r["output_tokens"] for r in rows) * 1000 /

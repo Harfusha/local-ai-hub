@@ -103,3 +103,16 @@ def test_holdout_binds_split_files_and_rejects_leakage(tmp_path):
     splits["train"].write_text(json.dumps(leaked), encoding="utf-8")
     with pytest.raises(ValueError, match="leakage"):
         run_preprocessing_holdout(splits=splits, **args, execute=execute)
+
+
+def test_missing_native_timings_remain_unknown():
+    args = fixture()
+
+    def execute(prompt, arm):
+        return {"identity": args["identities"][arm], "input_sha256": digest(prompt),
+            "text": '{"name":"Alpha"}', "complete": True, "elapsed_ms": 10,
+            "ttft_ms": None, "prefill_ms": None, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 0}
+
+    result = run_paired_preprocessing(**args, execute=execute)
+    assert result["metrics"]["candidate"]["ttft_p50_ms"] is None
+    assert result["metrics"]["candidate"]["prefill_p50_ms"] is None

@@ -15,7 +15,8 @@ The owner receives only the ID, language, phase and messages. Its response must
 echo the identity and the SHA-256 of the UTF-8 canonical JSON prompt
 (`sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False`).
 It also supplies text, completion status, elapsed/TTFT/prefill milliseconds,
-output token count and peak RAM/VRAM bytes. The owner is responsible for
+output token count and peak RAM/VRAM bytes. Unavailable TTFT or prefill timings
+may be null and remain unknown in the report. The owner is responsible for
 actually measuring the requested cold or warm phase and enforcing resource
 admission. The evaluator does not launch a server.
 
