@@ -215,3 +215,52 @@ def test_trainer_failure_preserves_last_good_pause_checkpoint(tmp_path):
     assert resumed["state"] == "complete"
     assert resumed["resumed_from"] == 9
     assert calls == [{}, {"step": 9, "artifact": "last-good"}]
+
+
+def test_training_job_receipt_preserves_authoritative_identity_across_pause_and_resume(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite")
+    orchestrator = TrainingOrchestrator(store)
+    job_id = "authority-envelope"
+    recipe = {"trainer": "worker", "role": "fixture"}
+    manifest = "2" * 64
+    pause_metadata = {"step": 7, "state": "complete", "job_id": "worker-local-id",
+                      "revision": 900, "reused": True, "artifact": "fixture-checkpoint"}
+    complete_metadata = {"step": 8, "state": "paused", "job_id": "worker-local-id",
+                         "revision": 901, "reused": True, "result": "fixture-only"}
+
+    def worker(job):
+        assert job["job_id"] == job_id
+        assert job["recipe"] == recipe
+        assert job["manifest_sha256"] == manifest
+        if not job["checkpoint"]:
+            saved = job["checkpoint_writer"](pause_metadata, expected_revision=job["revision"])
+            assert saved["checkpoint"] == pause_metadata
+            return {"uncommitted_result": True}
+        assert job["checkpoint"] == pause_metadata
+        return complete_metadata
+
+    orchestrator.register("worker", worker)
+    orchestrator.enqueue(job_id, recipe, manifest)
+    paused = orchestrator.run(job_id)
+    persisted = store.get_job(job_id)
+    assert persisted["checkpoint"] == pause_metadata
+    assert (paused["job_id"], paused["state"], paused["revision"], paused["reused"]) == (
+        job_id, "paused", persisted["revision"], False,
+    )
+    assert paused["step"] == 7 and paused["artifact"] == "fixture-checkpoint"
+    assert "uncommitted_result" not in paused
+
+    completed = orchestrator.run(job_id)
+    persisted = store.get_job(job_id)
+    assert persisted["checkpoint"] == complete_metadata
+    assert (completed["job_id"], completed["state"], completed["revision"], completed["reused"]) == (
+        job_id, "complete", persisted["revision"], False,
+    )
+    assert completed["step"] == 8 and completed["result"] == "fixture-only"
+
+    replay = orchestrator.run(job_id)
+    assert (replay["job_id"], replay["state"], replay["revision"], replay["reused"]) == (
+        job_id, "complete", persisted["revision"], True,
+    )
+    assert replay["step"] == 8 and replay["result"] == "fixture-only"
+    assert store.get_job(job_id) == persisted

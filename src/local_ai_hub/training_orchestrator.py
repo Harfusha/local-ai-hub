@@ -65,8 +65,8 @@ class TrainingOrchestrator:
         if current is None:
             raise KeyError(job_id)
         if current["state"] == "complete":
-            return {"job_id": job_id, "state": "complete", "revision": current["revision"],
-                    **current["checkpoint"], "reused": True}
+            return {**current["checkpoint"], "job_id": job_id, "state": "complete",
+                    "revision": current["revision"], "reused": True}
         if current["state"] == "running":
             raise ValueError("job is already running; inspect its receipt before retrying")
         if current["state"] not in {"queued", "paused", "failed"}:
@@ -115,8 +115,9 @@ class TrainingOrchestrator:
                 if latest["revision"] != active_revision:
                     raise ValueError("job changed while trainer was running")
                 return {
+                    **latest["checkpoint"],
                     "job_id": job_id, "state": "paused", "revision": latest["revision"],
-                    **latest["checkpoint"], "reused": False,
+                    "reused": False,
                 }
             if latest["state"] != "running" or latest["revision"] != revision:
                 raise ValueError("job changed while trainer was running")
@@ -138,5 +139,5 @@ class TrainingOrchestrator:
                     failed_checkpoint, expected_revision=failure_revision,
                 )
             raise
-        return {"job_id": job_id, "state": "complete", "revision": revision,
-                **dict(checkpoint), "reused": False}
+        return {**dict(checkpoint), "job_id": job_id, "state": "complete",
+                "revision": revision, "reused": False}
