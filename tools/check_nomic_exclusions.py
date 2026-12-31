@@ -185,6 +185,12 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
                              for raw in (dataset, identities, history))
     dataset_sha = hashlib.sha256(dataset).hexdigest()
     if index.get("schema") == "nomic_disjoint_identity_projection.v1":
+        if any(value is not None for value in (training_manifest,
+                                                expected_training_manifest_sha256,
+                                                training_triplets)):
+            raise ValueError("projection lacks row identities required for training screening")
+        if (text_history is None) != (expected_text_history_sha256 is None):
+            raise ValueError("text history and pin required together")
         if (index.get("input_sha256") != dataset_sha
                 or roster.get("query_group_encoding") != "SHA256(UTF8(exact query_group_id))"
                 or set(roster.get("splits", {})) != {"train", "validation", "holdout"}):
@@ -217,17 +223,24 @@ def screen(dataset, identities, history, expected_history_sha256, *, text_histor
             "query_group_id_sha256": len(set(sets["query_group_id_sha256"]) & groups),
             "group_id_sha256": len(set(sets["group_id_sha256"]) & groups),
         }
+        text_checks = {}
+        if text_history is not None:
+            text_checks = _text_screen(corpus, roster, history_sha, text_history,
+                                       expected_text_history_sha256)
         missing = index.get("missing_metadata_counts", {})
         if not isinstance(missing, dict) or any(type(value) is not int or value < 0 for value in missing.values()):
             raise ValueError("invalid projection missing metadata counts")
         return {
-            "status": "overlap" if any(overlaps.values()) else "inconclusive",
+            "status": "overlap" if (any(overlaps.values()) or any(
+                value for key, value in text_checks.items() if key.endswith("_hits")
+            )) else "inconclusive",
             "dataset_sha256": dataset_sha,
             "history_sha256": history_sha,
             "projection_sha256": hashlib.sha256(identities).hexdigest(),
             "projection_identity_counts": {key: len(value) for key, value in sets.items()
                                             if isinstance(value, list)},
             "projection_historical_overlaps": overlaps,
+            **text_checks,
             "missing_metadata_counts": missing,
             "independence_verified": False,
             "activation_allowed": False,
