@@ -233,6 +233,36 @@ def _probe_llama_server_options(executable: Path) -> frozenset[str]:
     return frozenset(options)
 
 
+def _probe_llama_server_devices(executable: Path, environment: Mapping[str, str]) -> str:
+    """Read native device names without loading a model."""
+    child_env = os.environ.copy()
+    child_env.pop("GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY", None)
+    child_env.pop("GGML_OPENVINO_ENABLE_FALLBACK", None)
+    child_env.update(environment)
+    try:
+        result = subprocess.run(
+            [str(executable), "--list-devices"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False, env=child_env,
+            timeout=3, check=False, text=True, encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ManagedStockSmokeError("managed_stock_smoke_device_probe_failed") from exc
+    if result.returncode != 0 or len(result.stdout or "") > 1_000_000:
+        raise ManagedStockSmokeError("managed_stock_smoke_device_probe_unverified")
+    return result.stdout or ""
+
+
+def _openvino_integrated_device_matches(output: str, selected: str) -> bool:
+    from .hardware import _device_name_key, _intel_gpu_kind
+
+    if type(output) is not str or len(output) > 1_000_000:
+        return False
+    rows = re.findall(r"^\s*(OPENVINO\d+):\s*(.+)$", output, re.I | re.M)
+    integrated = [(device.upper(), name) for device, name in rows
+                  if "intel" in name.casefold() and _intel_gpu_kind(_device_name_key(name)) == "integrated"]
+    return len(integrated) == 1 and integrated[0][0] == selected.upper()
+
+
 def _append_flag(argv: list[str], supported: frozenset[str], flag: str, value: Any) -> None:
     if flag not in supported:
         raise ManagedStockSmokeError("managed_stock_smoke_runner_option_unavailable")
@@ -253,8 +283,10 @@ def _append_flag(argv: list[str], supported: frozenset[str], flag: str, value: A
 class SelectedStockLlamaServerCommandFactory:
     """Build commands only for three exact stock profiles with explicit flags."""
 
-    def __init__(self, option_probe: Callable[[Path], frozenset[str]] = _probe_llama_server_options) -> None:
+    def __init__(self, option_probe: Callable[[Path], frozenset[str]] = _probe_llama_server_options,
+                 device_probe: Callable[[Path, Mapping[str, str]], str] | None = None) -> None:
         self.option_probe = option_probe
+        self.device_probe = device_probe or _probe_llama_server_devices
 
     def __call__(
         self,
@@ -336,6 +368,8 @@ class SelectedStockLlamaServerCommandFactory:
                     or route.get("reasoning") != "off" or route.get("context_shift") is not False
                     or execution.get("process_local_env") != expected_env):
                 raise ManagedStockSmokeError("managed_stock_smoke_openvino_profile_invalid")
+            if not _openvino_integrated_device_matches(self.device_probe(executable, expected_env), "OPENVINO1"):
+                raise ManagedStockSmokeError("managed_stock_smoke_openvino_device_unverified")
             _append_flag(argv, supported, "--device", "OPENVINO1")
             _append_flag(argv, supported, "--reasoning", "off")
             environment = tuple(sorted(expected_env.items()))
