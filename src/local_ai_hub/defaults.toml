@@ -43,7 +43,7 @@ personal_roots = [] # Exact explicitly authorized repository roots; mode="person
 personal_code_roots = [] # Explicit code subdirectories, never whole repositories; retrieval only.
 
 [laya]
-enabled = true # Set false to disable active Laya decisions and automatic capture.
+enabled = true # Enables optional Laya advisory use; typed Decision uses the classical CPU path.
 # Laya unloads 600 seconds after the latest completed request; 0 disables idle unload.
 idle_unload_seconds = 600
 
@@ -62,7 +62,7 @@ cpu_only = false
 disabled_devices = []
 
 [laya.runtime.openvino_npu]
-# Optional local full-decision ONNX graph and exact parity-qualified static shapes.
+# Optional local Laya advisory ONNX graph and exact parity-qualified static shapes.
 # An empty configuration or missing compiled cache leaves other devices eligible.
 graph_path = ""
 graph_sha256 = ""
