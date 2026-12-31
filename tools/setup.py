@@ -3915,7 +3915,36 @@ def preserve_isolated_hub_args(name: str, existing: Any, entry: dict[str, Any]) 
     return entry
 
 
-def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabled: bool, *, startup_timeout: int = 60, tool_timeout: int = 900) -> None:
+def _codex_hub_plugin(data: dict[str, Any]) -> dict[str, Any]:
+    plugins = data.get("plugins")
+    plugin = plugins.get("local-ai-hub@local-ai-hub") if isinstance(plugins, dict) else None
+    return plugin if isinstance(plugin, dict) else {}
+
+
+def _codex_hub_http_route_matches(entry: Any, url: str) -> bool:
+    return (isinstance(entry, dict) and entry.get("enabled", True) is True
+            and entry.get("url") == url
+            and not any(key in entry for key in ("command", "args", "env")))
+
+
+def _codex_split_other_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Compare every unrelated parsed policy before writing a split route."""
+    result = copy.deepcopy(data)
+    standalone = result.get("mcp_servers")
+    if isinstance(standalone, dict):
+        standalone.pop("local-ai", None)
+        if not standalone:
+            result.pop("mcp_servers", None)
+    plugin = _codex_hub_plugin(result)
+    servers = plugin.get("mcp_servers")
+    if isinstance(servers, dict):
+        servers.pop("local-ai", None)
+        if not servers:
+            plugin.pop("mcp_servers", None)
+    return result
+
+
+def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabled: bool, *, startup_timeout: int = 60, tool_timeout: int = 900, disable_bundled_hub_mcp: bool = False) -> None:
     for entry in servers.values():
         if "url" in entry:
             if "command" in entry or "args" in entry or "env" in entry:
@@ -3923,7 +3952,8 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
             if not isinstance(entry["url"], str) or not entry["url"]:
                 raise ValueError("HTTP MCP URL must be a non-empty string")
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = (path.read_bytes().decode("utf-8") if disable_bundled_hub_mcp
+            else path.read_text(encoding="utf-8")) if path.exists() else ""
     marker_pattern = re.compile(rf"{re.escape(MARKER_BEGIN)}.*?{re.escape(MARKER_END)}", re.DOTALL)
     managed_matches = list(marker_pattern.finditer(text))
     if len(managed_matches) > 1:
@@ -3931,8 +3961,10 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
     managed = managed_matches[0] if managed_matches else None
     preimage = managed.group(0) if managed else None
     owner_marker = {"begin": MARKER_BEGIN, "end": MARKER_END}
-    replace_edited = _assert_or_adopt_external_block(path, owner_marker, preimage) if preimage is not None else False
-    backup(path, backup_enabled or replace_edited)
+    replace_edited = False
+    if not disable_bundled_hub_mcp:
+        replace_edited = _assert_or_adopt_external_block(path, owner_marker, preimage) if preimage is not None else False
+        backup(path, backup_enabled or replace_edited)
     existing_servers: dict[str, Any] = {}
     if managed:
         try:
@@ -3941,12 +3973,51 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
                 existing_servers = parsed_servers
         except tomllib.TOMLDecodeError:
             pass
+    original_text = text
     text = re.sub(rf"\n?{re.escape(MARKER_BEGIN)}.*?{re.escape(MARKER_END)}\n?", "\n", text, flags=re.DOTALL).rstrip() + "\n"
+    outside_servers: dict[str, Any] = {}
+    if disable_bundled_hub_mcp:
+        expected_url = servers.get("local-ai", {}).get("url")
+        if not isinstance(expected_url, str) or not expected_url:
+            raise ValueError("Codex split route requires the selected HTTP MCP URL")
+        try:
+            before = tomllib.loads(original_text)
+            outside = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError("Codex split route requires valid existing TOML") from exc
+        plugin = _codex_hub_plugin(before)
+        plugin_servers = plugin.get("mcp_servers", {})
+        if plugin.get("enabled") is not True:
+            raise ValueError("Codex split route requires an enabled Hub plugin")
+        if not isinstance(plugin_servers, dict) or "local-ai" in plugin_servers:
+            raise ValueError("Explicit Codex bundled Hub MCP policy is preserved")
+        outside_servers = outside.get("mcp_servers", {})
+        before_servers = before.get("mcp_servers", {})
+        if not isinstance(outside_servers, dict) or not isinstance(before_servers, dict):
+            raise ValueError("Codex MCP server policy is not a table")
+        if ("local-ai" in outside_servers
+                and not _codex_hub_http_route_matches(outside_servers["local-ai"], expected_url)):
+            raise ValueError("User-managed Codex standalone Hub MCP route conflicts with the selected HTTP URL")
+        if "local-ai" in before_servers and (
+            not isinstance(before_servers["local-ai"], dict)
+            or before_servers["local-ai"].get("enabled", True) is not True
+        ):
+            raise ValueError("Explicit disabled or unknown Codex standalone Hub MCP policy is preserved")
     blocks: list[str] = [MARKER_BEGIN]
-    for name, entry in servers.items():
+    servers_to_write = servers
+    if disable_bundled_hub_mcp and (
+        "local-ai" not in before_servers or _codex_hub_http_route_matches(before_servers["local-ai"], expected_url)
+    ):
+        # An absent or already-correct standalone route does not require
+        # regenerating any existing managed server or its approval settings.
+        if preimage is not None:
+            blocks = [preimage[:-len(MARKER_END)].rstrip("\r\n")]
+        servers_to_write = {"local-ai": servers["local-ai"]} if "local-ai" not in before_servers else {}
+    for name, entry in servers_to_write.items():
         entry = preserve_isolated_hub_args(name, existing_servers.get(name), entry)
         # Never overwrite an explicitly user-managed block.
-        if re.search(rf"(?m)^\[mcp_servers\.{re.escape(name)}\]\s*$", text):
+        if (disable_bundled_hub_mcp and name in outside_servers
+                or re.search(rf"(?m)^\[mcp_servers\.{re.escape(name)}\]\s*$", text)):
             log(f"Codex MCP '{name}' exists outside the managed block; leaving it unchanged")
             continue
         blocks.append(f"[mcp_servers.{name}]")
@@ -3979,9 +4050,41 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
             blocks.extend(["", f"[mcp_servers.{name}.env]"])
             blocks.extend(f"{key} = {toml_quote(value)}" for key, value in env.items())
         blocks.append("")
+    if disable_bundled_hub_mcp:
+        blocks.extend(['[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]',
+                       "enabled = false", ""])
     blocks.append(MARKER_END)
     written_block = "\n".join(blocks)
-    path.write_text(text + written_block + "\n", encoding="utf-8")
+    output = text + written_block + "\n"
+    if disable_bundled_hub_mcp:
+        # Keep all text outside the managed marker unchanged.
+        output = (original_text[:managed.start()] + written_block + original_text[managed.end():]
+                  if managed else original_text + ("\n" if original_text and not original_text.endswith("\n") else "")
+                  + written_block + "\n")
+        try:
+            after = tomllib.loads(output)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError("Codex split route conflicts with existing TOML policy") from exc
+        after_plugin = _codex_hub_plugin(after)
+        after_servers = after.get("mcp_servers", {})
+        after_standalone = after_servers.get("local-ai") if isinstance(after_servers, dict) else None
+        before_standalone = before_servers.get("local-ai", {})
+        transport_keys = {"url", "command", "args", "env", "cwd"}
+        if (after_plugin.get("enabled") is not True
+                or after_plugin.get("mcp_servers", {}).get("local-ai") != {"enabled": False}
+                or not _codex_hub_http_route_matches(after_standalone, expected_url)
+                or _codex_split_other_config(before) != _codex_split_other_config(after)
+                or any(key not in transport_keys and after_standalone.get(key) != value
+                       for key, value in before_standalone.items())):
+            raise ValueError("Codex split route would change unrelated user or MCP approval policy")
+        replace_edited = _assert_or_adopt_external_block(path, owner_marker, preimage) if preimage is not None else False
+        backup(path, backup_enabled or replace_edited)
+        from local_ai_hub.install_identity import _atomic_write
+        if path.is_symlink() or path.read_bytes() != original_text.encode("utf-8"):
+            raise ValueError("Codex configuration changed during setup or is a symlink")
+        _atomic_write(path, output.encode("utf-8"))
+    else:
+        path.write_text(output, encoding="utf-8")
     if _ACTIVE_INSTALL_ROOT is not None:
         record_external_block(
             _ACTIVE_INSTALL_ROOT, path, kind="text_block", owner_marker=owner_marker,
@@ -3990,17 +4093,36 @@ def codex_mcp_merge(path: Path, servers: dict[str, dict[str, Any]], backup_enabl
     log(f"Codex MCP config updated: {path}")
 
 
-def codex_hub_plugin_enabled(path: Path) -> bool:
-    """Return whether Codex config selects the bundled Hub plugin route."""
+def _read_codex_config(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        return False
+        return {}
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise RuntimeError(f"Cannot safely inspect Codex config {path}: {exc}") from exc
-    plugins = data.get("plugins")
-    plugin = plugins.get("local-ai-hub@local-ai-hub") if isinstance(plugins, dict) else None
-    return isinstance(plugin, dict) and plugin.get("enabled") is True
+
+
+def codex_hub_plugin_enabled(path: Path) -> bool:
+    """Return whether the Hub plugin itself is explicitly enabled."""
+    return _codex_hub_plugin(_read_codex_config(path)).get("enabled") is True
+
+
+def codex_hub_plugin_mcp_override(path: Path) -> tuple[bool, str | None]:
+    """Recognize the explicit bundled-server disable, not a plugin disable."""
+    data = _read_codex_config(path)
+    plugin = _codex_hub_plugin(data)
+    servers = plugin.get("mcp_servers") if plugin.get("enabled") is True else None
+    server = servers.get("local-ai") if isinstance(servers, dict) else None
+    if not isinstance(server, dict) or server.get("enabled") is not False:
+        return False, None
+    standalone_servers = data.get("mcp_servers")
+    standalone = standalone_servers.get("local-ai") if isinstance(standalone_servers, dict) else None
+    url = None
+    if (isinstance(standalone, dict) and standalone.get("enabled", True) is True
+            and not any(key in standalone for key in ("command", "args", "env"))
+            and isinstance(standalone.get("url"), str)):
+        url = standalone["url"]
+    return True, url
 
 
 def _codex_cache_unowned_content_error(path: Path, source: Path) -> str | None:
@@ -5739,19 +5861,19 @@ def _configure_agents_impl(
                 if ch.resolve() not in [p.resolve() for p in codex_homes]:
                     codex_homes.append(ch)
     plugin_selected = False
-    standalone_selected = False
     http_probe_ready: bool | None = None
     selected_transport = _canonical_previous_codex_transport(previous_codex_transport)
     if agents_cfg.get("codex", True) and _agent_component_enabled(agent_components, "codex", "mcp"):
-        selected_routes = [codex_hub_plugin_enabled(home / "config.toml") for home in codex_homes]
+        selected_routes = [
+            codex_hub_plugin_enabled(home / "config.toml")
+            and not codex_hub_plugin_mcp_override(home / "config.toml")[0]
+            for home in codex_homes
+        ]
         plugin_selected = any(selected_routes)
-        standalone_selected = any(not route for route in selected_routes)
         if "url" in codex_entry and selected_routes:
             http_probe_ready = _http_mcp_ready(codex_entry["url"])
-            if not http_probe_ready and standalone_selected:
+            if not http_probe_ready:
                 raise RuntimeError("HTTP MCP transport is not ready; Codex configuration was not changed")
-            if not http_probe_ready and plugin_selected:
-                log("HTTP MCP transport is not ready; preserve the verified existing Codex plugin route")
         if plugin_selected and http_probe_ready is not False:
             selected_transport = codex_plugin_transport_bytes(codex_entry.get("url") if http_probe_ready else None)
     backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
@@ -5795,6 +5917,33 @@ def _configure_agents_impl(
                     log(f"Manual agent setup required: {manual_action}")
             if _agent_component_enabled(agent_components, "codex", "mcp"):
                 codex_config = codex_home / "config.toml"
+                explicit_override, standalone_url = codex_hub_plugin_mcp_override(codex_config)
+                if explicit_override:
+                    # An enabled plugin can intentionally leave its bundled MCP
+                    # disabled while a separately configured HTTP route serves it.
+                    # Preserve the entire user policy and existing cache in this mode.
+                    log(f"Codex bundled Hub MCP explicitly disabled; preserving standalone config and plugin cache: {codex_config}")
+                    if "url" not in codex_entry or standalone_url != codex_entry["url"]:
+                        manual_action = (
+                            f"Codex bundled Hub MCP is explicitly disabled, but the selected HTTP standalone "
+                            f"route is not configured in {codex_config}. Existing configuration and plugin cache were preserved."
+                        )
+                        manual_actions.append(manual_action)
+                        log(f"Manual agent setup required: {manual_action}")
+                    continue
+                if codex_hub_plugin_enabled(codex_config) and "url" in codex_entry:
+                    try:
+                        codex_mcp_merge(
+                            codex_config, codex_entries, backup_enabled,
+                            startup_timeout=int(cfg.get("client", {}).get("startup_wait_seconds", 15)) + 15,
+                            tool_timeout=int(cfg.get("mcp", {}).get("host_tool_timeout_seconds", 900)),
+                            disable_bundled_hub_mcp=True,
+                        )
+                    except ValueError as exc:
+                        manual_action = f"Codex MCP config preserved: {codex_config} ({exc})"
+                        manual_actions.append(manual_action)
+                        log(f"Manual agent setup required: {manual_action}")
+                    continue
                 if codex_hub_plugin_enabled(codex_config):
                     cache_ok, cache_detail = refresh_codex_hub_plugin_cache(codex_config, install_dir)
                     if cache_ok:

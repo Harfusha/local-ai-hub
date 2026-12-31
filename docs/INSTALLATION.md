@@ -10,11 +10,13 @@ see [Windows setup executable](#windows-setup-executable) for its status.
 
 ## Codex MCP transport
 
-Setup selects the shared loopback HTTP endpoint at
-`http://127.0.0.1:11436/mcp` (or the configured `mcp_http.port`) and verifies
-its handshake before switching routes. When the Codex plugin is enabled,
-keep it enabled for skills and hooks, but disable its bundled MCP server and
-configure one standalone HTTP MCP entry. The default Codex configuration is:
+Fresh installs and upgrades default to one standalone Codex MCP server
+using `http://127.0.0.1:11436/mcp` (or the configured `mcp_http.port`).
+Setup verifies the HTTP handshake first. If it fails, setup stops before
+changing Codex configuration. Profiles without the optional plugin or with
+it disabled use the standalone route alone. For an enabled plugin, setup
+keeps skills and hooks enabled and disables only the bundled Hub MCP server.
+The resulting settings for that profile look like this:
 
 ```toml
 [plugins."local-ai-hub@local-ai-hub"]
@@ -28,8 +30,10 @@ url = "http://127.0.0.1:11436/mcp"
 enabled = true
 ```
 
-Merge these settings into any existing entries; do not duplicate TOML tables
-or remove unrelated MCP servers such as Serena. A stale plugin cache does not
+Setup preserves explicit plugin MCP overrides, unrelated servers such as
+Serena, and existing approval settings. If a user-owned route conflicts with
+the selected endpoint, setup reports a manual action and preserves the
+configuration. Avoid adding duplicate TOML tables. A stale plugin cache does not
 prevent a fresh Codex session from using the standalone route, but its skills
 and hooks may remain stale. Reconnect affected Codex sessions to use the new
 route; refresh a verified plugin cache when safe for updated skills and hooks.
