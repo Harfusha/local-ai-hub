@@ -173,6 +173,7 @@ def test_builtin_portable_targets_are_versioned_and_arc_waits_for_b13840():
     for profile_id in (
         "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
         "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
+        "qwen-vision-nvfp4-b13584-cuda",
         "gemma-cpu-short-4k",
     ):
         pack = install.compose_portable_stock_pack(profile_id)
@@ -181,6 +182,21 @@ def test_builtin_portable_targets_are_versioned_and_arc_waits_for_b13840():
         assert b'"external_distribution_allowed":false' in pack.manifest_bytes
     with pytest.raises(install.PortablePackError, match="portable_runtime_closure_unqualified"):
         install.compose_portable_stock_pack("gemma-notebook-arc-ov-16384")
+
+
+def test_qwen9b_vision_pack_keeps_exact_pair_and_managed_route():
+    pack = install.compose_portable_stock_pack("qwen-vision-nvfp4-b13584-cuda")
+    manifest = pack.manifest_bytes
+    assert b"Qwen3.5-9B-NVFP4.gguf" in manifest
+    assert b"Qwen3.5-9B.mmproj.gguf" in manifest
+    assert b"high-qwen35-nvfp4-vision" in manifest
+    assert b'"role":"vision"' in manifest
+    assert b'"context_length":8192' in manifest
+    assert b'"cache_type_k":"q4_0"' in manifest
+    assert b'"fallback_to_ollama":false' in manifest
+    assert b'"allow_cpu_fallback":false' in manifest
+    assert b'"runtime_closure_sha256":"231a45f2918c34a5d6b767777a300350d9b70766391a11b917200d8410b6709d"' in manifest
+    assert b'"external_distribution_allowed":false' in manifest
 
 
 def test_normalized_host_capability_uses_profile_runtime_and_no_machine_ids():

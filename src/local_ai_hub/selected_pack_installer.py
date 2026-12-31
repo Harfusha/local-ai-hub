@@ -238,13 +238,16 @@ def compose_portable_stock_pack(profile_id: str, *, capability: Mapping[str, Any
     backend compatibility rule. This function intentionally does not infer a
     driver floor, memory floor, or device family from a benchmark result.
     """
-    if type(profile_id) is not str or not profile_id or "vision" in profile_id.casefold():
+    qwen9b_vision = profile_id == "qwen-vision-nvfp4-b13584-cuda"
+    if (type(profile_id) is not str or not profile_id
+            or ("vision" in profile_id.casefold() and not qwen9b_vision)):
         raise PortablePackError("portable_profile_out_of_scope")
     try:
         profile = stock._profile(profile_id)
     except Exception as exc:
         raise PortablePackError("portable_profile_unknown") from exc
-    if profile.get("role") not in {"embedding", "preprocessing"}:
+    if profile.get("role") not in {"embedding", "preprocessing"} and not (
+            qwen9b_vision and profile.get("role") == "vision"):
         raise PortablePackError("portable_profile_out_of_scope")
     normalized = _normalize_capability(
         portable_capability_for_profile(profile_id) if capability is None else capability
