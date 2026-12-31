@@ -98,3 +98,114 @@ def run_preprocessing_sft(
     if not callable(admit):
         raise ValueError("an explicit resource admission callback is required")
     return orchestrator.run(job_id, admit=admit)
+
+
+NOMIC_TRAINING_TASK = "embedding_nomic_contrastive"
+NOMIC_TRAINING_SCHEMA = "nomic_v2_moe_training_manifest.v1"
+
+
+def _load_nomic_manifest(path: str | Path) -> tuple[Path, dict[str, Any], str]:
+    manifest_path = Path(path).resolve()
+    if not manifest_path.is_file():
+        raise FileNotFoundError(manifest_path)
+    try:
+        value = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read Nomic training manifest: {exc}") from exc
+    if not isinstance(value, dict) or value.get("schema") != NOMIC_TRAINING_SCHEMA:
+        raise ValueError("run manifest must target Nomic v2 MoE contrastive training")
+    base_model = value.get("base_model")
+    if not isinstance(base_model, str) or "nomic-embed-text-v2-moe" not in base_model.casefold():
+        raise ValueError("Nomic training manifest must identify the Nomic Embed Text v2 MoE base")
+    revision = value.get("base_model_revision")
+    if not isinstance(revision, str) or len(revision) != 40 or any(ch not in "0123456789abcdef" for ch in revision):
+        raise ValueError("Nomic training needs an exact 40-character base_model_revision")
+    dataset = value.get("dataset_input")
+    dataset_hash = dataset.get("sha256") if isinstance(dataset, dict) else None
+    if not isinstance(dataset_hash, str) or len(dataset_hash) != 64 or any(ch not in "0123456789abcdef" for ch in dataset_hash):
+        raise ValueError("Nomic training manifest needs exact dataset SHA-256 provenance")
+    if type(dataset.get("row_count")) is not int or dataset["row_count"] <= 0:
+        raise ValueError("Nomic training manifest needs a positive dataset row_count")
+    validation = value.get("dataset_validation")
+    counts = validation.get("counts") if isinstance(validation, dict) else None
+    if not isinstance(validation, dict) or validation.get("valid") is not True or validation.get("disjoint_checks_passed") is not True:
+        raise ValueError("Nomic dataset validation and split-disjointness checks must pass")
+    if not isinstance(counts, dict) or any(type(counts.get(split)) is not int or counts[split] <= 0 for split in ("train", "validation", "holdout")):
+        raise ValueError("Nomic train, validation, and holdout splits must all be non-empty")
+    body = {key: item for key, item in value.items() if key != "manifest_sha256"}
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    expected_internal = hashlib.sha256(canonical).hexdigest()
+    if value.get("manifest_sha256") != expected_internal:
+        raise ValueError("Nomic training manifest seal is invalid")
+    return manifest_path, value, _sha256(manifest_path)
+
+
+def register_nomic_contrastive_trainer(
+    orchestrator: TrainingOrchestrator,
+    *,
+    train: TrainManifest,
+) -> None:
+    """Register Nomic worker only when a real model-specific backend is supplied."""
+    if not callable(train):
+        raise ValueError("an executable Nomic contrastive trainer callback is required")
+
+    def run(job: Mapping[str, Any]) -> Mapping[str, Any]:
+        recipe = job.get("recipe")
+        if not isinstance(recipe, Mapping) or recipe.get("task_type") != NOMIC_TRAINING_TASK:
+            raise ValueError("job recipe must declare embedding_nomic_contrastive")
+        manifest_value = recipe.get("run_manifest_path")
+        if not isinstance(manifest_value, str) or not manifest_value.strip():
+            raise ValueError("job recipe needs an exact run_manifest_path")
+        manifest_path = Path(manifest_value).resolve()
+        if not manifest_path.is_file() or job.get("manifest_sha256") != _sha256(manifest_path):
+            raise ValueError("Nomic training manifest identity does not match queued job")
+        manifest_path, manifest, actual_hash = _load_nomic_manifest(manifest_path)
+        if recipe.get("dataset_sha256") != manifest["dataset_input"]["sha256"]:
+            raise ValueError("Nomic dataset identity does not match queued job recipe")
+        if recipe.get("base_model_revision") != manifest["base_model_revision"]:
+            raise ValueError("Nomic base revision does not match queued job")
+        receipt = train(manifest_path, allow_model_download=False)
+        if not isinstance(receipt, Mapping) or receipt.get("task_type") != NOMIC_TRAINING_TASK:
+            raise ValueError("trainer did not return an embedding_nomic_contrastive receipt")
+        return {
+            "run_manifest_path": str(manifest_path),
+            "run_manifest_sha256": actual_hash,
+            "dataset_sha256": manifest["dataset_input"]["sha256"],
+            "training_receipt": dict(receipt),
+        }
+
+    orchestrator.register(NOMIC_TRAINING_TASK, run)
+
+
+def enqueue_nomic_contrastive(
+    orchestrator: TrainingOrchestrator,
+    job_id: str,
+    run_manifest_path: str | Path,
+    *,
+    recipe: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Queue only a sealed, split-validated manifest with exact source identity."""
+    manifest_path, manifest, digest = _load_nomic_manifest(run_manifest_path)
+    job_recipe = dict(recipe or {})
+    if job_recipe.get("trainer", NOMIC_TRAINING_TASK) != NOMIC_TRAINING_TASK:
+        raise ValueError("Nomic embedding jobs require embedding_nomic_contrastive trainer")
+    job_recipe.update({
+        "trainer": NOMIC_TRAINING_TASK,
+        "task_type": NOMIC_TRAINING_TASK,
+        "run_manifest_path": str(manifest_path),
+        "dataset_sha256": manifest["dataset_input"]["sha256"],
+        "base_model_revision": manifest["base_model_revision"],
+    })
+    return orchestrator.enqueue(job_id, job_recipe, digest)
+
+
+def run_nomic_contrastive(
+    orchestrator: TrainingOrchestrator,
+    job_id: str,
+    *,
+    admit: Callable[[Mapping[str, Any]], bool],
+) -> dict[str, Any]:
+    """Dispatch only after current hardware and resource admission succeeds."""
+    if not callable(admit):
+        raise ValueError("an explicit resource admission callback is required")
+    return orchestrator.run(job_id, admit=admit)
