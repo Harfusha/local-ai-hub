@@ -87,6 +87,41 @@ def test_explicit_noncandidate_status_is_not_proposed_as_alternative(status):
     assert result["installation_authorized"] is False
 
 
+def test_backend_accelerator_is_required_even_when_requires_is_omitted():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    candidate = {"id": "cuda", "model_id": "fixture-model",
+                 "backend_id": "llama_cpp:b13584:cuda",
+                 "qualification_status": "candidate", "roles": ["embedding"],
+                 "requires": [], "recipe": {"gpu_layers": 99}}
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cuda": None}}, candidates=[candidate], role="embedding",
+    )
+    assert plan["baseline"] is None
+    assert plan["rejected_candidates"][0]["reasons"] == [
+        "candidate_not_qualified", "missing_capability:cuda",
+    ]
+    result = plan_discovery_alternatives(plan, [candidate])
+    assert result["alternatives"] == []
+    assert result["excluded"] == [{"candidate_id": "cuda", "reasons": ["missing_capability:cuda"]}]
+
+
+def test_cpu_backend_rejects_positive_gpu_layer_recipe():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+
+    candidate = {"id": "cpu-gpu-layers", "model_id": "fixture-model",
+                 "backend_id": "llama_cpp:b13584:cpu",
+                 "qualification_status": "candidate", "roles": ["embedding"],
+                 "requires": [], "recipe": {"gpu_layers": 99}}
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {"cpu": True}}, candidates=[candidate], role="embedding",
+    )
+    assert plan["baseline"] is None
+    assert plan["rejected_candidates"][0]["reasons"] == [
+        "candidate_not_qualified", "recipe_hardware_mismatch:gpu_layers_cpu_backend",
+    ]
+
+
 def test_real_catalog_can_propose_cpu_qualification():
     from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
 

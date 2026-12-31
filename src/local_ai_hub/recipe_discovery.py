@@ -303,11 +303,33 @@ def _distribution_platform_failures(candidate: Mapping[str, Any], hardware: Mapp
     return []
 
 
+def _recipe_hardware_contract(candidate: Mapping[str, Any]) -> tuple[set[str], list[str]]:
+    """Extract exact hardware requirements encoded by backend and recipe fields."""
+    backend = candidate.get("backend_id")
+    parts = backend.split(":") if isinstance(backend, str) else []
+    accelerator = (parts[2].casefold() if len(parts) == 3
+                   and parts[0].casefold().startswith("llama_cpp") and parts[2] else None)
+    required = {accelerator} if accelerator is not None and accelerator != "cpu" else set()
+    recipe = candidate.get("recipe")
+    gpu_layers = recipe.get("gpu_layers") if isinstance(recipe, Mapping) else None
+    failures: list[str] = []
+    if gpu_layers is not None:
+        if type(gpu_layers) is not int or not 0 <= gpu_layers <= 999:
+            failures.append("malformed_recipe_hardware_field:gpu_layers")
+        elif gpu_layers > 0 and accelerator == "cpu":
+            failures.append("recipe_hardware_mismatch:gpu_layers_cpu_backend")
+        elif gpu_layers > 0 and accelerator is None:
+            failures.append("recipe_hardware_capability_unreported")
+    return required, failures
+
+
 def _candidate_failures(
     candidate: Mapping[str, Any], role: str, features: set[str], resources: Any,
     capability_report: Any, hardware: Mapping[str, Any],
 ) -> list[str]:
-    failures = _distribution_platform_failures(candidate, hardware) + _qualified_portable_failures(candidate, hardware)
+    inferred_requirements, recipe_failures = _recipe_hardware_contract(candidate)
+    failures = (_distribution_platform_failures(candidate, hardware)
+                + _qualified_portable_failures(candidate, hardware) + recipe_failures)
     if candidate.get("qualification_status") not in _QUALIFIED:
         failures.append("candidate_not_qualified")
     roles = candidate.get("roles", ())
@@ -316,7 +338,7 @@ def _candidate_failures(
     if not isinstance(roles, (list, tuple, set, frozenset)) or role not in roles:
         failures.append("role_not_supported")
     reported = capability_report if isinstance(capability_report, Mapping) else {}
-    for name in _requirements(candidate.get("requires")):
+    for name in sorted(set(_requirements(candidate.get("requires"))) | inferred_requirements):
         if name in features:
             continue
         failures.append(
