@@ -1,5 +1,23 @@
 # Local Model Fine-Tuning
 
+## Teacher queue selection
+
+`POST /api/model-training/teacher/run` accepts
+`{"action":"schedule_next","limit":8,"offset":0,"task":"decision"}`.
+Task is optional and may be decision, embedding, or preprocessing. Limit is
+1–16. Selection scans at most 128 queued records from the supplied offset;
+use the returned next_offset to inspect later windows. Pending local scheduler
+handles are skipped. The response includes queue IDs and selection signals,
+never source text. An empty window does not imply the entire queue is empty.
+
+Selection favors observed errors, corrections, disagreement, abstention,
+explicit mismatches, low confidence and long contexts. It also balances
+observed language and content hints and reserves an oldest slot for batches
+larger than one. Hints are not labels. Teacher enablement, pinned identity,
+consent checks and scheduler admission still apply. Selection does not
+approve data or start training.
+
+
 Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing SFT has exact Transformers QLoRA architecture adapters for Qwen3.5 ConditionalGeneration and Gemma4 E2B ConditionalGeneration; actual fitting still needs a compatible local trainable checkpoint and approved pair data. Exporting a Gemma QAT GGUF candidate is not implemented. Nomic has a sealed, resource-admitted shared job adapter and a model-specific local trainer callback; actual fitting still needs its exact pinned local snapshot, compatible training dependencies, and verified real triplets. The trainer rechecks the internal manifest seal, dataset hash and split validation, refuses synthetic fixtures and downloads, and does not activate outputs. Synthetic adapter tests prove lifecycle mechanics only; none qualify or activate a model. Existing embedding/reranker and Laya trainer commands remain legacy task-specific tools. The typed Decision runtime accepts only qualified compact CPU artifacts and no longer consults `laya.enabled`; optional `decision_ml.enabled = false` disables the route. Without an activated qualified artifact, it preserves the deterministic server baseline. Legacy Laya checkpoints produced by its trainer are not used for those requests.
 
 ## Fine-tuning default and selection rule
