@@ -323,3 +323,29 @@ def test_rejected_cli_input_does_not_write_a_report(tmp_path):
     with pytest.raises(SystemExit):
         main(["--records", str(source), "--output", str(target)])
     assert not target.exists()
+
+
+@pytest.mark.parametrize("same_pair", [True, False])
+@pytest.mark.parametrize("same_digest", [True, False])
+def test_reused_raw_evidence_reference_is_not_a_distinct_observation(same_pair, same_digest):
+    data = bundle(record(), record(variant="hub"))
+    if not same_pair:
+        data["records"].extend([record(trial="2"), record(trial="2", variant="hub")])
+    # A distinct digest does not make the same exact evidence reference distinct.
+    original = data["records"][0]["raw_evidence"]
+    repeated = data["records"][-1]["raw_evidence"]
+    assert original["sha256"] != repeated["sha256"]
+    repeated["ref"] = original["ref"]
+    if same_digest:
+        repeated["sha256"] = original["sha256"]
+    with pytest.raises(ValueError, match="duplicate run or raw evidence reference"):
+        evaluate_caller_outcomes(data)
+
+
+def test_distinct_raw_evidence_references_preserve_repeated_observations():
+    data = bundle(record(), record(variant="hub"), record(trial="2"), record(trial="2", variant="hub"))
+    report = evaluate_caller_outcomes(data)
+    assert report["paired_observation_count"] == 2
+    assert report["unique_case_count"] == 1
+    assert report["evidence_verification"] == "references_not_replayed_or_authenticated"
+    assert report["automatic_promotion"] is False

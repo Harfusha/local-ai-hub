@@ -300,7 +300,7 @@ def evaluate_caller_outcomes(bundle: Any, *, manifest: dict | None = None, evide
     runs, evidence_refs, case_scopes, scope_cases = set(), set(), {}, {}
     paired: dict[tuple, dict[str, dict]] = defaultdict(dict)
     for row in records:
-        raw_key = (row["raw_evidence"]["ref"], row["raw_evidence"]["sha256"])
+        raw_key = row["raw_evidence"]["ref"]
         if row["run_id"] in runs or raw_key in evidence_refs:
             raise ValueError("duplicate run or raw evidence reference; repeated observations must be distinct")
         runs.add(row["run_id"])
