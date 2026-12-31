@@ -275,3 +275,73 @@ def test_shared_backend_does_not_inspect_or_attribute_remote_urls(monkeypatch) -
     assert result["shared_backend_state"] == "unavailable"
     assert result["shared_backend_cpu_percent"] is None
     assert result["shared_backend_memory_bytes"] is None
+
+
+def test_resource_snapshot_restarts_cpu_window_after_missing_process_roster(monkeypatch) -> None:
+    from local_ai_hub import desktop_resources as resources
+
+    state = {"now": 10.0, "cpu": 1.0, "unavailable": False}
+
+    def collect(pid):
+        if state["unavailable"]:
+            raise OSError("process enumeration failed")
+        return [ProcessReading(pid, 10.0, state["cpu"], 400, "unique")]
+
+    monkeypatch.setattr(resources, "collect_process_tree", collect)
+    monkeypatch.setattr(resources, "_SAMPLER", ResourceSampler())
+    monkeypatch.setattr(resources, "_SHARED_BACKEND_SAMPLER", ResourceSampler())
+    monkeypatch.setattr(resources.time, "monotonic", lambda: state["now"])
+    assert resources.resource_snapshot()["cpu_state"] == "warming"
+    state.update(now=15.0, cpu=2.0)
+    assert resources.resource_snapshot()["cpu_percent"] == 20.0
+
+    state.update(now=20.0, unavailable=True)
+    missing = resources.resource_snapshot()
+    assert missing["available"] is False
+    assert missing["cpu_percent"] is None
+
+    state.update(now=25.0, cpu=5.0, unavailable=False)
+    recovered = resources.resource_snapshot()
+    assert recovered["available"] is True and recovered["memory_bytes"] == 400
+    assert recovered["cpu_percent"] is None and recovered["cpu_state"] == "warming"
+    state.update(now=30.0)
+    assert resources.resource_snapshot()["cpu_percent"] == 0.0
+
+
+@pytest.mark.parametrize("gap", ["unavailable", "included"])
+def test_shared_backend_restarts_cpu_window_after_attribution_gap(monkeypatch, gap) -> None:
+    from types import SimpleNamespace
+    from local_ai_hub import desktop_resources as resources
+
+    state = {"now": 10.0, "cpu": 1.0, "unavailable": False}
+    backend = [ProcessReading(20, 200.0, 0.0, 400, "unique")]
+    managed = [ProcessReading(10, 100.0, 0.0, 200, "unique")]
+    url = "http://localhost:11434"
+
+    def listeners(kind):
+        if state["unavailable"]:
+            raise OSError("listener enumeration failed")
+        return [SimpleNamespace(pid=20, status="LISTEN", laddr=SimpleNamespace(ip="127.0.0.1", port=11434))]
+
+    monkeypatch.setattr(resources.psutil, "net_connections", listeners)
+    monkeypatch.setattr(resources.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 200.0))
+    monkeypatch.setattr(resources, "collect_process_tree",
+                        lambda pid: [ProcessReading(pid, 200.0, state["cpu"], 400, "unique")])
+    monkeypatch.setattr(resources, "_SHARED_BACKEND_SAMPLER", ResourceSampler())
+    monkeypatch.setattr(resources.time, "monotonic", lambda: state["now"])
+
+    assert resources._shared_backend_snapshot(url, managed)["shared_backend_cpu_percent"] is None
+    state.update(now=15.0, cpu=2.0)
+    assert resources._shared_backend_snapshot(url, managed)["shared_backend_cpu_percent"] == 20.0
+    state.update(now=20.0, unavailable=(gap == "unavailable"))
+    missing = resources._shared_backend_snapshot(url, backend if gap == "included" else managed)
+    assert missing["shared_backend_state"] == gap
+    assert missing["shared_backend_cpu_percent"] is None
+
+    state.update(now=25.0, cpu=5.0, unavailable=False)
+    recovered = resources._shared_backend_snapshot(url, managed)
+    assert recovered["shared_backend_state"] == "separate"
+    assert recovered["shared_backend_memory_bytes"] == 400
+    assert recovered["shared_backend_cpu_percent"] is None
+    state.update(now=30.0)
+    assert resources._shared_backend_snapshot(url, managed)["shared_backend_cpu_percent"] == 0.0
