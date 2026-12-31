@@ -98,7 +98,11 @@ def refresh_updated_provider_generation(
     # unavailable, and explicitly publish the final desired bytes once.
     selected_transport = setup._canonical_previous_codex_transport(previous_codex_transport)
     codex_plugin = False
-    codex_probe_pending = False
+    codex_split = False
+    codex_standalone_url = None
+    codex_http_url = None
+    codex_http_readiness = "not_configured"
+    codex_route_evidence = None
     codex_inspection_error = None
     codex_config = profiles["codex"] / "config.toml" if "codex" in selected else None
     if codex_config is not None and selected.get("codex", {}).get("mcp") and authorized.get("codex"):
@@ -106,14 +110,21 @@ def refresh_updated_provider_generation(
             if codex_config.is_file() and not _has_link_component(codex_config):
                 codex_plugin = setup.codex_hub_plugin_enabled(codex_config)
                 if codex_plugin:
+                    codex_split, codex_standalone_url = setup.codex_hub_plugin_mcp_override(codex_config)
                     entry = setup.build_codex_mcp_entries(install_dir, hub_python, serena, cfg).get("local-ai", {})
                     url = entry.get("url")
                     if isinstance(url, str):
-                        if runtime_ready and setup._http_mcp_ready(url):
+                        codex_http_url = url
+                        if codex_split and codex_standalone_url != url:
+                            codex_http_readiness = "not_checked_route_mismatch"
+                        elif not runtime_ready:
+                            codex_http_readiness = "runtime_not_ready"
+                        elif setup._http_mcp_ready(url):
+                            codex_http_readiness = "verified"
                             selected_transport = setup.codex_plugin_transport_bytes(url)
                         else:
-                            codex_probe_pending = True
-                    else:
+                            codex_http_readiness = "probe_unavailable"
+                    elif not codex_split:
                         selected_transport = setup.codex_plugin_transport_bytes()
         except (OSError, ValueError, RuntimeError) as exc:
             codex_inspection_error = type(exc).__name__
@@ -200,15 +211,47 @@ def refresh_updated_provider_generation(
 
     def update_mcp(provider: str, profile: Path) -> tuple[bool, str]:
         if provider == "codex":
+            nonlocal codex_route_evidence
             if codex_inspection_error:
                 return False, f"Codex configuration unavailable: {codex_inspection_error}"
+            if not codex_config.is_file() or _has_link_component(codex_config):
+                return False, "Codex configuration unavailable or linked; preserved"
+            current_plugin = setup.codex_hub_plugin_enabled(codex_config)
+            current_split, current_standalone_url = setup.codex_hub_plugin_mcp_override(codex_config)
+            if (current_plugin != codex_plugin or current_split != codex_split
+                    or current_standalone_url != codex_standalone_url):
+                codex_route_evidence = {
+                    "configured_route": "changed_during_update",
+                    "endpoint_readiness": "unconfirmed",
+                    "plugin_cache_freshness": "not_checked_preserved",
+                }
+                return False, "Codex route policy changed during update; configuration and plugin cache preserved"
+            if codex_split or codex_plugin and codex_http_url is not None:
+                # The updater may refresh existing owned external files, but
+                # does not have authority to introduce a new split declaration.
+                # Neither a ready endpoint nor a cache update authorizes retiring
+                # the user's standalone route while bundled MCP is disabled.
+                matching_split = codex_split and codex_http_url is not None and codex_standalone_url == codex_http_url
+                codex_route_evidence = {
+                    "configured_route": ("standalone_http_split" if matching_split else
+                                         "explicit_bundled_mcp_disabled" if codex_split else
+                                         "plugin_enabled_without_split"),
+                    "endpoint_readiness": codex_http_readiness,
+                    "plugin_cache_freshness": "not_checked_preserved",
+                }
+                if matching_split and codex_http_readiness == "verified":
+                    return True, ("Explicit Codex standalone HTTP split is configured and endpoint handshake verified. "
+                                  "Configuration and plugin cache preserved; cache freshness and host activation not observed.")
+                if codex_split:
+                    return False, ("Explicit Codex bundled MCP disable preserved; selected HTTP route or endpoint "
+                                   "readiness is unconfirmed. Configuration and plugin cache unchanged.")
+                return False, ("Codex shared HTTP split needs ownership-aware setup review. Existing configuration "
+                               "and plugin cache preserved; no plugin refresh or standalone retirement performed.")
             if codex_plugin:
                 ok, detail = setup.refresh_codex_hub_plugin_cache(codex_config, install_dir)
                 if not ok:
                     return False, detail + ". Standalone configuration preserved pending verified cutover."
                 retired, retire_detail = retire_owned_codex_standalone(install_dir, codex_config, backup_file=backup_file)
-                if codex_probe_pending:
-                    return False, detail + ". HTTP probe unavailable; previous verified route preserved. " + retire_detail
                 return retired, detail + ". " + retire_detail
             return False, "Standalone Codex route needs ownership-aware setup review; no duplicate plugin route was installed"
         if provider == "claude":
@@ -332,6 +375,8 @@ def refresh_updated_provider_generation(
                                                       setup.ANTIGRAVITY_POLICY_END, setup.generate_antigravity_skill_policy()))
                 ok = bool(values) and all(value[0] for value in values)
                 row[component] = {"status": "verified_on_disk" if ok else "pending", "details": [value[1] for value in values]}
+                if provider == "codex" and component == "mcp" and codex_route_evidence is not None:
+                    row[component]["route_evidence"] = codex_route_evidence
                 pending = pending or not ok
             except (OSError, ValueError, RuntimeError) as exc:
                 row[component] = {"status": "pending", "detail": f"Existing {component} refresh could not be verified: {type(exc).__name__}"}

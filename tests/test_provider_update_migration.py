@@ -160,8 +160,8 @@ def test_owned_json_cutover_and_instruction_refresh_preserve_unrelated_values(tm
     assert doc.read_text() == "prefix\n"+begin+"\nnew\n"+end+"\nsuffix\n"
 
 
-@pytest.mark.parametrize("cache_ok", [True, False])
-def test_post_update_refresh_uses_prior_selection_once_and_keeps_stale_fallback(tmp_path, monkeypatch, cache_ok):
+@pytest.mark.parametrize(("http_selected", "cache_ok"), [(True, True), (False, True), (False, False)])
+def test_post_update_refresh_uses_prior_selection_once_and_keeps_stale_fallback(tmp_path, monkeypatch, http_selected, cache_ok):
     root = tmp_path / "install"
     root.mkdir()
     owned.write_install_manifest(root)
@@ -195,13 +195,14 @@ def test_post_update_refresh_uses_prior_selection_once_and_keeps_stale_fallback(
         "tool_policy":{"install_global_instructions":True}}
     monkeypatch.setattr(setup,"agent_path_overrides",lambda _cfg:{})
     monkeypatch.setattr(setup,"default_agent_paths",lambda:profiles)
-    monkeypatch.setattr(setup,"build_codex_mcp_entries",lambda *_:{"local-ai":{"url":"http://127.0.0.1:11436/mcp"}})
+    url = "http://127.0.0.1:11436/mcp" if http_selected else None
+    monkeypatch.setattr(setup,"build_codex_mcp_entries",lambda *_:{"local-ai":{"url":url} if url else {"command":"python"}})
     monkeypatch.setattr(setup,"_http_mcp_ready",lambda _url:True)
     monkeypatch.setattr(setup,"build_mcp_entries",lambda *_:{"local-ai":{"command":"new"}})
     actions=[]
     def generation(*args,**kwargs):
         actions.append("generation")
-        assert kwargs["installed_codex_transport"]==setup.codex_plugin_transport_bytes("http://127.0.0.1:11436/mcp")
+        assert kwargs["installed_codex_transport"]==setup.codex_plugin_transport_bytes(url)
         _put(root/"generated/agent-policy.md",b"policy")
         _put(root/"generated/token-economy-policy.md",b"token")
     monkeypatch.setattr(setup,"write_generated_agent_manifests",generation)
@@ -218,14 +219,21 @@ def test_post_update_refresh_uses_prior_selection_once_and_keeps_stale_fallback(
     monkeypatch.setattr(setup,"refresh_claude_hub_plugin_cache",claude_cache)
     result=provider_update.refresh_updated_provider_generation(root,Path("python"),cfg,
         verified_portable_root=tmp_path/"incoming",previous_codex_transport=None,runtime_ready=True)
-    assert actions==["generation","codex","claude"]
+    assert actions==(["generation","claude"] if http_selected else ["generation","codex","claude"])
     assert "cursor" not in result["providers"]
     assert untouched.read_text()=='{"keep":true}'
-    assert ("local-ai" in tomllib.loads(codex.read_text()).get("mcp_servers",{})) is not cache_ok
+    assert ("local-ai" in tomllib.loads(codex.read_text()).get("mcp_servers",{})) is (http_selected or not cache_ok)
+    if http_selected:
+        assert result["providers"]["codex"]["mcp"]["status"] == "pending"
+        assert result["providers"]["codex"]["mcp"]["route_evidence"] == {
+            "configured_route": "plugin_enabled_without_split",
+            "endpoint_readiness": "verified",
+            "plugin_cache_freshness": "not_checked_preserved",
+        }
     assert json.loads(claude_mcp.read_text())=={"mcpServers":{},"other":True}
     assert json.loads(winds.read_text())=={"mcpServers":{"local-ai":{"command":"new"},"unrelated":{"command":"other"}}}
     assert result["host_activation"]=="not_observed"
-    assert result["status"]==("published" if cache_ok else "published_with_pending")
+    assert result["status"]==("published" if cache_ok and not http_selected else "published_with_pending")
 
 
 @pytest.mark.parametrize("edited_skill", [False, True])
@@ -299,3 +307,166 @@ def test_update_without_prior_selection_never_discovers_or_modifies_external_pro
         verified_portable_root=tmp_path/"incoming",previous_codex_transport=None,runtime_ready=True)
     assert len(generated)==1 and result["providers"]=={}
     assert result["status"]=="published_selection_unavailable"
+
+
+_SPLIT_HTTP = "http://127.0.0.1:11436/mcp"
+
+
+def _split_update_fixture(tmp_path, monkeypatch, *, expected_url, standalone_url,
+                          runtime_ready, probe_ok, explicit_split=True, change_during_generation=False,
+                          custom_profile_changed=False):
+    root = tmp_path / "install"
+    root.mkdir()
+    profiles = {name: tmp_path / name for name in (*provider_update.PROVIDERS, "claude_mcp", "devin_rules")}
+    profile = profiles["codex"]
+    profile.mkdir()
+    config = profile / "config.toml"
+    original = '[plugins."local-ai-hub@local-ai-hub"]\nenabled = true\n'
+    if explicit_split:
+        original += ('[plugins."local-ai-hub@local-ai-hub".mcp_servers.local-ai]\nenabled = false\n'
+                     'default_tools_approval_mode = "prompt"\n')
+    if standalone_url is not None:
+        original += ('[mcp_servers."local-ai"]\nurl = "' + standalone_url + '"\n'
+                     'enabled_tools = ["example"]\n')
+    config.write_bytes(original.encode())
+    cache = profile / "plugins" / "cache" / "sentinel"
+    _put(cache, b"old-cache")
+    selected = {"codex": True}
+    report = {
+        "selected": {"agent_config": True, "agents": selected,
+                     "agent_components": {"codex": {"mcp": True, "skills": False, "instructions": False}}},
+        "agent_configuration_paths": {"custom_profiles": {}},
+    }
+    cfg = {"setup": {"install_agent_configs": True, "backup_existing_configs": False},
+           "agents": selected, "tool_policy": {"install_global_instructions": True}}
+    if custom_profile_changed:
+        report["agent_configuration_paths"]["custom_profiles"]["codex"] = str(tmp_path / "previous-profile")
+    monkeypatch.setattr(provider_update, "read_provider_update_report", lambda _root: report)
+    monkeypatch.setattr(setup, "agent_path_overrides", lambda _cfg: {"codex": profile} if custom_profile_changed else {})
+    monkeypatch.setattr(setup, "default_agent_paths", lambda: profiles)
+    monkeypatch.setattr(setup, "build_codex_mcp_entries", lambda *_: {
+        "local-ai": {"url": expected_url} if expected_url else {"command": "python"},
+    })
+    probes = []
+    calls = []
+    monkeypatch.setattr(setup, "_http_mcp_ready", lambda url: probes.append(url) or probe_ok)
+    monkeypatch.setattr(setup, "refresh_codex_hub_plugin_cache",
+                        lambda *_: (calls.append("cache") or True, "fixture"))
+    monkeypatch.setattr(provider_update, "retire_owned_codex_standalone",
+                        lambda *_, **_kw: (calls.append("retire") or True, "fixture"))
+    prior = setup.codex_plugin_transport_bytes(_SPLIT_HTTP)
+    generated = []
+
+    def generation(*args, **kwargs):
+        generated.append(kwargs["installed_codex_transport"])
+        _put(root / "generated/agent-policy.md", b"policy")
+        _put(root / "generated/token-economy-policy.md", b"token")
+        if change_during_generation:
+            config.write_bytes(original.replace("enabled = false", "enabled = true").encode("utf-8"))
+
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", generation)
+    monkeypatch.setattr(provider_update, "read_generation", lambda _root: {"generation_id": "current"})
+    monkeypatch.setattr(provider_update, "generation_matches", lambda *_: True)
+    result = provider_update.refresh_updated_provider_generation(
+        root, Path("python"), cfg, verified_portable_root=None,
+        previous_codex_transport=prior, runtime_ready=runtime_ready,
+    )
+    expected_bytes = (original.replace("enabled = false", "enabled = true") if change_during_generation else original).encode()
+    assert config.read_bytes() == expected_bytes
+    assert cache.read_bytes() == b"old-cache"
+    assert result["host_activation"] == "not_observed"
+    expected_transport = (setup.codex_plugin_transport_bytes()
+                          if not explicit_split and expected_url is None and not custom_profile_changed else prior)
+    assert generated == [expected_transport]
+    return result, probes, calls
+
+
+@pytest.mark.parametrize(("expected_url", "standalone_url", "runtime_ready", "probe_ok", "readiness", "match", "probe_count"), [
+    (_SPLIT_HTTP, _SPLIT_HTTP, True, True, "verified", True, 1),
+    (_SPLIT_HTTP, _SPLIT_HTTP, False, True, "runtime_not_ready", True, 0),
+    (_SPLIT_HTTP, _SPLIT_HTTP, True, False, "probe_unavailable", True, 1),
+    (_SPLIT_HTTP, None, True, True, "not_checked_route_mismatch", False, 0),
+    (_SPLIT_HTTP, "http://127.0.0.1:11437/mcp", True, True, "not_checked_route_mismatch", False, 0),
+    (None, _SPLIT_HTTP, True, True, "not_configured", False, 0),
+])
+def test_post_update_explicit_codex_split_preserves_config_and_cache(
+    tmp_path, monkeypatch, expected_url, standalone_url, runtime_ready, probe_ok, readiness, match, probe_count,
+):
+    result, probes, calls = _split_update_fixture(
+        tmp_path, monkeypatch, expected_url=expected_url, standalone_url=standalone_url,
+        runtime_ready=runtime_ready, probe_ok=probe_ok,
+    )
+    assert calls == []
+    assert len(probes) == probe_count
+    row = result["providers"]["codex"]["mcp"]
+    assert row["route_evidence"] == {
+        "configured_route": "standalone_http_split" if match else "explicit_bundled_mcp_disabled",
+        "endpoint_readiness": readiness,
+        "plugin_cache_freshness": "not_checked_preserved",
+    }
+    verified = readiness == "verified"
+    assert row["status"] == ("verified_on_disk" if verified else "pending")
+    assert result["status"] == ("published" if verified else "published_with_pending")
+
+
+@pytest.mark.parametrize(("runtime_ready", "probe_ok", "readiness", "probe_count"), [
+    (True, True, "verified", 1),
+    (False, True, "runtime_not_ready", 0),
+    (True, False, "probe_unavailable", 1),
+])
+def test_post_update_unsplit_codex_http_requires_setup_not_cache_refresh(
+    tmp_path, monkeypatch, runtime_ready, probe_ok, readiness, probe_count,
+):
+    result, probes, calls = _split_update_fixture(
+        tmp_path, monkeypatch, expected_url=_SPLIT_HTTP, standalone_url=None,
+        runtime_ready=runtime_ready, probe_ok=probe_ok, explicit_split=False,
+    )
+    assert calls == []
+    assert len(probes) == probe_count
+    row = result["providers"]["codex"]["mcp"]
+    assert row["status"] == "pending"
+    assert row["route_evidence"] == {
+        "configured_route": "plugin_enabled_without_split",
+        "endpoint_readiness": readiness,
+        "plugin_cache_freshness": "not_checked_preserved",
+    }
+    assert "ownership-aware setup" in row["details"][0]
+
+
+def test_post_update_codex_policy_change_after_probe_is_not_reported_ready(tmp_path, monkeypatch):
+    result, probes, calls = _split_update_fixture(
+        tmp_path, monkeypatch, expected_url=_SPLIT_HTTP, standalone_url=_SPLIT_HTTP,
+        runtime_ready=True, probe_ok=True, change_during_generation=True,
+    )
+    assert probes == [_SPLIT_HTTP]
+    assert calls == []
+    row = result["providers"]["codex"]["mcp"]
+    assert row["status"] == "pending"
+    assert row["route_evidence"] == {
+        "configured_route": "changed_during_update",
+        "endpoint_readiness": "unconfirmed",
+        "plugin_cache_freshness": "not_checked_preserved",
+    }
+
+
+def test_post_update_http_disabled_ordinary_codex_plugin_behavior_is_unchanged(tmp_path, monkeypatch):
+    result, probes, calls = _split_update_fixture(
+        tmp_path, monkeypatch, expected_url=None, standalone_url=None,
+        runtime_ready=True, probe_ok=True, explicit_split=False,
+    )
+    assert probes == []
+    assert calls == ["cache", "retire"]
+    row = result["providers"]["codex"]["mcp"]
+    assert row["status"] == "verified_on_disk"
+    assert "route_evidence" not in row
+
+
+def test_post_update_changed_custom_codex_profile_is_never_probed_or_touched(tmp_path, monkeypatch):
+    result, probes, calls = _split_update_fixture(
+        tmp_path, monkeypatch, expected_url=_SPLIT_HTTP, standalone_url=_SPLIT_HTTP,
+        runtime_ready=True, probe_ok=True, custom_profile_changed=True,
+    )
+    assert probes == calls == []
+    row = result["providers"]["codex"]["mcp"]
+    assert row["status"] == "pending"
+    assert "Previously selected profile unavailable or changed" in row["detail"]
