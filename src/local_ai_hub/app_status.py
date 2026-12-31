@@ -185,7 +185,14 @@ class AppStatusMixin:
                 or summary["training_job_count"] < 0
                 or not isinstance(summary.get("training_jobs_by_status"), dict)):
             return {"storage_status": "unavailable", "error_type": "invalid_summary"}
-        return {"storage_status": "available", **summary}
+        from .pipeline_readiness import role_review_counts
+
+        try:
+            roles = role_review_counts(store.path)
+            review = {"status": "available", "roles": roles, "qualification": "not_assessed"}
+        except Exception as exc:
+            review = {"status": "unavailable", "error_type": type(exc).__name__}
+        return {"storage_status": "available", **summary, "role_review": review}
 
     def _agent_state_summary(self) -> dict[str, Any]:
         state = getattr(self, "agent_state", None)

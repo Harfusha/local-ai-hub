@@ -8,7 +8,12 @@ def test_pipeline_status_reports_real_empty_store_counts(tmp_path):
     app = AppStatusMixin()
     app.model_pipeline = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
 
-    assert app._model_training_pipeline_status() == {
+    result = app._model_training_pipeline_status()
+    review = result.pop("role_review")
+    assert review["status"] == "available" and review["qualification"] == "not_assessed"
+    assert all(role == {"stages": {}, "approved_groups": 0, "unbound_approved_examples": 0}
+               for role in review["roles"].values())
+    assert result == {
         "storage_status": "available",
         "example_count": 0,
         "by_stage": {
@@ -53,6 +58,9 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
     app.model_pipeline = store
 
     result = app._model_training_pipeline_status()
+    review = result.pop("role_review")
+    assert review["roles"]["decision"]["stages"] == {"normalized": 1}
+    assert review["roles"]["decision"]["approved_groups"] == 0
     assert result == {
         "storage_status": "available",
         "example_count": 1,
@@ -66,6 +74,32 @@ def test_pipeline_status_reports_persisted_counts_without_samples(tmp_path):
                                      "paused": 0, "queued": 1, "running": 0},
     }
     assert "sample" not in result
+
+
+def test_pipeline_status_separates_role_approvals_and_unavailable_review(tmp_path, monkeypatch):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    row = store.record({
+        "task_types": ["decision", "embedding"], "input": {"source": "synthetic"},
+        "contract_version": "fixture-v1", "group_id": "group",
+        "provenance": {"source": "synthetic-fixture"},
+    }, capture_authorized=True)
+    store.transition(row["record_id"], "normalized", {"normalizer": "fixture"})
+    store.transition(row["record_id"], "candidate", {"task": "embedding", "teacher_verified": True})
+    store.transition(row["record_id"], "approved", {"reviewer": "fixture", "reason": "checked", "label": "{}"})
+    app = AppStatusMixin()
+    app.model_pipeline = store
+    review = app._model_training_pipeline_status()["role_review"]
+    assert review["roles"]["embedding"]["approved_groups"] == 1
+    assert review["roles"]["decision"]["approved_groups"] == 0
+    assert review["roles"]["decision"]["unbound_approved_examples"] == 1
+
+    def fail(*_args):
+        raise OSError("private path")
+
+    monkeypatch.setattr("local_ai_hub.pipeline_readiness.role_review_counts", fail)
+    result = app._model_training_pipeline_status()
+    assert result["storage_status"] == "available"
+    assert result["role_review"] == {"status": "unavailable", "error_type": "OSError"}
 
 
 def test_pipeline_status_never_replaces_storage_failure_with_zero_counts():
