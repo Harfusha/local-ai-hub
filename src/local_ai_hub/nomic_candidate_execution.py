@@ -12,7 +12,7 @@ from typing import Any
 
 from .nomic_contract import NOMIC_V2_MOE_MODEL, is_nomic_v2_moe_model
 from .nomic_managed_preset import (
-    NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE,
+    NOMIC_Q5_FILENAME, NOMIC_Q5_SHA256, NOMIC_HTTP_BATCH_SIZE, NOMIC_CPU_HTTP_BATCH_SIZE,
     managed_nomic_preset, nomic_tokenize_payload, validate_managed_nomic_space,
 )
 
@@ -777,7 +777,7 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
         preset = managed_nomic_preset(NOMIC_V2_MOE_MODEL, settings["models"][NOMIC_V2_MOE_MODEL], settings)
         if preset is None:
             return _rejection("nomic_candidate_preset_unavailable")
-        validate_managed_nomic_space(config, preset)
+        validate_managed_nomic_space(config, preset, cpu_owner=True)
         prefixed = [nomic_tokenize_payload(preset, text, query=query)["content"] for text in texts]
         model_path = os.path.join(config["nomic_cpu_retrieval"]["model_dir"], NOMIC_Q5_FILENAME)
         model_size = os.stat(model_path).st_size
@@ -904,10 +904,10 @@ def _run_owned_nomic_cpu(embedder: Any, texts: list[str], *, expected_model_dige
                         chunks = _certified_nomic_document_chunks(
                             owner, texts, document_splitter, retrieval_route, stop)
                     else:
-                        for start in range(0, len(texts), 8):
+                        for start in range(0, len(texts), NOMIC_CPU_HTTP_BATCH_SIZE):
                             if stop():
                                 raise NomicOwnerError("Nomic CPU request expired")
-                            batch = texts[start:start + 8]
+                            batch = texts[start:start + NOMIC_CPU_HTTP_BATCH_SIZE]
                             payload = {"model": preset.alias, "input": prefixed[start:start + len(batch)],
                                        "encoding_format": "float", "embd_normalize": 2}
                             upper = 512 * len(batch)

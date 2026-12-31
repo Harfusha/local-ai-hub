@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from .nomic_contract import NOMIC_V2_MOE_MODEL, nomic_input_protocol_id
 from .nomic_managed_preset import (
+    NOMIC_CPU_HTTP_BATCH_SIZE,
     NOMIC_Q5_FILENAME,
     NOMIC_Q5_SHA256,
     managed_nomic_preset,
@@ -327,7 +328,8 @@ def nomic_cpu_owner_config(config: dict[str, Any]) -> dict[str, Any]:
                 "managed_model_filename": NOMIC_Q5_FILENAME, "managed_model_sha256": NOMIC_Q5_SHA256,
                 "model_dir": model_dir, "models": {NOMIC_V2_MOE_MODEL: entry}}
     projected = dict(config)
-    projected["models"] = dict(models)
+    projected["models"] = dict(models, embedding_url=url)
+    projected["cpu_retrieval"] = dict(config.get("cpu_retrieval", {}), embedding_batch_size=NOMIC_CPU_HTTP_BATCH_SIZE)
     projected["llama_cpp"] = settings
     for name in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"):
         projected.pop(name, None)

@@ -308,6 +308,8 @@ def qualified_sycl_device(output: str, expected_name: str) -> str | None:
 class LlamaCppManagedRuntime:
     """Install and supervise the loopback llama-server selected by mode=on."""
 
+    _supports_dedicated_cpu = False
+
     def __init__(self, config: dict[str, Any]):
         require_non_vulkan_model_backend(config)
         self.config = config
@@ -332,7 +334,8 @@ class LlamaCppManagedRuntime:
         self._preprocessing_cpu = config.get("_preprocessing_cpu")
         self._preprocessing_cpu = self._preprocessing_cpu if isinstance(self._preprocessing_cpu, dict) else None
         backend = llama.get("backend", "auto")
-        if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
+        if not isinstance(backend, str) or (
+                backend not in {"auto", "cuda"} and not (self._supports_dedicated_cpu and backend == "cpu")):
             raise ValueError("llama_cpp.backend must be auto or cuda")
         self.cuda_selected = backend == "cuda"
         runtime_name = f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else f"llama.cpp-{LLAMA_VERSION}"

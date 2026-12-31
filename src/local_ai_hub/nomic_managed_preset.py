@@ -27,6 +27,7 @@ from .nomic_contract import (
 NOMIC_Q5_FILENAME = "nomic-embed-text-v2-moe.Q5_K_M.gguf"
 NOMIC_Q5_SHA256 = "a6546bdf4e46288c93d79e6292bbdd8efa7ca87c242a8e60afa9cbacdc641471"
 NOMIC_HTTP_BATCH_SIZE = 64
+NOMIC_CPU_HTTP_BATCH_SIZE = 8
 _NOMIC_NATIVE_FLAGS = frozenset({
     "--pooling", "--embd-normalize", "--cache-ram", "--no-models-autoload",
     "--ctx-size", "--parallel", "--batch-size", "--ubatch-size", "--fit",
@@ -132,7 +133,8 @@ def managed_nomic_preset(
     return NomicManagedPreset(logical=logical, alias=alias, url=url)
 
 
-def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPreset) -> None:
+def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPreset, *,
+                                 cpu_owner: bool = False) -> None:
     """Require one exact configured retrieval space; never perform a reindex.
 
     A successful declaration still needs a verified launch, matching query
@@ -143,9 +145,15 @@ def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPre
     if (not isinstance(preset, NomicManagedPreset) or preset.logical != NOMIC_V2_MOE_MODEL
             or not isinstance(models, dict) or not isinstance(cpu, dict)):
         raise ValueError("Nomic retrieval space is not configured")
+    if cpu_owner:
+        from .nomic_retrieval_config import declared_nomic_device
+        if (declared_nomic_device(config) != "cpu"
+                or config["nomic_cpu_retrieval"]["url"] != preset.url
+                or config["llama_cpp"].get("backend") != "cpu"):
+            raise ValueError("Nomic CPU requires an explicit dedicated owner")
     if (models.get("embedding") != preset.logical
             or models.get("embedding_backend") != "llama_cpp"
-            or models.get("embedding_device") != "cuda:0"
+            or models.get("embedding_device") != ("cpu" if cpu_owner else "cuda:0")
             or models.get("embedding_url") != preset.url
             or models.get("embedding_digest") != NOMIC_Q5_SHA256
             or models.get("embedding_normalized") is not True
@@ -159,7 +167,8 @@ def validate_managed_nomic_space(config: dict[str, Any], preset: NomicManagedPre
     if "embedding_dimension" in cpu:
         _require_int(cpu["embedding_dimension"], NOMIC_V2_MOE_DEFAULT_MATRYOSHKA_DIM, "cpu embedding_dimension")
     _require_int(cpu.get("embedding_max_seq_length"), NOMIC_V2_MOE_MAX_SEQ_LENGTH, "embedding_max_seq_length")
-    _require_int(cpu.get("embedding_batch_size"), NOMIC_HTTP_BATCH_SIZE, "embedding_batch_size")
+    _require_int(cpu.get("embedding_batch_size"), NOMIC_CPU_HTTP_BATCH_SIZE if cpu_owner else NOMIC_HTTP_BATCH_SIZE,
+                 "embedding_batch_size")
 
 
 def managed_nomic_embedding_space(config: dict[str, Any], preset: NomicManagedPreset) -> dict[str, Any]:

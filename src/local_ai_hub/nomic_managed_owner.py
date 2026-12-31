@@ -271,7 +271,7 @@ def nomic_cpu_runtime_files_current(observation: dict[str, Any]) -> bool:
 
 
 class NomicManagedOwner(LlamaCppManagedRuntime):
-    """One owned direct CUDA listener with a separate native state namespace.
+    """One dedicated CPU or CUDA listener with a separate native state namespace.
 
     Instantiate only for an explicitly prepared dedicated configuration. This
     is not a public provider registration or a route qualification. The owner
@@ -279,17 +279,18 @@ class NomicManagedOwner(LlamaCppManagedRuntime):
     """
 
     def __init__(self, config: dict[str, Any], lease: NomicExclusiveLease | NomicCpuCapacityLease):
+        self._supports_dedicated_cpu = isinstance(lease, NomicCpuCapacityLease)
         super().__init__(config)
         settings = self.llama_config
         rows = settings.get("models")
         logical = config.get("models", {}).get("embedding")
         entry = rows.get(logical) if isinstance(rows, dict) else None
         self.preset = managed_nomic_preset(logical, entry, settings)
-        self.cpu_selected = isinstance(lease, NomicCpuCapacityLease)
+        self.cpu_selected = self._supports_dedicated_cpu
         if self.preset is None or (self.cpu_selected and self.cuda_selected) or (not self.cpu_selected and not self.cuda_selected) or any(
                 role is not None for role in (self._preprocessing_igpu, self._preprocessing_cuda, self._preprocessing_cpu)):
             raise NomicOwnerError("Nomic dedicated backend route unavailable")
-        validate_managed_nomic_space(config, self.preset)
+        validate_managed_nomic_space(config, self.preset, cpu_owner=self.cpu_selected)
         if getattr(self, "cpu_selected", False):
             if (config["models"].get("embedding_device") != "cpu" or settings.get("backend") != "cpu"
                     or entry.get("gpu_layers") != 0 or entry.get("threads") != 4

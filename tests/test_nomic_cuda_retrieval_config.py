@@ -147,6 +147,43 @@ def test_conflicting_declarations_fail_before_storage(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+def test_cpu_owner_accepts_only_the_dedicated_cpu_projection(monkeypatch, tmp_path):
+    import threading
+    from local_ai_hub import nomic_managed_owner as native
+    from local_ai_hub.nomic_managed_preset import managed_nomic_embedding_space
+
+    cfg = cpu_config()
+    del cfg["nomic_retrieval"]
+    cfg["server"]["state_dir"] = str(tmp_path)
+    before = deepcopy(cfg)
+    projected = nomic_cpu_owner_config(cfg)
+    scheduler = SimpleNamespace(background_cpu_lease_current=lambda *_: True)
+    lease = native.NomicCpuCapacityLease(scheduler, "a" * 32, "test", 1024, 4,
+                                         "a" * 32, threading.Event())
+    monkeypatch.setattr(native, "observe_nomic_cpu_runtime", lambda _: {"root": tmp_path})
+    monkeypatch.setattr(native.NomicManagedOwner, "_route_model_dir", lambda *_: tmp_path)
+    with pytest.raises(ValueError, match="backend"):
+        native.LlamaCppManagedRuntime(projected)
+    owner = native.NomicManagedOwner(projected, lease)
+    assert owner.cpu_selected and not owner.cuda_selected
+    assert owner.preset.url == cfg["nomic_cpu_retrieval"]["url"]
+    assert projected["models"]["embedding_url"] == owner.preset.url
+    assert projected["cpu_retrieval"]["embedding_batch_size"] == 8
+    assert cfg == before
+    with pytest.raises(ValueError):
+        managed_nomic_embedding_space(projected, owner.preset)
+    for table, field, invalid in (
+        ("models", "embedding_url", cfg["models"]["embedding_url"]),
+        ("cpu_retrieval", "embedding_batch_size", 64),
+        ("cpu_retrieval", "embedding_max_seq_length", 513),
+        ("nomic_cpu_retrieval", "enabled", False),
+    ):
+        changed = deepcopy(projected)
+        changed[table][field] = invalid
+        with pytest.raises((ValueError, native.NomicOwnerError)):
+            native.NomicManagedOwner(changed, lease)
+
+
 def test_cpu_profile_has_separate_namespace_and_measured_cpu_only_settings():
     config = cpu_config()
     projected = nomic_cpu_owner_config(config)

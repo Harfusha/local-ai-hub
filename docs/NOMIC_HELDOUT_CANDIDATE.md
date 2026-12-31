@@ -57,7 +57,11 @@ AdamPC CUDA roster or explicitly select `cpu` with the installed managed
 Supply canonical Base64 and the SHA-256 of the original bytes. The CPU owner
 checks the configured route, installed manifest and runtime files before
 execution. A standalone observer package cannot substitute for that manifest.
-Synthetic measurement remains CUDA-only.
+The dedicated CPU owner uses its declared loopback URL and a maximum of
+eight inputs per ordinary embedding request. Held-out timing still uses
+individual requests. The CPU route requires a current scheduler reservation
+and does not change the foreground server backend. Synthetic measurement
+remains CUDA-only.
 
 Admission requires the local desktop operator, a matching durable request ID,
 an exclusive resource-release token, idle scheduler and inference status, no
