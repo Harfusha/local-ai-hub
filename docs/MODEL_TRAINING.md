@@ -48,9 +48,12 @@ The local operator CLI can inspect and review records in the shared pipeline sto
 
 `portable_reference_embedding_smoke` is a runnable, pure-Python CPU adapter for pipeline mechanics only. Run `python -m tools.model_training.portable_reference --smoke` to train and evaluate a tiny synthetic triplet fixture. Output includes exact canonical manifest and recipe digests, train/dev/test counts, pairwise retrieval results, and canonical model-output SHA-256. `--write-manifest <path>` writes that exact fixture once; `--manifest <path>` validates and replays it. The adapter enforces group, source-hash, exact-text, and 4-gram near-duplicate split isolation. Its hashed-feature bilinear ranker uses 256 dimensions but is not Nomic, is not a preprocessing model, and is never runtime eligible. Tiny synthetic metrics prove executable training and receipt wiring only; they do not qualify any model or replace real Nomic training, which still needs its pinned model/data, or qualified preprocessing adapters.
 
+Legacy retrieval inbox import is explicit and local. `import-legacy-retrieval --confirm-local-import` reads only `state_dir/retrieval_triplets.jsonl`, validates schema and privacy bounds, preserves the source, and records accepted triplets as `raw` examples with unreviewed quality. Existing train/val/test fields appear only in aggregate import output; they do not become trusted split assignments. Exact duplicates are reported and skipped. Import does not enqueue a teacher, approve labels, build a manifest, or train.
+
 Teacher proposals use a durable SQLite queue keyed by captured record and task. `teacher-claim` obtains a fenced lease; after worker crash, another worker can reclaim it once lease expires. `teacher-submit` validates proposal schema and binds decision options, contract and request to captured data; verified proposals move only to `candidate`. Human approval still requires the separate `approve` command. Proposal JSON must stay under `state_dir`; the CLI does not invoke a model.
 
 ```powershell
+python -m tools.model_training.pipeline_cli --state-dir $stateDir import-legacy-retrieval --confirm-local-import
 python -m tools.model_training.pipeline_cli --state-dir $stateDir summary
 python -m tools.model_training.pipeline_cli --state-dir $stateDir list --stage raw --limit 50
 python -m tools.model_training.pipeline_cli --state-dir $stateDir show RECORD_ID
