@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path
 from typing import Any, Mapping
 
 
@@ -115,3 +120,66 @@ def export_preprocessing_sft_rows(manifest: Mapping[str, Any]) -> dict[str, list
     if not result["train"] or not result["dev"] or not result["test"]:
         raise ValueError("approved pipeline manifest must contain train, dev, and test groups")
     return result
+
+
+def write_preprocessing_sft_dataset(
+    manifest: Mapping[str, Any], output_dir: str | Path,
+) -> dict[str, dict[str, Any]]:
+    """Write immutable local JSONL split files, refusing different-file overwrite."""
+    destination = Path(output_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    rows_by_split = export_preprocessing_sft_rows(manifest)
+    encoded_by_split = {
+        split: "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows).encode("utf-8")
+        for split, rows in rows_by_split.items()
+    }
+    for split, raw in encoded_by_split.items():
+        target = destination / f"{split}.jsonl"
+        if target.exists() and target.read_bytes() != raw:
+            raise FileExistsError(f"refusing to overwrite different export file: {target}")
+    receipts: dict[str, dict[str, Any]] = {}
+    for split, rows in rows_by_split.items():
+        raw = encoded_by_split[split]
+        target = destination / f"{split}.jsonl"
+        if not target.exists():
+            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{split}.", suffix=".tmp", dir=destination)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(temporary_name, target)
+            except BaseException:
+                try:
+                    os.unlink(temporary_name)
+                except FileNotFoundError:
+                    pass
+                raise
+            else:
+                os.unlink(temporary_name)
+        receipts[split] = {
+            "path": str(target.resolve()),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "rows": len(rows),
+        }
+    return receipts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Export approved local pipeline labels to preprocessing SFT JSONL")
+    parser.add_argument("--manifest", required=True, type=Path, help="Approved ModelPipelineStore manifest JSON")
+    parser.add_argument("--output-dir", required=True, type=Path, help="Local directory for immutable train/dev/test JSONL")
+    args = parser.parse_args(argv)
+    try:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        if not isinstance(manifest, Mapping):
+            raise ValueError("pipeline manifest must be a JSON object")
+        receipts = write_preprocessing_sft_dataset(manifest, args.output_dir)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(receipts, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

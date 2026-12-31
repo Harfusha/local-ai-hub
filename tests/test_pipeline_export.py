@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from tools.model_training.pipeline_export import export_preprocessing_sft_rows
+from tools.model_training.pipeline_export import (
+    export_preprocessing_sft_rows,
+    write_preprocessing_sft_dataset,
+)
 from tools.model_training.manifest import validate_dataset_pair
 
 
@@ -75,3 +78,24 @@ def test_export_does_not_accept_fabricated_evidence() -> None:
     manifest = {"task_type": "preprocessing", "examples": [example]}
     with pytest.raises(ValueError, match="evidence does not match"):
         export_preprocessing_sft_rows(manifest)
+
+
+def test_write_export_is_idempotent_and_refuses_different_overwrite(tmp_path) -> None:
+    manifest = {
+        "task_type": "preprocessing",
+        "examples": [
+            _example("rec-a", "train", "class Alpha has grounded fields."),
+            _example("rec-b", "dev", "function Beta maps records into output."),
+            _example("rec-c", "test", "module Gamma validates content offsets."),
+        ],
+    }
+    output = tmp_path / "private-dataset"
+
+    receipts = write_preprocessing_sft_dataset(manifest, output)
+    repeated = write_preprocessing_sft_dataset(manifest, output)
+
+    assert receipts == repeated
+    assert all(receipts[split]["rows"] == 1 for split in ("train", "dev", "test"))
+    (output / "train.jsonl").write_text("different\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="refusing to overwrite"):
+        write_preprocessing_sft_dataset(manifest, output)
