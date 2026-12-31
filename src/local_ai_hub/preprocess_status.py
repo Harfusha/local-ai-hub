@@ -1001,7 +1001,7 @@ def format_status_details(
         )
     elif is_paused_row:
         active_detail = "Project is paused"
-    elif is_project_waiting:
+    elif is_project_waiting or is_queue_waiting:
         active_detail = waiting_reason
     elif is_model_waiting:
         active_detail = (
@@ -1023,9 +1023,10 @@ def format_status_details(
     elif phase_str == "deterministic":
         active_detail = index_detail("Facts & routes extraction", "deterministic_indexed")
     elif phase_str in {"serena", "serena_optional"}:
-        ext = external_indexes.get("serena", {})
-        s_st = ext.get("status", "running")
-        active_detail = f"Serena LSP project indexing ({s_st})"
+        ext = external_indexes.get("serena")
+        reported = ext.get("status") if isinstance(ext, dict) else None
+        state = reported.strip() if isinstance(reported, str) and reported.strip() else "unknown"
+        active_detail = f"Serena LSP project indexing ({state})"
     elif phase_str == "lexical":
         active_detail = f"FTS5 full-text indexing: {source_count}/{total_files} files ({phase_pct}%)"
     elif phase_str == "rag":
