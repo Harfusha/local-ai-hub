@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tomllib
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -395,11 +396,19 @@ def main(argv: list[str] | None = None) -> int:
     unresolved: set[str] = set()
     try:
         errors = violations(args.root.resolve(), args.directory.resolve(), unresolved=unresolved if args.import_report else None)
-    except (OSError, EOFError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
-        errors = [str(exc)]
+    except (OSError, EOFError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as exc:
+        errors = [str(exc) or type(exc).__name__]
     if args.import_report:
-        print(json.dumps({"unresolved_count": len(unresolved), "sites": sorted(unresolved)[:256],
-                          "truncated": len(unresolved) > 256, "errors": errors}, ensure_ascii=False))
+        report = {"unresolved_count": len(unresolved), "sites": sorted(unresolved)[:256],
+                  "truncated": len(unresolved) > 256, "errors": errors}
+        if errors:
+            # A failed archive check may not have reached the import scan.
+            # Sites and truncation describe only the observed prefix, not a
+            # complete count (including when zero sites were observed).
+            report["unresolved_count"] = None
+            report["observed_unresolved_count"] = len(unresolved)
+            report["import_analysis_complete"] = False
+        print(json.dumps(report, ensure_ascii=False))
         return int(bool(errors))
     if errors:
         print("\n".join(errors), file=sys.stderr)

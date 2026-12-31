@@ -70,10 +70,94 @@ def test_cli_reports_truncated_sdist_as_validation_failure(tmp_path, monkeypatch
     captured = capsys.readouterr()
     report = json.loads(captured.out)
     assert len(report["errors"]) == 1 and report["errors"][0]
+    assert report["unresolved_count"] is None
+    assert report["observed_unresolved_count"] == 0
+    assert report["import_analysis_complete"] is False
     assert captured.err == ""
     assert checker.main(argv) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err.strip()
+
+
+def test_cli_reports_corrupt_compressed_wheel_and_partial_scan(tmp_path, monkeypatch, capsys):
+    import io
+    import json
+    import tarfile
+    import zipfile
+    from tools import check_package_artifacts as checker
+
+    # Inert fixture; a single damaged compressed byte simulates transfer damage.
+    payload = b"# fixture\n" * 100
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        "[project]\nname='local-ai-hub'\nversion='8.2.1'\n", encoding="utf-8"
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = dist / "local_ai_hub-8.2.1-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("local_ai_hub/example.py", payload)
+    with zipfile.ZipFile(wheel) as archive:
+        member = archive.infolist()[0]
+        offset = member.header_offset + 30 + len(member.filename.encode("utf-8")) + len(member.extra)
+    sdist = dist / "local_ai_hub-8.2.1.tar.gz"
+    with tarfile.open(sdist, "w:gz") as archive:
+        item = tarfile.TarInfo("local_ai_hub-8.2.1/src/local_ai_hub/example.py")
+        item.size = len(payload)
+        archive.addfile(item, io.BytesIO(payload))
+    monkeypatch.setattr(checker, "required_contents", lambda _root: (
+        {"local_ai_hub/example.py": payload}, {"src/local_ai_hub/example.py": payload}
+    ))
+    argv = [str(dist), "--root", str(root)]
+    assert checker.main([*argv, "--import-report"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "unresolved_count": 0, "sites": [], "truncated": False, "errors": [],
+    }
+
+    damaged = bytearray(wheel.read_bytes())
+    damaged[offset] ^= 4
+    wheel.write_bytes(damaged)
+    assert checker.main([*argv, "--import-report"]) == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["errors"] and report["errors"][0]
+    assert report["unresolved_count"] is None
+    assert report["observed_unresolved_count"] == 0
+    assert report["import_analysis_complete"] is False
+    assert captured.err == ""
+    assert checker.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.strip()
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert checker.main([str(empty), "--root", str(root), "--import-report"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["unresolved_count"] is None
+    assert report["observed_unresolved_count"] == 0
+    assert report["import_analysis_complete"] is False
+
+
+def test_import_report_retains_observed_sites_without_claiming_complete_count(monkeypatch, capsys):
+    import json
+    from tools import check_package_artifacts as checker
+
+    def partial(_root, _directory, *, unresolved):
+        unresolved.update({"fixture.py:3", "fixture.py:7"})
+        return ["source archive unreadable"]
+
+    monkeypatch.setattr(checker, "violations", partial)
+    assert checker.main([".", "--import-report"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report == {
+        "unresolved_count": None,
+        "sites": ["fixture.py:3", "fixture.py:7"],
+        "truncated": False,
+        "errors": ["source archive unreadable"],
+        "observed_unresolved_count": 2,
+        "import_analysis_complete": False,
+    }
 
 
 def test_archive_rejects_stale_runtime_modules_and_assets():
