@@ -1,3 +1,5 @@
+import pytest
+
 from local_ai_hub.recipe_discovery_alternatives import plan_discovery_alternatives
 from local_ai_hub.selected_pack_installer import selected_stock_recipe_candidates
 
@@ -7,6 +9,12 @@ def test_qualified_path_does_not_propose_new_installation():
     assert result["status"] == "qualified_path_available"
     assert result["alternatives"] == []
     assert result["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("preferred", [None, "existing", [""], [None]])
+def test_preferred_model_ids_reject_malformed_values(preferred):
+    with pytest.raises(ValueError, match="preferred_model_ids_invalid"):
+        plan_discovery_alternatives({"baseline": None}, [], preferred_model_ids=preferred)
 
 
 def test_unknown_capabilities_do_not_become_runnable_alternatives():
