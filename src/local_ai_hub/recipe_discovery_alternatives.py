@@ -116,6 +116,14 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                     "backend_id": backend,
                     "status": "unknown",
                     "confidence": "unknown",
+                    "candidate_declaration": {
+                        "recipe": dict(candidate.get("recipe", {}))
+                        if isinstance(candidate.get("recipe", {}), Mapping) else {},
+                        "minimum_requirements": dict(candidate.get("min_resources", {}))
+                        if isinstance(candidate.get("min_resources", {}), Mapping) else {},
+                        "runtime_identity": candidate.get("runtime_identity"),
+                        "evidence": "candidate_declared_unverified",
+                    },
                     "missing_capabilities": missing_capabilities,
                     "missing_resources": missing_resources,
                     "qualification_needed": "candidate_not_qualified" in reasons,

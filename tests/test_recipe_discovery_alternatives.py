@@ -85,8 +85,10 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     assert result["alternatives"][0]["documentation"]
     assert result["capability_evidence_gaps"] == [{
         "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
-        "status": "unknown", "confidence": "unknown", "missing_capabilities": ["cuda"],
-        "missing_resources": [],
+        "status": "unknown", "confidence": "unknown",
+        "candidate_declaration": {"recipe": {}, "minimum_requirements": {},
+                                  "runtime_identity": None, "evidence": "candidate_declared_unverified"},
+        "missing_capabilities": ["cuda"], "missing_resources": [],
         "qualification_needed": True,
         "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
     }]
@@ -126,8 +128,11 @@ def test_unreported_memory_is_actionable_but_below_minimum_stays_unsupported():
     assert unknown["status"] == "capability_evidence_required"
     assert unknown["capability_evidence_gaps"] == [{
         "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
-        "status": "unknown", "confidence": "unknown", "missing_capabilities": [],
-        "missing_resources": ["vram_gib"], "qualification_needed": True, "runnable": False,
+        "status": "unknown", "confidence": "unknown",
+        "candidate_declaration": {"recipe": {}, "minimum_requirements": {"vram_gib": 8},
+                                  "runtime_identity": None, "evidence": "candidate_declared_unverified"},
+        "missing_capabilities": [], "missing_resources": ["vram_gib"],
+        "qualification_needed": True, "runnable": False,
         "next_actions": ["measure_available_resources", "rebuild_recipe_discovery_plan"],
     }]
     assert unsupported["status"] == "no_suitable_alternative"
