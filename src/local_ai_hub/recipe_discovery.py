@@ -153,15 +153,24 @@ def _candidate_failures(candidate: Mapping[str, Any], role: str, features: set[s
 
 
 def _valid_measurement(item: Mapping[str, Any]) -> bool:
-    if item.get("completed") is not True or item.get("truncated") is True or item.get("fallback_used") is True:
+    if (item.get("completed") is not True or item.get("truncated") is not False
+            or item.get("fallback_used") is not False or item.get("synthetic") is not False
+            or item.get("native_execution") is not True or item.get("cleanup_confirmed") is not True):
         return False
-    if not _text(item.get("comparison_key")) or not _text(item.get("candidate_id")):
+    if (not _text(item.get("measurement_id")) or not _text(item.get("experiment_id"))
+            or not _text(item.get("comparison_key")) or not _text(item.get("candidate_id"))):
+        return False
+    receipt = item.get("receipt_sha256")
+    if type(receipt) is not str or len(receipt) != 64 or any(ch not in "0123456789abcdef" for ch in receipt):
         return False
     for key in _METRICS:
         value = item.get(key)
         if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
             return False
-    return type(item.get("quality_score")) in (int, float) and type(item.get("duration_ms")) in (int, float)
+    quality = item.get("quality_score")
+    duration = item.get("duration_ms")
+    return (type(quality) in (int, float) and math.isfinite(quality) and 0 <= quality <= 1
+            and type(duration) in (int, float) and math.isfinite(duration) and duration > 0)
 
 
 def _dominates(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
@@ -196,6 +205,7 @@ def build_recipe_discovery_plan(
     measurements: Sequence[Mapping[str, Any]] = (),
     benchmark_suite: Mapping[str, Any] | None = None,
     priority: Sequence[str] = ("quality", "speed", "energy"),
+    trusted_measurements: bool = False,
 ) -> dict[str, Any]:
     """Return a serializable qualification plan. Never executes or activates a recipe.
 
@@ -213,6 +223,8 @@ def build_recipe_discovery_plan(
         raise ValueError("candidates and measurements must contain mappings")
     if benchmark_suite is not None and not isinstance(benchmark_suite, Mapping):
         raise ValueError("benchmark_suite must be a mapping")
+    if type(trusted_measurements) is not bool:
+        raise ValueError("trusted_measurements must be boolean")
     max_experiments = benchmark_suite.get("max_experiments", 10) if isinstance(benchmark_suite, Mapping) else 10
     if type(max_experiments) is not int or not 1 <= max_experiments <= 100:
         raise ValueError("benchmark_suite.max_experiments must be an integer from 1 through 100")
@@ -244,7 +256,7 @@ def build_recipe_discovery_plan(
         preferred = [name for name in _requirements(candidate.get("preferred_capabilities")) if name in features]
         compatible.append((candidate, preferred))
 
-    valid_measurements = [item for item in measurements if _valid_measurement(item)]
+    valid_measurements = [item for item in measurements if trusted_measurements and _valid_measurement(item)]
     groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for item in valid_measurements:
         groups[item["comparison_key"]].append(item)
@@ -266,11 +278,14 @@ def build_recipe_discovery_plan(
         values: list[Any] = []
         for key in priority_keys:
             if key == "quality":
-                values.append(-metric.get("quality_score", candidate.get("quality_score", -1.0)))
+                quality = metric.get("quality_score", candidate.get("quality_score"))
+                values.append(-quality if type(quality) in (int, float) and math.isfinite(quality) else math.inf)
             elif key == "speed":
-                values.append(metric.get("duration_ms", math.inf))
+                duration = metric.get("duration_ms")
+                values.append(duration if type(duration) in (int, float) and math.isfinite(duration) else math.inf)
             else:
-                values.append(metric.get("energy_j", math.inf))
+                energy = metric.get("energy_j")
+                values.append(energy if type(energy) in (int, float) and math.isfinite(energy) else math.inf)
         return (-len(entry[1]), *values, candidate["id"])
 
     compatible.sort(key=rank)
@@ -280,6 +295,7 @@ def build_recipe_discovery_plan(
         item.get("experiment_id") for item in measurements
         if item.get("completed") is True and _text(item.get("experiment_id"))
     }
+    qualified_experiment_ids = {item["experiment_id"] for item in valid_measurements}
     experiments: list[dict[str, Any]] = []
     for candidate, _ in compatible:
         options = candidate.get("experiment_options", ())
@@ -323,7 +339,8 @@ def build_recipe_discovery_plan(
             "kind": "baseline",
             "parameters": dict(recipe),
             "mandatory": True,
-            "status": "already_measured" if baseline_id in completed_experiment_ids else "planned",
+            "status": ("already_measured" if baseline_id in qualified_experiment_ids else
+                       "attempted_unqualified" if baseline_id in completed_experiment_ids else "planned"),
             "execution_authorized": False,
         })
         remaining = max_experiments - 1
@@ -371,12 +388,19 @@ def build_recipe_discovery_plan(
         "benchmark": {
             "suite": dict(benchmark_suite) if isinstance(benchmark_suite, Mapping) else None,
             "ranking_comparison_key": ranking_group,
-            "baseline_required": chosen is None or baseline_id not in completed_experiment_ids,
+            "baseline_required": chosen is None or baseline_id not in qualified_experiment_ids,
             "schedule": schedule,
             "max_experiments": max_experiments,
             "comparison_rule": "Compare only equal comparison_key groups with completed, non-truncated, non-fallback measurements.",
             "required_metrics": list(_METRICS),
             "pareto_frontiers": _pareto_frontiers(valid_measurements),
+            "measurement_evidence": {
+                "state": "trusted_receipts" if trusted_measurements else
+                         "unverified_input_ignored" if measurements else "none",
+                "submitted": len(measurements),
+                "qualified": len(valid_measurements),
+                "qualification_claims_accepted": False,
+            },
             "acceptance": ["quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs"],
         },
         "evidence_gaps": ["manifest_provenance_unverified", "qualification_receipt_unverified", "hardware_runtime_compatibility", "baseline_measurement", "physical_device_placement", "approval_for_proposed_experiments"],

@@ -1,4 +1,5 @@
 from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+from local_ai_hub.http_routes_post import build_recipe_discovery_response
 
 
 def _candidate(candidate_id="qwen-cpu", **updates):
@@ -19,6 +20,24 @@ def _candidate(candidate_id="qwen-cpu", **updates):
         ],
     }
     value.update(updates)
+    return value
+
+
+def _measurement(measurement_id, candidate_id, comparison_key, **metrics):
+    value = {
+        "measurement_id": measurement_id,
+        "experiment_id": f"experiment-{measurement_id}",
+        "candidate_id": candidate_id,
+        "comparison_key": comparison_key,
+        "completed": True,
+        "truncated": False,
+        "fallback_used": False,
+        "synthetic": False,
+        "native_execution": True,
+        "cleanup_confirmed": True,
+        "receipt_sha256": "a" * 64,
+    }
+    value.update(metrics)
     return value
 
 
@@ -65,18 +84,75 @@ def test_only_supported_options_are_proposed_and_none_are_authorized():
 
 def test_pareto_frontier_ignores_incomplete_truncated_and_other_comparison_sets():
     measurements = [
-        {"measurement_id": "a", "candidate_id": "a", "comparison_key": "same", "completed": True, "quality_score": 0.9, "duration_ms": 100, "energy_j": 20},
-        {"measurement_id": "b", "candidate_id": "b", "comparison_key": "same", "completed": True, "quality_score": 0.8, "duration_ms": 110, "energy_j": 25},
-        {"measurement_id": "c", "candidate_id": "c", "comparison_key": "other", "completed": True, "quality_score": 0.7, "duration_ms": 90},
-        {"measurement_id": "bad", "candidate_id": "bad", "comparison_key": "same", "completed": True, "truncated": True, "quality_score": 1.0, "duration_ms": 1},
-        {"measurement_id": "fallback", "candidate_id": "fallback", "comparison_key": "same", "completed": True, "fallback_used": True, "quality_score": 1.0, "duration_ms": 1},
+        _measurement("a", "a", "same", quality_score=0.9, duration_ms=100, energy_j=20),
+        _measurement("b", "b", "same", quality_score=0.8, duration_ms=110, energy_j=25),
+        _measurement("c", "c", "other", quality_score=0.7, duration_ms=90),
+        _measurement("bad", "bad", "same", truncated=True, quality_score=1.0, duration_ms=1),
+        _measurement("fallback", "fallback", "same", fallback_used=True, quality_score=1.0, duration_ms=1),
     ]
     result = build_recipe_discovery_plan(
         hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
-        candidates=[_candidate()], role="fast_code", measurements=measurements,
+        candidates=[_candidate()], role="fast_code", measurements=measurements, trusted_measurements=True,
     )
     frontiers = {item["comparison_key"]: item["measurement_ids"] for item in result["benchmark"]["pareto_frontiers"]}
     assert frontiers == {"other": ["c"], "same": ["a"]}
+    assert result["benchmark"]["baseline_required"] is True
+
+
+def test_untrusted_or_incomplete_attempts_never_satisfy_baseline_receipt():
+    hardware = {"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}}
+    candidate = _candidate()
+    initial = build_recipe_discovery_plan(hardware=hardware, candidates=[candidate], role="fast_code")
+    baseline_id = initial["benchmark"]["schedule"][0]["experiment_id"]
+    attempt = {"experiment_id": baseline_id, "completed": True}
+    untrusted = build_recipe_discovery_plan(
+        hardware=hardware, candidates=[candidate], role="fast_code", measurements=[attempt],
+    )
+    assert untrusted["benchmark"]["baseline_required"] is True
+    assert untrusted["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"
+    assert untrusted["benchmark"]["measurement_evidence"]["state"] == "unverified_input_ignored"
+
+    incomplete = _measurement("baseline", candidate["id"], "same", quality_score=0.9, duration_ms=80)
+    incomplete["experiment_id"] = baseline_id
+    incomplete["native_execution"] = False
+    verified_path = build_recipe_discovery_plan(
+        hardware=hardware, candidates=[candidate], role="fast_code", measurements=[incomplete],
+        trusted_measurements=True,
+    )
+    assert verified_path["benchmark"]["baseline_required"] is True
+    assert verified_path["benchmark"]["measurement_evidence"]["qualified"] == 0
+
+
+def test_null_optional_metrics_are_safe_and_never_rank_as_measured_energy():
+    measured = _measurement("one", "primary", "same", quality_score=0.8, duration_ms=90, energy_j=None)
+    primary = _candidate("primary", quality_score=None)
+    secondary = _candidate("secondary", requires=[], preferred_capabilities=[], quality_score=0.7)
+    result = build_recipe_discovery_plan(
+        hardware={"capabilities": {"avx2": True, "fast_ssd": True}, "available_resources": {"ram_gib": 16}},
+        candidates=[primary, secondary], role="fast_code", measurements=[measured],
+        priority=("energy", "quality"), trusted_measurements=True,
+    )
+    assert result["baseline"]["candidate_id"] in {"primary", "secondary"}
+    assert result["benchmark"]["measurement_evidence"]["qualified"] == 1
+
+
+def test_http_discovery_never_trusts_caller_supplied_measurement_receipts():
+    result = build_recipe_discovery_response({
+        "candidate_catalog": "selected_stock_models",
+        "role": "embedding",
+        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 32, "vram_gib": 16}},
+        "measurements": [{
+            "measurement_id": "caller-claim", "experiment_id": "caller-claim",
+            "candidate_id": "nomic-cuda-batch64-t2", "comparison_key": "same",
+            "completed": True, "truncated": False, "fallback_used": False,
+            "synthetic": False, "native_execution": True, "cleanup_confirmed": True,
+            "receipt_sha256": "a" * 64, "quality_score": 1.0, "duration_ms": 1.0,
+        }],
+    })
+    assert result["benchmark"]["measurement_evidence"] == {
+        "state": "unverified_input_ignored", "submitted": 1, "qualified": 0,
+        "qualification_claims_accepted": False,
+    }
     assert result["benchmark"]["baseline_required"] is True
 
 
