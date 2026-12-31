@@ -40,6 +40,10 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
         "artifact_bytes": 100, "ram_bytes": None, "vram_bytes": None, "status": "artifact_size_only"}
     assert result["alternatives"][0]["minimum_requirements"] == {"ram_gib": 8}
     assert result["alternatives"][0]["runtime_parameter_evidence"] == "candidate_declared_unverified"
+    assert result["alternatives"][0]["hardware_execution_evidence"] == {
+        "supported_operations": "unknown", "supported_precisions": "unknown",
+        "device_placement": "unverified",
+    }
     assert result["alternatives"][0]["documentation"]
     assert result["installation_authorized"] is False
 
