@@ -59,7 +59,9 @@ class QualifiedPreprocessingOwner:
         return self._owner.close()
 
     @contextmanager
-    def open_chat(self, payload: dict, *, deadline: float, should_stop: Any = None) -> Iterator[Any]:
+    def open_chat(self, payload: dict, *, deadline: float, should_stop: Any = None,
+                  max_tokens: int = 512, temperature: float = 0, seed: int = 0,
+                  repeat_penalty: float = 1.0, repeat_last_n: int = 64, on_dispatch: Any = None) -> Iterator[Any]:
         """Pin the connection to the owned listener before sending request bytes.
 
         The response is streamed under the existing interruptible transport.
@@ -70,6 +72,11 @@ class QualifiedPreprocessingOwner:
                 or any(not isinstance(m, dict) or set(m) != {"role", "content"}
                        or m["role"] not in ("system", "user", "assistant")
                        or not isinstance(m["content"], str) for m in payload["messages"])
+                or type(max_tokens) is not int or not 1 <= max_tokens <= 512
+                or type(temperature) not in (int, float) or not 0 <= temperature <= 1
+                or type(seed) is not int or not 0 <= seed <= 2**31 - 1
+                or type(repeat_penalty) not in (int, float) or not 0.1 <= repeat_penalty <= 3
+                or type(repeat_last_n) is not int or not 0 <= repeat_last_n <= 4096
                 or type(payload.get("stream", False)) is not bool
                 or ("response_format" in payload and not isinstance(payload["response_format"], dict))):
             raise ValueError("qualified_preprocessing_request_invalid")
@@ -79,7 +86,9 @@ class QualifiedPreprocessingOwner:
                 raise RuntimeError("qualified_preprocessing_owner_unavailable")
             port, alias = owner._port, owner._alias
             url = f"http://127.0.0.1:{port}/v1/chat/completions"
-            body = {**payload, "model": alias, "temperature": 0, "seed": 0, "max_tokens": 512}
+            body = {**payload, "model": alias, "temperature": temperature, "seed": seed, "max_tokens": max_tokens,
+                    "reasoning_effort": "none", "repeat_penalty": repeat_penalty, "repeat_last_n": repeat_last_n,
+                    **({"stream_options": {"include_usage": True}} if payload.get("stream") else {})}
             data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
             if len(data) > 256 * 1024:
                 raise ValueError("qualified_preprocessing_request_too_large")
@@ -97,7 +106,8 @@ class QualifiedPreprocessingOwner:
             def stopped() -> bool:
                 return _stop_requested(should_stop) or not owner.current(self._identity)
 
-            with _open_interruptible_response(request, deadline, stopped, before_send=before_send) as response:
+            with _open_interruptible_response(request, deadline, stopped, before_send=before_send,
+                    **({"on_dispatch": on_dispatch} if callable(on_dispatch) else {})) as response:
                 yield response
             if not owner.current(self._identity) or not owner._listener_owned():
                 raise RuntimeError("qualified_preprocessing_listener_changed")

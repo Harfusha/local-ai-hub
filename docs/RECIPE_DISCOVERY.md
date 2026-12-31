@@ -178,3 +178,22 @@ Use `--export-qualified-version SHA256 --state-dir <absolute-state-dir> --output
 Physical placement, runtime compatibility, installation, activation and rollback require separate evidence on the target machine. Source routes and tests do not prove that a deployed service exposes them.
 
 Existing `task_qualification` quality receipts are not sufficient recipe receipts: they do not bind the full runtime closure digest or a recipe-run cleanup receipt. The CLI, HTTP and MCP inspection action reports these gaps, keeps the result `unverified_attempt`, and never wraps supplied records as `TrustedRecipeEvidence`.
+
+## Qualified CPU preprocessing settings
+
+The current native owner supports the `gemma-cpu-short-4k` stock profile.
+Preview verifies the local installation and current configuration without
+starting a model or changing settings. Use
+`python tools/recipe_discovery.py --preprocessing-settings request.json --config-path <absolute-config> --state-dir <absolute-state-dir>`.
+The request contains `{"action":"preview","expected_plan_sha256":"<sha256>","install_receipt_sha256":"<sha256>","memory_limit_mib":4096}`.
+For an explicitly authorized write, change the action to `apply`, include
+`expected_projection_sha256` from the preview, and pass
+`--authorize-settings-write`. Retain the returned receipt. To restore the
+previous override, submit `{"action":"rollback","receipt":{...}}` with the
+same paths and authorization flag. Rollback rejects changed settings or a
+different configuration path.
+
+The write leaves activation pending. The normal worker must load the settings,
+verify the installation again and obtain scheduler capacity before starting its
+owned CPU process. No service restart, model download or runtime success is
+implied by a settings receipt.

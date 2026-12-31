@@ -388,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="verify local files and preview pending Nomic CPU settings")
     mode.add_argument("--review-nomic", metavar="JSON",
                       help="review three recorded Nomic observations without publishing or activating")
+    mode.add_argument("--preprocessing-settings", metavar="JSON",
+                      help="preview, apply or roll back a qualified preprocessing settings projection")
     mode.add_argument("--plan-qualified-install", metavar="ROLE",
                       help="select a signed qualified recipe using local hardware, without installing")
     mode.add_argument("--plan-experiments", metavar="JSON",
@@ -397,7 +399,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trusted-public-key", action="append", default=[],
                         help="explicitly trusted base64 Ed25519 public key for signed bundles")
     parser.add_argument("--state-dir", help="absolute Hub state directory for candidate or experiment operations")
-    parser.add_argument("--config-path", help="absolute Hub configuration path for a Nomic settings preview")
+    parser.add_argument("--config-path", help="absolute Hub configuration path for settings projections")
+    parser.add_argument("--authorize-settings-write", action="store_true",
+                        help="authorize the requested local settings write or rollback")
     parser.add_argument("--output", help="write JSON result to this file (default: stdout)")
     args = parser.parse_args(argv)
     if args.probe_request is not None and any((
@@ -406,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         args.tune_plan is not None, args.export_qualified_version is not None, args.import_qualified is not None,
         args.probe_staged_runtime is not None, args.preview_nomic_config is not None,
         args.review_nomic is not None, args.plan_qualified_install is not None, args.plan_experiments is not None,
+        args.preprocessing_settings is not None,
     )):
         parser.error("--probe-request is only valid for discovery planning")
     try:
@@ -437,6 +442,31 @@ def main(argv: list[str] | None = None) -> int:
             result = _signed_recipe(action, value, args.state_dir, args.trusted_public_key)
         elif args.probe_staged_runtime is not None:
             result = _probe_staged_runtime(args.probe_staged_runtime)
+        elif args.preprocessing_settings is not None:
+            if not args.state_dir or not args.config_path:
+                parser.error("--state-dir and --config-path are required with --preprocessing-settings")
+            from local_ai_hub.recipe_preprocessing_activation import (
+                apply_preprocessing_activation, preview_preprocessing_activation, rollback_preprocessing_activation,
+            )
+            request_path = Path(args.preprocessing_settings)
+            if request_path.stat().st_size > 65536:
+                raise ValueError("qualified_preprocessing_request_too_large")
+            request = json.loads(request_path.read_text(encoding="utf-8"))
+            if not isinstance(request, dict):
+                raise ValueError("qualified_preprocessing_request_invalid")
+            action = request.pop("action", None)
+            config_path, state = Path(args.config_path), Path(args.state_dir)
+            keys = tuple(args.trusted_public_key)
+            if action == "preview":
+                result = preview_preprocessing_activation(config_path, state, trusted_public_keys=keys, **request)
+            elif action == "apply":
+                result = apply_preprocessing_activation(config_path, state, settings_write_authorized=args.authorize_settings_write,
+                                                        trusted_public_keys=keys, **request)
+            elif action == "rollback" and set(request) == {"receipt"}:
+                result = rollback_preprocessing_activation(config_path, request["receipt"],
+                    settings_write_authorized=args.authorize_settings_write)
+            else:
+                raise ValueError("qualified_preprocessing_request_invalid")
         elif args.preview_nomic_config is not None:
             if not args.state_dir or not args.config_path:
                 parser.error("--state-dir and --config-path are required with --preview-nomic-config")

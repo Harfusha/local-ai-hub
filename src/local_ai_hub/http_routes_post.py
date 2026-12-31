@@ -81,6 +81,24 @@ def build_recipe_discovery_response(payload: Any, *, config: Any = None) -> dict
     """Build a discovery plan from supplied or locally detected hardware."""
     if not isinstance(payload, dict):
         raise ValueError("recipe discovery payload must be an object")
+    if "local_qualified_preprocessing_preview" in payload:
+        required = {"local_qualified_preprocessing_preview", "verify_local_files", "expected_plan_sha256",
+                    "install_receipt_sha256", "memory_limit_mib"}
+        if (set(payload) != required or payload["local_qualified_preprocessing_preview"] is not True
+                or payload["verify_local_files"] is not True):
+            raise ValueError("qualified_preprocessing_preview_request_invalid")
+        effective_config = config if config is not None else getattr(services_module.APP, "config", None)
+        if not isinstance(effective_config, dict) or not isinstance(effective_config.get("_config_path"), str):
+            raise ValueError("qualified_preview_config_unavailable")
+        from .recipe_preprocessing_activation import preview_preprocessing_activation
+        from .state_paths import configured_state_dir
+        trust = effective_config.get("recipe_discovery", {})
+        keys = trust.get("trusted_public_keys", []) if isinstance(trust, dict) else []
+        return preview_preprocessing_activation(Path(effective_config["_config_path"]),
+            configured_state_dir(effective_config, create=False),
+            expected_plan_sha256=payload["expected_plan_sha256"],
+            install_receipt_sha256=payload["install_receipt_sha256"], memory_limit_mib=payload["memory_limit_mib"],
+            trusted_public_keys=tuple(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else ())
     if "local_qualified_nomic_cpu_preview" in payload:
         required = {"local_qualified_nomic_cpu_preview", "verify_local_files", "qualified_version",
                     "install_receipt_sha256", "expected_plan_sha256", "url"}

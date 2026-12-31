@@ -519,7 +519,15 @@ class IdleGPUWorker:
                 # The registered route cannot run without its complete local
                 # role graph. Do not start a disabled provider on every retry.
                 self._cpu_route_unavailable = True
-        self.cpu_runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
+        qualified = config.get("preprocessing", {}).get("qualified_cpu_recipe")
+        if qualified is not None and not (isinstance(qualified, dict) and qualified.get("enabled") is False):
+            from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
+            cpu_config["_preprocessing_cpu"] = {"qualified": True}
+            self.cpu_runtime = QualifiedPreprocessingRuntime(
+                config, self.model, self.scheduler, self._qualified_cpu_authority_current)
+            self._cpu_route_unavailable = False
+        else:
+            self.cpu_runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
         self.cpu_policy = ModelExecutionPolicy(cpu_config)
         self._cpu_config = cpu_config
         # Reuse worker threads across preprocessing batches. Creating a fresh pool
@@ -1470,7 +1478,9 @@ class IdleGPUWorker:
         return bool(self.scheduler.foreground_idle_seconds() >= self._idle_grace())
 
     def _defer_cpu_session(self, reason: str, *, stop_unleased: bool = False) -> None:
-        if getattr(self, "_cpu_capacity_lease", None):
+        from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
+        if (getattr(self, "_cpu_capacity_lease", None)
+                or isinstance(getattr(self, "cpu_runtime", None), QualifiedPreprocessingRuntime)):
             self._stop_and_release_cpu()
         elif stop_unleased:
             try:
@@ -1572,6 +1582,21 @@ class IdleGPUWorker:
             self._cpu_stop_unconfirmed = False
             return True
 
+    def _qualified_cpu_authority_current(self) -> bool:
+        if getattr(self, "_closed", False):
+            return False
+        hold = getattr(self, "admission_hold", None)
+        if hold is not None and hold.active():
+            return False
+        try:
+            from .operational_mode import load_operational_mode, preprocessing_mode_ready
+            state = self.config.get("server", {}).get("state_dir")
+            mode = load_operational_mode(state)
+            return not mode.degraded and (mode.mode == "active" or
+                (mode.mode == "preprocessing" and preprocessing_mode_ready(state, mode)))
+        except (OSError, ValueError, TypeError):
+            return False
+
     def _acquire_cpu_session(self, requested_model: str | None = None) -> bool:
         """Start the serial CPU fallback without reserving the foreground GPU."""
         model = requested_model or self.model
@@ -1579,6 +1604,26 @@ class IdleGPUWorker:
             return False
         if not self.supports_preprocessing_model(model):
             return False
+        from .qualified_preprocessing_runtime import QualifiedPreprocessingRuntime
+        if isinstance(self.cpu_runtime, QualifiedPreprocessingRuntime):
+            if model != self.model:
+                return False
+            with self._setup_lock:
+                try:
+                    if not self.cpu_runtime.ensure_running():
+                        self._defer_cpu_session("qualified CPU owner unavailable", stop_unleased=True)
+                        return False
+                    recipe = self.cpu_runtime.recipe
+                    self._cpu_threads = recipe["threads"]
+                    context = recipe["context_length"]
+                    background = self._cpu_config["model_execution"]["background"]
+                    for key in ("context_tokens", "large_context_tokens", "max_context_tokens", "background_context_tokens"):
+                        background[key] = context
+                    self._cpu_lease = True
+                    return True
+                except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                    self._defer_cpu_session(f"qualified CPU owner unavailable: {type(exc).__name__}", stop_unleased=True)
+                    return False
         self._refresh_registered_cpu_route()
         with self._setup_lock:
             if getattr(self, "_cpu_route_unavailable", False):
@@ -2483,7 +2528,8 @@ class IdleGPUWorker:
                 "endpoint": self.cpu_endpoint,
                 "parallel": self.cpu_parallel,
                 "server_online": bool(self._cpu_lease and self.cpu_runtime.is_online()),
-                "capacity_reserved": bool(getattr(self, "_cpu_capacity_lease", None)),
+                "capacity_reserved": bool(getattr(self, "_cpu_capacity_lease", None) or
+                    (callable(getattr(self.cpu_runtime, "capacity_reserved", None)) and self.cpu_runtime.capacity_reserved())),
                 "cleanup_unconfirmed": bool(getattr(self, "_cpu_stop_unconfirmed", False)),
                 "cpu_threads": getattr(self, "_cpu_threads", 1),
                 "last_error": getattr(self, "_cpu_last_error", None),
