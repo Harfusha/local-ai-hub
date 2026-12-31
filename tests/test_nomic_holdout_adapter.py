@@ -6,6 +6,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
+
 from local_ai_hub import service_repository
 
 
@@ -29,7 +31,8 @@ def _holdout_bytes() -> bytes:
     }, separators=(",", ":")).encode()
 
 
-def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors():
+@pytest.mark.parametrize("producer_case", ["valid", "missing", "wrong_digest", "unverified", "wrong_manifest"])
+def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer_case):
     class FakeEmbeddingModel:
         def __init__(self, config):
             self.config = config
@@ -58,6 +61,8 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors():
     captured = {}
 
     def run_owner(actual_owner, **kwargs):
+        from local_ai_hub.nomic_candidate_measurements import canonical_digest
+
         captured.update(kwargs)
         requests = kwargs["requests"]
         planned = [{
@@ -84,15 +89,25 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors():
             returned_vectors.append({"request_id": query["request_id"],
                                      "role": query["role"], "language": query["language"],
                                      "embedding": vector})
+        producer = {"schema": attestation["schema"], "operator_id": attestation["operator_id"],
+                    "attestation_sha256": canonical_digest(attestation),
+                    "provenance_status": "unverified_operator_assertion"}
+        if producer_case == "missing":
+            producer = None
+        elif producer_case == "wrong_digest":
+            producer["attestation_sha256"] = "0" * 64
+        elif producer_case == "unverified":
+            producer["provenance_status"] = "verified"
         return {"success": True, "candidate_only": True, "production_authorized": False,
                 "device": "cuda:0", "metadata": {
+                    "runtime_manifest_sha256": ("0" * 64 if producer_case == "wrong_manifest"
+                                                else kwargs["approved_runtime_manifest_sha256"]),
                     "dataset_sha256": dataset_sha, "run_id": kwargs["run_id"], "device": "cuda:0",
                     "owner_receipt": {}, "planned_requests": planned, "observation": {}, "terminal": {},
                     "observation_sha256": "a" * 64, "terminal_sha256": "b" * 64,
                     "host_fingerprint": "c" * 64, "started_at": kwargs["valid_until"],
                     "valid_until": kwargs["valid_until"],
-                    "operator_attestation": {"attestation_sha256": "d" * 64,
-                                             "provenance_status": "unverified_operator_assertion"}},
+                    "operator_attestation": producer},
                 "rankings_vectors": returned_vectors}
 
     def collect(**kwargs):
@@ -110,6 +125,11 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors():
             approved_runtime_manifest_sha256="1" * 64, runtime_manifest_raw=b"manifest",
             heldout_attestation=attestation, valid_until=attestation["valid_until"])
 
+    if producer_case != "valid":
+        assert result["success"] is False
+        assert result["error_code"] == "nomic_holdout_candidate_receipt_invalid"
+        assert all(not row["embedding"] for row in returned_vectors)
+        return
     assert result["success"] is True
     assert result["candidate_only"] is True
     assert result["production_authorized"] is False

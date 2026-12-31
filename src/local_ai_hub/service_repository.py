@@ -520,7 +520,7 @@ class ServiceRepositoryMixin:
         from .embeddings import EmbeddingModel
         from .model_capability_matrix import host_fingerprint
         from .nomic_candidate_execution import NOMIC_Q5_SHA256, run_nomic_heldout_candidate
-        from .nomic_candidate_measurements import collect_candidate_session
+        from .nomic_candidate_measurements import canonical_digest, collect_candidate_session
 
         budget = current_execution_budget()
         if (budget is None or expected_device not in {"cuda:0", "cpu"}
@@ -557,6 +557,12 @@ class ServiceRepositoryMixin:
                     or heldout_attestation.get("held_out_confirmed") is not True
                     or heldout_attestation.get("valid_until") != valid_until):
                 raise ValueError("held-out attestation does not bind dataset")
+            operator_attestation = {
+                "schema": heldout_attestation["schema"],
+                "operator_id": heldout_attestation["operator_id"],
+                "attestation_sha256": canonical_digest(heldout_attestation),
+                "provenance_status": "unverified_operator_assertion",
+            }
             runtime_identity = host_fingerprint(self.config.get("_hardware", {}))
             if type(runtime_identity) is not str or re.fullmatch(r"[a-f0-9]{64}", runtime_identity) is None:
                 raise ValueError("host fingerprint unavailable")
@@ -642,7 +648,6 @@ class ServiceRepositoryMixin:
                     or type(vector_rows) is not list or len(vector_rows) != len(identities)):
                 raise ValueError("held-out owner result identity mismatch")
             if expected_device == "cpu":
-                from .nomic_candidate_measurements import canonical_digest
                 from .nomic_retrieval_config import parse_nomic_cpu_runtime_receipt
                 terminal = metadata["cpu_terminal_receipt"]
                 runtime_receipt = metadata["owner_receipt"]
@@ -683,6 +688,9 @@ class ServiceRepositoryMixin:
                     "requests": planned,
                 }
             else:
+                if (metadata.get("operator_attestation") != operator_attestation
+                        or metadata.get("runtime_manifest_sha256") != approved_runtime_manifest_sha256):
+                    raise ValueError("CUDA held-out attestation or runtime manifest mismatch")
                 measured = collect_candidate_session(
                     owner_receipt=metadata["owner_receipt"], planned_requests=metadata["planned_requests"],
                     observation=metadata["observation"], terminal=metadata["terminal"],
@@ -747,15 +755,6 @@ class ServiceRepositoryMixin:
                     vector.clear()
             vector_by_id.clear()
 
-        operator_attestation = metadata.get("operator_attestation")
-        if expected_device == "cpu":
-            from .nomic_candidate_measurements import canonical_digest
-            operator_attestation = {
-                "schema": heldout_attestation["schema"],
-                "operator_id": heldout_attestation["operator_id"],
-                "attestation_sha256": canonical_digest(heldout_attestation),
-                "provenance_status": "unverified_operator_assertion",
-            }
         candidate_measurement = {
             "cold_load_ms": measured["cold_load_ms"], "peak_memory_bytes": measured["peak_memory_bytes"],
             "peak_memory_basis": measured["peak_memory_basis"] if expected_device == "cpu"
