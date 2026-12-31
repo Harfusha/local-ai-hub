@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub import selected_pack_installer as install
+
+
+def _capability(*, driver_floor=580, family="blackwell", **extra):
+    value = {
+        "platform": "windows", "architecture": "amd64", "backend": "cuda",
+        "vendor": "nvidia", "family": family, "driver_min_major": driver_floor,
+        "runtime_revision": "a" * 40,
+    }
+    value.update(extra)
+    return value
+
+
+def _actual(*, driver=590, family="blackwell", **extra):
+    value = {
+        "platform": "Windows", "architecture": "x64", "backend": "CUDA",
+        "vendor": "NVIDIA", "family": family, "driver_major": driver,
+        "runtime_revision": "a" * 40,
+    }
+    value.update(extra)
+    return value
+
+
+def _fake_profile():
+    model = b"exact selected model bytes"
+    runtime = b"exact runtime bytes"
+    runtime_rows = [("llama-server.exe", len(runtime), hashlib.sha256(runtime).hexdigest())]
+    return {
+        "profile_id": "qwen-cuda-short-q4-dflash2-n7",
+        "model": "selected-test-model", "role": "preprocessing", "scope": "file_card",
+        "artifacts": [{"filename": "target.gguf", "size_bytes": len(model),
+                       "sha256": hashlib.sha256(model).hexdigest()},
+                      {"filename": "draft.gguf", "size_bytes": len(runtime),
+                       "sha256": hashlib.sha256(runtime).hexdigest()}],
+        "runtime": {"runtime_artifact_sha256": install.stock._digest(runtime_rows), "version": "test-runtime"},
+        "runtime_files": runtime_rows,
+        "route_settings": {"context_length": 4096, "spec_type": "dflash2"},
+        "execution": {"exclusive_admission_required": True},
+    }, {"target.gguf": model, "draft.gguf": runtime, "llama-server.exe": runtime}
+
+
+def _pack(monkeypatch):
+    profile, _ = _fake_profile()
+    monkeypatch.setattr(install.stock, "_profile", lambda _profile_id: profile)
+    return install.compose_portable_stock_pack(
+        "qwen-cuda-short-q4-dflash2-n7", capability=_capability(serial="ignored", node="ignored"),
+    )
+
+
+def test_portable_manifest_ignores_machine_serial_and_node(monkeypatch):
+    profile, _ = _fake_profile()
+    monkeypatch.setattr(install.stock, "_profile", lambda _profile_id: profile)
+    first = install.compose_portable_stock_pack(
+        "qwen-cuda-short-q4-dflash2-n7", capability=_capability(serial="one", node="pc-a"),
+    )
+    second = install.compose_portable_stock_pack(
+        "qwen-cuda-short-q4-dflash2-n7", capability=_capability(serial="two", node="pc-b"),
+    )
+    assert first.manifest_bytes == second.manifest_bytes
+    assert first.capability_id == second.capability_id
+
+
+@pytest.mark.parametrize("actual", [
+    _actual(driver=570), _actual(family="ada"), _actual(platform="linux"),
+])
+def test_stage_rejects_nonmatching_driver_device_or_runtime(monkeypatch, tmp_path, actual):
+    pack = _pack(monkeypatch)
+    with pytest.raises(install.PortablePackError, match="portable_capability_mismatch"):
+        install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=actual, source_locations={}, model_root=str(tmp_path / "models"),
+            runtime_root=str(tmp_path / "runtime"),
+        )
+
+
+def test_stage_hardlinks_exact_files_and_owner_guard_controls_rollback(monkeypatch, tmp_path):
+    pack = _pack(monkeypatch)
+    profile, data = _fake_profile()
+    sources = {}
+    for name, blob in data.items():
+        source = tmp_path / "source" / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(blob)
+        kind = "runtime" if name == "llama-server.exe" else "model"
+        sources[f"{kind}:{name}"] = str(source)
+    models, runtime = tmp_path / "central-models", tmp_path / "runtime"
+    receipt = install.stage_portable_stock_pack(
+        pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+        actual_capability=_actual(), source_locations=sources,
+        model_root=str(models), runtime_root=str(runtime), prior_active_revision="revision-before-stage",
+    )
+    assert len(receipt.members) == 3
+    assert all(row.created for row in receipt.members)
+    assert receipt.prior_active_revision == "revision-before-stage"
+    receipt_raw, receipt_sha = install.serialize_stage_receipt(receipt)
+    receipt = install.parse_stage_receipt(receipt_raw, expected_sha256=receipt_sha)
+    with pytest.raises(install.PortablePackError, match="portable_rollback_owner_not_idle"):
+        install.rollback_portable_stage(receipt, model_root=str(models), runtime_root=str(runtime),
+                                        owner_idle=lambda: False)
+    removed = install.rollback_portable_stage(
+        receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True,
+    )
+    assert len(removed) == 3
+    assert not list(models.glob("*")) and not list(runtime.glob("*"))
+
+
+def test_stage_reuses_exact_destination_and_never_overwrites_collision(monkeypatch, tmp_path):
+    pack = _pack(monkeypatch)
+    _, data = _fake_profile()
+    sources = {}
+    models, runtime = tmp_path / "central-models", tmp_path / "runtime"
+    models.mkdir()
+    runtime.mkdir()
+    for name, blob in data.items():
+        source = tmp_path / "source" / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(blob)
+        kind = "runtime" if name == "llama-server.exe" else "model"
+        sources[f"{kind}:{name}"] = str(source)
+        destination_root = runtime if kind == "runtime" else models
+        if name == "target.gguf":
+            (destination_root / name).write_bytes(blob)
+    receipt = install.stage_portable_stock_pack(
+        pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+        actual_capability=_actual(), source_locations=sources,
+        model_root=str(models), runtime_root=str(runtime),
+    )
+    assert any(not row.created and row.destination.endswith("target.gguf") for row in receipt.members)
+    assert len(install.rollback_portable_stage(
+        receipt, model_root=str(models), runtime_root=str(runtime), owner_idle=lambda: True,
+    )) == 2
+    assert (models / "target.gguf").read_bytes() == data["target.gguf"]
+
+    (models / "target.gguf").write_bytes(b"operator-owned different file")
+    with pytest.raises(install.PortablePackError, match="portable_destination_collision"):
+        install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=_actual(), source_locations=sources,
+            model_root=str(models), runtime_root=str(runtime),
+        )
+    assert (models / "target.gguf").read_bytes() == b"operator-owned different file"
+
+
+def test_stage_rejects_corrupt_source_before_writing(monkeypatch, tmp_path):
+    pack = _pack(monkeypatch)
+    _, data = _fake_profile()
+    source = tmp_path / "source" / "target.gguf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(data["target.gguf"] + b"corrupt")
+    runtime_source = tmp_path / "source" / "llama-server.exe"
+    runtime_source.write_bytes(data["llama-server.exe"])
+    draft_source = tmp_path / "source" / "draft.gguf"
+    draft_source.write_bytes(data["draft.gguf"])
+    sources = {"model:target.gguf": str(source), "model:draft.gguf": str(draft_source),
+               "runtime:llama-server.exe": str(runtime_source)}
+    with pytest.raises(install.PortablePackError, match="portable_source_digest_mismatch"):
+        install.stage_portable_stock_pack(
+            pack.manifest_bytes, expected_sha256=pack.manifest_sha256, profile_id=pack.profile_id,
+            actual_capability=_actual(), source_locations=sources,
+            model_root=str(tmp_path / "models"), runtime_root=str(tmp_path / "runtime"),
+        )
+    assert not (tmp_path / "models").exists()
+
+
+def test_builtin_portable_targets_are_versioned_and_arc_waits_for_b13840():
+    for profile_id in (
+        "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
+        "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
+        "gemma-cpu-short-4k",
+    ):
+        pack = install.compose_portable_stock_pack(profile_id)
+        assert pack.manifest_sha256 == hashlib.sha256(pack.manifest_bytes).hexdigest()
+        assert b"hub-selected-stock-portable-pack/1" in pack.manifest_bytes
+        assert b'"external_distribution_allowed":false' in pack.manifest_bytes
+    with pytest.raises(install.PortablePackError, match="portable_runtime_closure_unqualified"):
+        install.compose_portable_stock_pack("gemma-notebook-arc-ov-16384")
+
+
+def test_normalized_host_capability_uses_profile_runtime_and_no_machine_ids():
+    hardware = {
+        "platform": "win32", "arch": "AMD64", "serial": "machine-one", "node": "adam-pc",
+        "gpus": [{"vendor": "nvidia", "backend": "cuda", "name": "RTX test",
+                  "compute_cap": 12.0, "driver": "591.44", "vram_mb": 16303}],
+    }
+    current = install.normalize_host_capability("qwen-cuda-short-q4-dflash2-n7", hardware)
+    assert current == {"platform": "windows", "architecture": "x86_64", "backend": "cuda",
+                       "vendor": "nvidia", "family": "blackwell", "driver_major": 591}
+    target = install.portable_capability_for_profile("qwen-cuda-short-q4-dflash2-n7")
+    assert install._capability_matches(target, current)
+    hardware["gpus"][0]["driver"] = "570.65"
+    assert not install._capability_matches(
+        target, install.normalize_host_capability("qwen-cuda-short-q4-dflash2-n7", hardware),
+    )
+
+
+def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activates():
+    from local_ai_hub.http_routes_post import build_recipe_discovery_response
+
+    candidates = install.selected_stock_recipe_candidates("preprocessing")
+    assert [row["id"] for row in candidates] == [
+        "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k",
+    ]
+    assert all(row["qualification_status"] == "candidate" for row in candidates)
+    assert all(row["activation_authorized"] is False and row["experiment_options"] == [] for row in candidates)
+    plan = build_recipe_discovery_response({
+        "candidate_catalog": "selected_stock_models", "role": "preprocessing",
+        "hardware": {"capabilities": {"cuda": True}, "available_resources": {"ram_gib": 16, "vram_gib": 12}},
+    })
+    assert plan["baseline"] is None
+    assert {row["candidate_id"] for row in plan["rejected_candidates"]} == {row["id"] for row in candidates}
+    assert plan["execution"]["performed"] is False

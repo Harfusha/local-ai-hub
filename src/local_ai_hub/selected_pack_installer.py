@@ -1,0 +1,511 @@
+"""Portable, content-pinned staging for selected local model packs.
+
+This module stages model/runtime files only. It never downloads, launches a
+runtime, activates a route, grants capability, or bypasses owner admission.
+Portable manifests describe normalized hardware requirements; local owner
+qualification still checks actual driver, memory, process and lease state.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from typing import Any, Callable, Mapping
+
+from . import selected_stock_packs as stock
+
+PORTABLE_SCHEMA = "hub-selected-stock-portable-pack/1"
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+class PortablePackError(ValueError):
+    """Portable manifest or staging operation failed closed."""
+
+
+@dataclass(frozen=True, slots=True)
+class PackMember:
+    kind: str
+    name: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class PortableStockPack:
+    manifest_sha256: str
+    profile_id: str
+    capability_id: str
+    members: tuple[PackMember, ...]
+    route: Mapping[str, Any]
+    manifest_bytes: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class StagedMember:
+    kind: str
+    source: str
+    destination: str
+    size_bytes: int
+    sha256: str
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PortableStageReceipt:
+    schema: str
+    stage_id: str
+    manifest_sha256: str
+    capability_id: str
+    profile_id: str
+    members: tuple[StagedMember, ...]
+    prior_active_revision: str | None = None
+
+
+def _canonical(value: Any) -> bytes:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                          allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise PortablePackError("portable_manifest_not_canonical") from exc
+
+
+def _mapping(value: Any, code: str) -> dict[str, Any]:
+    if type(value) is not dict:
+        raise PortablePackError(code)
+    return value
+
+
+def _normalize_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep portable hardware facts; reject identifiers tied to one machine."""
+    if not isinstance(raw, Mapping):
+        raise PortablePackError("portable_capability_invalid")
+    lowered = {str(key).casefold(): value for key, value in raw.items()}
+    required = {"platform", "architecture", "backend", "vendor", "family", "driver_min_major", "runtime_revision"}
+    if not required.issubset(lowered):
+        raise PortablePackError("portable_capability_fields_invalid")
+    platform = str(lowered["platform"]).strip().casefold()
+    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64")
+    backend = str(lowered["backend"]).strip().casefold()
+    vendor = str(lowered["vendor"]).strip().casefold()
+    family = str(lowered["family"]).strip().casefold()
+    driver = lowered["driver_min_major"]
+    revision = lowered["runtime_revision"]
+    if (platform not in {"windows", "linux"} or architecture not in {"x86_64", "aarch64"}
+            or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family
+            or (driver is not None and (type(driver) is not int or not 1 <= driver <= 999))
+            or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+        raise PortablePackError("portable_capability_invalid")
+    if backend == "cuda" and (vendor != "nvidia" or driver is None):
+        raise PortablePackError("portable_cuda_driver_floor_required")
+    if backend == "cpu" and (vendor != "cpu" or driver is not None):
+        raise PortablePackError("portable_cpu_capability_invalid")
+    return {"platform": platform, "architecture": architecture, "backend": backend,
+            "vendor": vendor, "family": family, "driver_min_major": driver,
+            "runtime_revision": revision}
+
+
+def _normalize_actual_capability(raw: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise PortablePackError("portable_actual_capability_invalid")
+    lowered = {str(key).casefold(): value for key, value in raw.items()}
+    required = {"platform", "architecture", "backend", "vendor", "family", "driver_major"}
+    if not required.issubset(lowered):
+        raise PortablePackError("portable_actual_capability_invalid")
+    driver = lowered["driver_major"]
+    if driver is not None and (type(driver) is not int or not 1 <= driver <= 999):
+        raise PortablePackError("portable_actual_capability_invalid")
+    platform = str(lowered["platform"]).strip().casefold()
+    platform = {"win32": "windows", "nt": "windows"}.get(platform, platform)
+    architecture = str(lowered["architecture"]).strip().casefold().replace("amd64", "x86_64").replace("x64", "x86_64")
+    backend = str(lowered["backend"]).strip().casefold()
+    vendor = str(lowered["vendor"]).strip().casefold()
+    family = str(lowered["family"]).strip().casefold()
+    if (platform not in {"windows", "linux"} or architecture not in {"x86_64", "aarch64"}
+            or backend not in {"cpu", "cuda", "openvino"} or not vendor or not family):
+        raise PortablePackError("portable_actual_capability_invalid")
+    return {"platform": platform, "architecture": architecture,
+            "backend": backend, "vendor": vendor, "family": family,
+            "driver_major": driver}
+
+
+def _capability_matches(target: Mapping[str, Any], actual_raw: Mapping[str, Any]) -> bool:
+    actual = _normalize_actual_capability(actual_raw)
+    driver = actual["driver_major"]
+    return (
+        actual["platform"] == target["platform"] and actual["architecture"] == target["architecture"]
+        and actual["backend"] == target["backend"] and actual["vendor"] == target["vendor"]
+        and actual["family"] == target["family"]
+        and (target["driver_min_major"] is None
+             or (type(driver) is int and driver >= target["driver_min_major"]))
+    )
+
+
+def _capability_id(capability: Mapping[str, Any]) -> str:
+    return hashlib.sha256(_canonical(dict(capability))).hexdigest()
+
+
+def portable_capability_for_profile(profile_id: str) -> dict[str, Any]:
+    """Return portable target class for an exact selected profile.
+
+    CUDA profiles currently target Windows x64 Blackwell with the CUDA 13
+    b13584 closure. CPU profiles target Windows x64. OpenVINO is withheld until
+    the requested b13840 closure is present and independently identified.
+    """
+    try:
+        profile = stock._profile(profile_id)
+    except Exception as exc:
+        raise PortablePackError("portable_profile_unknown") from exc
+    runtime = profile.get("runtime")
+    if type(runtime) is not dict:
+        raise PortablePackError("portable_runtime_identity_missing")
+    accelerator = runtime.get("accelerator")
+    revision = runtime.get("revision")
+    if type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise PortablePackError("portable_runtime_identity_missing")
+    if accelerator == "cuda":
+        return {"platform": "windows", "architecture": "x86_64", "backend": "cuda",
+                "vendor": "nvidia", "family": "blackwell", "driver_min_major": 580,
+                "runtime_revision": revision}
+    if accelerator == "cpu":
+        return {"platform": "windows", "architecture": "x86_64", "backend": "cpu",
+                "vendor": "cpu", "family": "x86_64", "driver_min_major": None,
+                "runtime_revision": revision}
+    raise PortablePackError("portable_runtime_closure_unqualified")
+
+
+def normalize_host_capability(profile_id: str, hardware: Mapping[str, Any]) -> dict[str, Any]:
+    """Project detected hardware into stable, non-serial compatibility facts."""
+    target = portable_capability_for_profile(profile_id)
+    if not isinstance(hardware, Mapping):
+        raise PortablePackError("portable_actual_capability_invalid")
+    platform = str(hardware.get("platform", "")).casefold()
+    architecture = str(hardware.get("arch", hardware.get("architecture", ""))).casefold()
+    platform = {"win32": "windows", "nt": "windows", "linux": "linux"}.get(platform, platform)
+    architecture = architecture.replace("amd64", "x86_64").replace("x64", "x86_64")
+    if target["backend"] == "cpu":
+        return {"platform": platform, "architecture": architecture, "backend": "cpu",
+                "vendor": "cpu", "family": "x86_64", "driver_major": None}
+    gpus = hardware.get("gpus")
+    if type(gpus) is not list:
+        raise PortablePackError("portable_actual_capability_invalid")
+    matches = [row for row in gpus if type(row) is dict
+               and str(row.get("vendor", "")).casefold() == target["vendor"]
+               and str(row.get("backend", "")).casefold() == target["backend"]]
+    if len(matches) != 1:
+        raise PortablePackError("portable_cuda_device_count_mismatch")
+    gpu = matches[0]
+    try:
+        compute_cap = float(gpu.get("compute_cap"))
+        driver_text = str(gpu.get("driver", "")).strip()
+        driver_major = int(driver_text.split(".", 1)[0])
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PortablePackError("portable_cuda_capability_unavailable") from exc
+    family = "blackwell" if compute_cap >= 10 else "other"
+    return {"platform": platform, "architecture": architecture, "backend": "cuda",
+            "vendor": "nvidia", "family": family, "driver_major": driver_major}
+
+
+def _profile_members(profile: Mapping[str, Any]) -> tuple[PackMember, ...]:
+    result: list[PackMember] = []
+    for row in profile.get("artifacts", ()):
+        if type(row) is not dict:
+            raise PortablePackError("portable_artifact_invalid")
+        name, size, digest = row.get("filename"), row.get("size_bytes"), row.get("sha256")
+        if (type(name) is not str or not name or Path(name).name != name or type(size) is not int
+                or size < 1 or type(digest) is not str or not _SHA.fullmatch(digest)):
+            raise PortablePackError("portable_artifact_invalid")
+        result.append(PackMember("model", name, size, digest))
+    for row in profile.get("runtime_files", ()):
+        if type(row) not in {list, tuple} or len(row) != 3:
+            raise PortablePackError("portable_runtime_invalid")
+        name, size, digest = row
+        if (type(name) is not str or not name or Path(name).name != name or type(size) is not int
+                or size < 1 or type(digest) is not str or not _SHA.fullmatch(digest)):
+            raise PortablePackError("portable_runtime_invalid")
+        result.append(PackMember("runtime", name, size, digest))
+    if not result or len({(item.kind, item.name) for item in result}) != len(result):
+        raise PortablePackError("portable_member_roster_invalid")
+    return tuple(result)
+
+
+def compose_portable_stock_pack(profile_id: str, *, capability: Mapping[str, Any] | None = None) -> PortableStockPack:
+    """Create reproducible portable manifest from exact source recipe bytes.
+
+    Capability fields must come from verified inventory and a published
+    backend compatibility rule. This function intentionally does not infer a
+    driver floor, memory floor, or device family from a benchmark result.
+    """
+    if type(profile_id) is not str or not profile_id or "vision" in profile_id.casefold():
+        raise PortablePackError("portable_profile_out_of_scope")
+    try:
+        profile = stock._profile(profile_id)
+    except Exception as exc:
+        raise PortablePackError("portable_profile_unknown") from exc
+    if profile.get("role") not in {"embedding", "preprocessing"}:
+        raise PortablePackError("portable_profile_out_of_scope")
+    normalized = _normalize_capability(
+        portable_capability_for_profile(profile_id) if capability is None else capability
+    )
+    runtime = profile.get("runtime", {})
+    if type(runtime) is not dict or runtime.get("runtime_artifact_sha256") is None:
+        raise PortablePackError("portable_runtime_identity_missing")
+    runtime_rows = profile.get("runtime_files", ())
+    if stock._digest(runtime_rows) != runtime["runtime_artifact_sha256"]:
+        raise PortablePackError("portable_runtime_closure_mismatch")
+    members = _profile_members(profile)
+    value = {
+        "schema": PORTABLE_SCHEMA,
+        "profile_id": profile_id,
+        "capability": normalized,
+        "model": profile["model"],
+        "role": profile["role"],
+        "scope": profile["scope"],
+        "members": [{"kind": item.kind, "name": item.name, "size_bytes": item.size_bytes,
+                     "sha256": item.sha256} for item in members],
+        "artifact_provenance": profile["artifacts"],
+        "runtime_revision": runtime.get("version"),
+        "runtime_closure_sha256": runtime["runtime_artifact_sha256"],
+        "route_settings": profile["route_settings"],
+        "execution": profile["execution"],
+        "resource_recipe": {
+            "model_bytes": sum(item.size_bytes for item in members if item.kind == "model"),
+            "runtime_bytes": sum(item.size_bytes for item in members if item.kind == "runtime"),
+            "stage_bytes_max": sum(item.size_bytes for item in members),
+            "ram_peak_bytes": None,
+            "vram_peak_bytes": None,
+            "live_admission": "owner_measured_each_start",
+        },
+        "resource_evidence": {"state": "owner_qualification_required",
+                              "activation_allowed": False},
+        "external_distribution_allowed": False,
+    }
+    raw = _canonical(value)
+    return PortableStockPack(hashlib.sha256(raw).hexdigest(), profile_id,
+                             _capability_id(normalized), members,
+                             dict(profile["route_settings"]), raw)
+
+
+def _read_manifest(raw: bytes, expected_sha256: str, profile_id: str) -> PortableStockPack:
+    if type(raw) is not bytes or type(expected_sha256) is not str or not _SHA.fullmatch(expected_sha256):
+        raise PortablePackError("portable_manifest_invalid")
+    try:
+        value = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise PortablePackError("portable_manifest_invalid") from exc
+    normalized = _normalize_capability(value.get("capability", {})) if type(value) is dict else {}
+    if (type(value) is not dict or value.get("schema") != PORTABLE_SCHEMA
+            or value.get("profile_id") != profile_id or value.get("capability") != normalized
+            or value.get("external_distribution_allowed") is not False):
+        raise PortablePackError("portable_manifest_mismatch")
+    generated = compose_portable_stock_pack(profile_id, capability=normalized)
+    if raw != generated.manifest_bytes or hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise PortablePackError("portable_manifest_mismatch")
+    return generated
+
+
+def _observe_file(path: Path) -> tuple[int, str]:
+    if path.is_symlink() or not path.is_file():
+        raise PortablePackError("portable_member_not_regular_file")
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(block)
+            digest.update(block)
+    return size, digest.hexdigest()
+
+
+def _stage_receipt_body(receipt: PortableStageReceipt) -> dict[str, Any]:
+    return {"schema": receipt.schema, "manifest_sha256": receipt.manifest_sha256,
+            "capability_id": receipt.capability_id, "profile_id": receipt.profile_id,
+            "prior_active_revision": receipt.prior_active_revision,
+            "members": [{"kind": row.kind, "source": row.source, "destination": row.destination,
+                         "size_bytes": row.size_bytes, "sha256": row.sha256, "created": row.created}
+                        for row in receipt.members]}
+
+
+def serialize_stage_receipt(receipt: PortableStageReceipt) -> tuple[bytes, str]:
+    if not isinstance(receipt, PortableStageReceipt):
+        raise PortablePackError("portable_stage_receipt_invalid")
+    body = _stage_receipt_body(receipt)
+    if hashlib.sha256(_canonical({key: value for key, value in body.items() if key != "schema"})).hexdigest() != receipt.stage_id:
+        raise PortablePackError("portable_stage_receipt_invalid")
+    raw = _canonical({**body, "stage_id": receipt.stage_id})
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def parse_stage_receipt(raw: bytes, *, expected_sha256: str) -> PortableStageReceipt:
+    if type(raw) is not bytes or type(expected_sha256) is not str or not _SHA.fullmatch(expected_sha256):
+        raise PortablePackError("portable_stage_receipt_invalid")
+    try:
+        value = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise PortablePackError("portable_stage_receipt_invalid") from exc
+    keys = {"schema", "stage_id", "manifest_sha256", "capability_id", "profile_id",
+            "prior_active_revision", "members"}
+    if type(value) is not dict or set(value) != keys or value.get("schema") != PORTABLE_SCHEMA:
+        raise PortablePackError("portable_stage_receipt_invalid")
+    members: list[StagedMember] = []
+    for row in value["members"] if type(value["members"]) is list else ():
+        if (type(row) is not dict or set(row) != {"kind", "source", "destination", "size_bytes", "sha256", "created"}
+                or row.get("kind") not in {"model", "runtime"} or type(row.get("source")) is not str
+                or type(row.get("destination")) is not str or type(row.get("size_bytes")) is not int
+                or row["size_bytes"] < 1 or type(row.get("sha256")) is not str or not _SHA.fullmatch(row["sha256"])
+                or type(row.get("created")) is not bool):
+            raise PortablePackError("portable_stage_receipt_invalid")
+        members.append(StagedMember(row["kind"], row["source"], row["destination"],
+                                    row["size_bytes"], row["sha256"], row["created"]))
+    receipt = PortableStageReceipt(PORTABLE_SCHEMA, value["stage_id"], value["manifest_sha256"],
+                                   value["capability_id"], value["profile_id"], tuple(members),
+                                   value["prior_active_revision"])
+    body = _stage_receipt_body(receipt)
+    if (hashlib.sha256(raw).hexdigest() != expected_sha256
+            or hashlib.sha256(_canonical({key: item for key, item in body.items() if key != "schema"})).hexdigest() != receipt.stage_id
+            or raw != _canonical({**body, "stage_id": receipt.stage_id})):
+        raise PortablePackError("portable_stage_receipt_invalid")
+    return receipt
+
+
+def stage_portable_stock_pack(
+    raw: bytes, *, expected_sha256: str, profile_id: str,
+    actual_capability: Mapping[str, Any], source_locations: Mapping[str, str],
+    model_root: str, runtime_root: str, prior_active_revision: str | None = None,
+) -> PortableStageReceipt:
+    """Hardlink verified files into canonical stores without overwriting bytes."""
+    pack = _read_manifest(raw, expected_sha256, profile_id)
+    if not _capability_matches(json.loads(raw)["capability"], actual_capability):
+        raise PortablePackError("portable_capability_mismatch")
+    if prior_active_revision is not None and (type(prior_active_revision) is not str
+            or not 1 <= len(prior_active_revision) <= 128 or "\x00" in prior_active_revision):
+        raise PortablePackError("portable_prior_revision_invalid")
+    if not isinstance(source_locations, Mapping) or set(source_locations) != {
+        f"{item.kind}:{item.name}" for item in pack.members
+    }:
+        raise PortablePackError("portable_source_roster_mismatch")
+    roots: dict[str, Path] = {}
+    for kind, raw_root in (("model", model_root), ("runtime", runtime_root)):
+        if type(raw_root) is not str or not raw_root or "\x00" in raw_root:
+            raise PortablePackError("portable_destination_invalid")
+        root = Path(raw_root)
+        if not root.is_absolute() or (root.exists() and (root.is_symlink() or not root.is_dir())):
+            raise PortablePackError("portable_destination_invalid")
+        roots[kind] = root.resolve()
+
+    staged: list[StagedMember] = []
+    created_paths: list[tuple[Path, int, str]] = []
+    try:
+        for member in pack.members:
+            key = f"{member.kind}:{member.name}"
+            source_raw = source_locations[key]
+            if type(source_raw) is not str or not source_raw or "\x00" in source_raw:
+                raise PortablePackError("portable_source_invalid")
+            source = Path(source_raw)
+            if not source.is_absolute() or source.name != member.name or source.resolve(strict=True) != source:
+                raise PortablePackError("portable_source_invalid")
+            if _observe_file(source) != (member.size_bytes, member.sha256):
+                raise PortablePackError("portable_source_digest_mismatch")
+            root = roots[member.kind]
+            destination = root / member.name
+            if destination.exists():
+                if _observe_file(destination) != (member.size_bytes, member.sha256):
+                    raise PortablePackError("portable_destination_collision")
+                staged.append(StagedMember(member.kind, str(source), str(destination),
+                                           member.size_bytes, member.sha256, False))
+                continue
+            root.mkdir(parents=True, exist_ok=True)
+            try:
+                if source.stat().st_dev != root.stat().st_dev:
+                    raise PortablePackError("portable_cross_volume_stage_denied")
+                os.link(source, destination)
+            except FileExistsError:
+                if _observe_file(destination) != (member.size_bytes, member.sha256):
+                    raise PortablePackError("portable_destination_collision")
+                staged.append(StagedMember(member.kind, str(source), str(destination),
+                                           member.size_bytes, member.sha256, False))
+                continue
+            created_paths.append((destination, member.size_bytes, member.sha256))
+            if _observe_file(destination) != (member.size_bytes, member.sha256):
+                raise PortablePackError("portable_post_stage_digest_mismatch")
+            staged.append(StagedMember(member.kind, str(source), str(destination),
+                                       member.size_bytes, member.sha256, True))
+    except BaseException:
+        for path, expected_size, expected_digest in reversed(created_paths):
+            try:
+                if path.exists() and not path.is_symlink() and _observe_file(path) == (expected_size, expected_digest):
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+    receipt_base = {"manifest_sha256": pack.manifest_sha256, "capability_id": pack.capability_id,
+                    "profile_id": profile_id, "prior_active_revision": prior_active_revision,
+                    "members": [{"kind": row.kind, "source": row.source, "destination": row.destination,
+                                 "size_bytes": row.size_bytes, "sha256": row.sha256, "created": row.created}
+                                for row in staged]}
+    stage_id = hashlib.sha256(_canonical(receipt_base)).hexdigest()
+    return PortableStageReceipt(PORTABLE_SCHEMA, stage_id, pack.manifest_sha256,
+                                pack.capability_id, profile_id, tuple(staged), prior_active_revision)
+
+
+def rollback_portable_stage(receipt: PortableStageReceipt, *, model_root: str,
+                            runtime_root: str, owner_idle: Callable[[], bool]) -> tuple[str, ...]:
+    """Remove only stage-created links after owning runtime confirms idle."""
+    if (not isinstance(receipt, PortableStageReceipt) or receipt.schema != PORTABLE_SCHEMA
+            or not callable(owner_idle) or owner_idle() is not True):
+        raise PortablePackError("portable_rollback_owner_not_idle")
+    receipt_base = {key: value for key, value in _stage_receipt_body(receipt).items() if key != "schema"}
+    if (not _SHA.fullmatch(receipt.manifest_sha256) or not _SHA.fullmatch(receipt.capability_id)
+            or hashlib.sha256(_canonical(receipt_base)).hexdigest() != receipt.stage_id):
+        raise PortablePackError("portable_rollback_receipt_invalid")
+    roots = {"model": Path(model_root).resolve(), "runtime": Path(runtime_root).resolve()}
+    removed: list[str] = []
+    for row in receipt.members:
+        if not row.created:
+            continue
+        path = Path(row.destination)
+        root = roots[row.kind]
+        if path.parent.resolve() != root or path.is_symlink():
+            raise PortablePackError("portable_rollback_path_invalid")
+        if not path.exists():
+            continue
+        if _observe_file(path) != (row.size_bytes, row.sha256):
+            raise PortablePackError("portable_rollback_member_changed")
+        path.unlink()
+        removed.append(str(path))
+    return tuple(removed)
+
+
+def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
+    """Project approved-model recipes into existing recipe-discovery contract."""
+    if role not in {"embedding", "preprocessing"}:
+        raise PortablePackError("recipe_discovery_role_invalid")
+    profile_ids = (
+        ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4") if role == "embedding" else
+        ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k")
+    )
+    result: list[dict[str, Any]] = []
+    for profile_id in profile_ids:
+        profile = stock._profile(profile_id)
+        model_artifacts = profile["artifacts"]
+        model_digest = model_artifacts[0]["sha256"]
+        artifact_set_sha256 = hashlib.sha256(_canonical(model_artifacts)).hexdigest()
+        runtime = profile["runtime"]
+        result.append({
+            "id": profile_id,
+            "model_id": f"{profile['model']}@sha256:{model_digest}",
+            "backend_id": f"{runtime['backend']}:{runtime['revision']}:{runtime['accelerator']}",
+            "artifact_set_sha256": artifact_set_sha256,
+            "qualification_status": "candidate",
+            "roles": [role],
+            "requires": ([] if runtime["accelerator"] == "cpu" else [runtime["accelerator"]]),
+            "preferred_capabilities": [],
+            "recipe": dict(profile["route_settings"]),
+            "experiment_options": [],
+            "source_profile_id": profile_id,
+            "qualification_evidence": profile.get("historical_receipt_sha256"),
+            "activation_authorized": False,
+        })
+    return result
+

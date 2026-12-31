@@ -13,7 +13,7 @@ from local_ai_hub.model_release_candidates import load_release_candidate, select
 HW = "a" * 64
 OTHER = "b" * 64
 PROFILES = (
-    "nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12",
+    "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
     "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
     "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k",
 )
@@ -75,6 +75,8 @@ class StockPackTests(unittest.TestCase):
             "b0c54ccbdb5ec2921cca70981c1562b3c5614c431acd1e295f141e67eda375a0"])
         self.assertEqual(cuda["runtime"], short["runtime"])
         self.assertEqual(cpu["execution"]["native_device"], "none")
+        self.assertEqual((cpu["route_settings"]["threads"], cpu["route_settings"]["threads_batch"],
+                          cpu["execution"]["http_batch"]), (4, 4, 8))
         self.assertEqual(cuda["execution"]["http_batch"], 64)
         self.assertFalse(cuda["execution"]["cross_device_same_space"])
         self.assertIn("experimental_not_same_space", cpu["other_backends"].values())

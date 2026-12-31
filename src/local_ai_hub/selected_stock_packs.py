@@ -230,7 +230,7 @@ def _nomic_settings(cuda: bool) -> dict[str, Any]:
     settings = {
         "embedding": True, "model_filename": NOMIC_Q5_FILENAME, "model_sha256": NOMIC_Q5_SHA256,
         "context_length": 512, "parallel": 1, "batch_size": 512, "ubatch_size": 512,
-        "threads": 2 if cuda else 12, "threads_batch": 2 if cuda else 12,
+        "threads": 2 if cuda else 4, "threads_batch": 2 if cuda else 4,
         "gpu_layers": 99 if cuda else 0, "fit": "off", "cache_type_k": "f16", "cache_type_v": "f16",
         "spec_type": "none", "pooling": "mean", "embd_normalize": 2,
         "cache_ram": 0, "context_shift": False,
@@ -271,7 +271,7 @@ def _profile(profile_id: str) -> dict[str, Any]:
         evidence = "managed_red_cold_warm_and_5_visual_cases_partial_not_qualified"
         role, scope, status = "vision", "specialist_visual_tasks", "candidate_partial_quality_gap"
         archive = None
-    elif profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-t12"):
+    elif profile_id in ("nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4"):
         cuda = profile_id == "nomic-cuda-batch64-t2"
         model, accel = NOMIC, "cuda" if cuda else "cpu"
         route = _nomic_settings(cuda)
@@ -280,7 +280,7 @@ def _profile(profile_id: str) -> dict[str, Any]:
             "embedding_input_protocol": nomic_input_protocol_id(256),
             "raw_dimensions": 768, "dimensions": 256, "pooling": "mean",
             "normalization": "slice_l2", "truncate": False,
-            "max_input_tokens": 512, "http_batch": 64 if cuda else 1,
+            "max_input_tokens": 512, "http_batch": 64 if cuda else 8,
             "managed_wire_default": "float",
             "base64_historical_comparison_only": cuda,
             "process_local_env": {"KMP_BLOCKTIME": "0"} if cuda else {},
@@ -290,7 +290,7 @@ def _profile(profile_id: str) -> dict[str, Any]:
         receipt = ("0d0726c4a491f7189319fb68227112bad203287dddc5f50adf1ffa1a219c1756" if cuda
                    else "9818cc4c5de144f07ed6452396db4b7b5b95ad6bfc17ef3a3f609b06e3bb1166")
         evidence = ("historical_native_retrieval_102_queries_scope" if cuda else
-                    "native_frozen24_cpu_reference")
+                    "native_frozen24_cpu_batch8_t4_reference")
         role, scope, status = "embedding", "retrieval_256d", "preferred_native_reference"
         archive = None
     elif profile_id in ("qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7"):

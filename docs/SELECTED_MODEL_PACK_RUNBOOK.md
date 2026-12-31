@@ -17,7 +17,7 @@ three manifests listed here:
 | `qwen-cuda-short-q4-dflash2-n7` | Qwen3.5 4B Q4_K_M + DFlash2, n7, Q4_0 K/V, 4,096 context, batch 256, ubatch 128 | Local candidate; must use the exact paired target and draft under one owned model directory. |
 | `qwen-cuda-long-q4-dflash2-n7` | Same pair and cache types, 65,536 context, batch/ubatch 512 | Local candidate; same paired-directory and exclusive owner requirements. |
 
-Other selected-model source profiles are `nomic-notebook-cpu-t12`,
+Other selected-model source profiles are `nomic-notebook-cpu-batch8-t4`,
 `gemma-notebook-arc-ov-4096`, `gemma-notebook-arc-ov-16384`, and
 `gemma-cpu-short-4k`. The Gemma CPU manifest recipe has no native receipt.
 Source-level definitions do not mean that profiles are installed or qualified.
@@ -115,6 +115,31 @@ SHA in this example is recomputed from the bytes and is not a publisher
 signature. Pack/source verification is only one part of runtime qualification.
 
 ## Runtime and Hub gates
+
+### Machine-readable recipe discovery
+
+The existing read-only `/api/recipe-discovery` operation accepts
+`candidate_catalog: "selected_stock_models"` with role `embedding` or
+`preprocessing`. It builds candidates only from the selected Nomic, Qwen3.5
+4B+DFlash2, and Gemma E2B recipes, then uses the existing bounded planner for
+compatibility gaps, nearest candidates, baseline-first paired experiment IDs,
+quality/speed/energy ranking, and Pareto evidence. Candidates remain
+unqualified until owner/runtime receipts pass; every proposed experiment has
+`execution_authorized=false`. No model download, experiment, route activation,
+or new weight is triggered by discovery.
+
+Example request shape:
+
+```json
+{
+  "candidate_catalog": "selected_stock_models",
+  "role": "preprocessing",
+  "hardware": {
+    "capabilities": {"cuda": true},
+    "available_resources": {"ram_gib": 16, "vram_gib": 12}
+  }
+}
+```
 
 ### Nomic
 
@@ -241,6 +266,18 @@ the destination host still needs local file verification, current owner/lease
 admission, and native runtime qualification. The existing managed bundle
 reader also binds each preset to an exact fingerprint, so it cannot consume a
 portable manifest without a deliberate new verifier and owner adapter.
+
+`selected_pack_installer.py` now supplies that separate versioned schema and
+same-volume hardlink staging primitive. Portable targets omit machine name,
+serial, UUID and host fingerprint. CUDA target uses Windows x64, NVIDIA
+Blackwell, and driver major 580 or later; the pinned closure contains CUDA 13
+runtime libraries, whose compatibility guide sets the 13.x minor-version
+floor at R580. This static match permits staging only. Runtime module identity,
+current free RAM/VRAM, quality, owner/lease and Gaming checks remain live gates.
+CPU and CUDA profiles can stage only from explicit existing files; no download
+or public package is produced. Gemma Arc remains held because the source
+profile lacks the requested b13840 closure. [`CUDA 13.0 release notes`](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/)
+are the driver-floor reference.
 
 For rollback after a future authorized activation:
 
