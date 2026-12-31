@@ -46,6 +46,24 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _prepare_partial_run(directory: Path, identity: dict[str, Any]) -> None:
+    """Preserve unidentified runs and refuse resume when any input identity changed."""
+    identity_path = directory / "training_identity.json"
+    if (directory.is_symlink() or (hasattr(directory, "is_junction") and directory.is_junction())
+            or identity_path.is_symlink()):
+        raise ValueError("linked Nomic training identity is not allowed")
+    if directory.exists():
+        if not identity_path.is_file():
+            raise FileExistsError("unidentified incomplete Nomic output must be preserved for review")
+        if json.loads(identity_path.read_text(encoding="utf-8")) != identity:
+            raise FileExistsError("incomplete Nomic run is bound to different inputs")
+        return
+    directory.mkdir(parents=True, exist_ok=False)
+    with identity_path.open("x", encoding="utf-8") as stream:
+        json.dump(identity, stream, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+
+
 def _load_inputs(run_manifest_path: Path, dataset_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     try:
         manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
@@ -274,6 +292,7 @@ def make_local_nomic_trainer(
         dimensions = sorted({validate_nomic_embedding_dim(dimension) for dimension in dimensions})
         if manifest.get("deploy_dimension") not in dimensions:
             raise ValueError("Nomic deployment dimension must be present in Matryoshka dimensions")
+        base_model_hash, base_model_files = _tree_fingerprint(model_path)
         run_id = hashlib.sha256((manifest_sha + manifest["dataset_input"]["sha256"]).encode()).hexdigest()
         outputs.mkdir(parents=True, exist_ok=True)
         run_dir = outputs / run_id
@@ -283,27 +302,22 @@ def make_local_nomic_trainer(
             if not receipt_path.is_file():
                 raise FileExistsError("Nomic output exists without a valid completion receipt")
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            if receipt.get("run_manifest_sha256") != manifest_sha or receipt.get("dataset_sha256") != manifest["dataset_input"]["sha256"]:
-                raise FileExistsError("existing Nomic output belongs to different inputs")
+            if (receipt.get("run_manifest_sha256") != manifest_sha
+                    or receipt.get("dataset_sha256") != manifest["dataset_input"]["sha256"]
+                    or receipt.get("base_snapshot_tree_sha256") != base_model_hash or receipt.get("device") != device):
+                raise FileExistsError("existing Nomic output belongs to different inputs or device")
             final_model = run_dir / "final_model"
             if _tree_fingerprint(final_model)[0] != receipt.get("model_tree_sha256"):
                 raise ValueError("completed Nomic model fingerprint no longer matches its receipt")
             return receipt
-        identity_path = partial_dir / "training_identity.json"
-        identity = {"run_manifest_sha256": manifest_sha, "dataset_sha256": manifest["dataset_input"]["sha256"],
-                    "base_model_revision": revision, "seed": hyper.get("seed")}
-        partial_exists = partial_dir.exists()
-        if partial_exists and not identity_path.is_file():
-            raise FileExistsError("unidentified incomplete Nomic output must be preserved for review")
-        partial_dir.mkdir(parents=True, exist_ok=True)
-        if partial_exists:
-            if json.loads(identity_path.read_text(encoding="utf-8")) != identity:
-                raise FileExistsError("incomplete Nomic run is bound to different inputs")
-        else:
-            identity_path.write_text(json.dumps(identity, sort_keys=True) + "\n", encoding="utf-8")
+        identity = {"schema": "nomic-training-identity-v2", "run_manifest_sha256": manifest_sha,
+                    "dataset_sha256": manifest["dataset_input"]["sha256"], "base_model_revision": revision,
+                    "base_snapshot_tree_sha256": base_model_hash, "device": device, "seed": hyper.get("seed")}
+        _prepare_partial_run(partial_dir, identity)
         checkpoints = sorted(path for path in partial_dir.glob("checkpoint-*") if path.is_dir())
+        if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()) for path in checkpoints):
+            raise ValueError("linked Nomic checkpoints are not allowed")
 
-        base_model_hash, base_model_files = _tree_fingerprint(model_path)
         model = SentenceTransformer(str(model_path), revision=revision, trust_remote_code=True,
                                     local_files_only=True, device=device, truncate_dim=768)
         model.max_seq_length = 512

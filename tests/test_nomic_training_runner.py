@@ -197,3 +197,27 @@ def test_triplet_eval_rejects_nonfinite_and_zero_norm_embeddings():
 
     with pytest.raises(ValueError, match="zero or invalid norm"):
         _evaluate_triplets(ZeroNorm(), [row], [256], 1)
+
+
+def test_partial_run_binds_base_snapshot_and_device(tmp_path):
+    prepare = nomic_training_runner._prepare_partial_run
+    directory = tmp_path / "incomplete"
+    identity = {"schema": "nomic-training-identity-v2", "base_snapshot_tree_sha256": "a" * 64,
+                "device": "cpu", "seed": 42}
+    prepare(directory, identity)
+    assert json.loads((directory / "training_identity.json").read_text(encoding="utf-8")) == identity
+    prepare(directory, identity)
+    for change in ({"base_snapshot_tree_sha256": "b" * 64}, {"device": "cuda"}, {"seed": 43}):
+        with pytest.raises(FileExistsError, match="different inputs"):
+            prepare(directory, {**identity, **change})
+    assert json.loads((directory / "training_identity.json").read_text(encoding="utf-8")) == identity
+
+
+def test_partial_run_preserves_unidentified_output(tmp_path):
+    directory = tmp_path / "incomplete"
+    directory.mkdir()
+    marker = directory / "checkpoint-1"
+    marker.mkdir()
+    with pytest.raises(FileExistsError, match="preserved"):
+        nomic_training_runner._prepare_partial_run(directory, {"device": "cpu"})
+    assert marker.is_dir()
