@@ -2503,6 +2503,23 @@ impl Desktop {
         if done.label == "Plan detail" || operation.mutating {
             self.plan_observed_draft = None;
         }
+        if done.label == "Teacher queue" {
+            let result = done.result.as_ref().ok().cloned()
+                .unwrap_or_else(|| json!({"success": false, "outcome_unknown": true}));
+            if self.current() == "Overview" && self.snapshot_view == "Overview" {
+                if let Some(snapshot) = self.snapshot.as_mut().filter(|v| v.is_object()) {
+                    if result["success"] == true && result["jobs"].is_array() {
+                        snapshot["teacher_queue_page"] = result;
+                        snapshot.as_object_mut().unwrap().remove("teacher_queue_result");
+                    } else {
+                        snapshot.as_object_mut().unwrap().remove("teacher_queue_page");
+                        snapshot["teacher_queue_result"] = result;
+                    }
+                }
+            }
+            self.retain_background_result(done);
+            return;
+        }
         match done.result {
             Ok(value) if done.probe => {
                 self.confirm_probe_connection(&value);

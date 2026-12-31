@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "training_queue.rs"]
+mod training_queue;
+
 #[path = "i18n/window.rs"]
 mod translations;
 
@@ -2071,6 +2074,10 @@ impl Desktop {
                         self.locale,
                     );
                     if self.current() == "Overview" {
+                        if let Some(payload) = training_queue::controls(ui, snapshot, self.locale) {
+                            self.submit(ui.ctx(), "Teacher queue".into(), payload);
+                            return;
+                        }
                         summary::render_live_telemetry(
                             ui,
                             &self.live_telemetry_samples,
