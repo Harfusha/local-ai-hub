@@ -37,6 +37,17 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _near_feature_value(value: Any) -> Any:
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, str):
+        return " ".join(value.casefold().split())
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return 0.0 if number == 0 else format(number, ".3g")
+    raise ValueError("decision features must be scalar")
+
+
 def _softmax(scores: Mapping[str, float], temperature: float = 1.0) -> dict[str, float]:
     scaled = {key: value / temperature for key, value in scores.items()}
     peak = max(scaled.values())
@@ -61,6 +72,7 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
 
     groups: dict[str, str] = {}
     feature_examples: dict[str, tuple[str, str]] = {}
+    near_feature_splits: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
     option_contract: tuple[str, ...] | None = None
     split_labels: dict[str, set[str]] = {split: set() for split in _SPLITS}
@@ -127,6 +139,16 @@ def _validated_rows(manifest: Mapping[str, Any], role: str) -> tuple[list[dict[s
                 raise ValueError("identical decision features have conflicting approved labels")
             raise ValueError("duplicate decision feature example in dataset")
         feature_examples[feature_digest] = (split, label)
+        near_digest = _sha256(_canonical({
+            "role": role,
+            "contract_version": sample["contract_version"],
+            "allowed_options": options,
+            "features": {name: _near_feature_value(value) for name, value in features.items()},
+        }))
+        previous_near_split = near_feature_splits.get(near_digest)
+        if previous_near_split is not None and previous_near_split != split:
+            raise ValueError("near-duplicate decision features cross dataset splits")
+        near_feature_splits[near_digest] = split
         split_labels[split].add(label)
         rows.append({"split": split, "group_id": group, "features": encoded, "label": label})
     if option_contract is None or any(not any(row["split"] == split for row in rows) for split in _SPLITS):

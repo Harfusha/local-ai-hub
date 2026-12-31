@@ -50,7 +50,7 @@ def test_synthetic_teacher_to_review_manifest_train_and_receipt(tmp_path):
         label = options[index % 2]
         sample = {
             "task_types": ["context_budget"], "role": "context_budget",
-            "input": {"features": {"current_tokens": (500 if label == "compact" else 6000) + index}},
+                "input": {"features": {"current_tokens": (500 + index * 10) if label == "compact" else (6000 + index * 100)}},
             "allowed_options": options, "contract_version": "laya-decision-v1",
             "model_version": "synthetic-baseline", "group_id": f"synthetic-project-{index}",
             "provenance": {"source": "synthetic-fixture", "source_id": f"case-{index}"},

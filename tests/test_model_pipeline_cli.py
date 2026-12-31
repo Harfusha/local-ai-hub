@@ -53,7 +53,7 @@ def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp
         label = "compact" if index % 2 == 0 else "standard"
         sample = {
             "task_types": ["context_budget"], "role": "context_budget",
-            "input": {"features": {"current_tokens": (500 if label == "compact" else 6000) + index}},
+                "input": {"features": {"current_tokens": (500 + index * 10) if label == "compact" else (6000 + index * 100)}},
             "allowed_options": ["compact", "standard"],
             "contract_version": "laya-decision-v1", "model_version": "synthetic-baseline",
             "group_id": f"synthetic-project-{index}",

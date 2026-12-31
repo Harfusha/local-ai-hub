@@ -31,7 +31,7 @@ def _manifest() -> dict:
                 "sample": {
                     "role": "context_budget",
                     "input": {"features": {
-                        "tokens": 500 + index if label == "compact" else 6000 + index,
+                        "tokens": 500 + index * 10 if label == "compact" else 6000 + index * 10,
                         "pressure": "high" if label == "compact" else "low",
                     }},
                     "allowed_options": ["compact", "standard"],
@@ -136,6 +136,18 @@ def test_rejects_identical_decision_features_across_grouped_splits():
     _resign(manifest)
 
     with pytest.raises(ValueError, match="identical decision features cross dataset splits"):
+        train_manifest(manifest, role="context_budget")
+
+
+def test_rejects_near_duplicate_typed_features_across_splits():
+    manifest = _manifest()
+    train_sample = next(row["sample"] for row in manifest["examples"] if row["split"] == "train")
+    test_row = next(row for row in manifest["examples"] if row["split"] == "test")
+    test_row["sample"] = copy.deepcopy(train_sample)
+    test_row["sample"]["input"]["features"]["tokens"] = 500.1
+    _resign(manifest)
+
+    with pytest.raises(ValueError, match="near-duplicate decision features cross dataset splits"):
         train_manifest(manifest, role="context_budget")
 
 
