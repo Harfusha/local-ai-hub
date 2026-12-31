@@ -1231,6 +1231,14 @@ class LlamaCppManagedRuntime:
                 if require_capabilities and "--image-min-tokens" not in (supported_options or ()):
                     raise ValueError(f"llama.cpp runner does not advertise --image-min-tokens required by {logical}.image_min_tokens")
                 sections.append(f"image-min-tokens = {image_min_tokens}")
+            reasoning = entry.get("reasoning")
+            if reasoning is not None:
+                if reasoning != "off" or image_min_tokens is None or not declared_vision:
+                    raise ValueError(f"llama.cpp reasoning override requires the selected pinned vision route for {logical}")
+                if require_capabilities and "--reasoning" not in (supported_options or ()):
+                    raise ValueError(f"llama.cpp runner does not advertise --reasoning required by {logical}.reasoning")
+                sections.append("reasoning = off")
+                resolved_model_options["reasoning"] = "off"
             if entry.get("spec_type") == "draft-dspark" and require_capabilities:
                 require_option("spec_type", "spec-type:draft-dspark", logical, "draft-dspark")
             if draft_model_path is not None:

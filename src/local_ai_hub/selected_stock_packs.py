@@ -338,7 +338,7 @@ def _build_vision_recipe(model: StockModelManifest, options: Mapping[str, Any]) 
         "context_length": 8192, "parallel": 1, "threads": 4, "threads_batch": 4,
         "batch_size": 128, "ubatch_size": 32, "gpu_layers": 99, "fit": "off",
         "cache_type_k": "q4_0", "cache_type_v": "q4_0", "flash_attention": "on",
-        "image_min_tokens": 1024, "load_mode": "mmap",
+        "image_min_tokens": 1024, "load_mode": "mmap", "reasoning": "off",
     }
     execution = {
         "native_device": "CUDA0", "managed_alias": "high-qwen35-nvfp4-vision",
