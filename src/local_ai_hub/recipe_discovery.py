@@ -710,6 +710,19 @@ def build_recipe_discovery_plan(
     if candidate_schedules:
         schedule = candidate_schedules[0]["schedule"]
 
+    workload_suite = benchmark_suite if isinstance(benchmark_suite, Mapping) else {}
+    workload_identity_fields_missing = []
+    if not _text(workload_suite.get("suite_id")):
+        workload_identity_fields_missing.append("suite_id")
+    data_sha256 = workload_suite.get("data_sha256")
+    if (not _text(data_sha256) or len(data_sha256) != 64
+            or any(character not in "0123456789abcdef" for character in data_sha256)):
+        workload_identity_fields_missing.append("data_sha256")
+    if workload_suite.get("seed") is None:
+        workload_identity_fields_missing.append("seed")
+    if not isinstance(workload_suite.get("methodology"), Mapping):
+        workload_identity_fields_missing.append("methodology")
+
     return {
         "schema": "hub-recipe-discovery-plan/1",
         "role": role,
@@ -762,6 +775,8 @@ def build_recipe_discovery_plan(
         "experiments": experiments,
         "benchmark": {
             "suite": dict(benchmark_suite) if isinstance(benchmark_suite, Mapping) else None,
+            "workload_identity_status": "complete" if not workload_identity_fields_missing else "incomplete",
+            "workload_identity_fields_missing": workload_identity_fields_missing,
             "ranking_comparison_key": ranking_group,
             "comparison_state": comparison_state,
             "available_comparison_keys": sorted(groups),
@@ -797,6 +812,7 @@ def build_recipe_discovery_plan(
             "acceptance": ["quality_floor_met", "completed_without_truncation", "no_hidden_fallback", "stable_repeated_runs"],
         },
         "evidence_gaps": [
+            *(["benchmark_workload_identity_missing"] if workload_identity_fields_missing else []),
             "manifest_provenance_unverified", "qualification_receipt_unverified",
             "hardware_runtime_compatibility", "baseline_measurement", "physical_device_placement",
             "approval_for_proposed_experiments", *RECIPE_EXECUTION_BLOCKERS,
