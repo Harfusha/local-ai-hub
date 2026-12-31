@@ -1,0 +1,187 @@
+"""One-claim local teacher worker with durable pause and human-review boundary."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
+from .model_pipeline import ModelPipelineStore
+
+
+class TeacherGenerator(Protocol):
+    def __call__(self, task: str, payload: Mapping[str, Any]) -> Mapping[str, Any]: ...
+
+
+class OllamaTeacherGenerator:
+    """Use an already-configured local Ollama client and exact model identity."""
+
+    def __init__(self, client: Any, model: str, revision: str, *, num_predict: int = 1024) -> None:
+        if not isinstance(model, str) or not model.strip() or not isinstance(revision, str) or not revision.strip():
+            raise ValueError("teacher model and revision must be explicit")
+        if type(num_predict) is not int or not 128 <= num_predict <= 8192:
+            raise ValueError("num_predict must be an integer from 128 through 8192")
+        if not callable(getattr(client, "chat", None)):
+            raise ValueError("teacher requires an existing local chat client")
+        self.client = client
+        self.model = model
+        self.revision = revision
+        self.num_predict = num_predict
+
+    def __call__(self, task: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        system = (
+            "You are a local data-labeling teacher. Return one JSON object only. "
+            "Use only supplied evidence. Do not invent ground truth. If evidence is insufficient, "
+            "set confidence to 0 and explain uncertainty; human review remains required."
+        )
+        response = self.client.chat(
+            self.model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps({"task": task, **dict(payload)}, ensure_ascii=False)},
+            ],
+            options={"temperature": 0.1, "num_predict": self.num_predict},
+            role="teacher",
+        )
+        message = response.get("message") if isinstance(response, Mapping) else None
+        content = message.get("content") if isinstance(message, Mapping) else None
+        if not isinstance(content, str):
+            return {"_invalid_response": "local teacher returned no text content"}
+        try:
+            proposal = json.loads(content)
+        except json.JSONDecodeError:
+            return {"_invalid_response": content}
+        return proposal if isinstance(proposal, Mapping) else {"_invalid_response": content}
+
+
+class TeacherQueueWorker:
+    """Claim and process one exact durable queue item; never approve labels."""
+
+    def __init__(
+        self,
+        store: ModelPipelineStore,
+        worker_id: str,
+        generator: TeacherGenerator,
+        *,
+        model_id: str,
+        model_revision: str,
+        admit: Callable[[str], bool],
+        lease_seconds: int = 300,
+        max_repairs: int = 2,
+    ) -> None:
+        if not callable(admit):
+            raise ValueError("teacher worker requires resource admission callback")
+        if type(max_repairs) is not int or not 0 <= max_repairs <= 5:
+            raise ValueError("max_repairs must be an integer from 0 through 5")
+        self.store = store
+        self.worker_id = worker_id
+        self.generator = generator
+        self.model_id = model_id
+        self.model_revision = model_revision
+        self.admit = admit
+        self.lease_seconds = lease_seconds
+        self.max_repairs = max_repairs
+
+    @staticmethod
+    def _captured_input(task: str, sample: Mapping[str, Any]) -> dict[str, Any]:
+        captured = sample.get("input")
+        if not isinstance(captured, Mapping):
+            raise ValueError("captured teacher input must be an object")
+        contract = sample.get("contract_version")
+        if not isinstance(contract, str) or not contract.strip():
+            contract = captured.get("contract_version")
+        if task == "decision":
+            return {"request": captured.get("request"), "options": sample.get("allowed_options"),
+                    "contract_version": contract}
+        if task == "embedding":
+            return {"query": captured.get("query"), "candidate_ids": captured.get("candidate_ids"),
+                    "candidate_texts": captured.get("candidate_texts"), "contract_version": contract}
+        if task == "preprocessing":
+            return {"source": captured.get("source"), "contract_version": contract}
+        raise ValueError("unsupported teacher task")
+
+    @staticmethod
+    def _raw_output(sample: Mapping[str, Any]) -> Any:
+        result = sample.get("result")
+        if isinstance(result, Mapping):
+            return result.get("raw_output", result.get("output", result))
+        return result
+
+    def _bind_identity(
+        self, generated: Mapping[str, Any], *, record_id: str, task: str,
+        input_value: Mapping[str, Any], raw_output: Any,
+    ) -> dict[str, Any]:
+        proposal = dict(generated)
+        proposal.update({
+            "schema_version": 1,
+            "example_id": record_id,
+            "task": task,
+            "input": dict(input_value),
+            "raw_output": raw_output,
+            "teacher": {"model": self.model_id, "revision": self.model_revision},
+        })
+        return proposal
+
+    def run_one(self, queue_id: str) -> dict[str, Any]:
+        queued = self.store.get_teacher_job(queue_id, retrieval_authorized=True)
+        if queued is None:
+            raise KeyError(queue_id)
+        task = queued["task"]
+        if self.admit(task) is not True:
+            raise ValueError("teacher resource admission denied")
+        claim = self.store.claim_teacher_job(queue_id, self.worker_id, lease_seconds=self.lease_seconds)
+        record = self.store.get_record(claim["record_id"], retrieval_authorized=True)
+        if record is None:
+            self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])
+            raise KeyError(claim["record_id"])
+        sample = record.get("sample")
+        if not isinstance(sample, Mapping):
+            self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])
+            raise ValueError("captured teacher sample is malformed")
+        input_value = self._captured_input(task, sample)
+        raw_output = self._raw_output(sample)
+        source_text = input_value.get("source") if task == "preprocessing" else None
+        prompt = {
+            "example_id": claim["record_id"],
+            "input": input_value,
+            "raw_output": raw_output,
+            "required_fields": [
+                "ideal_output", "label", "reason", "confidence", "evidence",
+            ],
+            "constraints": [
+                "preserve captured input exactly",
+                "evidence offsets and quotes must match supplied source exactly",
+                "never approve the result; propose only",
+                "return abstention-compatible labels when uncertain",
+            ],
+        }
+
+        def generate(payload: Mapping[str, Any]) -> dict[str, Any]:
+            try:
+                generated = self.generator(task, payload)
+            except Exception:
+                raise
+            if not isinstance(generated, Mapping):
+                generated = {"_invalid_response": str(generated)}
+            return self._bind_identity(
+                generated, record_id=claim["record_id"], task=task,
+                input_value=input_value, raw_output=raw_output,
+            )
+
+        try:
+            proposal = generate(prompt)
+
+            def repair(_proposal: Mapping[str, Any], errors: tuple[str, ...], attempt: int) -> Mapping[str, Any]:
+                return generate({**prompt, "previous_proposal": dict(_proposal),
+                                 "validation_errors": list(errors), "repair_attempt": attempt})
+
+            return self.store.submit_teacher_response(
+                queue_id, self.worker_id, claim["revision"], proposal,
+                repair=repair, max_repairs=self.max_repairs,
+            )
+        except Exception:
+            try:
+                self.store.pause_teacher_job(queue_id, self.worker_id, expected_revision=claim["revision"])
+            except (KeyError, ValueError):
+                pass
+            raise

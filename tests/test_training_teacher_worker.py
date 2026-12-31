@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from local_ai_hub.model_pipeline import ModelPipelineStore
+from local_ai_hub.training_teacher_worker import OllamaTeacherGenerator, TeacherQueueWorker
+
+
+def _queued_store(tmp_path):
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    source = "class Alpha: source defines the stable card name and type."
+    record = store.record({
+        "input": {"source": source},
+        "result": {"raw_output": "malformed card"},
+        "contract_version": "file-card-v1",
+        "model_version": "preprocessor-v1",
+        "provenance": {
+            "source": "authorized-local-fixture",
+            "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        },
+        "group_id": "fixture-project-alpha",
+        "task_types": ["preprocessing"],
+    }, capture_authorized=True)
+    queued = store.enqueue_teacher(record["record_id"], "preprocessing", capture_authorized=True)
+    return store, queued["queue_id"], record["record_id"], source
+
+
+def _proposal(source: str) -> dict[str, object]:
+    return {
+        "ideal_output": '{"name":"Alpha","kind":"class"}',
+        "label": {"name": "Alpha", "kind": "class"},
+        "reason": "Source declaration explicitly names Alpha as a class.",
+        "confidence": 0.94,
+        "evidence": [{"start": 0, "end": len(source), "quote": source}],
+    }
+
+
+def _worker(store, generator, *, admit=lambda _task: True):
+    return TeacherQueueWorker(
+        store, "worker-alpha", generator, model_id="teacher-4b", model_revision="local-r7",
+        admit=admit, lease_seconds=60, max_repairs=1,
+    )
+
+
+def test_worker_claims_persists_verified_proposal_and_does_not_human_approve(tmp_path) -> None:
+    store, queue_id, record_id, source = _queued_store(tmp_path)
+    observed = []
+
+    def generate(task, payload):
+        observed.append((task, payload))
+        return _proposal(source)
+
+    result = _worker(store, generate).run_one(queue_id)
+
+    assert result["status"] == "verified"
+    assert observed[0][0] == "preprocessing"
+    assert observed[0][1]["input"]["source"] == source
+    stored = store.get_record(record_id, retrieval_authorized=True)
+    assert stored["stage"] == "candidate"
+    candidate = next(event for event in stored["events"] if event["stage"] == "candidate")
+    assert candidate["teacher"]["model"] == "teacher-4b"
+    assert candidate["teacher"]["revision"] == "local-r7"
+    assert candidate["raw_output"] == "malformed card"
+    assert candidate["ideal_output"] == _proposal(source)["ideal_output"]
+    assert candidate["human_approved"] is False
+
+
+def test_worker_pauses_after_provider_failure_and_resumes_same_queue_item(tmp_path) -> None:
+    store, queue_id, _record_id, source = _queued_store(tmp_path)
+
+    def fail(_task, _payload):
+        raise RuntimeError("teacher temporarily unavailable")
+
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        _worker(store, fail).run_one(queue_id)
+    paused = store.get_teacher_job(queue_id, retrieval_authorized=True)
+    assert paused["status"] == "paused"
+
+    result = _worker(store, lambda _task, _payload: _proposal(source)).run_one(queue_id)
+    resumed = store.get_teacher_job(queue_id, retrieval_authorized=True)
+    assert result["status"] == "verified"
+    assert resumed["status"] == "verified"
+    assert resumed["attempts"] == 2
+
+
+def test_worker_denial_does_not_claim_or_call_teacher(tmp_path) -> None:
+    store, queue_id, _record_id, _source = _queued_store(tmp_path)
+    calls = []
+    worker = _worker(store, lambda *_args: calls.append(True), admit=lambda _task: False)
+
+    with pytest.raises(ValueError, match="admission denied"):
+        worker.run_one(queue_id)
+
+    assert calls == []
+    queued = store.get_teacher_job(queue_id, retrieval_authorized=True)
+    assert queued["status"] == "queued"
+
+
+def test_ollama_adapter_uses_existing_chat_client_and_rejects_non_json_safely() -> None:
+    class Client:
+        def __init__(self):
+            self.call = None
+
+        def chat(self, model, **kwargs):
+            self.call = (model, kwargs)
+            return {"message": {"content": "not-json"}}
+
+    client = Client()
+    generator = OllamaTeacherGenerator(client, "teacher-4b", "local-r7")
+    result = generator("preprocessing", {"input": {"source": "source"}})
+
+    assert result == {"_invalid_response": "not-json"}
+    assert client.call[0] == "teacher-4b"
+    assert client.call[1]["role"] == "teacher"
+    assert client.call[1]["options"]["num_predict"] == 1024

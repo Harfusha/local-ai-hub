@@ -45,7 +45,12 @@ def test_manifest_contains_approved_evidence_and_group_holdout(tmp_path):
     groups: dict[str, set[str]] = {}
     for row in manifest["examples"]:
         groups.setdefault(row["group_id"], set()).add(row["split"])
-        assert row["events"][-1] == {"stage": "approved", "reviewer": "local-operator", "reason": "verified expected result", "label": "fast"}
+        approval = row["events"][-1]
+        assert {key: value for key, value in approval.items() if key != "created_at"} == {
+            "stage": "approved", "reviewer": "local-operator",
+            "reason": "verified expected result", "label": "fast",
+        }
+        assert isinstance(approval.get("created_at"), (int, float))
     assert {row["split"] for row in manifest["examples"]} == {"train", "dev", "test"}
     assert all(len(splits) == 1 for splits in groups.values())
     unsigned = {key: value for key, value in manifest.items() if key != "sha256"}
