@@ -75,11 +75,15 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                  if isinstance(groups, list) else [])
     if not schedules and isinstance(benchmark, Mapping):
         schedules = [benchmark.get("schedule", [])]
-    alternatives, excluded = [], []
+    alternatives, excluded, capability_evidence_gaps = [], [], []
     for candidate in candidates:
         cid = candidate["id"]
         backend = str(candidate.get("backend_id", ""))
         reasons = list(rejected.get(cid, []))
+        missing_capabilities = sorted({
+            reason.partition(":")[2] for reason in reasons
+            if reason.startswith("missing_capability:") and reason.partition(":")[2]
+        })
         # A qualification gap alone is actionable. Hardware, role and unknown
         # capability failures must be resolved before proposing a run.
         blockers = [reason for reason in reasons if reason != "candidate_not_qualified"]
@@ -90,6 +94,20 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             blockers.append("backend_not_supported_for_discovery")
         if blockers:
             excluded.append({"candidate_id": cid, "reasons": sorted(set(blockers))})
+            unknown_blockers = {f"missing_capability:{name}" for name in missing_capabilities}
+            if (missing_capabilities and set(blockers) == unknown_blockers
+                    and candidate.get("qualification_status", "candidate") == "candidate"):
+                capability_evidence_gaps.append({
+                    "candidate_id": cid,
+                    "model_id": candidate.get("model_id"),
+                    "backend_id": backend,
+                    "status": "unknown",
+                    "confidence": "unknown",
+                    "missing_capabilities": missing_capabilities,
+                    "qualification_needed": "candidate_not_qualified" in reasons,
+                    "runnable": False,
+                    "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+                })
             continue
         artifacts = candidate.get("artifact_provenance", [])
         sizes = [item.get("size_bytes") for item in artifacts if isinstance(item, Mapping)]
@@ -160,4 +178,5 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
     ))
     return {"status": "qualification_required" if alternatives else "capability_evidence_required",
             "alternatives": alternatives, "excluded": sorted(excluded, key=lambda row: row["candidate_id"]),
+            "capability_evidence_gaps": sorted(capability_evidence_gaps, key=lambda row: row["candidate_id"]),
             "execution_authorized": False, "installation_authorized": False}

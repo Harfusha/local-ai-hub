@@ -57,7 +57,8 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
             },
         },
     }
-    monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate])
+    unknown_candidate = {**candidate, "id": "unknown_gpu_candidate", "requires": ["mystery_device"]}
+    monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate, unknown_candidate])
     monkeypatch.setattr(routes, "_persisted_recipe_experiment_ids", lambda _config=None: ([], True))
 
     result = build_recipe_discovery_response({
@@ -76,6 +77,12 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
     ]
     assert result["execution"]["performed"] is False
     assert result["discovery_next_steps"]["execution_authorized"] is False
+    assert result["discovery_next_steps"]["capability_evidence_gaps"] == [{
+        "candidate_id": "unknown_gpu_candidate", "model_id": "approved/model",
+        "backend_id": "llama_cpp:rev:cuda", "status": "unknown", "confidence": "unknown",
+        "missing_capabilities": ["mystery_device"], "qualification_needed": True,
+        "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+    }]
 
 
 def test_selected_model_catalog_rejects_ambiguous_caller_candidates():

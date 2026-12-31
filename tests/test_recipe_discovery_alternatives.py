@@ -83,6 +83,12 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
         "device_placement": "unverified",
     }
     assert result["alternatives"][0]["documentation"]
+    assert result["capability_evidence_gaps"] == [{
+        "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
+        "status": "unknown", "confidence": "unknown", "missing_capabilities": ["cuda"],
+        "qualification_needed": True,
+        "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+    }]
     assert result["installation_authorized"] is False
 
 
