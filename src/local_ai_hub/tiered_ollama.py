@@ -142,6 +142,28 @@ class TieredOllamaRuntime:
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
 
+    def managed_vision_candidate(self, model: str) -> dict[str, Any] | None:
+        """Resolve managed vision identity from the runtime that owns the model."""
+        _, owner, _ = self._runtime_for_model(model)
+        candidate = getattr(owner, "managed_vision_candidate", None)
+        return candidate(model) if callable(candidate) else None
+
+    def managed_vision_preflight(self, model: str, candidate: dict[str, Any], **kwargs: Any) -> dict[str, Any] | None:
+        """Keep managed vision preflight on same selected runtime as candidate resolution."""
+        _, owner, _ = self._runtime_for_model(model)
+        preflight = getattr(owner, "managed_vision_preflight", None)
+        if not callable(preflight):
+            return {
+                "success": False,
+                "error_code": "managed_vision_preflight_unavailable",
+                "error": "The selected vision runtime cannot verify managed model identity.",
+                "operation_not_started": True,
+                "request_not_sent": True,
+                "terminal": True,
+                "retryable": False,
+            }
+        return preflight(model, candidate, **kwargs)
+
     @property
     def magnitude(self) -> Any:
         """The facade exposes the existing fast owner, never a second service."""

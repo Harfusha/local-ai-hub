@@ -131,6 +131,37 @@ def _config(tmp_path: Path) -> dict:
     }
 
 
+def test_tiered_runtime_forwards_managed_vision_attestation_to_model_owner(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    model = "qwen3.5:9b-nvfp4-vision"
+    candidate = {"model_sha256": "a" * 64, "mmproj_sha256": "b" * 64}
+
+    class VisionRuntime(FakeRuntime):
+        def managed_vision_candidate(self, selected_model: str) -> dict:
+            self.events.append(("managed_vision_candidate", selected_model))
+            return candidate
+
+        def managed_vision_preflight(self, selected_model: str, selected_candidate: dict, **kwargs):
+            self.events.append(("managed_vision_preflight", selected_model, selected_candidate, kwargs))
+            return None
+
+    fast = VisionRuntime()
+    smart = FakeRuntime()
+    config = _config(tmp_path)
+    config["models"]["vision"] = model
+    tiered = TieredOllamaRuntime(config, fast_runtime=fast, smart_runtime=smart)
+
+    assert tiered.managed_vision_candidate(model) is candidate
+    proof = {"checked": True}
+    assert tiered.managed_vision_preflight(model, candidate, proof=proof) is None
+    assert fast.events == [
+        ("managed_vision_candidate", model),
+        ("managed_vision_preflight", model, candidate, {"proof": proof}),
+    ]
+    assert smart.events == []
+
+
 class AttemptTelemetryRuntime(FakeRuntime):
     _supports_http_attempt_telemetry = True
 
