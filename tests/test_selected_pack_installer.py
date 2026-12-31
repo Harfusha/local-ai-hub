@@ -180,7 +180,7 @@ def test_stage_rejects_corrupt_source_before_writing(monkeypatch, tmp_path):
     assert not (tmp_path / "models").exists()
 
 
-def test_builtin_portable_targets_are_versioned_and_arc_waits_for_b13840():
+def test_builtin_portable_targets_are_versioned_and_arc_stays_stage_only():
     for profile_id in (
         "nomic-cuda-batch64-t2", "nomic-notebook-cpu-batch8-t4",
         "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
@@ -191,8 +191,8 @@ def test_builtin_portable_targets_are_versioned_and_arc_waits_for_b13840():
         assert pack.manifest_sha256 == hashlib.sha256(pack.manifest_bytes).hexdigest()
         assert b"hub-selected-stock-portable-pack/1" in pack.manifest_bytes
         assert b'"external_distribution_allowed":false' in pack.manifest_bytes
-    with pytest.raises(install.PortablePackError, match="portable_runtime_closure_unqualified"):
-        install.compose_portable_stock_pack("gemma-notebook-arc-ov-16384")
+    arc_pack = install.compose_portable_stock_pack("gemma-notebook-arc-ov-16384")
+    assert b'"resource_evidence":{"activation_allowed":false,"state":"owner_qualification_required"}' in arc_pack.manifest_bytes
 
 
 def test_qwen9b_vision_pack_keeps_exact_pair_and_managed_route():
@@ -232,23 +232,30 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     from local_ai_hub import selected_stock_packs as stock
 
     candidates = install.selected_stock_recipe_candidates("preprocessing")
-    assert [row["id"] for row in candidates] == [
-        "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k",
+    expected_ids = [
+        "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7",
+        "gemma-notebook-arc-ov-4096", "gemma-notebook-arc-ov-16384", "gemma-cpu-short-4k",
     ]
+    assert [row["id"] for row in candidates] == expected_ids
+    by_id = {row["id"]: row for row in candidates}
     assert all(row["qualification_status"] == "candidate" for row in candidates)
-    assert all(row["activation_authorized"] is False for row in candidates)
-    assert candidates[0]["experiment_options"]
+    assert all(row["activation_authorized"] is False and row["production_qualified"] is False
+               for row in candidates)
+    short = by_id["qwen-cuda-short-q4-dflash2-n7"]
+    long = by_id["qwen-cuda-long-q4-dflash2-n7"]
+    cpu = by_id["gemma-cpu-short-4k"]
+    assert short["experiment_options"]
     assert all(option["requires_approval"] is True and option["expected_gain"] == 0
-               for option in candidates[0]["experiment_options"])
-    assert candidates[1]["experiment_options"] == []
-    assert candidates[2]["experiment_options"]
+               for option in short["experiment_options"])
+    assert long["experiment_options"] == []
+    assert cpu["experiment_options"]
     assert all(option["requires_approval"] is True and option["expected_gain"] == 0
-               for option in candidates[2]["experiment_options"])
-    assert candidates[0]["qualification_baseline_priority"] < candidates[1]["qualification_baseline_priority"]
-    assert candidates[0]["model_identity"]["sha256"] == candidates[0]["recipe"]["model_sha256"]
-    assert candidates[0]["runtime_identity"]["version"] == candidates[0]["backend_id"].split(":")[1]
-    assert candidates[0]["runtime_identity"]["closure_sha256"] == install.stock._profile(
-        candidates[0]["id"],
+               for option in cpu["experiment_options"])
+    assert short["qualification_baseline_priority"] < long["qualification_baseline_priority"]
+    assert short["model_identity"]["sha256"] == short["recipe"]["model_sha256"]
+    assert short["runtime_identity"]["version"] == short["backend_id"].split(":")[1]
+    assert short["runtime_identity"]["closure_sha256"] == install.stock._profile(
+        short["id"],
     )["runtime"]["runtime_artifact_sha256"]
     assert all(
         row["runtime_distribution_manifest"]["schema"] == stock.RUNTIME_DISTRIBUTION_SCHEMA
@@ -357,15 +364,11 @@ def test_portable_stock_pack_accepts_equal_or_stricter_driver_without_relabeling
     )
 
 
-def test_explicit_capability_does_not_override_unqualified_arc_runtime():
+def test_explicit_capability_does_not_qualify_unqualified_arc_runtime():
     profile_id = "gemma-notebook-arc-ov-16384"
-    revision = install.stock._profile(profile_id)["runtime"]["revision"]
-    with pytest.raises(install.PortablePackError, match="portable_runtime_closure_unqualified"):
-        install.compose_portable_stock_pack(profile_id, capability={
-            "platform": "windows", "architecture": "x86_64", "backend": "openvino",
-            "vendor": "intel", "family": "arc", "driver_min_major": None,
-            "runtime_revision": revision,
-        })
+    capability = install.portable_capability_for_profile(profile_id)
+    pack = install.compose_portable_stock_pack(profile_id, capability=capability)
+    assert b'"resource_evidence":{"activation_allowed":false,"state":"owner_qualification_required"}' in pack.manifest_bytes
 
 
 def test_portable_cpu_recipe_cannot_be_relabelled_as_cuda():
