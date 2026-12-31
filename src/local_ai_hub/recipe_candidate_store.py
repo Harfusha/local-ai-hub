@@ -296,9 +296,24 @@ class RecipeCandidateStore:
                 raise RecipeCandidateStoreError("recipe_qualification_review_invalid")
             review = dict(qualification_review)
             review_digest = review.pop("review_sha256", None)
-            if (review.get("schema") != "hub-nomic-recipe-review/1" or review.get("status") != "eligible_for_review"
-                    or review.get("activation_authorized") is not False
-                    or review.get("observation_sha256") != sorted(row["receipt_sha256"] for row in evidence_records)
+            nomic = (review.get("schema") == "hub-nomic-recipe-review/1"
+                     and review.get("status") == "eligible_for_review"
+                     and review.get("observation_sha256") == sorted(row["receipt_sha256"] for row in evidence_records))
+            baseline_receipts = review.get("baseline_receipt_sha256")
+            baseline_id, candidate_id = review.get("baseline_experiment_id"), review.get("candidate_experiment_id")
+            generic = (review.get("schema") == "hub-recipe-qualification-review/1"
+                       and review.get("status") == "promotion_ready"
+                       and isinstance(baseline_id, str) and _SHA256_RE.fullmatch(baseline_id)
+                       and isinstance(candidate_id, str) and _SHA256_RE.fullmatch(candidate_id)
+                       and baseline_id != candidate_id
+                       and isinstance(baseline_receipts, list) and len(baseline_receipts) >= 2
+                       and all(isinstance(value, str) and _SHA256_RE.fullmatch(value) for value in baseline_receipts)
+                       and len(set(baseline_receipts)) == len(baseline_receipts)
+                       and review.get("candidate_receipt_sha256") == sorted(row["receipt_sha256"] for row in evidence_records)
+                       and all(row["experiment_id"] == candidate_id for row in evidence_records)
+                       and not set(baseline_receipts).intersection(row["receipt_sha256"] for row in evidence_records)
+                       and isinstance(review.get("thresholds"), Mapping) and _portable(review["thresholds"]))
+            if (not (nomic or generic) or review.get("activation_authorized") is not False
                     or not isinstance(review_digest, str) or not _SHA256_RE.fullmatch(review_digest)
                     or hashlib.sha256(_canonical_json(review).encode("utf-8")).hexdigest() != review_digest):
                 raise RecipeCandidateStoreError("recipe_qualification_review_invalid")

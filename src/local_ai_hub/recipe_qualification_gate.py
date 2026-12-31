@@ -8,6 +8,7 @@ The publication helper accepts only that trusted evidence after quality gates pa
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
 import json
 import math
 from statistics import median, pstdev
@@ -227,7 +228,10 @@ def qualify_and_publish_recipe_candidate(
     """
     from copy import deepcopy
 
-    from .recipe_candidate_store import RecipeCandidateStore, TrustedRecipeEvidence
+    from .recipe_candidate_store import (
+        RecipeCandidateStore, TrustedRecipeEvidence, _identity as candidate_identity,
+        _validated_evidence, canonical_experiment_identity,
+    )
 
     if not isinstance(store, RecipeCandidateStore):
         raise ValueError("recipe_qualification_candidate_store_required")
@@ -237,6 +241,20 @@ def qualify_and_publish_recipe_candidate(
         candidate_evidence, TrustedRecipeEvidence
     ):
         raise ValueError("recipe_qualification_trusted_evidence_required")
+
+    baseline_id = canonical_experiment_identity(candidate, baseline_spec)
+    candidate_id = canonical_experiment_identity(candidate, candidate_spec)
+    if baseline_id == candidate_id:
+        raise ValueError("recipe_qualification_distinct_experiments_required")
+    identity = candidate_identity(candidate)
+    receipt_hashes = []
+    for expected, evidence in ((baseline_id, baseline_evidence), (candidate_id, candidate_evidence)):
+        records = _validated_evidence(candidate, identity, evidence)
+        if any(row["experiment_id"] != expected for row in records):
+            raise ValueError("recipe_qualification_evidence_experiment_mismatch")
+        receipt_hashes.append(sorted(row["receipt_sha256"] for row in records))
+    if len(set(receipt_hashes[0] + receipt_hashes[1])) != sum(map(len, receipt_hashes)):
+        raise ValueError("recipe_qualification_duplicate_receipts")
 
     decision = evaluate_recipe_qualification(
         baseline_spec=baseline_spec,
@@ -254,7 +272,21 @@ def qualify_and_publish_recipe_candidate(
 
     qualified = deepcopy(dict(candidate))
     qualified["qualification_status"] = "qualified"
-    published = store.publish(qualified, candidate_evidence)
+    qualified["role"] = candidate_spec.get("role") or candidate.get("role")
+    qualified["recipe"] = {**qualified["recipe"], **candidate_spec.get("config", {})}
+    review = {
+        "schema": "hub-recipe-qualification-review/1", "status": "promotion_ready",
+        "activation_authorized": False, "baseline_experiment_id": baseline_id,
+        "candidate_experiment_id": candidate_id, "baseline_receipt_sha256": receipt_hashes[0],
+        "candidate_receipt_sha256": receipt_hashes[1],
+        "thresholds": {key: thresholds[key] for key in (
+            "minimum_quality_score", "maximum_quality_regression", "minimum_repeats",
+            "maximum_completion_time_ms", "maximum_duration_cv", "minimum_speedup_ratio",
+            "required_metrics", "maximum_metrics", "minimum_metrics",
+        ) if key in thresholds},
+    }
+    review["review_sha256"] = hashlib.sha256(_canonical(review).encode()).hexdigest()
+    published = store.publish(qualified, candidate_evidence, qualification_review=review)
     return {
         "decision": decision,
         "publication": {"performed": True, "candidate": published},

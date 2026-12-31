@@ -205,6 +205,13 @@ def _publishable_candidate():
     }
 
 
+def _publication_specs(candidate, spec):
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+
+    proposed = {**spec, "config": {"threads": 2}}
+    return proposed, canonical_experiment_identity(candidate, spec), canonical_experiment_identity(candidate, proposed)
+
+
 def _publishable_evidence(candidate, prefix, experiment_id, qualities, durations):
     model = candidate["model_identity"]
     runtime = candidate["runtime_identity"]
@@ -227,7 +234,7 @@ def _publishable_evidence(candidate, prefix, experiment_id, qualities, durations
             "native_execution": True,
             "physical_device_placement": True,
             "cleanup_confirmed": True,
-            "receipt_sha256": f"{index + 1:064x}",
+            "receipt_sha256": __import__("hashlib").sha256(f"{prefix}-{index}".encode()).hexdigest(),
             "quality_score": quality,
             "duration_ms": duration,
         })
@@ -237,30 +244,52 @@ def _publishable_evidence(candidate, prefix, experiment_id, qualities, durations
 def test_passing_gate_publishes_qualified_candidate(tmp_path: Path):
     spec, _, _, thresholds = _inputs()
     candidate = _publishable_candidate()
-    baseline = _publishable_evidence(candidate, "base", "baseline-id", [0.94, 0.95, 0.94], [118, 120, 122])
-    proposed = _publishable_evidence(candidate, "candidate", "candidate-id", [0.93, 0.94, 0.94], [96, 100, 103])
+    proposed_spec, baseline_id, proposed_id = _publication_specs(candidate, spec)
+    baseline = _publishable_evidence(candidate, "base", baseline_id, [0.94, 0.95, 0.94], [118, 120, 122])
+    proposed = _publishable_evidence(candidate, "candidate", proposed_id, [0.93, 0.94, 0.94], [96, 100, 103])
     store = RecipeCandidateStore(tmp_path)
 
     result = qualify_and_publish_recipe_candidate(
-        store, candidate, baseline_spec=spec, candidate_spec=spec,
+        store, candidate, baseline_spec=spec, candidate_spec=proposed_spec,
         baseline_evidence=baseline, candidate_evidence=proposed, thresholds=thresholds,
     )
 
     assert result["decision"]["promotion_ready"] is True
     assert result["publication"]["performed"] is True
     assert result["publication"]["candidate"]["qualification_status"] == "qualified"
+    assert result["publication"]["candidate"]["recipe"] == {"threads": 2}
+    review = result["publication"]["candidate"]["qualification_review"]
+    assert review["candidate_experiment_id"] == proposed_id
+    assert review["baseline_experiment_id"] == baseline_id
+    assert review["activation_authorized"] is False
     assert len(store.list_versions(candidate["id"])) == 1
+
+
+def test_publication_rejects_mismatched_experiment_evidence(tmp_path: Path):
+    spec, _, _, thresholds = _inputs()
+    candidate = _publishable_candidate()
+    proposed_spec, baseline_id, _ = _publication_specs(candidate, spec)
+    baseline = _publishable_evidence(candidate, "base", baseline_id, [0.94] * 3, [120] * 3)
+    wrong = _publishable_evidence(candidate, "wrong", baseline_id, [0.94] * 3, [100] * 3)
+    store = RecipeCandidateStore(tmp_path)
+    with pytest.raises(ValueError, match="evidence_experiment_mismatch"):
+        qualify_and_publish_recipe_candidate(
+            store, candidate, baseline_spec=spec, candidate_spec=proposed_spec,
+            baseline_evidence=baseline, candidate_evidence=wrong, thresholds=thresholds,
+        )
+    assert store.list_versions(candidate["id"]) == []
 
 
 def test_rejected_gate_does_not_publish_candidate(tmp_path: Path):
     spec, _, _, thresholds = _inputs()
     candidate = _publishable_candidate()
-    baseline = _publishable_evidence(candidate, "base", "baseline-id", [0.94, 0.95, 0.94], [118, 120, 122])
-    proposed = _publishable_evidence(candidate, "candidate", "candidate-id", [0.70, 0.71, 0.72], [96, 100, 103])
+    proposed_spec, baseline_id, proposed_id = _publication_specs(candidate, spec)
+    baseline = _publishable_evidence(candidate, "base", baseline_id, [0.94, 0.95, 0.94], [118, 120, 122])
+    proposed = _publishable_evidence(candidate, "candidate", proposed_id, [0.70, 0.71, 0.72], [96, 100, 103])
     store = RecipeCandidateStore(tmp_path)
 
     result = qualify_and_publish_recipe_candidate(
-        store, candidate, baseline_spec=spec, candidate_spec=spec,
+        store, candidate, baseline_spec=spec, candidate_spec=proposed_spec,
         baseline_evidence=baseline, candidate_evidence=proposed, thresholds=thresholds,
     )
 
