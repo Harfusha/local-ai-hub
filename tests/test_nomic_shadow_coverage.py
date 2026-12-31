@@ -285,3 +285,22 @@ def test_final_candidate_coverage_ignores_project_owned_documents(source_db_fact
     coverage = _standalone_candidate_coverage(
         original, candidate, {(workspace, path): source.encode("utf-8")})
     assert coverage == {"status": "mismatch", "source_count": 1, "candidate_count": 1}
+
+
+def test_final_candidate_coverage_rejects_residual_in_other_workspace(source_db_factory):
+    original = source_db_factory()
+    candidate = source_db_factory(candidate=True)
+    source = _insert_original(original)
+    _insert_candidate(candidate, original)
+
+    coverage = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): source.encode("utf-8")})
+    assert coverage == {"status": "verified", "source_count": 1, "candidate_count": 1}
+
+    candidate.execute("INSERT INTO files VALUES (?,?,?)", (
+        "other-workspace", "residual.md", hashlib.sha1(b"residual", usedforsecurity=False).hexdigest()))
+    candidate.execute("INSERT INTO rag_documents VALUES (?,?)", ("other-workspace", "residual.md"))
+
+    coverage = _standalone_candidate_coverage(
+        original, candidate, {("standalone", "note.md"): source.encode("utf-8")})
+    assert coverage == {"status": "mismatch", "source_count": 1, "candidate_count": 1}

@@ -595,13 +595,15 @@ def _standalone_candidate_coverage(
         workspaces = {workspace for workspace, _path in candidate_keys}
         if len(workspaces) != 1:
             mismatch = True
-        for workspace in workspaces:
-            for table_name in ("files", "rag_documents", "project_file_owners"):
-                paths = candidate.execute(
-                    f"SELECT path FROM {table_name} WHERE workspace=? ORDER BY path", (workspace,)
-                ).fetchall()
-                if [row[0] for row in paths] != sorted(path for _ws, path in candidate_keys):
-                    mismatch = True
+        expected_pairs = sorted(candidate_keys)
+        # The direct candidate DB is an isolated artifact. Reject residual rows
+        # in every workspace, including rows outside the mapped workspace.
+        for table_name in ("files", "rag_documents", "project_file_owners"):
+            pairs = candidate.execute(
+                f"SELECT workspace,path FROM {table_name} ORDER BY workspace,path"
+            ).fetchall()
+            if pairs != expected_pairs:
+                mismatch = True
     if mismatch:
         return {"status": "mismatch", "source_count": original["count"], "candidate_count": valid_count}
     return {"status": "verified", "source_count": original["count"], "candidate_count": valid_count}
