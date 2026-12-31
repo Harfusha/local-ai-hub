@@ -230,8 +230,10 @@ def test_evaluator_digest_binds_shared_ranker_source(tmp_path: Path, monkeypatch
 
 def test_shared_retrieval_metrics_validate_case_set_and_group_by_language():
     cases = [
-        {"case_id": "q-en", "language": "en", "relevant_document_ids": ["a"]},
-        {"case_id": "q-cs", "language": "cs", "relevant_document_ids": ["b"]},
+        {"case_id": "q-en", "language": "en", "relevant_document_ids": ["a"],
+         "judged_negative_document_ids": ["b"]},
+        {"case_id": "q-cs", "language": "cs", "relevant_document_ids": ["b"],
+         "judged_negative_document_ids": ["a"]},
     ]
     ranked = {"q-en": ["a", "b"], "q-cs": ["b", "a"]}
     assert qualification._retrieval_metrics(cases, ranked, full_relevance=True) == {
@@ -247,13 +249,29 @@ def test_shared_retrieval_metrics_validate_case_set_and_group_by_language():
             qualification._retrieval_metrics(cases, malformed, full_relevance=True)
 
 
+def test_full_relevance_downgrades_when_a_ranked_document_is_unjudged():
+    cases = [{
+        "case_id": "q", "language": "en", "relevant_document_ids": ["known-positive"],
+        "judged_negative_document_ids": ["known-negative"],
+        "unjudged_document_ids": ["unjudged"],
+    }]
+    ranked = {"q": ["unjudged", "known-positive", "known-negative"]}
+    metrics = qualification._retrieval_metrics(cases, ranked, full_relevance=True)
+    assert metrics == {"known_recall_at_5": 1.0, "known_recall_at_10": 1.0, "known_mrr": 0.5}
+    assert set(qualification._metrics_by_language(cases, ranked, full_relevance=True)["en"]) == {
+        "known_recall_at_5", "known_recall_at_10", "known_mrr",
+    }
+
+
 def test_shared_vector_evaluator_scores_document_and_query_vectors():
     from local_ai_hub.embedding_retrieval_eval import evaluate_retrieval_vectors
 
     documents = [{"document_id": "a"}, {"document_id": "b"}]
     cases = [
-        {"case_id": "q1", "language": "en", "relevant_document_ids": ["a"]},
-        {"case_id": "q2", "language": "cs", "relevant_document_ids": ["b"]},
+        {"case_id": "q1", "language": "en", "relevant_document_ids": ["a"],
+         "judged_negative_document_ids": ["b"]},
+        {"case_id": "q2", "language": "cs", "relevant_document_ids": ["b"],
+         "judged_negative_document_ids": ["a"]},
     ]
     evaluated = evaluate_retrieval_vectors(
         documents, [[1.0, 0.0], [0.0, 1.0]], cases,
@@ -264,6 +282,24 @@ def test_shared_vector_evaluator_scores_document_and_query_vectors():
     assert evaluated["retrieval_metrics"]["ndcg_at_10"] == 1.0
     with pytest.raises(ValueError, match="query vector identity"):
         evaluate_retrieval_vectors(documents, [[1.0, 0.0], [0.0, 1.0]], cases, {"q1": [1.0, 0.0]})
+
+
+def test_vector_evaluator_downgrades_unlabeled_ranked_document():
+    from local_ai_hub.embedding_retrieval_eval import evaluate_retrieval_vectors
+
+    documents = [{"document_id": name} for name in ("positive", "negative", "unlabeled")]
+    cases = [{"case_id": "q", "language": "en", "relevant_document_ids": ["positive"],
+              "judged_negative_document_ids": ["negative"]}]
+    evaluated = evaluate_retrieval_vectors(
+        documents, [[0.8, 0.6], [0.0, 1.0], [1.0, 0.0]], cases, {"q": [1.0, 0.0]},
+        full_relevance=True,
+    )
+    assert evaluated["ranked_document_ids"]["q"] == ["unlabeled", "positive", "negative"]
+    assert evaluated["retrieval_judgment_scope"] == "known_positive_only"
+    assert evaluated["retrieval_metrics"] == {
+        "known_recall_at_5": 1.0, "known_recall_at_10": 1.0, "known_mrr": 0.5,
+    }
+    assert evaluated["retrieval_metrics_by_query_language"]["en"] == evaluated["retrieval_metrics"]
 
 
 def test_dataset_case_limit_accepts_117_and_rejects_above_128():

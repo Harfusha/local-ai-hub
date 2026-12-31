@@ -144,6 +144,27 @@ def retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]],
     if (type(cases) is not list or not cases or type(ranked) is not dict
             or type(full_relevance) is not bool):
         raise ValueError("retrieval scoring inputs are incomplete")
+    # A caller's requested scope is not proof that the complete ranked corpus
+    # has exhaustive labels. Downgrade to known-positive metrics unless every
+    # ranked row is covered by disjoint positive and judged-negative labels.
+    if full_relevance:
+        def exhaustive(case: Any) -> bool:
+            if type(case) is not dict:
+                return False
+            case_id = case.get("case_id")
+            relevant = case.get("relevant_document_ids")
+            negative = case.get("judged_negative_document_ids")
+            unjudged = case.get("unjudged_document_ids", [])
+            rows = ranked.get(case_id) if type(case_id) is str else None
+            if (type(relevant) is not list or type(negative) is not list
+                    or type(unjudged) is not list or unjudged or type(rows) is not list
+                    or any(type(item) is not str or not item for item in relevant + negative + rows)):
+                return False
+            positives, negatives = set(relevant), set(negative)
+            return (len(positives) == len(relevant) and len(negatives) == len(negative)
+                    and positives.isdisjoint(negatives) and positives | negatives == set(rows))
+
+        full_relevance = all(exhaustive(case) for case in cases)
     case_ids: set[str] = set()
     prefix = "" if full_relevance else "known_"
     sums = {prefix + name: 0.0 for name in ("recall_at_5", "recall_at_10", "mrr")}
@@ -208,8 +229,9 @@ def evaluate_retrieval_vectors(documents: list[dict[str, Any]], document_vectors
             query_vectors[case["case_id"]], documents, document_vectors)]
         for case in cases
     }
+    metrics = retrieval_metrics(cases, ranked, full_relevance=full_relevance)
     return {"ranked_document_ids": ranked,
-            "retrieval_metrics": retrieval_metrics(cases, ranked, full_relevance=full_relevance),
+            "retrieval_metrics": metrics,
             "retrieval_metrics_by_query_language": retrieval_metrics_by_language(
                 cases, ranked, full_relevance=full_relevance),
-            "retrieval_judgment_scope": "full_relevance" if full_relevance else "known_positive_only"}
+            "retrieval_judgment_scope": "full_relevance" if "ndcg_at_10" in metrics else "known_positive_only"}
