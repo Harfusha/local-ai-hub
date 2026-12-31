@@ -57,6 +57,29 @@ def test_selection_rejects_duplicate_and_future_rows():
         select_teacher_candidates([row("a", 11)], limit=1, now=10)
 
 
+@pytest.mark.parametrize("language", [None, [], {}, 7, "", " " * 33])
+def test_selection_rejects_malformed_language_metadata(language):
+    with pytest.raises(ValueError, match="language"):
+        select_teacher_candidates([row("a", 1, language=language)], limit=1, now=10)
+
+
+def test_selection_normalizes_supported_language_metadata():
+    chosen = select_teacher_candidates(
+        [row("a", 1, language=" CS "), row("b", 2, language="EN-us")],
+        limit=2,
+        now=10,
+    )
+    assert [item["queue_id"] for item in chosen] == ["a" * 32, "b" * 32]
+
+
+@pytest.mark.parametrize("task", [[], {}, 1, None])
+def test_selection_rejects_unhashable_or_invalid_task_metadata(task):
+    item = row("a", 1)
+    item["task"] = task
+    with pytest.raises(ValueError, match="task"):
+        select_teacher_candidates([item], limit=1, now=10)
+
+
 def test_mixed_batch_balances_roles_when_signals_are_equal():
     rows = [row(key, index + 1) for index, key in enumerate("abcd")]
     rows[-1]["task"] = "embedding"

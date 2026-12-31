@@ -23,7 +23,8 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
             raise ValueError("invalid or duplicate queue identity")
         seen.add(qid)
         sample = row.get("sample")
-        if not isinstance(sample, dict) or row.get("task") not in ("decision", "embedding", "preprocessing"):
+        task = row.get("task")
+        if not isinstance(sample, dict) or type(task) is not str or task not in ("decision", "embedding", "preprocessing"):
             raise ValueError("invalid queue sample or task")
         quality = sample.get("quality") if isinstance(sample.get("quality"), dict) else {}
         result = sample.get("result") if isinstance(sample.get("result"), dict) else {}
@@ -39,7 +40,7 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         else:
             texts = [source] if isinstance(source, str) else []
         content_kind = sample.get("content_type")
-        if content_kind not in ("code", "text"):
+        if type(content_kind) is not str or content_kind not in ("code", "text"):
             content_kind = "code" if any("```" in value for value in texts) else "unknown"
         expected = feedback.get("expected_option")
         actual = result.get("suggestion")
@@ -70,12 +71,15 @@ def select_teacher_candidates(rows: list[dict], *, limit: int, now: float) -> li
         age_days = max(0, now - created) / 86400
         score += min(3, age_days)
         language = sample.get("language", "unknown")
+        if type(language) is not str or not 1 <= len(language) <= 32 or not language.strip():
+            raise ValueError("invalid queue language metadata")
+        language = language.strip().casefold()
         language = language if language in ("cs", "en") else "other"
         # A prediction is a sampling hint, never a gold label.
         hint = result.get("suggestion")
         hint = hint if type(hint) is str and 0 < len(hint) <= 64 else "unknown"
         candidates.append({"id": qid, "created": created, "score": score, "reasons": reasons,
-                           "language": language, "hint": hint, "kind": content_kind, "task": row["task"]})
+                           "language": language, "hint": hint, "kind": content_kind, "task": task})
     frequencies = Counter((c["task"], c["hint"]) for c in candidates)
     selected, selected_languages, selected_hints, selected_kinds, selected_tasks = [], Counter(), Counter(), Counter(), Counter()
     while candidates and len(selected) < limit:
