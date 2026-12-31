@@ -47,3 +47,21 @@ def test_readiness_without_targets_reports_counts_only(tmp_path):
     assert set(result["roles"]) == {"decision", "embedding", "preprocessing"}
     assert all(role["approved_groups"] == 0 for role in result["roles"].values())
     assert all("target_groups" not in role for role in result["roles"].values())
+
+
+def test_readiness_cli_supports_counts_only(capsys, monkeypatch, tmp_path):
+    import json
+    import sys
+
+    from local_ai_hub.model_pipeline import ModelPipelineStore
+    from tools.model_training.data_readiness import main
+
+    store = ModelPipelineStore(tmp_path / "pipeline.sqlite3")
+    monkeypatch.setattr(sys, "argv", ["data_readiness", "--database", str(store.path)])
+
+    main()
+    result = json.loads(capsys.readouterr().out)
+
+    assert result["qualification"] == "not_assessed"
+    assert result["target_status"] == "not_configured"
+    assert set(result["roles"]) == {"decision", "embedding", "preprocessing"}
