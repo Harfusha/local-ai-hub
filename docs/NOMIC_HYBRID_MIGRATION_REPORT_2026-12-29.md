@@ -112,3 +112,20 @@ distinct input digests inside each group. New request IDs alone cannot turn a
 repeated query or document into independent evidence. This verifies request
 independence only; it does not supply held-out retrieval rankings or authorize
 qualification or activation.
+
+**Cross-device route checkpoint (2026-12-31; operator-reported, artifact not
+available in this checkout):** the requested target is Nomic Q5 256D on CPU for
+the notebook and CUDA for ADC. The reported notebook snapshot still ran BGE on
+OpenVINO NPU, so it does not demonstrate the requested Nomic CPU route or a
+completed cutover. Reported Nomic results include 12/12 paired ranking matches
+across four variants and a long T4/HTTP8 mixed query/document workload at 4.1707
+document-share requests/s versus 2.3093 for T2; that mixed rate is not isolated
+documents/s. A separate short T4/HTTP8 Base64 run reportedly measured 24.84
+documents/s and about 529 MB. The referenced scorer file
+`C:\AI\benchmarks\ntb-optimized-native-profile-20261231\nomic-long12-score.json`
+was not present on this checkout when checked. Treat these figures as
+operator-reported evidence only: they do not prove current runtime placement,
+held-out retrieval qualification, CPU shadow-index coverage, or activation.
+Keep CPU and CUDA indexes isolated by runtime fingerprint, retain BGE until
+both routes have their own held-out query/document evidence and exact shadow
+coverage, and do not infer a production switch from synthetic owner measurements.
