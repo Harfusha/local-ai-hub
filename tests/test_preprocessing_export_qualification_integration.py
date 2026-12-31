@@ -3,11 +3,13 @@ from pathlib import Path
 
 from test_gguf_inspect import write_gguf
 from test_pipeline_export import _example, _seal
+from file_card_fixture import CONTRACT, file_card_prompt_text
+from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
 from tools.model_training.artifact_identity import artifact_sha256_map, sha256_file
 from tools.model_training.export_nomic_q5 import converter_source_digest
 from tools.model_training.epoch_checkpoint import base_snapshot_digest
 from tools.model_training.export_qwen_preprocessing import export_qwen_preprocessing
-from tools.model_training.preprocessing_holdout_adapter import run_reviewed_preprocessing_holdout
+from tools.model_training.preprocessing_holdout_adapter import run_reviewed_file_card_holdout
 from tools.model_training.qualify_preprocessing_candidate import _digest, qualify_preprocessing_candidate
 
 
@@ -66,7 +68,7 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         row["sample"]["provenance"]["source"] = "synthetic-fixture"
     manifest = _seal({"task_type": "preprocessing", "examples": examples})
     annotations = {row["record_id"]: {"language": row["record_id"], "phase": "cold",
-        "evidence": [{"field": "name", "start": 0, "end": len(row["sample"]["input"]["source"]),
+        "evidence": [{"field": "purpose", "start": 0, "end": len(row["sample"]["input"]["source"]),
                       "quote": row["sample"]["input"]["source"]}]} for row in examples[2:]}
     identities = {arm: {key: digit * 64 for key in
                   ("artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256")}
@@ -75,16 +77,16 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
     identities["candidate"]["hardware_sha256"] = identities["baseline"]["hardware_sha256"]
 
     def execute(prompt, arm):
-        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": file_card_prompt_text(prompt),
                 "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 50}
 
-    schema = {"type": "object", "required": ["name"]}
+    schema = FILE_CARD_GENERATION_SCHEMA
     reports = []
     for phase in ("cold", "warm"):
         for annotation in annotations.values():
             annotation["phase"] = phase
-        reports.append(run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
-            output_schema=schema, identities=identities, admitted=lambda *_: True, execute=execute,
+        reports.append(run_reviewed_file_card_holdout(manifest=manifest, annotations=annotations,
+            contract=CONTRACT, identities=identities, admitted=lambda *_: True, execute=execute,
             evidence_class="synthetic-fixture"))
     from tools.model_training.reviewed_qwen_speculation import run_reviewed_qwen_speculation
 
@@ -97,7 +99,7 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
         with_draft = mode == "with_draft"
         return {"identity": {**draft_identity, "draft_sha256": draft_identity["draft_sha256"] if with_draft else None},
                 "input_sha256": _digest(prompt["messages"]), "elapsed_ms": 30, "peak_vram_bytes": 50,
-                "response": {"choices": [{"message": {"content": '{"name":"card"}'}, "finish_reason": "stop"}],
+                "response": {"choices": [{"message": {"content": file_card_prompt_text(prompt)}, "finish_reason": "stop"}],
                              "timings": {"draft_n": 50 if with_draft else 0,
                                          "draft_n_accepted": 30 if with_draft else 0,
                                          "predicted_n": 12 if with_draft else 10,
@@ -110,11 +112,14 @@ def test_synthetic_export_to_paired_qualification(tmp_path, monkeypatch):
     limits = {"min_exact_rate": .8, "min_schema_rate": .9, "min_completion_rate": .9,
               "min_fact_recall": .8, "max_exact_regression": 0, "max_fact_regression": 0,
               "max_p95_ms": 20, "max_ram_bytes": 200, "max_vram_bytes": 100,
-              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1}
+              "min_cases_per_language_phase": 1, "min_draft_acceptance": .5, "min_draft_speedup": 1.1,
+              "min_grounding_rate": .9, "min_reference_claim_precision": .8,
+              "min_reference_claim_recall": .8}
     result = qualify_preprocessing_candidate(reports=reports, report_sha256=[_digest(r) for r in reports],
-        identities=identities, pipeline_sha256=manifest["sha256"], contract_version="card-v1",
+        identities=identities, pipeline_sha256=manifest["sha256"], contract_version=CONTRACT,
         schema_sha256=_digest(schema), target="qwen35_4b_q4_dflash2", limits=limits,
         export_manifest=exported, export_manifest_sha256=_digest(exported),
+        holdout={"manifest": manifest, "annotations": annotations, "output_schema": schema},
         draft_receipt=draft, draft_receipt_sha256=measured["receipt_sha256"], draft_report=measured["report"])
     assert all(result["checks"].values())
     assert result["recommendation"] == "retain_baseline"

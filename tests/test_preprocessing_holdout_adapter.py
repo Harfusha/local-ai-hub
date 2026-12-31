@@ -1,6 +1,7 @@
 import pytest
 
 from test_pipeline_export import _example, _seal
+from file_card_fixture import file_card_prompt_text
 from tools.model_training.preprocessing_holdout_adapter import run_reviewed_preprocessing_holdout
 from local_ai_hub.preprocessing_paired_benchmark import _digest
 
@@ -16,7 +17,7 @@ def fixture():
     manifest = _seal({"task_type": "preprocessing", "examples": examples})
     source = examples[-1]["sample"]["input"]["source"]
     annotations = {"c": {"language": "en", "phase": "warm", "evidence": [
-        {"field": "name", "start": 0, "end": len(source), "quote": source}]}}
+        {"field": "purpose", "start": 0, "end": len(source), "quote": source}]}}
     identities = {arm: {key: digit * 64 for key in
                   ("artifact_sha256", "runtime_sha256", "hardware_sha256", "generation_sha256")}
                   for arm, digit in (("baseline", "a"), ("candidate", "b"))}
@@ -31,11 +32,11 @@ def test_reviewed_holdout_only_sends_prompts_to_admitted_runtime():
     def execute(prompt, arm):
         assert "expected" not in prompt and "evidence" not in prompt
         calls.append((prompt["id"], arm))
-        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": file_card_prompt_text(prompt),
                 "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 0}
 
     result = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
-        output_schema={"type": "object", "required": ["name"]}, identities=identities,
+        output_schema={"type": "object", "required": ["purpose"]}, identities=identities,
         admitted=lambda *_: True, execute=execute, evidence_class="synthetic-fixture")
     assert calls == [("c", "baseline"), ("c", "candidate")]
     assert result["metrics"]["candidate"]["required_fact_recall"] == 1
@@ -43,12 +44,12 @@ def test_reviewed_holdout_only_sends_prompts_to_admitted_runtime():
     assert result["activation_eligible"] is False
     annotations["c"]["phase"] = "cold"
     cold = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
-        output_schema={"type": "object", "required": ["name"]}, identities=identities,
+        output_schema={"type": "object", "required": ["purpose"]}, identities=identities,
         admitted=lambda *_: True, execute=execute, evidence_class="synthetic-fixture")
     assert cold["holdout_identity_sha256"] == result["holdout_identity_sha256"]
     annotations["c"]["language"] = "cs"
     changed = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
-        output_schema={"type": "object", "required": ["name"]}, identities=identities,
+        output_schema={"type": "object", "required": ["purpose"]}, identities=identities,
         admitted=lambda *_: True, execute=execute, evidence_class="synthetic-fixture")
     assert changed["holdout_identity_sha256"] != result["holdout_identity_sha256"]
 
@@ -57,10 +58,10 @@ def test_holdout_verification_rejects_substituted_prompt_and_case_ids():
     from tools.model_training.preprocessing_holdout_adapter import verify_preprocessing_holdout_reports
 
     manifest, annotations, identities = fixture()
-    schema = {"type": "object", "required": ["name"]}
+    schema = {"type": "object", "required": ["purpose"]}
 
     def execute(prompt, arm):
-        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": file_card_prompt_text(prompt),
                 "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 0}
 
     report = run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,

@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import pytest
+from file_card_fixture import CONTRACT, file_card_response
 
 
 def _seal(manifest):
@@ -21,13 +22,14 @@ from tools.model_training.manifest import validate_dataset_pair
 
 
 def _example(record_id: str, split: str, source: str) -> dict[str, object]:
+    response = file_card_response(source)
     return {
         "record_id": record_id,
         "group_id": f"group-{record_id}",
         "split": split,
         "sample": {
-            "input": {"source": source, "contract_version": "card-v1"},
-            "contract_version": "card-v1",
+            "input": {"source": source, "contract_version": CONTRACT},
+            "contract_version": CONTRACT,
             "model_version": "preprocessor-v1",
             "provenance": {"source": "authorized-local-fixture"},
         },
@@ -36,19 +38,17 @@ def _example(record_id: str, split: str, source: str) -> dict[str, object]:
                 "stage": "candidate",
                 "task": "preprocessing",
                 "proposal_schema_version": 1,
-                "input": {"source": source, "contract_version": "card-v1"},
+                "input": {"source": source, "contract_version": CONTRACT},
                 "raw_output": "synthetic raw output",
                 "reason": "Synthetic source checked.",
                 "teacher_verified": True,
                 "validator_version": "teacher-validation-v1",
                 "teacher": {"model": "local-teacher", "revision": "teacher-r1"},
                 "confidence": 0.94,
-                "evidence": [{"start": 0, "end": len(source), "quote": source}],
-                "ideal_output": '{"name":"card"}',
-                "label": {"name": "card"},
+                **response,
             },
             {"stage": "approved", "reviewer": "fixture-reviewer", "reason": "Source checked.",
-             "label": '{"name":"card"}'},
+             "label": response["ideal_output"]},
         ],
     }
 
@@ -127,7 +127,7 @@ def test_export_preserves_three_group_splits_and_passes_sft_validation(tmp_path)
     test_path.write_text(json.dumps(exported["test"][0]) + "\n", encoding="utf-8")
     checked = validate_dataset_pair(
         train_path, test_path, task_type="preprocessing_sft",
-        output_schema={"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+        output_schema={"type": "object", "required": ["purpose"], "properties": {"purpose": {"type": "string"}}},
     )
     assert checked["train_rows"] == checked["evaluation_rows"] == 1
 

@@ -109,3 +109,23 @@ def run_reviewed_preprocessing_holdout(*, manifest, annotations, output_schema, 
     result = run_paired_preprocessing(cases=cases, output_schema=output_schema, identities=identities,
                                       admitted=admitted, execute=execute, evidence_class=evidence_class)
     return {**result, **metadata}
+
+
+def run_reviewed_file_card_holdout(*, manifest, annotations, contract, identities,
+                                   admitted, execute, evidence_class="unverified"):
+    """Measure approved file cards with source-quote and reference-claim scoring."""
+    from local_ai_hub.teacher_file_card_contract import file_card_schema_for_contract
+    from local_ai_hub.preprocessing_file_card_benchmark import run_paired_file_card_preprocessing
+
+    schema = file_card_schema_for_contract(contract)
+    if schema is None:
+        raise ValueError("supported file-card contract required")
+    cases, metadata = prepare_reviewed_preprocessing_holdout(
+        manifest=manifest, annotations=annotations, output_schema=schema, evidence_class=evidence_class)
+    if metadata["contract_version"] != contract:
+        raise ValueError("file-card holdout contract mismatch")
+    result = run_paired_file_card_preprocessing(
+        cases=cases, contract=contract, identities=identities, admitted=admitted,
+        execute=execute, evidence_class=evidence_class)
+    grounding = {key: value for key, value in result.items() if key != "paired_report"}
+    return {**result["paired_report"], **metadata, "file_card_grounding": grounding}

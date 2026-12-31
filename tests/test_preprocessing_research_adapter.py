@@ -40,7 +40,7 @@ def fixture(tmp_path, target="qwen35_4b_q4_dflash2"):
            "base_model": str(base), "revision": revision, "train_file": str(data / "train.jsonl"),
            "evaluation_file": str(data / "dev.jsonl"), "output_dir": str(store / "research"),
            "system_prompt": "Return grounded JSON.",
-           "output_schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+           "output_schema": {"type": "object", "required": ["purpose"], "properties": {"purpose": {"type": "string"}}},
            "approved_manifest_sha256": hashlib.sha256(approved_path.read_bytes()).hexdigest(),
            "preprocessing_target": {"model_family": "gemma4-e2b" if gemma else "qwen3.5-4b",
                                     "deployment_quantization": "QAT-Q4_0" if gemma else "Q4_K_M",

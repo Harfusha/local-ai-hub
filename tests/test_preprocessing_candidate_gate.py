@@ -101,7 +101,9 @@ def test_synthetic_never_promotes_and_reviewed_evidence_is_shadow_only(monkeypat
 
 def test_gate_rebuilds_full_bilingual_holdout_before_recommendation():
     from test_pipeline_export import _example, _seal
-    from tools.model_training.preprocessing_holdout_adapter import run_reviewed_preprocessing_holdout
+    from file_card_fixture import CONTRACT, file_card_prompt_text
+    from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
+    from tools.model_training.preprocessing_holdout_adapter import run_reviewed_file_card_holdout
 
     examples = [_example("train", "train", "Training source Alpha."),
                 _example("dev", "dev", "Development source Beta."),
@@ -110,29 +112,32 @@ def test_gate_rebuilds_full_bilingual_holdout_before_recommendation():
     for row in examples:
         row["sample"]["provenance"]["source"] = "synthetic-fixture"
     manifest = _seal({"task_type": "preprocessing", "examples": examples})
-    schema = {"type": "object"}
+    schema = FILE_CARD_GENERATION_SCHEMA
     annotations = {}
     for row in examples[2:]:
         source = row["sample"]["input"]["source"]
         annotations[row["record_id"]] = {"language": row["record_id"], "phase": "warm",
-            "evidence": [{"field": "name", "start": 0, "end": len(source), "quote": source}]}
+            "evidence": [{"field": "purpose", "start": 0, "end": len(source), "quote": source}]}
     args = fixture("gemma4_e2b_qat_q4")
     identities = args["identities"]
 
     def execute(prompt, arm):
-        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": '{"name":"card"}',
+        return {"identity": identities[arm], "input_sha256": _digest(prompt), "text": file_card_prompt_text(prompt),
                 "complete": True, "elapsed_ms": 10, "output_tokens": 2, "ram_bytes": 100, "vram_bytes": 0}
 
     reports = []
     for phase in ("cold", "warm"):
         for annotation in annotations.values():
             annotation["phase"] = phase
-        reports.append(run_reviewed_preprocessing_holdout(manifest=manifest, annotations=annotations,
-            output_schema=schema, identities=identities, admitted=lambda *_: True, execute=execute,
+        reports.append(run_reviewed_file_card_holdout(manifest=manifest, annotations=annotations,
+            contract=CONTRACT, identities=identities, admitted=lambda *_: True, execute=execute,
             evidence_class="synthetic-fixture"))
     args.update(reports=reports, report_sha256=[_digest(report) for report in reports],
-                pipeline_sha256=manifest["sha256"],
+                pipeline_sha256=manifest["sha256"], contract_version=CONTRACT,
+                schema_sha256=_digest(schema),
                 holdout={"manifest": manifest, "annotations": annotations, "output_schema": schema})
+    args["limits"].update(min_grounding_rate=.9, min_reference_claim_precision=.8,
+                          min_reference_claim_recall=.8)
     result = qualify_preprocessing_candidate(**args)
     assert result["holdout_content_verified"] is True
     assert result["recommendation"] == "retain_baseline"

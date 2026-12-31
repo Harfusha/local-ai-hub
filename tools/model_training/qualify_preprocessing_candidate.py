@@ -261,6 +261,25 @@ def qualify_preprocessing_candidate(*, reports, report_sha256, identities, pipel
             ) else "synthetic-fixture",
         )
         holdout_verified = True
+    if contract_version.startswith("file-card:"):
+        from local_ai_hub.teacher_file_card_contract import file_card_schema_for_contract
+        from local_ai_hub.preprocessing_file_card_benchmark import verify_file_card_grounding
+        from .preprocessing_holdout_adapter import prepare_reviewed_preprocessing_holdout
+
+        if not holdout_verified or holdout["output_schema"] != file_card_schema_for_contract(contract_version):
+            raise ValueError("reviewed file-card holdout and exact schema required")
+        thresholds = ("min_grounding_rate", "min_reference_claim_precision", "min_reference_claim_recall")
+        if any(name not in limits or _number(limits[name], name) > 1 for name in thresholds):
+            raise ValueError("explicit file-card grounding limits required")
+        cases, _ = prepare_reviewed_preprocessing_holdout(
+            **holdout, evidence_class=reports[0]["evidence_class"])
+        for index, report in enumerate(reports):
+            candidate_metrics = verify_file_card_grounding(report, cases, contract_version)["candidate"]
+            for language, values in candidate_metrics["by_language"].items():
+                for metric, threshold in zip(("grounding_rate", "reference_claim_precision",
+                                              "reference_claim_recall"), thresholds, strict=True):
+                    value = values[metric]
+                    checks[f"file_card/{index}/{language}/{metric}"] = value is not None and value >= limits[threshold]
     reviewed = (holdout_verified and export_manifest["data_class"] == "operator-reviewed-local"
                 and all(report["evidence_class"] == "operator-reviewed-local" for report in reports))
     if draft_receipt is not None:
