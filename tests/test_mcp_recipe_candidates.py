@@ -87,7 +87,19 @@ def test_recipe_candidates_mcp_plan_uses_existing_non_executing_discovery(monkey
     from local_ai_hub import http_routes_post
 
     request = {"role": "embedding", "hardware": {"capabilities": {}, "available_resources": {}}}
-    plan = {"schema": "hub-recipe-discovery-plan/1", "execution": {"performed": False}}
+    plan = {
+        "schema": "hub-recipe-discovery-plan/1",
+        "execution": {"performed": False},
+        "discovery_next_steps": {
+            "status": "capability_evidence_required",
+            "capability_evidence_gaps": [{
+                "candidate_id": "cuda_candidate", "status": "unknown", "confidence": "unknown",
+                "missing_capabilities": ["cuda"], "runnable": False,
+                "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+            }],
+            "execution_authorized": False,
+        },
+    }
     monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
     monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
     monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
