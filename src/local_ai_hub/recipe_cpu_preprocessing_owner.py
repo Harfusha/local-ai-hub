@@ -101,7 +101,7 @@ class CpuPreprocessingOwner:
                     or profile["route_settings"].get("gpu_layers") != 0):
                 return False
             executable = Path(paths["runtime:llama-server.exe"])
-            threads = spec["config"].get("threads")
+            threads = spec["config"].get("threads", candidate["recipe"].get("threads"))
             if type(threads) is not int or not 1 <= threads <= 256:
                 return False
             command = RecipeStockCommandFactory(

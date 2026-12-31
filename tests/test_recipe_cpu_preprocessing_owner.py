@@ -59,7 +59,7 @@ def test_owned_lifecycle_uses_lease_and_cleans_up(monkeypatch, tmp_path):
 
     candidate = selected_stock_recipe_candidates("preprocessing")[-1]
     spec = {"role": "preprocessing", "workload": {"suite_id": "test", "data_sha256": "b" * 64},
-            "seed": 7, "methodology": {"id": "test"}, "config": candidate["recipe"]}
+            "seed": 7, "methodology": {"id": "test"}, "config": {"batch_size": 128}}
     experiment = canonical_experiment_identity(candidate, spec)
     instance = owner()
     instance.stages[experiment] = SimpleNamespace(profile_id="gemma-cpu-short-4k", manifest_sha256="c" * 64)
