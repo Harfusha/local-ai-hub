@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,46 @@ def test_cli_lists_metadata_and_shows_only_exact_record(tmp_path, capsys):
 
     code, shown = _run(tmp_path, capsys, "show", inserted["record_id"])
     assert code == 0 and shown["sample"]["input"]["features"] == {"tokens": 401}
+
+
+def test_synthetic_decision_fixture_runs_through_shared_training_job_receipt(tmp_path, capsys):
+    store = _store(tmp_path)
+    for index in range(100):
+        label = "compact" if index % 2 == 0 else "standard"
+        sample = {
+            "task_types": ["context_budget"], "role": "context_budget",
+            "input": {"features": {"current_tokens": 500 if label == "compact" else 6000}},
+            "allowed_options": ["compact", "standard"],
+            "contract_version": "laya-decision-v1", "model_version": "synthetic-baseline",
+            "group_id": f"synthetic-project-{index}",
+            "provenance": {"source": "synthetic-fixture", "source_id": f"synthetic-{index}"},
+            "quality": {"status": "unreviewed"},
+        }
+        record = store.record(sample, capture_authorized=True)
+        store.transition(record["record_id"], "normalized", {"normalizer": "fixture-v1"})
+        store.transition(record["record_id"], "candidate", {"selection": "fixture"})
+        store.transition(record["record_id"], "approved", {
+            "reviewer": "fixture-reviewer", "reason": "synthetic pipeline test only", "label": label,
+        })
+
+    code, trained = _run(
+        tmp_path, capsys, "train-decision", "--task-type", "context_budget",
+        "--job-id", "synthetic-context-budget", "--seed", "17",
+    )
+    assert code == 0
+    assert trained["state"] == "complete"
+    assert trained["qualification"] == "training_only_not_qualified"
+    assert Path(tmp_path, trained["artifact"]).is_file()
+    assert Path(tmp_path, trained["report"]).is_file()
+    job = store.get_job("synthetic-context-budget")
+    assert job["state"] == "complete"
+    assert job["manifest_sha256"] == trained["manifest_sha256"]
+
+    code, reused = _run(
+        tmp_path, capsys, "train-decision", "--task-type", "context_budget",
+        "--job-id", "synthetic-context-budget", "--seed", "17",
+    )
+    assert code == 0 and reused["reused"] is True
 
 
 def test_cli_approve_valid_label_then_build_immutable_manifest(tmp_path, capsys, monkeypatch):

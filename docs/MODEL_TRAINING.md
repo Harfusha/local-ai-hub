@@ -38,9 +38,9 @@ Decision capture is also opt-in: set `training_capture.enabled=true`, `training_
 
 ## Shared pipeline operator CLI
 
-The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher, infer labels, or train a model. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
+The local operator CLI can inspect and review records in the shared pipeline store. It requires an absolute installation state directory; it does not start a teacher or infer labels. `show` reveals one exact record, so use it only for an authorized local review. Approval requires a label from that record's `allowed_options` and a reason; rejected or approved records cannot be relabeled through this CLI. Manifest export includes only approved rows and writes an immutable content-addressed file under the state directory.
 
-The shared store's job receipts are metadata only; they do not execute or schedule training. A new job starts as `queued`, then follows explicit state transitions. Resume updates require the latest revision and preserve the original recipe and manifest digest; a changed recipe or dataset needs a new job ID. `complete` and `cancelled` are terminal.
+`train-decision` runs the classical CPU trainer synchronously from the store's human-approved manifest and writes its candidate and report under `model_training/jobs/<job-id>`. Its shared job receipt starts as `queued`, then records `running` and `complete` or `failed`. Reruns verify deterministic existing outputs; recipe and manifest digest stay immutable for that job ID. This is not a background scheduler or teacher queue. `complete` and `cancelled` are terminal.
 
 ```powershell
 python -m tools.model_training.pipeline_cli --state-dir $stateDir summary
@@ -49,6 +49,7 @@ python -m tools.model_training.pipeline_cli --state-dir $stateDir show RECORD_ID
 python -m tools.model_training.pipeline_cli --state-dir $stateDir approve RECORD_ID --label compact --reason "Reviewed against the task outcome"
 python -m tools.model_training.pipeline_cli --state-dir $stateDir reject RECORD_ID --reason "Insufficient evidence"
 python -m tools.model_training.pipeline_cli --state-dir $stateDir build-manifest --task-type context_budget
+python -m tools.model_training.pipeline_cli --state-dir $stateDir train-decision --task-type context_budget --job-id context-budget-seed-17 --seed 17
 python -m tools.model_training.pipeline_cli --state-dir $stateDir delete RECORD_ID --confirm-record-id RECORD_ID
 python -m tools.model_training.pipeline_cli --state-dir $stateDir activate --role context_budget --artifact candidate.json --qualification qualification.json --contract-version laya-decision-v1 --expected-revision 0 --reason "Paired qualification passed" --confirm-role context_budget
 python -m tools.model_training.pipeline_cli --state-dir $stateDir rollback --role context_budget --target-revision 1 --expected-revision 2 --reason "Restore prior qualified artifact" --confirm-role context_budget

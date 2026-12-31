@@ -6,6 +6,7 @@ teacher, train a model, qualify a candidate, or activate an artifact.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import getpass
 import json
 import os
@@ -17,10 +18,12 @@ from typing import Any, Sequence
 try:
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
+    from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
 except ImportError:  # Running the module from a source checkout.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     from local_ai_hub.model_pipeline import ModelPipelineStore
     from local_ai_hub.decision_artifacts import activate_candidate, rollback_role
+    from tools.model_training.train_decision_classical import train_manifest, write_artifact, write_report
 
 
 def _state_dir(raw: str) -> Path:
@@ -110,6 +113,96 @@ def _reject(store: ModelPipelineStore, record_id: str, reason: str) -> dict[str,
     return {"record_id": record_id, "stage": "rejected"}
 
 
+def _run_decision_training(store: ModelPipelineStore, state_dir: Path, *, task_type: str,
+                           job_id: str, seed: int) -> dict[str, Any]:
+    if not isinstance(job_id, str) or not job_id or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in job_id):
+        raise ValueError("job_id must contain only letters, digits, dot, underscore, or hyphen")
+    if type(seed) is not int or not 0 <= seed <= 2**31 - 1:
+        raise ValueError("seed must be an integer from 0 through 2147483647")
+    if not task_type or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in task_type):
+        raise ValueError("task_type must contain only letters, digits, dot, underscore, or hyphen")
+    manifest = store.build_manifest(task_type=task_type)
+    manifest_sha = manifest["sha256"]
+    model_dir = state_dir / "model_training"
+    datasets = model_dir / "datasets"
+    jobs = model_dir / "jobs"
+    for path in (datasets, jobs):
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            raise ValueError("job output directory cannot be a symlink or junction")
+        path.mkdir(parents=True, exist_ok=True)
+    manifest_path = datasets / f"{task_type}-{manifest_sha}.json"
+    expected_manifest = (json.dumps(manifest, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    if manifest_path.exists():
+        if manifest_path.is_symlink() or manifest_path.read_bytes() != expected_manifest:
+            raise ValueError("existing content-addressed manifest does not match")
+    else:
+        store.write_manifest(manifest_path, manifest)
+    job_dir = jobs / job_id
+    if job_dir.is_symlink() or (hasattr(job_dir, "is_junction") and job_dir.is_junction()):
+        raise ValueError("job output directory cannot be a symlink or junction")
+    job_dir.mkdir(parents=True, exist_ok=True)
+    recipe = {"kind": "decision_classical", "role": task_type, "seed": seed, "trainer_version": 1}
+    current = store.get_job(job_id)
+    if current is not None and (current["recipe"] != recipe or current["manifest_sha256"] != manifest_sha):
+        raise ValueError("job recipe and manifest are immutable; create a new job ID")
+    if current is None:
+        revision = store.save_job(job_id, recipe, manifest_sha, "queued")
+    else:
+        if current["state"] == "complete":
+            return {"job_id": job_id, "state": "complete", "revision": current["revision"],
+                    "checkpoint": current["checkpoint"], "reused": True}
+        if current["state"] == "running":
+            raise ValueError("job is already running; inspect its receipt before retrying")
+        if current["state"] == "failed":
+            revision = store.save_job(job_id, recipe, manifest_sha, "queued",
+                                      current["checkpoint"], expected_revision=current["revision"])
+        elif current["state"] == "paused":
+            revision = current["revision"]
+        elif current["state"] == "queued":
+            revision = current["revision"]
+        else:
+            raise ValueError(f"job cannot run from state {current['state']}")
+    revision = store.save_job(job_id, recipe, manifest_sha, "running", expected_revision=revision)
+    artifact_path = job_dir / "candidate.json"
+    report_path = job_dir / "training-report.json"
+    if any(path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+           for path in (artifact_path, report_path)):
+        raise ValueError("job artifacts cannot be symlinks or junctions")
+    try:
+        artifact, report = train_manifest(manifest, role=task_type, seed=seed)
+        if artifact_path.exists():
+            existing_artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+            if existing_artifact != artifact:
+                raise ValueError("existing job artifact does not match deterministic rerun")
+            artifact_sha = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+        else:
+            artifact_sha = write_artifact(artifact_path, artifact)
+        report["artifact_sha256"] = artifact_sha
+        if report_path.exists():
+            existing_report = json.loads(report_path.read_text(encoding="utf-8"))
+            if existing_report != report:
+                raise ValueError("existing job report does not match deterministic rerun")
+        else:
+            write_report(report_path, report)
+        checkpoint = {
+            "artifact": str(artifact_path.relative_to(state_dir)),
+            "artifact_sha256": artifact_sha,
+            "report": str(report_path.relative_to(state_dir)),
+            "report_sha256": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+            "qualification": report.get("qualification"),
+            "example_count": sum(report.get("split_counts", {}).values()),
+        }
+        revision = store.save_job(job_id, recipe, manifest_sha, "complete", checkpoint,
+                                  expected_revision=revision)
+    except Exception as exc:
+        store.save_job(job_id, recipe, manifest_sha, "failed",
+                       {"error_type": type(exc).__name__}, expected_revision=revision)
+        raise
+    return {"job_id": job_id, "state": "complete", "revision": revision,
+            "manifest_sha256": manifest_sha, **checkpoint}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", required=True)
@@ -135,6 +228,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = sub.add_parser("build-manifest")
     manifest.add_argument("--task-type", required=True)
     manifest.add_argument("--output")
+    train = sub.add_parser("train-decision")
+    train.add_argument("--task-type", required=True)
+    train.add_argument("--job-id", required=True)
+    train.add_argument("--seed", type=int, default=17)
     activate = sub.add_parser("activate")
     activate.add_argument("--role", required=True)
     activate.add_argument("--artifact", required=True)
@@ -180,6 +277,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             byte_digest = store.write_manifest(target, value)
             result = {"output": str(target), "manifest_sha256": value["sha256"],
                       "file_sha256": byte_digest, "examples": len(value["examples"])}
+        elif args.command == "train-decision":
+            result = _run_decision_training(store, state_dir, task_type=args.task_type,
+                                            job_id=args.job_id, seed=args.seed)
         elif args.command == "activate":
             if args.confirm_role != args.role:
                 raise ValueError("--confirm-role must exactly match role")
