@@ -508,4 +508,3 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "activation_authorized": False,
         })
     return result
-
