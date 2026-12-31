@@ -1833,6 +1833,12 @@ class HTTPPostRoutesMixin:
                     self._send(200, result); return
                 self._send(200, services_module.APP.services.task_scaffold(payload)); return
             if 'post_models_manage_1' in post_route_ids:
+                if type(payload.get("action")) is str and payload["action"] == "qualified_cpu_preprocessing_settings":
+                    from .recipe_preprocessing_settings_http import handle_preprocessing_settings
+
+                    result = handle_preprocessing_settings(self, payload)
+                    status, body = services_module._api_result_http_response(result)
+                    self._send(status, body); return
                 if type(payload.get("action")) is str and payload["action"] == "smoke_staged_cpu_preprocessing":
                     from .recipe_preprocessing_smoke_http import handle_staged_preprocessing_smoke
 

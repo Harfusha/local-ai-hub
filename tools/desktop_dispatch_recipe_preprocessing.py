@@ -13,7 +13,9 @@ import uuid
 
 def prepare_request(args: dict, *, root: Path) -> dict:
     if (type(args) is not dict or set(args) != {"action", "confirmed", "request_path", "request_sha256"}
-            or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing"}
+            or args["action"] not in {"evaluate_cpu_preprocessing_recipes", "smoke_staged_cpu_preprocessing",
+                "preview_qualified_cpu_preprocessing_settings", "apply_qualified_cpu_preprocessing_settings",
+                "rollback_qualified_cpu_preprocessing_settings"}
             or args["confirmed"] is not True
             or type(args["request_path"]) is not str or type(args["request_sha256"]) is not str
             or re.fullmatch(r"[a-f0-9]{64}", args["request_sha256"]) is None):
@@ -32,13 +34,20 @@ def prepare_request(args: dict, *, root: Path) -> dict:
         raise ValueError("Request size or SHA-256 does not match.")
     from local_ai_hub.preprocessing_paired_benchmark import _strict_json
     data = _strict_json(raw.decode("utf-8"))
-    fields = ({"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
+    settings_actions = {"preview_qualified_cpu_preprocessing_settings": "preview",
+                        "apply_qualified_cpu_preprocessing_settings": "apply",
+                        "rollback_qualified_cpu_preprocessing_settings": "rollback"}
+    fields = ({"settings_action", "settings_request"} if args["action"] in settings_actions else
+              {"expected_plan_sha256", "stage_receipt_sha256", "memory_limit_mib"}
               if args["action"] == "smoke_staged_cpu_preprocessing" else
               {"comparison_id", "hardware_sha256", "memory_limit_mib", "arms", "cases", "output_schema",
                "stage_receipt_b64", "stage_receipt_sha256"})
     if type(data) is not dict or set(data) != fields:
         raise ValueError("Invalid preprocessing request fields.")
-    return {**data, "action": args["action"], "confirm": True, "run_id": uuid.uuid4().hex,
+    if args["action"] in settings_actions and data["settings_action"] != settings_actions[args["action"]]:
+        raise ValueError("Settings operation does not match the confirmed action.")
+    action = "qualified_cpu_preprocessing_settings" if args["action"] in settings_actions else args["action"]
+    return {**data, "action": action, "confirm": True, "run_id": uuid.uuid4().hex,
             "valid_until": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
 
 

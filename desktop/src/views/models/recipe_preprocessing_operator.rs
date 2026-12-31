@@ -6,7 +6,7 @@ struct Inputs {
     path: String,
     sha256: String,
     confirmed: bool,
-    smoke: bool,
+    mode: u8,
 }
 
 fn label(locale: Locale, english: &'static str, czech: &'static str) -> &'static str {
@@ -41,21 +41,29 @@ pub(super) fn controls(
             "Porovnání CPU preprocessing receptů",
         ),
         |ui| {
-            ui.small(if inputs.smoke {
-                label(locale,
+            ui.small(match inputs.mode {
+                1 => label(locale,
                     "Runs one native smoke check on a staged pack. No download or activation.",
-                    "Spustí jeden nativní smoke test připraveného packu. Bez stahování a aktivace.")
-            } else {
-                label(locale,
+                    "Spustí jeden nativní smoke test připraveného packu. Bez stahování a aktivace."),
+                2 => label(locale, "Preview the reviewed settings request. No settings are written.",
+                    "Náhled schváleného požadavku. Nastavení se nezapisuje."),
+                3 => label(locale, "Write the reviewed settings projection. Runtime reload is separate.",
+                    "Zapíše schválenou projekci nastavení. Načtení runtime je samostatné."),
+                4 => label(locale, "Restore the prior settings revision from the reviewed receipt.",
+                    "Obnoví předchozí revizi nastavení ze schváleného dokladu."),
+                _ => label(locale,
                     "Runs a reviewed comparison on an already staged pack. No download or activation.",
-                    "Spustí schválené porovnání na připraveném packu. Bez stahování a aktivace.")
+                    "Spustí schválené porovnání na připraveném packu. Bez stahování a aktivace."),
             });
-            let previous_smoke = inputs.smoke;
+            let previous_mode = inputs.mode;
             ui.horizontal(|ui| {
-                ui.radio_value(&mut inputs.smoke, false, label(locale, "Comparison", "Porovnání"));
-                ui.radio_value(&mut inputs.smoke, true, label(locale, "Staged smoke", "Smoke připraveného packu"));
+                ui.radio_value(&mut inputs.mode, 0, label(locale, "Comparison", "Porovnání"));
+                ui.radio_value(&mut inputs.mode, 1, label(locale, "Staged smoke", "Smoke připraveného packu"));
+                ui.radio_value(&mut inputs.mode, 2, label(locale, "Preview", "Náhled"));
+                ui.radio_value(&mut inputs.mode, 3, label(locale, "Apply", "Zapsat"));
+                ui.radio_value(&mut inputs.mode, 4, label(locale, "Rollback", "Vrátit"));
             });
-            if previous_smoke != inputs.smoke {
+            if previous_mode != inputs.mode {
                 inputs.confirmed = false;
             }
             ui.label(label(
@@ -73,8 +81,20 @@ pub(super) fn controls(
                 &mut inputs.confirmed,
                 label(
                     locale,
-                    if inputs.smoke { "I authorize this exact staged CPU smoke." } else { "I authorize this exact CPU comparison." },
-                    if inputs.smoke { "Schvaluji tento přesný CPU smoke." } else { "Schvaluji toto přesné CPU porovnání." },
+                    match inputs.mode {
+                        1 => "I authorize this exact staged CPU smoke.",
+                        2 => "I authorize this settings preview.",
+                        3 => "I authorize writing this settings projection.",
+                        4 => "I authorize restoring this settings revision.",
+                        _ => "I authorize this exact CPU comparison.",
+                    },
+                    match inputs.mode {
+                        1 => "Schvaluji tento přesný CPU smoke.",
+                        2 => "Schvaluji tento náhled nastavení.",
+                        3 => "Schvaluji zápis této projekce nastavení.",
+                        4 => "Schvaluji obnovu této revize nastavení.",
+                        _ => "Schvaluji toto přesné CPU porovnání.",
+                    },
                 ),
             );
             let ready =
@@ -82,10 +102,12 @@ pub(super) fn controls(
             if ui
                 .add_enabled(
                     ready,
-                    egui::Button::new(if inputs.smoke {
-                        label(locale, "Run staged smoke", "Spustit smoke")
-                    } else {
-                        label(locale, "Run comparison", "Spustit porovnání")
+                    egui::Button::new(match inputs.mode {
+                        1 => label(locale, "Run staged smoke", "Spustit smoke"),
+                        2 => label(locale, "Preview settings", "Náhled nastavení"),
+                        3 => label(locale, "Apply settings", "Zapsat nastavení"),
+                        4 => label(locale, "Roll back settings", "Vrátit nastavení"),
+                        _ => label(locale, "Run comparison", "Spustit porovnání"),
                     }),
                 )
                 .clicked()
@@ -94,7 +116,13 @@ pub(super) fn controls(
                 request = Some(super::request(
                     "model_manage",
                     json!({
-                        "action": if inputs.smoke { "smoke_staged_cpu_preprocessing" } else { "evaluate_cpu_preprocessing_recipes" },
+                        "action": match inputs.mode {
+                            1 => "smoke_staged_cpu_preprocessing",
+                            2 => "preview_qualified_cpu_preprocessing_settings",
+                            3 => "apply_qualified_cpu_preprocessing_settings",
+                            4 => "rollback_qualified_cpu_preprocessing_settings",
+                            _ => "evaluate_cpu_preprocessing_recipes",
+                        },
                         "confirmed": true,
                         "request_path": inputs.path,
                         "request_sha256": inputs.sha256

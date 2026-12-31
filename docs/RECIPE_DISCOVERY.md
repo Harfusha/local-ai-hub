@@ -232,3 +232,16 @@ and records signed evidence only after confirmed cleanup. It returns an
 `install_receipt_sha256` for the settings preview. Settings application and
 runtime activation remain separate authorized operations. Do not retry an
 unconfirmed request before inspecting its journal and resource state.
+
+## Desktop settings operations
+
+The preprocessing operator panel supports separate Preview, Apply and Rollback
+actions. Select the matching action and confirm the exact request file SHA-256.
+The file under `C:/AI/benchmarks` contains `settings_action` and
+`settings_request`. Preview uses `expected_plan_sha256`,
+`install_receipt_sha256` and `memory_limit_mib`. Apply also requires
+`expected_projection_sha256` from the reviewed preview. Rollback uses
+`{"receipt": {...}}` as its settings request and the receipt returned by Apply.
+The selected action must match the file. The Hub checks the local operator,
+journal identity, expiry and configuration revision. No action restarts a
+service or proves runtime activation.

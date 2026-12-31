@@ -30,6 +30,20 @@ def test_request_requires_confirmation_and_exact_file(tmp_path):
         m.prepare_request(args, root=tmp_path / "missing")
 
 
+def test_settings_action_must_match_reviewed_file(tmp_path):
+    data = {"settings_action": "apply", "settings_request": {"expected_projection_sha256": "a" * 64}}
+    raw = json.dumps(data).encode()
+    path = tmp_path / "settings.json"
+    path.write_bytes(raw)
+    args = {"action": "apply_qualified_cpu_preprocessing_settings", "confirmed": True,
+            "request_path": str(path), "request_sha256": hashlib.sha256(raw).hexdigest()}
+    payload = m.prepare_request(args, root=tmp_path)
+    assert payload["action"] == "qualified_cpu_preprocessing_settings"
+    assert payload["settings_action"] == "apply"
+    with pytest.raises(ValueError, match="does not match"):
+        m.prepare_request({**args, "action": "preview_qualified_cpu_preprocessing_settings"}, root=tmp_path)
+
+
 def test_desktop_routes_explicit_smoke_confirmation(monkeypatch):
     from tools.desktop_dispatch_models import dispatch_models
 
