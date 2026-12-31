@@ -113,6 +113,13 @@ def test_untrusted_or_incomplete_attempts_never_satisfy_baseline_receipt():
     assert untrusted["benchmark"]["schedule"][0]["status"] == "attempted_unqualified"
     assert untrusted["benchmark"]["measurement_evidence"]["state"] == "unverified_input_ignored"
 
+    tuning_id = initial["benchmark"]["schedule"][1]["experiment_id"]
+    unverified_tuning = build_recipe_discovery_plan(
+        hardware=hardware, candidates=[candidate], role="fast_code",
+        measurements=[{"experiment_id": tuning_id, "completed": True}],
+    )
+    assert tuning_id in {item["experiment_id"] for item in unverified_tuning["benchmark"]["schedule"]}
+
     incomplete = _measurement("baseline", candidate["id"], "same", quality_score=0.9, duration_ms=80)
     incomplete["experiment_id"] = baseline_id
     incomplete["native_execution"] = False
@@ -192,9 +199,11 @@ def test_completed_experiment_identity_suppresses_exact_repeat():
     candidate = _candidate()
     initial = build_recipe_discovery_plan(hardware=hardware, candidates=[candidate], role="fast_code")
     known_id = next(item["id"] for item in initial["experiments"] if item["option_id"] == "threads-8")
+    verified = _measurement("repeat", candidate["id"], "same", quality_score=0.9, duration_ms=80)
+    verified["experiment_id"] = known_id
     repeated = build_recipe_discovery_plan(
         hardware=hardware, candidates=[candidate], role="fast_code",
-        measurements=[{"experiment_id": known_id, "completed": True}],
+        measurements=[verified], trusted_measurements=True,
     )
     assert all(item["id"] != known_id for item in repeated["experiments"])
     assert any(item["option_id"] == "large-context" for item in repeated["experiments"])

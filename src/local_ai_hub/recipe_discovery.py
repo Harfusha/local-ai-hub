@@ -309,7 +309,7 @@ def build_recipe_discovery_plan(
             if any(name not in features for name in _requirements(option.get("requires"))):
                 continue
             experiment_id = _experiment_id(candidate, option)
-            if experiment_id in completed_experiment_ids:
+            if experiment_id in qualified_experiment_ids:
                 continue
             risks = option.get("risks", ())
             experiments.append({
