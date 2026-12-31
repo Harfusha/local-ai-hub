@@ -323,14 +323,22 @@ def aggregate_candidate_measurements(packets: list[dict[str, Any]], *, languages
     _need(type(packets) is list and 0 < len(packets) <= 2048 and type(languages) is list
           and languages and all(_language(x) for x in languages)
           and len(set(languages)) == len(languages), "measurement_group_input")
-    _need(type(budgets) is dict and set(budgets) == set(EMBEDDING_RETRIEVAL_PURPOSES)
-          and all(type(budgets[role]) is dict and set(budgets[role]) == set(languages)
-                  for role in EMBEDDING_RETRIEVAL_PURPOSES), "explicit_budgets_missing")
     packet_keys = {"owner_receipt", "planned_requests", "observation", "terminal",
                    "expected_observation_sha256", "expected_terminal_sha256",
                    "expected_host_fingerprint", "dataset_sha256", "run_id", "started_at", "valid_until"}
     _need(all(type(p) is dict and set(p) == packet_keys for p in packets), "session_packet_shape")
     sessions = [collect_candidate_session(**packet, now=now) for packet in packets]
+    return _aggregate_verified_sessions(sessions, languages, budgets)
+
+
+def _aggregate_verified_sessions(sessions: list[dict[str, Any]], languages: list[str],
+                                 budgets: dict[str, Any], *, cpu_capabilities: str | None = None) -> dict[str, Any]:
+    """Summarize already verified owner observations for offline review only."""
+    _need(type(budgets) is dict and set(budgets) == set(EMBEDDING_RETRIEVAL_PURPOSES)
+          and all(type(budgets[role]) is dict and set(budgets[role]) == set(languages)
+                  for role in EMBEDDING_RETRIEVAL_PURPOSES), "explicit_budgets_missing")
+    cpu = cpu_capabilities is not None
+    _need(not cpu or _hex(cpu_capabilities), "cpu_capability_evidence_invalid")
     keys = ("run_id", "dataset_sha256", "host_fingerprint", "runtime_fingerprint", "started_at", "valid_until")
     common = {k: sessions[0][k] for k in keys}
     groups = {(r, lang): [] for r in EMBEDDING_RETRIEVAL_PURPOSES for lang in languages}
@@ -366,10 +374,13 @@ def aggregate_candidate_measurements(packets: list[dict[str, Any]], *, languages
         # observed cold startup; do not relabel mixed rows as either state.
         draft = None
         subset, state = (warm, "warm") if len(warm) >= 20 else (cold, "cold")
-        if (len(subset) >= 20 and effective <= budget["latency_budget_ms"]
+        if (len(subset) >= 20 and _p95(subset) > 0 and (state != "warm" or startup > 0)
+                and effective <= budget["latency_budget_ms"]
                 and peak <= budget["memory_budget_bytes"]):
             draft = {"model": NOMIC_V2_MOE_MODEL, "model_digest": NOMIC_Q5_SHA256,
-                     "backend": "llama_cpp", "device": "cuda:0", "runtime_fingerprint": common["runtime_fingerprint"],
+                     "backend": "llama_cpp", "device": "cpu" if cpu else "cuda:0",
+                     **({"cpu_capabilities_sha256": cpu_capabilities} if cpu else {}),
+                     "runtime_fingerprint": common["runtime_fingerprint"],
                      "host_fingerprint": common["host_fingerprint"], "dataset_hash": common["dataset_sha256"],
                      "purpose": EMBEDDING_RETRIEVAL_PURPOSES[role], "language": language,
                      "measured": True, "measurement_kind": "live", "valid_until": common["valid_until"],

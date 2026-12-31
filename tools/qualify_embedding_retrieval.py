@@ -1142,6 +1142,8 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                 public_rows[row["request_id"]] = row
             if set(request_rows) != set(expected) or set(public_rows) != set(expected):
                 reasons.append("candidate_nomic_cpu_request_roster_mismatch")
+            elif list(request_rows) != list(expected) or list(public_rows) != list(expected):
+                reasons.append("candidate_nomic_cpu_request_order_mismatch")
             if not 80 <= len(expected) <= 160:
                 reasons.append("candidate_nomic_cpu_request_count_outside_contract")
             counts = {(role, language): 0
@@ -1179,6 +1181,7 @@ def _nomic_cpu_receipt_reasons(report: dict[str, Any], dataset: dict[str, Any],
                         or type(row.get("started_ns")) is not int or type(row.get("completed_ns")) is not int
                         or row.get("completed_ns", -1) < row.get("started_ns", 0)
                         or type(row.get("latency_ms")) is not float or not _finite_number(row.get("latency_ms"))
+                        or row["latency_ms"] < 0
                         or abs(row.get("latency_ms", -1) - (row.get("completed_ns", 0) - row.get("started_ns", 0)) / 1e6) > 0.001):
                     reasons.append("candidate_nomic_cpu_request_receipt_mismatch")
                 if (set(public) != {"request_id", "role", "language", "input_sha256", "latency_ms",
@@ -1259,6 +1262,37 @@ def _registered_nomic_report(result, raw_dataset):
                     "runtime_roster_sha256": roster},
         "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
     }
+
+
+def _registered_measurement_groups(report: dict[str, Any], budgets: dict[str, Any]) -> list[dict[str, Any]]:
+    """Called after the registered report and its bound request roster pass review."""
+    from local_ai_hub.nomic_candidate_measurements import (
+        _aggregate_verified_sessions, aggregate_candidate_measurements,
+    )
+
+    measurement = report["candidate_measurement"]
+    languages = ["cs", "en"]
+    if report["device"] == "cuda:0":
+        return aggregate_candidate_measurements(
+            [measurement["cuda_session"]], languages=languages, budgets=budgets,
+            now=datetime.now(timezone.utc).isoformat())["groups"]
+
+    # CPU timing begins after readiness. Keep the separately measured startup
+    # cost and derive durations from the retained owner's monotonic clock.
+    terminal = measurement["cpu_terminal_receipt"]
+    session = {key: terminal[key] for key in (
+        "run_id", "dataset_sha256", "host_fingerprint", "runtime_fingerprint",
+        "owner_identity_sha256", "valid_until")}
+    session.update(
+        started_at=terminal["measured_at"],
+        cold_load_ms=(terminal["ready_ns"] - terminal["cold_started_ns"]) / 1e6,
+        peak_memory_bytes=terminal["retained_job_peak_bytes"],
+        requests=[{**row, "load_state": "warm",
+                   "total_ms": (row["completed_ns"] - row["started_ns"]) / 1e6}
+                  for row in terminal["requests"]],
+    )
+    return _aggregate_verified_sessions(
+        [session], languages, budgets, cpu_capabilities=terminal["cpu_capabilities_sha256"])["groups"]
 
 
 def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
@@ -1610,6 +1644,18 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         failed.append("reviewer_rejected_candidate")
     elif policy.get("decision") != "approve_candidate":
         incomplete.append("review_decision_missing_or_invalid")
+    groups = []
+    if registered and "by_role_and_language" in limits and not incomplete:
+        try:
+            groups = _registered_measurement_groups(report, limits["by_role_and_language"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            incomplete.append("candidate_measurement_groups_invalid")
+        for group in groups:
+            if not group["within_declared_budgets"]:
+                failed.append(f"measurement_budget_exceeded:{group['role']}:{group['language']}")
+        if failed:
+            for group in groups:
+                group["host_measurement_draft"] = None
     review["reviewed_at"] = datetime.now(timezone.utc).isoformat()
     review["review_policy_expires_at"] = _review_json_safe(policy.get("expires_at"))
     review["candidate_identity_claims"] = {
@@ -1626,6 +1672,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         "retrieval_metrics_by_query_language": by_language,
         ("query_embedding_p95_ms" if registered else "query_embedding_plus_bruteforce_p95_ms"): p95,
         "query_samples": samples,
+        **({"measurement_groups": groups} if groups else {}),
         ("retained_job_peak_bytes" if registered else "peak_working_set_bytes"): peak,
         "reviewer_thresholds": {
             "quality_by_language": _review_json_safe(thresholds),

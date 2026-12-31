@@ -229,3 +229,22 @@ Set `max_query_embedding_p95_ms` and `max_retained_job_peak_bytes` in
 peak includes the managed job, distinct from process working set. Offline
 review never grants activation. Synthetic integration coverage lives in
 `tests/test_nomic_holdout_adapter.py`.
+
+### Per-language timing and memory limits
+
+For registered reports, optionally add `by_role_and_language` to
+`candidate_measurement_limits` alongside the existing aggregate limits.
+Provide both `query` and `document`, each with `cs` and `en`. Every group
+needs positive `latency_budget_ms` and `memory_budget_bytes` values.
+
+Inspect `observations.measurement_groups`. Each group needs at least 20
+distinct inputs. The conservative p95 includes measured startup for warm
+requests. CPU requests begin after readiness. CUDA keeps the measured
+cold and warm subsets separate. A group with one cold and 19 warm requests
+can pass the budget check but lacks 20 samples in either state, so it has
+no host measurement draft. Zero timings also cannot establish a positive
+latency for the host record. Peak memory covers the entire retained Job.
+
+A failed review withholds all drafts. A passing draft still lacks
+`qualification_receipt_id` and cannot activate retrieval. Without group
+limits the review reports only aggregate timing.

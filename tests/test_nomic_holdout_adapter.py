@@ -243,6 +243,21 @@ def test_holdout_adapter_uses_one_registered_owner_and_releases_vectors(producer
     assert checked["observations"]["query_samples"] == 40
     assert checked["observations"]["query_embedding_p95_ms"] == 2.0
     assert checked["observations"]["retained_job_peak_bytes"] == 1024
+    limits = policy["candidate_measurement_limits"]
+    limits["by_role_and_language"] = budgets
+    grouped = review(result)
+    assert grouped["review_result"] == "candidate_review_passed"
+    groups = grouped["observations"]["measurement_groups"]
+    assert len(groups) == 4
+    assert sum(group["cold_requests"] for group in groups) == 1
+    assert sum(group["host_measurement_draft"] is None for group in groups) == 1
+    assert next(group for group in groups if group["cold_requests"])["host_measurement_draft"] is None
+    assert all(group["conservative_p95_ms"] == 2.1 for group in groups)
+    budgets["document"]["cs"]["latency_budget_ms"] = 2
+    rejected = review(result)
+    assert "measurement_budget_exceeded:document:cs" in rejected["reasons"]
+    assert all(group["host_measurement_draft"] is None for group in rejected["observations"]["measurement_groups"])
+    del limits["by_role_and_language"]
     policy["reviewer_id"] = " OPERATOR-1 "
     assert "independent_reviewer_required" in review(result)["reasons"]
     policy["reviewer_id"] = "reviewer"
@@ -570,6 +585,35 @@ def test_cpu_holdout_accepts_raw_manifest_hash_separately_from_pinned_roster(tmp
     assert checked["activation_allowed"] is False
     assert checked["observations"]["query_embedding_p95_ms"] == 1
     assert checked["observations"]["retained_job_peak_bytes"] == 950_000_000
+    budgets = {role: {lang: {"latency_budget_ms": 2, "memory_budget_bytes": 950_000_000}
+                      for lang in ("cs", "en")} for role in ("query", "document")}
+    limits["by_role_and_language"] = budgets
+    grouped = review()
+    assert grouped["review_result"] == "candidate_review_passed", grouped["reasons"]
+    groups = grouped["observations"]["measurement_groups"]
+    assert len(groups) == 4
+    for group in groups:
+        draft = group["host_measurement_draft"]
+        assert group["conservative_p95_ms"] == 1.000001
+        assert draft["device"] == "cpu" and draft["sample_count"] == 20
+        assert draft["cpu_capabilities_sha256"] == capabilities_sha
+        assert draft["load_state"] == "warm" and draft["cold_load_p95_ms"] == 0.000001
+        assert "qualification_receipt_id" not in draft
+    original = candidate.read_bytes()
+    reordered = json.loads(original)
+    reordered["requests"].reverse()
+    candidate.write_text(json.dumps(reordered), encoding="utf-8")
+    policy["bindings"]["candidate_report_sha256"] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    invalid = review()
+    assert "candidate_nomic_cpu_request_order_mismatch" in invalid["reasons"]
+    assert "measurement_groups" not in invalid["observations"]
+    candidate.write_bytes(original)
+    policy["bindings"]["candidate_report_sha256"] = hashlib.sha256(original).hexdigest()
+    budgets["document"]["en"]["memory_budget_bytes"] -= 1
+    assert "measurement_budget_exceeded:document:en" in review()["reasons"]
+    del budgets["query"]["cs"]
+    assert review()["review_result"] == "candidate_review_incomplete"
+    del limits["by_role_and_language"]
     policy["reviewer_id"] = " OPERATOR-1 "
     assert "independent_reviewer_required" in review()["reasons"]
     policy["reviewer_id"] = "reviewer"
