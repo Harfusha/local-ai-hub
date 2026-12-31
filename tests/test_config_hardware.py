@@ -91,6 +91,36 @@ def test_intel_driver_metadata_matches_only_exact_adapter(monkeypatch):
         hardware.detect_hardware.cache_clear()
 
 
+def test_detect_hardware_refreshes_dynamic_resources_after_cache_bucket(monkeypatch):
+    from local_ai_hub import hardware
+
+    bucket = [10]
+    memory_reads = []
+    memory_values = iter(((16 * 1024**3, 8 * 1024**3), (16 * 1024**3, 2 * 1024**3)))
+    monkeypatch.setattr(hardware, "_hardware_snapshot_cache_bucket", lambda: bucket[0])
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (memory_reads.append(True), next(memory_values))[1])
+    monkeypatch.setattr(hardware, "_nvidia", lambda: [])
+    monkeypatch.setattr(hardware, "_amd", lambda: [])
+    monkeypatch.setattr(hardware, "_intel", lambda: [
+        {"vendor": "intel", "name": "fixture iGPU", "integrated": True, "vram_mb": 0}])
+    monkeypatch.setattr(hardware, "_generic_windows", lambda: [])
+    monkeypatch.setattr(hardware, "_windows_npus", lambda: [])
+    hardware.detect_hardware.cache_clear()
+    try:
+        first = hardware.detect_hardware(include_openvino=False)
+        same_bucket = hardware.detect_hardware(include_openvino=False)
+        assert first["ram"]["available_gb"] == 8.0
+        assert same_bucket["ram"]["available_gb"] == 8.0
+        assert len(memory_reads) == 1
+
+        bucket[0] += 1
+        refreshed = hardware.detect_hardware(include_openvino=False)
+        assert refreshed["ram"]["available_gb"] == 2.0
+        assert len(memory_reads) == 2
+    finally:
+        hardware.detect_hardware.cache_clear()
+
+
 @pytest.mark.parametrize("config", [{}, {"local_ai_hub": {}}])
 def test_config_validation_rejects_missing_schema_version(config):
     with pytest.raises(ConfigError, match="config_schema_version.*updater"):

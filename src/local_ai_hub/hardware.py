@@ -481,8 +481,18 @@ def choose_profile(gpus: list[dict[str, Any]], ram_gb: float, requested: str = "
     return "cpu"
 
 
+def _hardware_snapshot_cache_bucket() -> int:
+    """Bound hardware and live-resource snapshots to the existing two-second memory window."""
+    return int(time.monotonic() // 2)
+
+
 @lru_cache(maxsize=4)
-def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
+def _detect_hardware_snapshot(
+    requested_profile: str, include_openvino: bool, freshness_bucket: int,
+) -> dict[str, Any]:
+    # The bucket is part of the cache key so RAM and free-device memory cannot
+    # remain frozen for the lifetime of the Hub process.
+    del freshness_bucket
     total, available = _memory_bytes()
     # Keep every vendor's adapters in the inventory so routing can rank an NPU,
     # discrete GPU, and iGPU together instead of losing devices after the first
@@ -549,6 +559,17 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
 
     inventory["basalt"] = basalt_hardware_candidate(inventory, requested_profile=requested_profile)
     return inventory
+
+
+def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool = True) -> dict[str, Any]:
+    """Return a short-lived snapshot; dynamic resource telemetry refreshes every two seconds."""
+    return _detect_hardware_snapshot(
+        requested_profile, include_openvino, _hardware_snapshot_cache_bucket(),
+    )
+
+
+# Keep the existing test and maintenance cache invalidation hook.
+setattr(detect_hardware, "cache_clear", _detect_hardware_snapshot.cache_clear)
 
 
 # Foreground text defaults are separate from the pinned retrieval, preprocessing
