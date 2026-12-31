@@ -1,9 +1,15 @@
+from contextlib import contextmanager
 import hashlib
+import time
 
 import pytest
 
 from tools.model_training.nomic_managed_qualification import managed_owned_encoder
 from tools.model_training import qualify_nomic_export as qualifier
+from tools.model_training import nomic_managed_benchmark_adapter as managed
+from local_ai_hub.embedding_retrieval_eval import parse_heldout_retrieval_dataset
+import test_nomic_managed_benchmark_adapter as native_fixture
+from test_nomic_runtime_benchmark import fixture as retrieval_fixture
 
 
 class Adapter:
@@ -83,6 +89,33 @@ def test_managed_qualification_rechecks_admission_and_path(tmp_path):
         with pytest.raises(PermissionError):
             encoder.encode(path, ["fixture"], query=False)
     assert not adapter.events
+
+
+def test_synthetic_native_bridge_through_real_retrieval_measurement(monkeypatch, tmp_path):
+    path = tmp_path / "fixture.gguf"
+    path.write_bytes(b"synthetic model identity")
+    identity = identity_for(path)
+    stock = identity["artifact_sha256"]
+    monkeypatch.setattr(native_fixture, "STOCK", stock)
+    monkeypatch.setattr(managed, "_native_types", lambda: (native_fixture.Owner, native_fixture.Lease, stock))
+    owners = []
+
+    @contextmanager
+    def factory(_identity):
+        owner = native_fixture.Owner()
+        owners.append(owner)
+        yield owner
+
+    adapter = managed.NomicManagedCpuBenchmarkAdapter(
+        owner_context=factory, admission=lambda _: True, deadline=time.monotonic() + 60)
+    raw, _ = retrieval_fixture()
+    dataset, _ = parse_heldout_retrieval_dataset(raw)
+    with managed_owned_encoder(adapter=adapter, identity=identity, model_path=path) as encoder:
+        result = qualifier._measure_and_release(encoder, path, dataset)
+    assert len(owners) == 2
+    assert all(owner.cpu_runtime_receipt["cleanup_confirmed"] for owner in owners)
+    assert all(owner.inputs for owner in owners)
+    assert set(result["metrics_by_language"]) == {"cs", "en"}
 
 
 def test_qualifier_releases_owner_even_when_measurement_fails(monkeypatch, tmp_path):
