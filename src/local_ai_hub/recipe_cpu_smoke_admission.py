@@ -45,6 +45,20 @@ class CpuStockSmokeAdmission:
             def current() -> bool:
                 return self.authority_current() is True and lease.current()
 
+            # Acquisition may outlive authority. Until the runner is called,
+            # no process tree can exist, so only this pre-start path may
+            # attempt capacity release without a terminal runner receipt.
+            try:
+                if not current():
+                    raise ValueError("cpu_smoke_authority_unavailable")
+            except BaseException:
+                try:
+                    if lease.release(cleanup_confirmed=True) is True:
+                        self.unconfirmed_lease = None
+                except BaseException:
+                    pass
+                raise
+
             previous = runner.authority_current
             runner.authority_current = current
             try:
