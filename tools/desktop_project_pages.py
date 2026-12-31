@@ -86,9 +86,18 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
     queue["scope"] = "all_registered"
     result["queue_summary"] = queue
     result["activity_snapshot"] = pages[0].get("activity_snapshot", {})
+    if any(page.get("status_read_complete") is False for page in pages):
+        result["status_read_complete"] = False
     summaries = [page.get("registered_content_summary") for page in pages]
-    if any(summary is not None for summary in summaries):
-        if not all(isinstance(summary, dict) and summary.get("scope") == "page" for summary in summaries):
+    measured = [(page, summary) for page, summary in zip(pages, summaries) if summary is not None]
+    if measured:
+        # A server timeout can return known registrations with unknown statuses
+        # and no measured content summary. Do not lose that inventory or promote
+        # measurements from the remaining pages to a global total.
+        if (any(summary is None and page.get("status_read_complete") is not False
+                for page, summary in zip(pages, summaries))
+                or not all(isinstance(summary, dict) and summary.get("scope") == "page"
+                           for _, summary in measured)):
             raise RuntimeError("Invalid registered content summary.")
         count_keys = (
             "registered_projects", "checkout_candidates", "metadata_only_projects",
@@ -97,25 +106,28 @@ def desktop_project_pages(client: Any) -> dict[str, Any]:
             "observed_inventory_projects",
         )
         if any(type(summary.get(key)) is not int or summary[key] < 0
-               for summary in summaries for key in count_keys):
+               for _, summary in measured for key in count_keys):
             raise RuntimeError("Invalid registered content summary.")
-        combined = {**summaries[0], "scope": "all_registered"}
-        for key in count_keys:
-            combined[key] = sum(summary[key] for summary in summaries)
-        observed = [summary.get("observed_inventory_files") for summary in summaries]
+        observed = [summary.get("observed_inventory_files") for _, summary in measured]
         if any((value is not None and (type(value) is not int or value < 0))
                or (summary["observed_inventory_projects"] > 0 and value is None)
                or summary["registered_projects"] != len(page["projects"])
-               for page, summary, value in zip(pages, summaries, observed)):
+               for (page, summary), value in zip(measured, observed)):
             raise RuntimeError("Invalid registered content summary.")
-        combined["observed_inventory_files"] = (
-            sum(value for value in observed if value is not None)
-            if combined["observed_inventory_projects"] or not combined["checkout_candidates"] else None
-        )
-        # Page-local measurements cannot establish global source/card coverage.
-        combined.update(source_index_current_files=None, linked_current_card_files=None,
-                        content_ready_projects=None, content_coverage_state="not_measured")
-        result["registered_content_summary"] = combined
+        if len(measured) != len(pages):
+            result.pop("registered_content_summary", None)
+        else:
+            combined = {**summaries[0], "scope": "all_registered"}
+            for key in count_keys:
+                combined[key] = sum(summary[key] for summary in summaries)
+            combined["observed_inventory_files"] = (
+                sum(value for value in observed if value is not None)
+                if combined["observed_inventory_projects"] or not combined["checkout_candidates"] else None
+            )
+            # Page-local measurements cannot establish global source/card coverage.
+            combined.update(source_index_current_files=None, linked_current_card_files=None,
+                            content_ready_projects=None, content_coverage_state="not_measured")
+            result["registered_content_summary"] = combined
     for key in ("content_ready_projects", "empty_projects", "metadata_only_aliases"):
         values = [page.get(key) for page in pages]
         result[key] = sum(values) if all(type(value) is int for value in values) else None
