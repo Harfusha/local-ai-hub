@@ -15,7 +15,7 @@ def local_ai_recipe_candidates(
     response_profile: str = "",
     reuse_key: str = "",
 ) -> dict[str, Any]:
-    """List stored candidates or create an advisory recipe discovery plan."""
+    """List, plan, or persist and read unverified recipe experiment attempts."""
     from . import mcp_server as services_module
 
     tool = "local_ai_recipe_candidates"
@@ -63,16 +63,38 @@ def local_ai_recipe_candidates(
 
         try:
             state_dir = configured_state_dir(services_module.CFG, create=False)
-            result = {
-                "success": True,
-                "candidate_versions": RecipeCandidateStore(state_dir).list_versions(),
-                "execution": {"performed": False, "activation_performed": False},
-            }
-        except RecipeCandidateStoreError:
+            store = RecipeCandidateStore(state_dir)
+            if action == "experiment_record":
+                if (not isinstance(request, dict) or not isinstance(request.get("candidate"), dict)
+                        or not isinstance(request.get("spec"), dict)):
+                    return {"success": False, "status_code": 400, "error": "recipe_experiment_candidate_and_spec_required",
+                            "terminal": True, "retryable": False}
+                record = store.record_experiment(
+                    request["candidate"], request["spec"], outcome=request.get("outcome"),
+                )
+                result = {
+                    "success": True,
+                    "experiment": record,
+                    "execution": {"performed": False, "activation_performed": False},
+                }
+            elif action == "experiment_get":
+                experiment_id = request.get("experiment_id") if isinstance(request, dict) else None
+                if not isinstance(experiment_id, str):
+                    return {"success": False, "status_code": 400, "error": "recipe_experiment_id_required",
+                            "terminal": True, "retryable": False}
+                record = store.find_experiment(experiment_id)
+                result = {"success": True, "experiment": record}
+            else:
+                result = {
+                    "success": True,
+                    "candidate_versions": store.list_versions(),
+                    "execution": {"performed": False, "activation_performed": False},
+                }
+        except RecipeCandidateStoreError as exc:
             return {
                 "success": False,
-                "status_code": 503,
-                "error_code": "recipe_candidate_store_unavailable",
+                "status_code": 400 if action.startswith("experiment_") else 503,
+                "error_code": str(exc),
                 "terminal": True,
                 "retryable": False,
             }

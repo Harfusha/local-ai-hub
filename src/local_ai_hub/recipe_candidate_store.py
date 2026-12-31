@@ -136,8 +136,9 @@ def _resolve_experiment_role(candidate: Mapping[str, Any], spec: Mapping[str, An
 
 
 def _experiment_identity_payload(candidate: Mapping[str, Any], spec: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(candidate, Mapping) or candidate.get("qualification_status") != "qualified":
-        raise RecipeCandidateStoreError("recipe_experiment_qualified_candidate_required")
+    if (not isinstance(candidate, Mapping)
+            or candidate.get("qualification_status") not in {"candidate", "qualified", "active"}):
+        raise RecipeCandidateStoreError("recipe_experiment_eligible_candidate_required")
     if not isinstance(spec, Mapping):
         raise RecipeCandidateStoreError("recipe_experiment_spec_required")
     workload = spec.get("workload")

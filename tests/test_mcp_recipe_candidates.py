@@ -26,15 +26,49 @@ def test_recipe_candidates_mcp_tool_lists_persisted_versions_without_execution(m
     }
 
 
-def test_recipe_candidates_mcp_contract_is_read_only_and_registered():
-    assert list(operation_actions("local_ai_recipe_candidates")) == ["list", "plan"]
+def test_recipe_candidates_mcp_records_and_reads_unverified_attempt_without_execution(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_server, "operation_enabled", lambda _features, _tool: True)
+    monkeypatch.setattr(mcp_server, "validate_operation_arguments", lambda _tool, _action, _args: None)
+    monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
+    monkeypatch.setattr(mcp_server, "_compact", lambda result, _projection: result)
+    candidate = {
+        "id": "new-qwen-recipe",
+        "qualification_status": "candidate",
+        "role": "preprocessing",
+        "model_identity": {"id": "approved/qwen", "revision": "rev-1", "sha256": "a" * 64},
+        "runtime_identity": {"id": "llama-cuda", "version": "b13584", "closure_sha256": "b" * 64},
+        "capability_predicates": {"requires": ["cuda"]},
+        "recipe": {"context": 4096},
+    }
+    spec = {
+        "workload": {"suite_id": "preprocessing-smoke-v1", "data_sha256": "c" * 64},
+        "seed": 7,
+        "methodology": {"id": "fixed-quality-latency-v1"},
+    }
+
+    recorded = mcp_tools_recipe_candidates.local_ai_recipe_candidates(
+        action="experiment_record", request={"candidate": candidate, "spec": spec, "outcome": {"note": "run requested"}},
+    )
+    assert recorded["success"] is True
+    assert recorded["experiment"]["status"] == "unverified_attempt"
+    assert recorded["execution"] == {"performed": False, "activation_performed": False}
+    experiment_id = recorded["experiment"]["experiment_id"]
+    loaded = mcp_tools_recipe_candidates.local_ai_recipe_candidates(
+        action="experiment_get", request={"experiment_id": experiment_id},
+    )
+    assert loaded["experiment"]["record_id"] == recorded["experiment"]["record_id"]
+
+
+def test_recipe_candidates_mcp_contract_is_registered():
+    actions = ["list", "plan", "experiment_record", "experiment_get"]
+    assert list(operation_actions("local_ai_recipe_candidates")) == actions
     schema = operation_tool_input_schema("local_ai_recipe_candidates")
-    assert schema["properties"]["action"]["enum"] == ["list", "plan"]
+    assert schema["properties"]["action"]["enum"] == actions
     assert schema["properties"]["request"]["type"] == "object"
     assert "root" not in schema["properties"]
     assert "state_dir" not in schema["properties"]
     registered = mcp_server.mcp._tool_manager._tools["local_ai_recipe_candidates"]
-    assert registered.parameters["properties"]["action"]["enum"] == ["list", "plan"]
+    assert registered.parameters["properties"]["action"]["enum"] == actions
     assert registered.parameters["properties"]["request"]["type"] == "object"
 
 
