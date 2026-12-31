@@ -25,6 +25,7 @@ def _fixture(monkeypatch, tmp_path: Path):
         ],
         "runtime": {
             "runtime_artifact_sha256": install.stock._digest(runtime_rows),
+            "executable_sha256": hashlib.sha256(runtime).hexdigest(),
             "version": "test-runtime",
             "accelerator": "cuda",
             "revision": "a" * 40,

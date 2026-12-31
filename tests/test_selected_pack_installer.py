@@ -236,7 +236,17 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
         "qwen-cuda-short-q4-dflash2-n7", "qwen-cuda-long-q4-dflash2-n7", "gemma-cpu-short-4k",
     ]
     assert all(row["qualification_status"] == "candidate" for row in candidates)
-    assert all(row["activation_authorized"] is False and row["experiment_options"] == [] for row in candidates)
+    assert all(row["activation_authorized"] is False for row in candidates)
+    assert candidates[0]["experiment_options"]
+    assert all(option["requires_approval"] is True and option["expected_gain"] == 0
+               for option in candidates[0]["experiment_options"])
+    assert all(row["experiment_options"] == [] for row in candidates[1:])
+    assert candidates[0]["qualification_baseline_priority"] < candidates[1]["qualification_baseline_priority"]
+    assert candidates[0]["model_identity"]["sha256"] == candidates[0]["recipe"]["model_sha256"]
+    assert candidates[0]["runtime_identity"]["version"] == candidates[0]["backend_id"].split(":")[1]
+    assert candidates[0]["runtime_identity"]["closure_sha256"] == install.stock._profile(
+        candidates[0]["id"],
+    )["runtime"]["runtime_artifact_sha256"]
     assert all(
         row["runtime_distribution_manifest"]["schema"] == stock.RUNTIME_DISTRIBUTION_SCHEMA
         for row in candidates
@@ -253,6 +263,34 @@ def test_recipe_discovery_plan_is_machine_readable_deduplicated_and_never_activa
     assert plan["execution"]["performed"] is False
 
 
+def test_stock_candidate_identity_matches_recipe_experiment_store_identity():
+    from local_ai_hub.recipe_discovery import build_recipe_discovery_plan
+    from local_ai_hub.recipe_candidate_store import canonical_experiment_identity
+
+    candidate = install.selected_stock_recipe_candidates("embedding")[1]
+    suite = {
+        "max_experiments": 2,
+        "suite_id": "embedding-heldout-v1",
+        "data_sha256": "c" * 64,
+        "seed": 13,
+        "methodology": {"id": "quality-latency-v1"},
+    }
+    plan = build_recipe_discovery_plan(
+        hardware={"capabilities": {}, "available_resources": {"ram_gib": 16}},
+        candidates=[candidate], role="embedding", benchmark_suite=suite,
+    )
+    expected = canonical_experiment_identity(candidate, {
+        "role": "embedding",
+        "workload": {"suite_id": suite["suite_id"], "data_sha256": suite["data_sha256"]},
+        "seed": suite["seed"], "methodology": suite["methodology"],
+        "config": candidate["recipe"],
+    })
+
+    assert plan["benchmark"]["schedule"][0]["experiment_id"] == expected
+    assert plan["benchmark"]["schedule"][0]["experiment_identity_type"] == "recipe_experiment_store_v1"
+    assert plan["benchmark"]["schedule"][0]["candidate_id"] == candidate["id"]
+
+
 def test_recipe_discovery_exposes_vision_profile_with_partial_evidence_only():
     candidates = install.selected_stock_recipe_candidates("vision")
 
@@ -264,6 +302,7 @@ def test_recipe_discovery_exposes_vision_profile_with_partial_evidence_only():
     assert candidate["production_qualified"] is False
     assert candidate["activation_authorized"] is False
     assert candidate["experiment_options"] == []
+    assert "model_identity" not in candidate
 
 
 def test_pack_member_roster_includes_the_exact_runtime_executable_for_every_profile():

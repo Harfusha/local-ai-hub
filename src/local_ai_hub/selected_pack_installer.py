@@ -502,6 +502,79 @@ def rollback_portable_stage(receipt: PortableStageReceipt, *, model_root: str,
     return tuple(removed)
 
 
+def _stock_recipe_experiment_options(
+    profile_id: str, route: Mapping[str, Any],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Offer only conservative sweeps that the pinned stock smoke factory maps."""
+    from .managed_stock_smoke import _SUPPORTED_LLAMA_SERVER_PROFILES
+
+    if profile_id not in _SUPPORTED_LLAMA_SERVER_PROFILES:
+        return [], []
+    knobs = ("context_length", "threads", "threads_batch", "batch_size", "ubatch_size")
+    supported = sorted(key for key in knobs if key in route)
+    options: list[dict[str, Any]] = []
+    for key in knobs:
+        value = route.get(key)
+        if type(value) is not int or value <= 2 or (key == "context_length" and value <= 2048):
+            continue
+        options.append({
+            "id": f"{key}-half",
+            "parameters": {key: max(1, value // 2)},
+            "expected_gain": 0,
+            "expected_benefit": (
+                "Measure complete-task quality, latency, and peak memory against the same held-out suite; "
+                "no gain is presumed."
+            ),
+            "risks": [
+                "throughput_may_decrease",
+                "quality_floor_may_fail",
+                *(["suite_inputs_may_exceed_reduced_context"] if key == "context_length" else []),
+            ],
+            "requires_approval": True,
+        })
+    return supported, options
+
+
+def _stock_candidate_exact_identities(profile: Mapping[str, Any]) -> dict[str, Any]:
+    """Expose identities only when model and complete runtime rosters are pinned."""
+    result: dict[str, Any] = {}
+    artifacts = profile.get("artifacts")
+    if isinstance(artifacts, (list, tuple)) and artifacts and isinstance(artifacts[0], Mapping):
+        artifact = artifacts[0]
+        repository, revision, digest = artifact.get("repository"), artifact.get("revision"), artifact.get("sha256")
+        if (isinstance(repository, str) and repository and isinstance(revision, str) and revision
+                and isinstance(digest, str) and len(digest) == 64
+                and all(char in "0123456789abcdef" for char in digest)):
+            result["model_identity"] = {"id": repository, "revision": revision, "sha256": digest}
+
+    runtime = profile.get("runtime")
+    runtime_files = profile.get("runtime_files")
+    normalized_files: list[dict[str, Any]] = []
+    if isinstance(runtime_files, (list, tuple)):
+        for item in runtime_files:
+            if (not isinstance(item, (list, tuple)) or len(item) != 3
+                    or not isinstance(item[0], str) or not item[0]
+                    or type(item[1]) is not int or item[1] <= 0
+                    or not isinstance(item[2], str) or len(item[2]) != 64
+                    or any(char not in "0123456789abcdef" for char in item[2])):
+                normalized_files = []
+                break
+            normalized_files.append({"filename": item[0], "size_bytes": item[1], "sha256": item[2]})
+    if (isinstance(runtime, Mapping) and isinstance(runtime.get("backend"), str) and runtime["backend"]
+            and isinstance(runtime.get("revision"), str) and runtime["revision"] and normalized_files):
+        result["runtime_identity"] = {
+            "id": runtime["backend"],
+            "version": runtime["revision"],
+            "closure_sha256": runtime["runtime_artifact_sha256"],
+        }
+    result["capability_predicates"] = {
+        "requires": ([] if not isinstance(runtime, Mapping) or runtime.get("accelerator") == "cpu"
+                     else [runtime.get("accelerator")]),
+        "forbids": [],
+    }
+    return result
+
+
 def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
     """Project approved-model recipes into existing recipe-discovery contract."""
     profile_ids_by_role = {
@@ -519,7 +592,10 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
         model_digest = model_artifacts[0]["sha256"]
         artifact_set_sha256 = hashlib.sha256(_canonical(model_artifacts)).hexdigest()
         runtime = profile["runtime"]
-        result.append({
+        supported_parameters, experiment_options = _stock_recipe_experiment_options(
+            profile_id, profile["route_settings"],
+        )
+        candidate = {
             "id": profile_id,
             "model_id": f"{profile['model']}@sha256:{model_digest}",
             "backend_id": f"{runtime['backend']}:{runtime['revision']}:{runtime['accelerator']}",
@@ -529,17 +605,21 @@ def selected_stock_recipe_candidates(role: str) -> list[dict[str, Any]]:
             "requires": ([] if runtime["accelerator"] == "cpu" else [runtime["accelerator"]]),
             "preferred_capabilities": [],
             "recipe": dict(profile["route_settings"]),
+            "qualification_baseline_priority": profile["qualification_baseline_priority"],
             "runtime_distribution_manifest": stock.RUNTIME_MANIFESTS[
                 runtime["accelerator"]
             ].distribution_manifest(),
-            "experiment_options": [],
+            "runtime_supported_parameters": supported_parameters,
+            "experiment_options": experiment_options,
             "source_profile_id": profile_id,
             "profile_selection_state": profile["selection_state"],
             "historical_evidence_scope": profile["historical_evidence_scope"],
             "production_qualified": profile["production_qualified"],
             "qualification_evidence": profile.get("historical_receipt_sha256"),
             "activation_authorized": False,
-        })
+        }
+        candidate.update(_stock_candidate_exact_identities(profile))
+        result.append(candidate)
     return result
 
 

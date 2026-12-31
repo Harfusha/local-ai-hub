@@ -314,6 +314,7 @@ class StockRecipeManifest:
     historical_evidence_scope: str
     historical_receipt_sha256: str | None
     runtime_archive_sha256: str | None
+    qualification_baseline_priority: int = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -501,11 +502,13 @@ RECIPE_MANIFESTS: Mapping[str, StockRecipeManifest] = {
         RECIPE_MANIFEST_SCHEMA, "qwen-cuda-short-q4-dflash2-n7", QWEN, "cuda", "preprocessing", "file_card",
         "preferred_candidate_exclusive_owner_hold", "qwen", {"long": False},
         "native_broad44_structural_prior_gold_citation_diagnostic",
-        "0549c318ae2463453459284870468282000bba3d767384087109e254f59d09ae", None),
+        "0549c318ae2463453459284870468282000bba3d767384087109e254f59d09ae", None,
+        qualification_baseline_priority=10),
     "qwen-cuda-long-q4-dflash2-n7": StockRecipeManifest(
         RECIPE_MANIFEST_SCHEMA, "qwen-cuda-long-q4-dflash2-n7", QWEN, "cuda", "preprocessing", "file_card",
         "preferred_candidate_exclusive_owner_hold", "qwen", {"long": True}, "native_long4_paired_screen",
-        "77b5fcfaf085aeafaeb1f573b0b0c493a746640946be1e79c97833cccbbb44a7", None),
+        "77b5fcfaf085aeafaeb1f573b0b0c493a746640946be1e79c97833cccbbb44a7", None,
+        qualification_baseline_priority=20),
     "gemma-notebook-arc-ov-4096": StockRecipeManifest(
         RECIPE_MANIFEST_SCHEMA, "gemma-notebook-arc-ov-4096", GEMMA, "openvino", "preprocessing", "file_card",
         "preferred_candidate_managed_owner_hold", "gemma_openvino", {"long": False},
@@ -537,6 +540,7 @@ def _profile(profile_id: str) -> dict[str, Any]:
         "route_settings": settings.route, "execution": settings.execution,
         "selection_state": recipe.selection_state,
         "historical_evidence_scope": recipe.historical_evidence_scope,
+        "qualification_baseline_priority": recipe.qualification_baseline_priority,
         "historical_receipt_sha256": recipe.historical_receipt_sha256,
         "production_qualified": False, "activation_allowed": False,
         "other_backends": ({"arc-sycl": "experimental_not_same_space", "npu-openvino-direct-graph":
