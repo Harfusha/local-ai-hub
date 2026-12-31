@@ -9,8 +9,44 @@ from pathlib import Path
 import pytest
 from local_ai_hub.preprocess import ProjectPreprocessor, _ensure_file_refs_revision_tracking
 from local_ai_hub.preprocess_rag_routes import step_structural_rag_stage
-from test_managed_structural_index import prepared, update, rows, service
+from test_managed_structural_index import prepared as structural_stores, update, rows, service
 from test_rag_structural_store import snapshot
+
+
+def test_structural_fixture_does_not_authorize_production_dispatch(structural_stores):
+    _, _, _, svc, owner, legacy, _ = structural_stores
+    assert legacy._embedding_document_route("und")[1] is None
+    result = svc.embed(["test"], _selected_embedder=owner)
+    assert result["error_code"] == "nomic_only_embedding_required"
+    assert result["operation_not_started"] and not owner.calls
+
+
+@pytest.fixture
+def prepared(structural_stores, monkeypatch):
+    from local_ai_hub import embedding_contracts
+    from local_ai_hub import model_capability_matrix
+
+    # These synthetic legacy and structural indexes exercise publication only.
+    # Neither model is eligible for the production Nomic selector.
+    def fixture_route(config, *, operation, language=None):
+        models = config["models"]
+        if models["embedding"] not in ("BAAI/bge-small-en-v1.5", embedding_contracts._E5_MODEL):
+            return None
+        return {"operation": operation, "language": language or "und",
+                "model": models["embedding"], "backend": models["embedding_backend"],
+                "device": models["embedding_device"], "model_revision": models.get("embedding_revision"),
+                "model_digest": models.get("embedding_digest") or models.get("embedding_sha256")}
+
+    monkeypatch.setattr(model_capability_matrix, "current_embedding_retrieval_route", fixture_route)
+
+    _, _, _, svc, owner, _, _ = structural_stores
+
+    def fixture_embed(texts, *, _selected_embedder, **options):
+        assert _selected_embedder is owner
+        return owner.encode(texts, **options)
+
+    monkeypatch.setattr(svc, "embed", fixture_embed)
+    return structural_stores
 
 
 def make_registry(db,svc,legacy):
@@ -28,7 +64,8 @@ def make_registry(db,svc,legacy):
     with closing(connect()) as con,con:
         con.executescript('''CREATE TABLE IF NOT EXISTS projects(root TEXT PRIMARY KEY,workspace TEXT,paused INTEGER DEFAULT 0,
             status TEXT,phase TEXT,inventory_request_generation INTEGER DEFAULT 1,inventory_completed_generation INTEGER DEFAULT 1,
-            updated_at REAL DEFAULT 0,next_check_at REAL DEFAULT 0,force_refresh INTEGER DEFAULT 0);
+            updated_at REAL DEFAULT 0,next_check_at REAL DEFAULT 0,force_refresh INTEGER DEFAULT 0,
+            stats_json TEXT DEFAULT '{}',last_error TEXT);
             CREATE TABLE IF NOT EXISTS file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,mtime_ns INTEGER,
             needs_hash INTEGER DEFAULT 0,rag_hash TEXT,PRIMARY KEY(root,path));''')
         _ensure_file_refs_revision_tracking(con,allow_create=True)
@@ -259,12 +296,43 @@ def test_activation_lost_ack_uses_single_durable_readback(prepared,tmp_path,monk
     assert status(pre,a)['active_profile']=='structural_e5' and status(pre,a)['route_epoch']==1
 
 
-def test_activation_compare_and_swap_rejects_inventory_race(prepared,tmp_path,monkeypatch):
+@pytest.mark.parametrize("stats,error", [
+    ('{"inventory_size_gap":true}', None),
+    ('{}', 'inventory_incomplete:oversized_file'),
+    ('{"inventory_size_gap":0}', None),
+    ('{', None),
+    ('[]', None),
+])
+def test_partial_inventory_blocks_ready_reuse_and_activation(prepared, tmp_path, stats, error):
+    from local_ai_hub.preprocess_rag_routes import structural_rag_request_status
+
+    a, _, _, _, owner, _, pre, ws, request = setup_activation(prepared, tmp_path)
+    calls = len(owner.calls)
+    with closing(pre._connect()) as con, con:
+        con.execute("UPDATE projects SET stats_json=?,last_error=? WHERE root=?", (stats, error, str(a)))
+        current = structural_rag_request_status(pre, con, str(a), ws)
+    result = pre.commit_structural_rag_activation(str(a), request_id=request)
+    assert not result["success"]
+    assert current["readiness"] == "stale" and not current["source_revision_current"]
+    assert status(pre, a)["active_profile"] == "legacy"
+    replacement = stage_request(pre, a)
+    assert replacement["request_id"] != request and replacement["status"] == "pending"
+    assert stage(pre, a, ws) is None and len(owner.calls) == calls
+    with closing(pre._connect()) as con, con:
+        con.execute("UPDATE projects SET stats_json='{}',last_error=NULL WHERE root=?", (str(a),))
+    assert finish(pre, a, ws)["status"] == "ready"
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE file_refs SET mtime_ns=mtime_ns+1 WHERE root=? AND path='a.py'",
+    """UPDATE projects SET stats_json='{"inventory_size_gap":true}' WHERE root=?""",
+])
+def test_activation_compare_and_swap_rejects_inventory_race(prepared,tmp_path,monkeypatch,mutation):
     a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
     old=snapshot(legacy.db_path.parent);write=pre._write_retry
     def race(operation,**kw):
         with closing(pre._connect()) as con,con:
-            con.execute('UPDATE file_refs SET mtime_ns=mtime_ns+1 WHERE root=? AND path=?',(str(a),'a.py'))
+            con.execute(mutation, (str(a),))
         return write(operation,**kw)
     monkeypatch.setattr(pre,'_write_retry',race)
     result=pre.commit_structural_rag_activation(str(a),request_id=request)

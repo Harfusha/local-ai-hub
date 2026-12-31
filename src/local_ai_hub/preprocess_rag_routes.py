@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 import re
 import sqlite3
 import time
@@ -30,12 +31,26 @@ def _revision(con: Any, root: str) -> int:
 
 
 def _inventory_current(con: Any, root: str, workspace: str) -> bool:
-    row=con.execute("SELECT workspace,paused,inventory_request_generation,inventory_completed_generation "
-                    "FROM projects WHERE root=?",(root,)).fetchone()
-    return bool(row and row[0]==workspace and not row[1] and row[2]==row[3]
-                and con.execute("SELECT 1 FROM file_refs WHERE root=? AND "
-                                "(needs_hash<>0 OR content_hash='' OR COALESCE(rag_hash,'')<>content_hash) LIMIT 1",
-                                (root,)).fetchone() is None)
+    row = con.execute(
+        "SELECT workspace,paused,inventory_request_generation,inventory_completed_generation,"
+        "stats_json,last_error FROM projects WHERE root=?", (root,),
+    ).fetchone()
+    if (not row or row[0] != workspace or row[1] or row[2] != row[3]
+            or row[5] == "inventory_incomplete:oversized_file"):
+        return False
+    # A partial scan can advance the completed generation and synchronize
+    # every retained file without covering the omitted paths.
+    try:
+        stats = json.loads(row[4])
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if not isinstance(stats, dict) or stats.get("inventory_size_gap", False) is not False:
+        return False
+    return con.execute(
+        "SELECT 1 FROM file_refs WHERE root=? AND "
+        "(needs_hash<>0 OR content_hash='' OR COALESCE(rag_hash,'')<>content_hash) LIMIT 1",
+        (root,),
+    ).fetchone() is None
 
 
 def _target_publication_from_connection(store: Any, con: Any, workspace: str) -> tuple[int,str | None,str | None]:
