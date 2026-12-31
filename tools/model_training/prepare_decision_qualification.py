@@ -21,21 +21,20 @@ from .train_decision_classical import _validated_rows
 
 def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: Path,
             thresholds: dict) -> Path:
-    validated, _, _ = _validated_rows(manifest, role)
+    validated, options, _ = _validated_rows(manifest, role)
     examples = manifest["examples"]
     labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
               for row, item in zip(examples, validated, strict=True)}
     versions = {row["sample"]["contract_version"] for row in examples}
     if len(versions) != 1:
         raise ValueError("qualification requires one contract version")
-    options = examples[0]["sample"]["allowed_options"]
     models = {}
     for name, path in (("baseline", baseline), ("candidate", candidate)):
         if path.stat().st_size > 4 * 1024 * 1024:
             raise ValueError("decision artifact exceeds size limit")
         raw = path.read_bytes()
         model = LinearDecisionModel.from_dict(json.loads(raw))
-        if model.role != role or list(model.options) != options:
+        if model.role != role or set(model.options) != set(options) or len(model.options) != len(options):
             raise ValueError("artifact role or options differ from manifest")
         models[name] = (model, hashlib.sha256(raw).hexdigest())
     output.mkdir(parents=True, exist_ok=False)
@@ -58,7 +57,7 @@ def prepare(manifest: dict, role: str, baseline: Path, candidate: Path, output: 
             if row["split"] != "test":
                 continue
             start = time.perf_counter_ns()
-            prediction = model.predict(qualification_features(model, row["sample"]), options)
+            prediction = model.predict(qualification_features(model, row["sample"]), row["sample"]["allowed_options"])
             elapsed = (time.perf_counter_ns() - start) / 1_000_000
             cases.append({"id": row["record_id"], "expected": labels[row["record_id"]],
                           "prediction": prediction.suggestion, "confidence": prediction.probability,

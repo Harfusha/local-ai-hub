@@ -27,7 +27,7 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
         raise ValueError("unsupported evidence class")
     config = json.loads(config_path.read_text(encoding="utf-8"))
     role = config["role"]
-    validated, _, _ = _validated_rows(manifest, role)
+    validated, options, _ = _validated_rows(manifest, role)
     if evidence_class == "operator-reviewed-local" and _contains_synthetic(manifest):
         raise ValueError("synthetic data cannot qualify for operator-reviewed activation")
     labels = {row["record_id"]: item["label"] if item["label"] is not None else "ABSTAIN"
@@ -48,18 +48,18 @@ def bind(manifest: dict, training_path: Path, artifact_path: Path, baseline_path
         if len(split_rows) != len(expected) or {(r["id"], r["group_id"], r["label"]) for r in split_rows} != expected:
             raise ValueError("qualification splits differ from training manifest")
     test = {row["record_id"]: row for row in manifest["examples"] if row["split"] == "test"}
-    options = manifest["examples"][0]["sample"]["allowed_options"]
     baseline_bytes = baseline_path.read_bytes()
     baseline = LinearDecisionModel.from_dict(json.loads(baseline_bytes))
     for name, predictor, digest in (("baseline", baseline, hashlib.sha256(baseline_bytes).hexdigest()),
                                     ("candidate", model, artifact_hash)):
         cases = config[name]["cases"]
-        if (predictor.role != role or list(predictor.options) != options or len(cases) != len(test)
+        if (predictor.role != role or set(predictor.options) != set(options) or len(predictor.options) != len(options)
+                or len(cases) != len(test)
                 or {case["id"] for case in cases} != set(test) or config[name]["model"]["artifact_sha256"] != digest):
             raise ValueError(f"{name} evidence does not match artifact and test split")
         for case in cases:
             row = test[case["id"]]
-            prediction = predictor.predict(qualification_features(predictor, row["sample"]), options)
+            prediction = predictor.predict(qualification_features(predictor, row["sample"]), row["sample"]["allowed_options"])
             if (case["expected"] != labels[row["record_id"]] or case["prediction"] != prediction.suggestion
                     or case.get("confidence") != prediction.probability
                     or case.get("abstained", False) != (prediction.suggestion is None)):
