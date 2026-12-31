@@ -57,7 +57,10 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
             },
         },
     }
-    unknown_candidate = {**candidate, "id": "unknown_gpu_candidate", "requires": ["mystery_device"]}
+    unknown_candidate = {
+        **candidate, "id": "unknown_gpu_candidate", "requires": ["mystery_device"],
+        "min_resources": {"npu_memory_mib": 1024},
+    }
     monkeypatch.setattr(installer, "selected_stock_recipe_candidates", lambda role: [candidate, unknown_candidate])
     monkeypatch.setattr(routes, "_persisted_recipe_experiment_ids", lambda _config=None: ([], True))
 
@@ -80,8 +83,10 @@ def test_http_unmatched_stock_path_returns_actionable_candidate_evidence(monkeyp
     assert result["discovery_next_steps"]["capability_evidence_gaps"] == [{
         "candidate_id": "unknown_gpu_candidate", "model_id": "approved/model",
         "backend_id": "llama_cpp:rev:cuda", "status": "unknown", "confidence": "unknown",
-        "missing_capabilities": ["mystery_device"], "qualification_needed": True,
-        "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+        "missing_capabilities": ["mystery_device"], "missing_resources": ["npu_memory_mib"],
+        "qualification_needed": True,
+        "runnable": False, "next_actions": ["verify_capability_evidence", "measure_available_resources",
+                                           "rebuild_recipe_discovery_plan"],
     }]
 
 

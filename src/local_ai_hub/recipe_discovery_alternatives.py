@@ -84,6 +84,10 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             reason.partition(":")[2] for reason in reasons
             if reason.startswith("missing_capability:") and reason.partition(":")[2]
         })
+        missing_resources = sorted({
+            reason.partition(":")[2] for reason in reasons
+            if reason.startswith("resource_unreported:") and reason.partition(":")[2]
+        })
         # A qualification gap alone is actionable. Hardware, role and unknown
         # capability failures must be resolved before proposing a run.
         blockers = [reason for reason in reasons if reason != "candidate_not_qualified"]
@@ -94,9 +98,18 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
             blockers.append("backend_not_supported_for_discovery")
         if blockers:
             excluded.append({"candidate_id": cid, "reasons": sorted(set(blockers))})
-            unknown_blockers = {f"missing_capability:{name}" for name in missing_capabilities}
-            if (missing_capabilities and set(blockers) == unknown_blockers
+            unknown_blockers = (
+                {f"missing_capability:{name}" for name in missing_capabilities}
+                | {f"resource_unreported:{name}" for name in missing_resources}
+            )
+            if (unknown_blockers and set(blockers) == unknown_blockers
                     and candidate.get("qualification_status", "candidate") == "candidate"):
+                next_actions = []
+                if missing_capabilities:
+                    next_actions.append("verify_capability_evidence")
+                if missing_resources:
+                    next_actions.append("measure_available_resources")
+                next_actions.append("rebuild_recipe_discovery_plan")
                 capability_evidence_gaps.append({
                     "candidate_id": cid,
                     "model_id": candidate.get("model_id"),
@@ -104,9 +117,10 @@ def plan_discovery_alternatives(plan: Mapping[str, Any], candidates: list[dict],
                     "status": "unknown",
                     "confidence": "unknown",
                     "missing_capabilities": missing_capabilities,
+                    "missing_resources": missing_resources,
                     "qualification_needed": "candidate_not_qualified" in reasons,
                     "runnable": False,
-                    "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
+                    "next_actions": next_actions,
                 })
             continue
         artifacts = candidate.get("artifact_provenance", [])

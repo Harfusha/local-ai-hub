@@ -86,6 +86,7 @@ def test_unknown_capabilities_do_not_become_runnable_alternatives():
     assert result["capability_evidence_gaps"] == [{
         "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
         "status": "unknown", "confidence": "unknown", "missing_capabilities": ["cuda"],
+        "missing_resources": [],
         "qualification_needed": True,
         "runnable": False, "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
     }]
@@ -108,6 +109,29 @@ def test_unknown_capability_and_confirmed_unsupported_statuses_are_distinct():
     assert unsupported["excluded"] == [{
         "candidate_id": "gpu", "reasons": ["unsupported_capability:cuda"],
     }]
+
+
+def test_unreported_memory_is_actionable_but_below_minimum_stays_unsupported():
+    candidate = {
+        "id": "gpu", "backend_id": "llama_cpp:rev:cuda", "qualification_status": "candidate",
+        "min_resources": {"vram_gib": 8},
+    }
+    unknown = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "gpu", "reasons": ["candidate_not_qualified", "resource_unreported:vram_gib"],
+    }]}, [candidate])
+    unsupported = plan_discovery_alternatives({"baseline": None, "rejected_candidates": [{
+        "candidate_id": "gpu", "reasons": ["candidate_not_qualified", "resource_below_minimum:vram_gib"],
+    }]}, [candidate])
+
+    assert unknown["status"] == "capability_evidence_required"
+    assert unknown["capability_evidence_gaps"] == [{
+        "candidate_id": "gpu", "model_id": None, "backend_id": "llama_cpp:rev:cuda",
+        "status": "unknown", "confidence": "unknown", "missing_capabilities": [],
+        "missing_resources": ["vram_gib"], "qualification_needed": True, "runnable": False,
+        "next_actions": ["measure_available_resources", "rebuild_recipe_discovery_plan"],
+    }]
+    assert unsupported["status"] == "no_suitable_alternative"
+    assert unsupported["capability_evidence_gaps"] == []
 
 
 @pytest.mark.parametrize("status", ["rejected", "retired", "blocked", None])

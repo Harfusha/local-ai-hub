@@ -94,7 +94,7 @@ def test_recipe_candidates_mcp_plan_uses_existing_non_executing_discovery(monkey
             "status": "capability_evidence_required",
             "capability_evidence_gaps": [{
                 "candidate_id": "cuda_candidate", "status": "unknown", "confidence": "unknown",
-                "missing_capabilities": ["cuda"], "runnable": False,
+                "missing_capabilities": ["cuda"], "missing_resources": [], "runnable": False,
                 "next_actions": ["verify_capability_evidence", "rebuild_recipe_discovery_plan"],
             }],
             "execution_authorized": False,
